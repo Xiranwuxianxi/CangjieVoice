@@ -42,6 +42,12 @@ macOS / Linux：`python3 /path/to/AgentVoice/install.py`，各 agent 注册的�
 MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · `voice_listen()` 只听 · `voice_status()` · `voice_history(limit, agent)` 取回对话记录。
 命令行等价：`av reply "…"` · `av say "…"` · `av listen` · `av status` · `av start` · `av history [--limit N] [--agent 名字]`。
 
+## 双模式切换与热词纠偏
+
+- **极速直连模式**：本机自带极速快脑接管语音对话，0-LLM 秒通道处理寒暄、音量、单步打开/打字/填表，多步桌面任务由流式规划器逐行执行 DSL，高危动作会通过语音问“确认执行吗？”。在悬浮窗胶囊按钮或设置页选择即可，切换时会自动拉起 / 干净终止 `fast_chat.py` 受管子进程。
+- **外部 Agent 模式**：默认模式，由 Claude Code / OpenCode / Codex / Gemini CLI 等外部 Agent 通过 MCP 或 `av` 命令接管对话与桌面规划。
+- **语音热词/人名纠偏**：在设置页「语音热词/人名纠偏」多行输入框里每行填写 `错词=正词`（例如 `廖云=药灵`），保存后解析成字典经 `PATCH /api/settings` 立即热生效；也可用命令行 `av hotword list`、`av hotword add 廖云 药灵`、`av hotword remove 廖云` 管理。
+
 ## 行为
 
 - **一直在听**：不用按键。但只有 agent 处于语音对话中（最近 60 秒内调用过）时，听到的话才会交给 agent；平时你对别人说话、用语音输入法，都不会被送走。排队超过 30 秒的话会丢弃。

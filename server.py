@@ -54,6 +54,7 @@ import re
 import sys
 import threading
 import time
+import subprocess
 import webbrowser
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -583,7 +584,7 @@ class VoiceService:
             s = "listening"
         else:
             s = "idle"
-        return {"state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
+        return {"brain_mode": self.settings.get("brain_mode"), "state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
                 "listening": sorted(self.listeners), "pending": self.utter.qsize(), "full_duplex": self.full_duplex,
                 "aec": bool(self.aec), "session_id": self.history.session_id,
                 "media_duck": self.ducker.status(),
@@ -592,6 +593,29 @@ class VoiceService:
 
     def emit_state(self):
         self.emit("state", **self.state())
+
+    def set_brain_mode(self, value):
+        if value not in ("direct", "external"):
+            raise SettingsError("brain_mode 必须是 direct 或 external")
+        proc = getattr(self, "_brain_process", None)
+        if value == "direct" and (proc is None or proc.poll() is not None):
+            kwargs = {}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / "fast_chat.py"),
+                                     "--agent", "AgentVoice"], **kwargs)
+            self._brain_process = proc
+        elif value == "external" and proc is not None:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            self._brain_process = None
+        self.settings.update({"brain_mode": value})
+        self.emit_state()
 
     # ---------- 麦克风 ----------
     def mic_loop(self):
@@ -910,6 +934,9 @@ class VoiceService:
     def got_speech(self, seg: np.ndarray, waited: float, ended_at: float | None = None):
         t0 = time.perf_counter()
         text = engine.transcribe(self.rec, seg)
+        if self.settings.persist:
+            self.settings.reload()
+        text = settings_store.apply_hotwords(text, self.settings.get("hotwords")) if text else text
         if not text or re.fullmatch(r"[\W_]*", text):
             return
         quick = self.quick_stop_hit(text)  # 快词，且不是 agent 自己话里的词（否则可能是回声）
@@ -1231,6 +1258,12 @@ class VoiceService:
         self.emit_state()
 
     def control(self, action: str, value=None) -> dict:
+        if action == "brain_mode":
+            try:
+                self.set_brain_mode(value)
+            except (SettingsError, OSError) as exc:
+                return {"error": str(exc)}
+            return self.state()
         if action == "mute":
             self._cancel_think_ack()
             self.muted = True
@@ -1497,6 +1530,11 @@ def make_handler(svc: VoiceService):
                 return self._settings_post(path, body)
             self._json({"error": "not found"}, 404)
 
+        def do_PATCH(self):
+            if urlsplit(self.path).path != "/api/settings":
+                return self._json({"error": "not found"}, 404)
+            return self.do_POST()
+
         def do_DELETE(self):
             url = urlsplit(self.path)
             n = int(self.headers.get("Content-Length") or 0)
@@ -1553,6 +1591,11 @@ def main():
     svc.housekeeper = Housekeeper(history_dir=svc.history.dir if svc.history.persist else None, log_path=log_path,
                                   history_keep_days=keep_days)
     svc.housekeeper.start()
+    if svc.settings.get("brain_mode") == "direct":
+        try:
+            svc.set_brain_mode("direct")
+        except Exception as e:
+            print(f"启动极速直连模式失败（不影响语音服务）：{e!r}", flush=True)
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     class Server(ThreadingHTTPServer):
         def handle_error(self, request, client_address):
@@ -1570,6 +1613,14 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        proc = getattr(svc, "_brain_process", None)
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
         svc.ducker.close()
         svc.player.save()
 

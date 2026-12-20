@@ -282,6 +282,25 @@
     </div>
 
     <div>
+      <!-- ================= 大脑模式与热词纠偏 ================= -->
+      <section class="card" id="secBrain">
+        <h2><span class="dot" style="background:#38bdf8"></span>大脑模式与热词纠偏</h2>
+        <div class="desc">选择语音由本机极速直连大脑接管，还是交由外部 Agent 处理；热词用于纠正语音识别里的人名和专有名词，保存后立即热生效。</div>
+        <div class="field">
+          <span class="lbl">语音大脑模式</span>
+          <div class="seg" id="bMode">
+            <button type="button" data-v="direct">极速直连模式</button>
+            <button type="button" data-v="external">外部 Agent 模式</button>
+          </div>
+          <div class="hint">极速直连模式会拉起本机快脑子进程；外部 Agent 模式由接入的 Agent 负责对话与规划。</div>
+        </div>
+        <div class="field">
+          <label for="bHot">语音热词/人名纠偏</label>
+          <textarea id="bHot" placeholder="每行一条：错词=正词&#10;例如：廖云=药灵" spellcheck="false"></textarea>
+          <div class="hint">每行 错词=正词；保存时解析为字典并经 PATCH /api/settings 热生效。也可用命令行 av hotword add 错词 正词。</div>
+        </div>
+      </section>
+
       <!-- ================= 拟人承接 ================= -->
       <section class="card" id="secAck">
         <h2><span class="dot" style="background:var(--ok)"></span>AI 实时拟人承接</h2>
@@ -381,6 +400,7 @@ let chatPreset = "custom";
 let duckMode = "duck";
 let cursorPreset = "natural";
 let cursorTheme = "cyan";
+let brainMode = "external";
 const clearKey = { chat: false, desktop: false };
 let toastTimer = 0;
 
@@ -503,6 +523,29 @@ function setCursorTheme(v) {
   document.querySelectorAll("#pCurTheme button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
 }
 
+function setBrainMode(v) {
+  brainMode = v === "direct" ? "direct" : "external";
+  document.querySelectorAll("#bMode button").forEach((b) => b.classList.toggle("on", b.dataset.v === brainMode));
+}
+
+function hotwordsText(map) {
+  return Object.entries(map || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+}
+
+function parseHotwords(text) {
+  const out = {};
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const i = line.indexOf("=");
+    if (i <= 0 || i === line.length - 1) throw new Error(`热词格式不正确（每行 错词=正词）：${line}`);
+    const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+    if (!k || !v) throw new Error(`热词格式不正确（每行 错词=正词）：${line}`);
+    out[k] = v;
+  }
+  return out;
+}
+
 function renderStatus() {
   const st = data.status || {};
   const svc = $("pSvc");
@@ -546,6 +589,9 @@ function render() {
   $("dProto").value = d.action_protocol || "streaming_dsl";
   $("dTier").value = d.assist_tier || "auto";
   clearKey.desktop = false; keyBadge("dKeyBadge", null, d, "desktop");
+  // brain mode + hotwords
+  setBrainMode(s.brain_mode || "external");
+  $("bHot").value = hotwordsText(s.hotwords || {});
   // smart ack
   const a = s.smart_ack;
   $("reflexOn").checked = (s.instant_reflex || {}).enabled !== false;
@@ -594,6 +640,8 @@ function collect() {
   else if (clearKey.desktop) desktop.clear_api_key = true;
   const keep = $("pKeep").value.trim();
   return {
+    brain_mode: brainMode,
+    hotwords: parseHotwords($("bHot").value),
     chat, desktop,
     instant_reflex: { enabled: $("reflexOn").checked },
     smart_ack: { enabled: $("aOn").checked, ai_enabled: $("aAi").checked, delay_s: Number($("aDelay").value),
@@ -621,9 +669,10 @@ async function save(btn) {
   try { patch = collect(); } catch (e) { toast(e.message, "bad"); return null; }
   if (btn) btn.disabled = true;
   try {
-    const j = await api("/api/settings", { method: "POST", body: JSON.stringify(patch) });
+    const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify(patch) });
     if (j.error || j.ok === false) { toast("保存失败：" + (j.error || "未知错误"), "bad"); return null; }
     data = j; render();
+    if (patch.brain_mode) await api("/control", { method: "POST", body: JSON.stringify({ action: "brain_mode", value: patch.brain_mode }) });
     toast("已保存，立即生效 ✓", "ok");
     return j;
   } catch (e) {
@@ -709,6 +758,7 @@ $("aDelay").oninput = () => { $("aDelayV").textContent = Number($("aDelay").valu
 $("aTimeout").oninput = () => { $("aTimeoutV").textContent = Number($("aTimeout").value).toFixed(1) + "s"; };
 $("pVol").oninput = () => { $("pVolV").textContent = $("pVol").value + "%"; };
 $("pLevel").oninput = () => { $("pLevelV").textContent = $("pLevel").value + "%"; };
+document.querySelectorAll("#bMode button").forEach((b) => { b.onclick = () => setBrainMode(b.dataset.v); });
 document.querySelectorAll("#pDuck button").forEach((b) => { b.onclick = () => setDuck(b.dataset.v); });
 document.querySelectorAll("#pCursor button").forEach((b) => { b.onclick = () => setCursorPreset(b.dataset.v); });
 document.querySelectorAll("#pCurTheme button").forEach((b) => { b.onclick = () => setCursorTheme(b.dataset.v); });

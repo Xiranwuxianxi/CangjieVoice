@@ -1,0 +1,416 @@
+"""Offline tests for dual brain mode, hotwords, direct fast-brain desktop planning and docs/UI."""
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import av  # noqa: E402
+import fast_chat  # noqa: E402
+import server  # noqa: E402
+from desktop.backends.fake import FakeBackend  # noqa: E402
+from desktop.deepseek import DeepSeekFlashPlanner, FakePlanner  # noqa: E402
+from desktop.protocol import ExecutionMode  # noqa: E402
+from settings_store import SettingsError, SettingsStore, apply_hotwords  # noqa: E402
+
+
+class FakeVoice:
+    sr = 16000
+    engine_name = "matcha-zh-en"
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    def say(self, text: str, speed: float) -> np.ndarray:
+        self.calls.append(text)
+        return np.zeros(800, np.float32)
+
+
+class FakePlayer:
+    def __init__(self):
+        self.playing = False
+        self.chunks: list[np.ndarray] = []
+        self.stopped = 0
+
+    def push(self, x):
+        self.chunks.append(x)
+
+    def stop(self):
+        self.stopped += 1
+        self.playing = False
+
+    def busy(self, tail: float = 0.0) -> bool:
+        return self.playing
+
+    def save(self):
+        pass
+
+
+def make_svc(directory: Path, settings_path: Path | None = None):
+    a = argparse.Namespace(history_dir=str(directory), no_history=False, barge_in=True, no_aec=True,
+                           out="test.wav", wav="", speed=1.15, threads=1, tts="matcha-zh-en")
+    svc = server.VoiceService.__new__(server.VoiceService)
+    svc.init_state(a)
+    svc.rec = None
+    svc.voice = FakeVoice()
+    svc.player = FakePlayer()
+    if settings_path is not None:
+        svc.settings = SettingsStore(settings_path, persist=True)
+    return svc
+
+
+class FakeProcess:
+    created: list["FakeProcess"] = []
+    wait_timeout = False
+
+    def __init__(self, args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+        self._poll = None
+        self.terminated = 0
+        self.killed = 0
+        self.waits: list[float | None] = []
+        FakeProcess.created.append(self)
+
+    def poll(self):
+        return self._poll
+
+    def terminate(self):
+        self.terminated += 1
+        self._poll = 0
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if self.wait_timeout and self.terminated and not self.killed:
+            raise subprocess.TimeoutExpired(self.args, timeout)
+        return 0
+
+    def kill(self):
+        self.killed += 1
+        self._poll = -9
+
+
+class HotwordTests(unittest.TestCase):
+    def test_longest_match_and_no_cascade(self):
+        self.assertEqual(apply_hotwords("廖云和廖", {"廖": "甲", "廖云": "药灵", "药灵": "乙"}),
+                         "药灵和甲")
+
+    def test_empty_mapping(self):
+        text = "原文"
+        self.assertIs(apply_hotwords(text, {}), text)
+
+    def test_save_reload_and_validation(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            store.update({"hotwords": {"廖云": "药灵"}})
+            self.assertEqual(SettingsStore(path).get("hotwords"), {"廖云": "药灵"})
+            for invalid in ({"": "a"}, {"a": ""}, {"x": 1}, {str(i): "a" for i in range(201)}):
+                with self.assertRaises(SettingsError):
+                    store.update({"hotwords": invalid})
+
+    def test_brain_mode_default_and_validation(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            path = Path(directory) / "settings.json"
+            store = SettingsStore(path)
+            self.assertEqual(store.get("brain_mode"), "external")
+            store.update({"brain_mode": "direct"})
+            self.assertEqual(SettingsStore(path).get("brain_mode"), "direct")
+            with self.assertRaises(SettingsError):
+                store.update({"brain_mode": "other"})
+
+    def test_asr_flow_applies_hotwords_and_reloads_settings(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            td = Path(directory)
+            cfg = td / "settings.json"
+            svc = make_svc(td, settings_path=cfg)
+            # 另一个进程/命令行写入热词后，ASR 流程会 reload 并立刻生效
+            SettingsStore(cfg, persist=True).update({"hotwords": {"廖云": "药灵"}})
+            svc.listeners["AgentVoice"] = 1
+            svc.last_listen = time.time()
+            seg = np.full(4000, 0.2, np.float32)
+            with mock.patch.object(server.engine, "transcribe", return_value="廖云，帮我看看"):
+                svc.got_speech(seg, 0.2)
+            self.assertEqual(svc.utter.get_nowait()[1], "药灵，帮我看看")
+
+    def test_av_hotword_cli_add_list_remove(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            cfg = Path(directory) / "settings.json"
+            with mock.patch.dict(os.environ, {"AV_CONFIG_PATH": str(cfg)}):
+                with mock.patch.object(av, "out"):
+                    av.main(["hotword", "add", "廖云", "药灵"])
+                self.assertEqual(SettingsStore(cfg).get("hotwords"), {"廖云": "药灵"})
+                with mock.patch.object(av, "out") as fake_out:
+                    av.main(["hotword", "list"])
+                self.assertEqual(json.loads(fake_out.call_args[0][0]), {"廖云": "药灵"})
+                with mock.patch.object(av, "out"):
+                    av.main(["hotword", "remove", "廖云"])
+                self.assertEqual(SettingsStore(cfg).get("hotwords"), {})
+
+
+class BrainModeServerTests(unittest.TestCase):
+    def test_server_source_has_no_forbidden_word(self):
+        src = (ROOT / "server.py").read_text(encoding="utf-8").lower()
+        self.assertNotIn("desktop", src)
+
+    def test_state_and_control_brain_mode_managed_process(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            td = Path(directory)
+            cfg = td / "settings.json"
+            svc = make_svc(td, settings_path=cfg)
+            self.assertEqual(svc.state()["brain_mode"], "external")
+
+            FakeProcess.created = []
+            FakeProcess.wait_timeout = False
+            with mock.patch("server.subprocess.Popen", side_effect=FakeProcess):
+                r1 = svc.control("brain_mode", "direct")
+                self.assertEqual(r1["brain_mode"], "direct")
+                self.assertEqual(SettingsStore(cfg).get("brain_mode"), "direct")
+                self.assertEqual(len(FakeProcess.created), 1)
+                proc = FakeProcess.created[0]
+                self.assertEqual(proc.args[0], sys.executable)
+                self.assertTrue(str(proc.args[1]).endswith("fast_chat.py"))
+                self.assertEqual(list(proc.args[2:]), ["--agent", "AgentVoice"])
+                if sys.platform == "win32":
+                    self.assertEqual(proc.kwargs.get("creationflags"), subprocess.CREATE_NO_WINDOW)
+
+                # 已运行时不重复拉起
+                svc.control("brain_mode", "direct")
+                self.assertEqual(len(FakeProcess.created), 1)
+
+                r2 = svc.control("brain_mode", "external")
+                self.assertEqual(r2["brain_mode"], "external")
+                self.assertEqual(SettingsStore(cfg).get("brain_mode"), "external")
+                self.assertEqual(proc.terminated, 1)
+                self.assertGreaterEqual(len(proc.waits), 1)
+                self.assertIsNone(svc._brain_process)
+
+            # invalid value rejected
+            bad = svc.control("brain_mode", "weird")
+            self.assertIn("error", bad)
+
+    def test_non_windows_does_not_pass_creationflags(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            td = Path(directory)
+            svc = make_svc(td, settings_path=td / "settings.json")
+            FakeProcess.created = []
+            FakeProcess.wait_timeout = False
+            with mock.patch("server.sys.platform", "linux"), \
+                    mock.patch("server.subprocess.Popen", side_effect=FakeProcess):
+                svc.control("brain_mode", "direct")
+                self.assertEqual(len(FakeProcess.created), 1)
+                self.assertNotIn("creationflags", FakeProcess.created[0].kwargs)
+                svc.control("brain_mode", "external")
+
+    def test_terminate_kill_fallback(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            td = Path(directory)
+            svc = make_svc(td, settings_path=td / "settings.json")
+            FakeProcess.created = []
+            FakeProcess.wait_timeout = True
+            with mock.patch("server.subprocess.Popen", side_effect=FakeProcess):
+                svc.control("brain_mode", "direct")
+                proc = FakeProcess.created[0]
+                svc.control("brain_mode", "external")
+                self.assertEqual(proc.terminated, 1)
+                self.assertEqual(proc.killed, 1)
+                self.assertEqual(len(proc.waits), 2)
+
+    def test_patch_settings_brain_mode_and_hotwords(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            td = Path(directory)
+            cfg = td / "settings.json"
+            svc = make_svc(td, settings_path=cfg)
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(svc))
+            port = srv.server_address[1]
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                body = json.dumps({"brain_mode": "direct", "hotwords": {"廖云": "药灵"}}, ensure_ascii=False).encode("utf-8")
+                c.request("PATCH", "/api/settings", body=body, headers={"Content-Type": "application/json"})
+                r = c.getresponse()
+                data = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(r.status, 200)
+                self.assertTrue(data.get("ok"))
+                c.close()
+            finally:
+                srv.shutdown()
+                srv.server_close()
+            loaded = SettingsStore(cfg)
+            self.assertEqual(loaded.get("brain_mode"), "direct")
+            self.assertEqual(loaded.get("hotwords"), {"廖云": "药灵"})
+            state = svc.state()
+            self.assertEqual(state["brain_mode"], "direct")
+
+
+class DocsAndUiTests(unittest.TestCase):
+    FILES = ["app/ui/index.html", "app/ui/settings.html", "README.md", "skill/agent-voice/SKILL.md"]
+
+    def test_mode_names_present_without_parenthetical_annotation(self):
+        for rel in self.FILES:
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            with self.subTest(file=rel):
+                self.assertIn("极速直连模式", text)
+                self.assertIn("外部 Agent 模式", text)
+                self.assertNotIn("外部 Agent 模式（", text)
+
+    def test_ui_and_docs_hotword_and_control_hooks(self):
+        index = (ROOT / "app/ui/index.html").read_text(encoding="utf-8")
+        self.assertIn('post("brain_mode"', index)
+        self.assertIn("st.brain_mode", index)
+        settings = (ROOT / "app/ui/settings.html").read_text(encoding="utf-8")
+        self.assertIn("语音热词/人名纠偏", settings)
+        self.assertIn('method: "PATCH"', settings)
+        self.assertIn("parseHotwords", settings)
+        for rel in ("README.md", "skill/agent-voice/SKILL.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("语音热词/人名纠偏", text)
+            self.assertIn("av hotword", text)
+
+
+class DirectBrainDesktopTests(unittest.TestCase):
+    def test_is_desktop_task_classification(self):
+        positives = [
+            "打开企业微信，向药灵发送一条消息，说今天天气怎么样",
+            "点一下屏幕右上角的设置",
+            "把文件夹里的图片传上去",
+            "帮我看看当前屏幕上有什么",
+        ]
+        negatives = ["今天周几", "解释一下快速排序", "今天天气怎么样", "讲个笑话", "什么是量子力学"]
+        for text in positives:
+            with self.subTest(text=text):
+                self.assertTrue(fast_chat.is_desktop_task(text))
+        for text in negatives:
+            with self.subTest(text=text):
+                self.assertFalse(fast_chat.is_desktop_task(text))
+
+    def test_tier2_planner_reuses_config_and_transport(self):
+        cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="demo-key",
+                                       model="deepseek-v4.1-flash-1214", thinking="off")
+        brain = fast_chat.FastVoiceBrain(cfg)
+        planner = brain._build_desktop_planner()
+        self.assertIsInstance(planner, DeepSeekFlashPlanner)
+        self.assertEqual(planner.config.base_url, "https://example.test/v1")
+        self.assertEqual(planner.config.api_key, "demo-key")
+        self.assertEqual(planner.config.model, "deepseek-v4.1-flash-1214")
+        self.assertEqual(planner.config.thinking, "disabled")
+        self.assertEqual(planner.coordinate_space, "norm1000")
+        self.assertIs(planner.transport, brain.transport)
+        brain.close()
+
+    def test_tier2_ack_first_then_streaming_desktop_dsl_result(self):
+        cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="k", model="m",
+                                       desktop_mode="drive")
+        events: list[tuple] = []
+
+        class Report:
+            def summary(self):
+                return "已经帮你发出消息了。"
+
+        class Runner:
+            def __init__(self):
+                self.calls = []
+
+            def run(self, text, mode=None):
+                events.append(("runner", text, mode))
+                return Report()
+
+        runner = Runner()
+        brain = fast_chat.FastVoiceBrain(cfg, desktop_runner=runner, desktop_planner=object())
+
+        def say_fn(text, wait, record):
+            events.append(("say", text, wait, record))
+            return {"ok": True}
+
+        recorded: list[str] = []
+        result = brain.handle_turn("打开企业微信，向药灵发送一条消息，说今天天气怎么样",
+                                   say_fn=say_fn, record_fn=recorded.append)
+        self.assertEqual(events[0], ("say", "好，马上处理。", False, False))
+        self.assertEqual(events[1][0], "runner")
+        self.assertEqual(events[1][1], "打开企业微信，向药灵发送一条消息，说今天天气怎么样")
+        self.assertEqual(events[1][2], ExecutionMode.DRIVE)
+        self.assertEqual(events[2], ("say", "已经帮你发出消息了。", False, False))
+        self.assertTrue(result.get("desktop"))
+        self.assertFalse(result["instant"])
+        self.assertEqual(recorded, ["已经帮你发出消息了。"])
+        self.assertEqual(brain.history[-1], {"role": "assistant", "content": "已经帮你发出消息了。"})
+
+    def test_on_clause_callback_used_for_ack(self):
+        cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="k", model="m")
+        events: list[tuple] = []
+
+        class Runner:
+            def run(self, text, mode=None):
+                class R:
+                    def summary(self):
+                        return "好了。"
+
+                return R()
+
+        brain = fast_chat.FastVoiceBrain(cfg, desktop_runner=Runner())
+        result = brain.handle_turn(
+            "点一下屏幕右上角的设置",
+            say_fn=lambda t, w, r: events.append(("say", t)) or {},
+            on_clause=lambda t: events.append(("clause", t)),
+        )
+        self.assertEqual(events[0], ("clause", "好，马上处理。"))
+        self.assertEqual(result["clauses"], ["好，马上处理。", "好了。"])
+
+    def test_voice_confirm_blocks_and_allows_high_risk_action(self):
+        cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="k", model="m",
+                                       desktop_mode="drive")
+        asked = []
+
+        def confirm_false(cmd, reason):
+            asked.append(reason)
+            return False
+
+        brain = fast_chat.FastVoiceBrain(
+            cfg,
+            desktop_planner=FakePlanner(responses={"删": "click #3\ndone\n"}),
+            confirm_fn=confirm_false,
+        )
+        with mock.patch("desktop.backends.create_backend", return_value=FakeBackend()):
+            runner = brain._get_desktop_runner()
+            self.assertIs(runner.confirm, confirm_false)
+            rep = runner.run("删", mode=ExecutionMode.DRIVE)
+        self.assertTrue(asked)
+        self.assertEqual(rep.results[0].status, "blocked")
+        self.assertEqual(runner.backend.log, [])
+
+        asked2 = []
+
+        def confirm_true(cmd, reason):
+            asked2.append(reason)
+            return True
+
+        brain2 = fast_chat.FastVoiceBrain(
+            cfg,
+            desktop_planner=FakePlanner(responses={"删": "click #3\ndone\n"}),
+            confirm_fn=confirm_true,
+        )
+        with mock.patch("desktop.backends.create_backend", return_value=FakeBackend()):
+            runner2 = brain2._get_desktop_runner()
+            rep2 = runner2.run("删", mode=ExecutionMode.DRIVE)
+        self.assertTrue(asked2)
+        self.assertEqual(rep2.results[0].status, "executed")
+        self.assertTrue(any(entry.startswith("drive:click") for entry in runner2.backend.log))
+
+
+if __name__ == "__main__":
+    unittest.main()

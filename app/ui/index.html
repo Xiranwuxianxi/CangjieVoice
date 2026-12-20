@@ -98,6 +98,15 @@
   .volslider::-webkit-slider-thumb:hover { transform: scale(1.2); }
   .volpct { flex: none; min-width: 32px; text-align: right; font-size: 11px; color: var(--dim);
     font-variant-numeric: tabular-nums; }
+  .moderow { display: flex; align-items: center; margin-top: 2px; }
+  .modecap { display: inline-flex; padding: 2px; border-radius: 999px; border: 1px solid var(--line);
+    background: rgba(255,255,255,.045); backdrop-filter: blur(8px); }
+  .modecap button { border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 10.5px;
+    line-height: 1; padding: 4px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+    transition: color .16s, background .16s, box-shadow .16s; }
+  .modecap button:hover { color: var(--text); }
+  .modecap button.on { color: #0e1417; background: linear-gradient(135deg, #34d399, #60a5fa);
+    box-shadow: 0 2px 8px #34d39933; font-weight: 600; }
 
   .btns { flex: none; display: flex; flex-direction: column; gap: 4px; }
   .btn { width: 28px; height: 28px; border-radius: 8px; border: 0; cursor: pointer; display: grid; place-items: center;
@@ -166,6 +175,12 @@
       <input class="volslider" id="vol" type="range" min="0" max="150" step="5" value="100" aria-label="AgentVoice 独立音量" />
       <span class="volpct" id="volpct">100%</span>
     </div>
+    <div class="moderow" data-tauri-drag-region>
+      <div class="modecap" id="modecap" role="group" aria-label="大脑模式切换">
+        <button type="button" data-v="direct" id="modeDirect">极速直连模式</button>
+        <button type="button" data-v="external" id="modeExternal">外部 Agent 模式</button>
+      </div>
+    </div>
   </div>
   <div class="btns">
     <button class="btn" id="mute" title="静音麦克风">
@@ -209,7 +224,7 @@ const DEFAULT_W = 360, H_SMALL = 112, H_BIG = 420, MINI_W = 240, MINI_H = 74;
 const SIZE_KEY = "agentvoice.winSize.v1";
 const $ = (id) => document.getElementById(id);
 const card = $("card"), orb = $("orb");
-let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false, volume: 1.0, volume_pct: 100 };
+let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false, volume: 1.0, volume_pct: 100, brain_mode: "external" };
 let thinkingAgent = "";   // 已把话交给 agent，还没开口
 let lastAgent = "";
 let draggingVol = false, volTimer = 0;
@@ -253,6 +268,12 @@ function render() {
   $("mute").classList.toggle("on", !!st.muted);
   if (typeof st.volume_pct === "number") renderVol(st.volume_pct);
   else if (typeof st.volume === "number") renderVol(st.volume * 100);
+  renderBrainMode();
+}
+
+function renderBrainMode() {
+  const mode = st.brain_mode === "direct" ? "direct" : "external";
+  document.querySelectorAll("#modecap button").forEach((b) => b.classList.toggle("on", b.dataset.v === mode));
 }
 
 function caption(kind, text, who) {
@@ -459,6 +480,15 @@ $("vol").addEventListener("change", (e) => {
   draggingVol = false;
   clearTimeout(volTimer);
   post("volume", Number(e.target.value) / 100);
+});
+document.querySelectorAll("#modecap button").forEach((b) => {
+  b.onclick = () => {
+    const v = b.dataset.v;
+    if (st.brain_mode === v) return;
+    st = { ...st, brain_mode: v };
+    render();
+    post("brain_mode", v);
+  };
 });
 $("mini").onclick = toggleMini;
 $("chatbtn").onclick = () => openDrawer(true);

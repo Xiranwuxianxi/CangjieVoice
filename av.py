@@ -364,6 +364,24 @@ def main(argv):
         out(__doc__)
         return
     cmd, rest = argv[0], argv[1:]
+    if cmd == "hotword":
+        from settings_store import SettingsStore, SettingsError
+        store = SettingsStore.default()
+        words = store.get("hotwords")
+        if rest == ["list"]:
+            out(json.dumps(words, ensure_ascii=False, indent=2))
+        elif len(rest) == 3 and rest[0] == "add":
+            words[rest[1]] = rest[2]
+            try:
+                store.update({"hotwords": words})
+            except SettingsError as exc:
+                sys.exit(str(exc))
+        elif len(rest) == 2 and rest[0] == "remove":
+            words.pop(rest[1], None)
+            store.update({"hotwords": words})
+        else:
+            sys.exit("用法：av hotword list | add <错词> <正词> | remove <错词>")
+        return
     agent = os.environ.get("AV_AGENT", "agent")
     timeout = 100.0
     limit = 30

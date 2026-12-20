@@ -32,7 +32,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import settings_store  # noqa: E402
-from desktop.deepseek import KeepAliveTransport, iter_sse  # noqa: E402
+from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
 
@@ -76,6 +76,38 @@ def current_platform() -> Platform:
     if sys.platform == "darwin":
         return Platform.MACOS
     return Platform.LINUX
+
+
+# 多步电脑操作意图（轻量规则，0-LLM 判断是否交给桌面流式规划器；纯聊天问答不命中）
+_DESKTOP_ACTION_RE = re.compile(
+    r"(?:点击|点一下|点开|点右上|点右下|点左上|点左下|双击|右键|左键|选中|勾选|取消勾选|拖拽|拖动|滚动|滑动|悬停|"
+    r"输入|打字|填入|填写|填表|清空|替换|粘贴|剪切|撤销|全选|"
+    r"打开|启动|关闭|关掉|切到|切换到|切回|最小化|最大化|置顶|"
+    r"发送|发一条|发消息|回复|提交|上传|传上|下载|保存|删除|重命名|新建|创建|移动|解压|压缩|"
+    r"截屏|截图|录屏|录制屏幕|搜索|搜一下|查找|操作一下|处理一下|弄一下|"
+    r"\b(?:click|double\s*click|right\s*click|type|scroll|drag|open|launch|close|send|upload|download|search|screen)\b)",
+    re.I,
+)
+_DESKTOP_CONTEXT_RE = re.compile(
+    r"(?:屏幕|桌面|窗口|文件夹|文件管理器|网页|网站|页面|浏览器|标签页|网址|输入框|搜索框|按钮|图标|菜单|"
+    r"工具栏|任务栏|托盘|通知栏|弹窗|对话框|下拉框|应用|软件|程序|企业微信|微信|钉钉|飞书|QQ|"
+    r"左上角|右上角|左下角|右下角|设置页|设置里|当前屏幕|当前窗口|文件夹里的)",
+    re.I,
+)
+_DESKTOP_EXPLAIN_RE = re.compile(r"^(?:请?你?解释|说明|讲解|介绍|科普|什么是|为什么|为啥|怎么理解|讲讲|讲一下|说说)")
+_IMPERATIVE_GUARD_RE = re.compile(r"(?:帮我|请你|点击|点一下|打开|上传|发送|截图|截屏|填表|输入|传上|切换到)")
+
+
+def is_desktop_task(text: str) -> bool:
+    """判断一句话是不是需要操作电脑的多步任务（不是纯聊天问答）。"""
+    s = (text or "").strip()
+    if not s:
+        return False
+    if _DESKTOP_EXPLAIN_RE.match(s) and not _IMPERATIVE_GUARD_RE.search(s):
+        return False
+    if re.match(r"^(?:为什么|为啥|怎么会)", s) and not re.search(r"(?:帮我|点击|点一下|打开|上传|发送|截图|截屏)", s):
+        return False
+    return bool(_DESKTOP_ACTION_RE.search(s) or _DESKTOP_CONTEXT_RE.search(s))
 
 
 @dataclass
@@ -266,18 +298,59 @@ class FastVoiceBrain:
         desktop_executor: Optional[Callable[[str], Optional[str]]] = None,
         control_fn: Optional[Callable[[str, object], dict]] = None,
         clock: Callable[[], float] = time.perf_counter,
+        desktop_runner=None,
+        desktop_planner=None,
+        confirm_fn: Optional[Callable[[object, str], bool]] = None,
+        on_clause: Optional[Callable[[str], None]] = None,
     ):
         self.config = config or discover_config()
         self.transport = transport or KeepAliveTransport(max_idle=2)
         self.desktop_executor = desktop_executor
         self.control_fn = control_fn
         self.clock = clock
+        self.desktop_runner = desktop_runner
+        self.desktop_planner = desktop_planner
+        self.confirm_fn = confirm_fn
+        self.on_clause = on_clause
         self.history: List[Dict[str, str]] = []
         self._runner = None
+        self._desktop_runner = desktop_runner
         self._instant_router = None
 
     def close(self) -> None:
+        runner = getattr(self, "_desktop_runner", None)
+        if runner is not None and runner is not self._runner and hasattr(runner, "close"):
+            try:
+                runner.close()
+            except Exception:
+                pass
         self.transport.close()
+
+    def _build_desktop_planner(self) -> DeepSeekFlashPlanner:
+        """复用极速直连配置（settings_store / env / opencode.json）构造无思考流式桌面规划器。"""
+        c = self.config
+        dcfg = DeepSeekConfig(
+            api_key=c.api_key or "",
+            base_url=(c.base_url or "https://api.deepseek.com/v1").rstrip("/"),
+            model=c.model or "deepseek-v4.1-flash-1214",
+            thinking="disabled",
+            vision=True,
+        )
+        return DeepSeekFlashPlanner(dcfg, transport=self.transport)
+
+    def _get_desktop_runner(self):
+        if self._desktop_runner is not None:
+            return self._desktop_runner
+        planner = self.desktop_planner if self.desktop_planner is not None else self._build_desktop_planner()
+        from desktop.backends import create_backend
+        from desktop.runner import DesktopRunner
+        self._desktop_runner = DesktopRunner(
+            backend=create_backend(),
+            planner=planner,
+            mode=ExecutionMode.parse(self.config.desktop_mode),
+            confirm=self.confirm_fn,
+        )
+        return self._desktop_runner
 
     def build_payload(self, user_text: str) -> dict:
         c = self.config
@@ -319,8 +392,8 @@ class FastVoiceBrain:
         if matched is None and form_req is None:
             return None
         if self._runner is None:
-            from desktop.backends import default_backend
-            self._runner = DesktopRunner(backend=default_backend(), planner=None)
+            from desktop.backends import create_backend
+            self._runner = DesktopRunner(backend=create_backend(), planner=None)
         if form_req is not None:
             res = self._runner.fill_form(form_req.values, mode=mode, use_profile=form_req.use_profile)
             return res.summary or "表单已填好。"
@@ -421,8 +494,9 @@ class FastVoiceBrain:
         say_fn: Callable[[str, bool, bool], dict],
         record_fn: Optional[Callable[[str], None]] = None,
         is_interrupted: Optional[Callable[[], bool]] = None,
+        on_clause: Optional[Callable[[str], None]] = None,
     ) -> dict:
-        """处理一轮用户输入：优先走 0-LLM 秒通道，否则边流式生成边分句送播。"""
+        """处理一轮用户输入：秒通道 → 多步桌面流式规划 → 流式语音聊天。"""
         t0 = self.clock()
         instant = self.try_instant(user_text)
         if instant is not None:
@@ -436,6 +510,40 @@ class FastVoiceBrain:
                 "first_clause_ms": dt_ms,
                 "total_ms": dt_ms,
                 "clauses": [instant],
+            }
+
+        if self.config.desktop_enabled and is_desktop_task(user_text):
+            ack = "好，马上处理。"
+            emit = on_clause or self.on_clause
+            if emit is not None:
+                emit(ack)
+            else:
+                say_fn(ack, False, False)  # wait=false：异步非阻塞短承接，立刻开干
+            first_ms = round((self.clock() - t0) * 1000.0, 1)
+            try:
+                runner = self._get_desktop_runner()
+                mode = ExecutionMode.parse(self.config.desktop_mode)
+                report = runner.run(user_text, mode=mode)
+                summary = getattr(report, "summary", None)
+                reply = (summary() if callable(summary) else str(summary or "")).strip()
+                if not reply:
+                    reply = str(getattr(report, "done", "") or "").strip() or "好的，已经处理好了。"
+            except Exception:
+                reply = "刚才没操作成功，你再说一遍。"
+            say_fn(reply, False, False)
+            self._remember(user_text, reply)
+            if record_fn is not None:
+                record_fn(reply)
+            total_ms = round((self.clock() - t0) * 1000.0, 1)
+            return {
+                "reply": reply,
+                "instant": False,
+                "desktop": True,
+                "aborted": False,
+                "first_token_ms": first_ms,
+                "first_clause_ms": first_ms,
+                "total_ms": total_ms,
+                "clauses": [ack, reply],
             }
 
         splitter = ClauseStreamSplitter()
@@ -486,11 +594,24 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     import av
     av.ensure_server()
     client = LocalAVClient(av_url)
+    agent = cfg.agent_name or "AgentVoice"
+
+    def confirm_fn(cmd, reason: str) -> bool:
+        """高危动作语音确认：问用户“确认执行吗？”，只在明确肯定时放行（Fail-Closed）。"""
+        try:
+            prompt = f"{reason}。确认执行吗？" if reason else "这一步需要确认执行吗？"
+            resp = client.call("/reply", {"agent": agent, "text": prompt, "timeout": 15.0}, timeout=25.0)
+            heard = str((resp or {}).get("text") or "").strip()
+        except Exception:
+            return False
+        heard = re.sub(r"^[\s，,。.!！?？]+", "", heard)
+        return bool(re.match(r"^(?:确认|确定|好的?|好|发吧|执行|可以|是的?|没问题|行|yes|yeah|ok|okay|confirm|sure)", heard, re.I))
+
     brain = FastVoiceBrain(
         cfg,
         control_fn=lambda action, value: client.call("/control", {"action": action, "value": value}, timeout=5.0),
+        confirm_fn=confirm_fn,
     )
-    agent = cfg.agent_name or "AgentVoice"
 
     def say_fn(text: str, wait: bool, record: bool) -> dict:
         return client.call("/say", {"agent": agent, "text": text, "wait": wait, "record": record},
@@ -557,6 +678,10 @@ def main(argv: Optional[List[str]] = None) -> None:
             brain.close()
         return
     run_loop(cfg, av_url=a.url, timeout=a.timeout)
+
+
+# 兼容旧称呼：语音主循环同时可叫 run_chat
+run_chat = run_loop
 
 
 if __name__ == "__main__":

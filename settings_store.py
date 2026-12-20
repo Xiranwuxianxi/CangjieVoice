@@ -87,6 +87,8 @@ _PREFS_DEFAULT: Dict[str, Any] = {
 def default_settings() -> Dict[str, Any]:
     return {
         "version": SCHEMA_VERSION,
+        "hotwords": {},
+        "brain_mode": "external",
         "active_profile": "",
         "profiles": {},
         "chat": copy.deepcopy(_CHAT_DEFAULT),
@@ -99,6 +101,23 @@ def default_settings() -> Dict[str, Any]:
 
 class SettingsError(ValueError):
     """配置校验失败（消息可直接展示给用户，不含密钥）。"""
+
+
+def _validate_hotwords(value):
+    if not isinstance(value, dict) or len(value) > 200:
+        raise SettingsError("hotwords 必须是最多 200 条的对象")
+    if any(not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
+           for k, v in value.items()):
+        raise SettingsError("hotwords 的键和值都必须是非空字符串")
+    return {k.strip(): v.strip() for k, v in value.items()}
+
+
+def apply_hotwords(text, hotwords):
+    """Replace original matches once, preferring the longest key."""
+    if not hotwords:
+        return text
+    pattern = re.compile("|".join(re.escape(k) for k in sorted(hotwords, key=lambda k: (-len(k), k))))
+    return pattern.sub(lambda match: hotwords[match.group()], text)
 
 
 # ======================================================================== 路径
@@ -363,6 +382,12 @@ def _normalize(data: Any) -> Dict[str, Any]:
     base = default_settings()
     if not isinstance(data, dict):
         return base
+    if data.get("brain_mode") in ("direct", "external"):
+        base["brain_mode"] = data["brain_mode"]
+    try:
+        base["hotwords"] = _validate_hotwords(data.get("hotwords", {}))
+    except SettingsError:
+        pass
     if isinstance(data.get("instant_reflex"), dict):
         try:
             base["instant_reflex"]["enabled"] = _as_bool(data["instant_reflex"].get("enabled", True), "instant_reflex.enabled")
@@ -480,12 +505,18 @@ class SettingsStore:
             raise SettingsError("配置更新必须是 JSON 对象")
         patch = dict(patch)
         top_clear = patch.pop("clear_api_key", None)
-        unknown = sorted(set(patch) - {"chat", "desktop", "smart_ack", "instant_reflex", "preferences", "active_profile", "version",
+        unknown = sorted(set(patch) - {"brain_mode", "hotwords", "chat", "desktop", "smart_ack", "instant_reflex", "preferences", "active_profile", "version",
                                        "profiles"})
         if unknown:
             raise SettingsError(f"未知配置项：{', '.join(unknown)}")
         with self._lock:
             new = copy.deepcopy(self._data)
+            if "brain_mode" in patch:
+                if patch["brain_mode"] not in ("direct", "external"):
+                    raise SettingsError("brain_mode 必须是 direct 或 external")
+                new["brain_mode"] = patch["brain_mode"]
+            if "hotwords" in patch:
+                new["hotwords"] = _validate_hotwords(patch["hotwords"])
             if patch.get("instant_reflex") is not None:
                 reflex = _as_dict(patch["instant_reflex"], "instant_reflex")
                 if set(reflex) - {"enabled"}:

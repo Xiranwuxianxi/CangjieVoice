@@ -17,6 +17,12 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 
 本机常驻一个语音服务 AgentVoice（全机一份，所有 agent 共用）：麦克风一直在听、带回声消除，用户随时可以说话或打断你；你的回复由它念出来。桌面上的悬浮窗显示字幕和状态。你只需要调用命令 `av`。
 
+## 双模式与热词纠偏
+
+- **极速直连模式**：本机极速快脑接管语音对话，0-LLM 秒通道处理寒暄、音量、单步打开/打字/填表，多步桌面任务流式逐行执行，高危操作先语音确认。悬浮窗胶囊按钮或设置页可切换，切换时自动拉起或干净终止 `fast_chat.py` 子进程。
+- **外部 Agent 模式**：默认模式，由外部 Agent 通过 MCP 或 `av` 命令接管对话与桌面操作。
+- **语音热词/人名纠偏**：在设置页「语音热词/人名纠偏」里每行填 `错词=正词`（如 `廖云=药灵`），保存后热生效；命令行用 `av hotword list` / `av hotword add 廖云 药灵` / `av hotword remove 廖云`。
+
 ## 两种接入方式（功能相同，任选其一）
 
 - **有 MCP 工具时优先用**：`voice_reply(text)`、`voice_say(text, wait)`、`voice_listen()`、`voice_volume(value)`、`voice_status()`、`voice_history(limit, agent)`（来自 MCP 服务器 agent-voice）。用法与下面的命令一一对应。
