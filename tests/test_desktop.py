@@ -47,6 +47,32 @@ PY = sys.executable
 FAKE_KEY = "sk-test0123456789abcdef"
 
 
+class TestReflectionRecovery(unittest.TestCase):
+    def test_error_triggers_self_reflection_and_recovers(self):
+        class Backend(FakeBackend):
+            def _drive(self, cmd):
+                if cmd.verb == "open" and cmd.text == "NotALocalApp":
+                    raise FileNotFoundError("missing target")
+                return super()._drive(cmd)
+        planner = FakePlanner(['open "NotALocalApp"\n', 'open "https://example.com"\ndone "已打开网站"\n'])
+        runner = DesktopRunner(Backend(), planner=planner, instant=False, mode="drive")
+        report = runner.run("打开目标")
+        self.assertEqual(report.rounds, 2)
+        self.assertEqual(report.done, "已打开网站")
+        history = " ".join(planner.requests[1].history)
+        self.assertIn("missing target", history)
+        self.assertIn("失败反思#1", history)
+
+    def test_error_reflection_caps_at_two_retries(self):
+        class Backend(FakeBackend):
+            def _drive(self, cmd):
+                raise FileNotFoundError("missing target")
+        planner = FakePlanner(lambda req: 'open "missing"\n')
+        report = DesktopRunner(Backend(), planner=planner, instant=False, mode="drive", max_rounds=8).run("打开目标")
+        self.assertEqual(report.rounds, 3)
+        self.assertEqual(len(planner.requests), 3)
+
+
 class TestFailedRoundTruth(unittest.TestCase):
     def test_failed_write_rejects_done(self):
         from desktop.runner import _Ctx, RunReport

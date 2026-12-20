@@ -29,6 +29,37 @@ from desktop.protocol import ExecutionMode  # noqa: E402
 from settings_store import SettingsError, SettingsStore, apply_hotwords  # noqa: E402
 
 
+class TestReflectionFastMode(unittest.TestCase):
+    def test_instant_failure_passes_history_to_planner(self):
+        from types import SimpleNamespace as NS
+        failure = NS(command=NS(is_write=True), status="error", detail="missing")
+        class Runner:
+            def __init__(self):
+                self.calls = []
+            def run(self, target, mode=None, initial_history=None, use_instant=None):
+                self.calls.append((initial_history, use_instant))
+                if len(self.calls) == 1:
+                    return NS(ok=False, results=[failure], errors=[])
+                return NS(ok=True, results=[], done="已打开网站")
+        runner = Runner()
+        brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(), desktop_runner=runner)
+        brain._instant_router = mock.Mock()
+        brain._instant_router.route.return_value = object()
+        result = brain.handle_turn("打开目标", lambda *args: {})
+        self.assertIn("missing", runner.calls[1][0][0])
+        self.assertIs(runner.calls[1][1], False)
+        self.assertEqual(result["reply"], "已打开网站")
+
+    def test_recovered_report_and_prompt(self):
+        from types import SimpleNamespace as NS
+        from desktop.deepseek import SYSTEM_PROMPT
+        failure = NS(command=NS(is_write=True), status="error", detail="missing")
+        report = NS(ok=False, executed=1, results=[failure], errors=[], done="已打开网站")
+        self.assertEqual(fast_chat._report_text(report, "兜底"), "已打开网站")
+        for word in ("文件管理器", "网页", "文章", "反思"):
+            self.assertIn(word, SYSTEM_PROMPT)
+
+
 class TestRequestedFastFixes(unittest.TestCase):
     def test_default_and_spoken_domains(self):
         from settings_store import default_settings

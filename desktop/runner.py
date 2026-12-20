@@ -285,6 +285,16 @@ class _Stop(Exception):
     """急停：中止本次运行余下的全部动作。"""
 
 
+def _scene_hint(frame: ScreenFrame) -> str:
+    from .instant import _is_file_manager, _is_browser
+    proc, title = frame.process_name or "", frame.window_title or ""
+    if _is_file_manager(proc, title) or "#32770" in (proc + " " + title).lower():
+        return "当前处于文件管理器/文件窗口：优先判断为本地文件或文件夹，在当前窗口搜索、筛选或打开。"
+    if _is_browser(proc, title):
+        return "当前处于浏览器：优先判断为网页、网站或在线内容，可打开网址或搜索。"
+    return "当前未打开文件管理器：优先考虑网站或在线内容，在写作或聊天界面也可能是文章或消息，请结合屏幕判断。"
+
+
 class DesktopRunner:
     def __init__(self, backend: DesktopBackend, planner=None, mode=ExecutionMode.DRY_RUN,
                  confirm: Optional[ConfirmFn] = None, voice: Optional["AgentVoiceBridge"] = None,
@@ -462,13 +472,14 @@ class DesktopRunner:
         return ctx.finish()
 
     # ------------------------------------------------------------ 入口
-    def run(self, text: str, mode=None) -> RunReport:
+    def run(self, text: str, mode=None, initial_history: Optional[List[str]] = None,
+            use_instant: Optional[bool] = None) -> RunReport:
         mode = ExecutionMode.parse(mode) if mode is not None else self.mode
         self.sync_cursor_settings()
         rep = RunReport(text=text, mode=mode.value)
         t0 = time.perf_counter()
         m = None
-        if self.router is not None:
+        if self.router is not None and use_instant is not False:
             fg = self._foreground_fast()
             if fg is not None:
                 rep.timing["foreground_ms"] = round((time.perf_counter() - t0) * 1000, 3)
@@ -498,7 +509,7 @@ class DesktopRunner:
         self.gate.check(frame)
         ctx = _Ctx(self, rep, mode, frame, elements, t0)
 
-        if self.router is not None:
+        if self.router is not None and use_instant is not False:
             # 前台信息拿到且已命中（但需要元素/坐标）时直接用那次结果，避免重复路由改动“再来一次”状态；
             # 没命中时按截屏帧的前台信息再试一次（未命中不改状态，无副作用）
             if m is None:
@@ -517,7 +528,7 @@ class DesktopRunner:
         if self.planner is None:
             return self._handoff(ctx, text)
         rep.route = "planner"
-        return self._plan_loop(ctx, text)
+        return self._plan_loop(ctx, text, initial_history=initial_history)
 
     def _handoff(self, ctx: "_Ctx", text: str) -> RunReport:
         """未配内置模型且快通道/表单通道都没命中：不执行任何动作，把当前窗口与候选控件结构化交给宿主 Agent 接手。
@@ -846,10 +857,16 @@ class DesktopRunner:
             except Exception as e:  # 路由反馈只是优化项
                 self.log(f"规划器反馈失败：{type(e).__name__}: {e}")
 
-    def _plan_loop(self, ctx: "_Ctx", text: str) -> RunReport:
+    def _plan_loop(self, ctx: "_Ctx", text: str, initial_history: Optional[List[str]] = None,
+                   use_instant: Optional[bool] = None) -> RunReport:
         rep, mode = ctx.rep, ctx.mode
         budget = self.max_rounds or (3 if mode.executes else 1)
         history: List[str] = []
+        for item in initial_history or []:
+            self.remember(history, item)
+        if initial_history:
+            self.remember(history, _scene_hint(ctx.frame))
+        reflect_errors = 0
         text_only, why = self.text_first_decision(ctx.elements, text)
         rep.timing["text_first"] = why
         rnd = 0
@@ -909,7 +926,9 @@ class DesktopRunner:
                 text_only = False  # 无图只用一轮，之后一律带截图
                 hit = ctx.finished or any(r.command.is_write and r.status in ("executed", "dry-run")
                                           for r in round_results)
-                if not hit and not (rep.errors or rep.stopped or rep.diverged):
+                failed_write = any(r.command.is_write and r.status in ("error", "denied", "blocked")
+                                   for r in round_results)
+                if not hit and not failed_write and not (rep.errors or rep.stopped or rep.diverged):
                     rep.timing["vision_upgrade"] = "no-hit"
                     self.remember(history, "[无图规划没有可执行的动作，改用截图]")
                     budget += 1  # 升级轮不占原本的轮数
@@ -917,9 +936,30 @@ class DesktopRunner:
             if ctx.finished or rep.errors or rep.stopped or not mode.executes:
                 break
             executed = [r for r in round_results if r.status == "executed" and r.command.is_write]
+            denied = any(r.status in ("denied", "blocked") and r.command.is_write for r in round_results)
+            errored = [r for r in round_results if r.status == "error" and r.command.is_write]
+            if denied:
+                self._feedback(False)
+                break
+            if errored:
+                self._feedback(False)
+                if reflect_errors < 2 and rnd < budget:
+                    reflect_errors += 1
+                    for r in errored:
+                        self.remember(history, f"{r.command.to_dsl()} → error：{r.detail}")
+                    self.remember(history, f"[失败反思#{reflect_errors}] 上步执行失败，严禁重复相同命令！判断目标是网站、文件、应用还是待写文章，结合当前界面换策略重试。")
+                    try:
+                        ctx.frame, ctx.elements = self.observe()
+                    except Exception as e:
+                        rep.errors.append(f"截屏失败：{type(e).__name__}: {e}")
+                        break
+                    self.remember(history, _scene_hint(ctx.frame))
+                    continue
+                break
             if not executed:
                 self._feedback(False)
                 break
+            reflect_errors = 0
             for r in round_results:
                 self.remember(history, f"{r.command.to_dsl()} → {r.status}{('：' + r.detail) if r.detail else ''}")
             try:

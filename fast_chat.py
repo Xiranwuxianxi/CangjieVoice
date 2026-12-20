@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+import inspect
 import json
 import os
 import re
@@ -459,6 +460,16 @@ class FastVoiceBrain:
             return _report_text(res, "表单已填好。")
         res = self._runner.run(text, mode=mode)
         if not getattr(res, "ok", True):
+            results = getattr(res, "results", None) or []
+            if not isinstance(results, (list, tuple)):
+                results = []
+            if any(getattr(r, "status", "") in ("denied", "blocked") for r in results):
+                return _report_text(res, "操作未获允许。")
+            errors = [r for r in results if getattr(r, "status", "") == "error"]
+            report_errors = getattr(res, "errors", None)
+            if errors or isinstance(report_errors, (list, tuple)) and report_errors:
+                err = getattr(errors[-1], "detail", "") if errors else report_errors[0]
+                self._last_instant_error = f"本地快通道尝试「{text[:35]}」失败：{str(err)[:55]}。请反思目标是网站、文件还是其他任务，切勿重复失败命令。"
             return None
         return _report_text(res, "好的，已经帮你弄好了。")
 
@@ -562,6 +573,7 @@ class FastVoiceBrain:
     ) -> dict:
         """先试秒通道，默认用截图规划，显式关闭后可走纯文本流式回复。"""
         t0 = self.clock()
+        self._last_instant_error = ""
         last_task = self._last_desktop_task
         short_text = user_text.strip().rstrip("。.!！?？~～").rstrip()
         follow = bool(
@@ -609,7 +621,18 @@ class FastVoiceBrain:
                 try:
                     if use_planner and hasattr(runner, "router"):
                         runner.router = None
-                    report = runner.run(target, mode=mode)
+                    kwargs = {"mode": mode}
+                    if self._last_instant_error:
+                        params = inspect.signature(runner.run).parameters
+                        accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+                        if accepts_kwargs or "initial_history" in params:
+                            kwargs["initial_history"] = [self._last_instant_error]
+                        if accepts_kwargs or "use_instant" in params:
+                            kwargs["use_instant"] = False
+                        elif hasattr(runner, "router"):
+                            runner.router = None
+                            use_planner = True
+                    report = runner.run(target, **kwargs)
                 finally:
                     if use_planner and hasattr(runner, "router"):
                         runner.router = router
