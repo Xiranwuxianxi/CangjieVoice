@@ -86,8 +86,18 @@
   .msg.user .meta b { color: var(--listen); }
   .msg.agent .meta b { color: var(--speak); }
   .msg .tag { color: var(--think); margin-left: 4px; }
+  .msg .src { color: var(--dim); margin-left: 4px; font-size: 10px; }
   .msg .txt { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
   .empty { color: var(--dim); font-size: 12px; padding: 10px 0; }
+  .composer { flex: none; display: flex; gap: 6px; padding: 6px 10px 8px; border-top: 1px solid var(--line); background: rgba(255,255,255,0.03); }
+  .composer input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,0.06);
+    color: var(--text); font: inherit; font-size: 12.5px; padding: 6px 9px; outline: none; user-select: text; -webkit-user-select: text; }
+  .composer input:focus { border-color: var(--listen); background: rgba(255,255,255,0.09); }
+  .composer input::placeholder { color: var(--dim); }
+  .composer button { flex: none; border: 0; border-radius: 8px; background: var(--listen); color: #0e1417; font: inherit;
+    font-size: 12px; font-weight: 600; padding: 0 12px; cursor: pointer; }
+  .composer button:hover { filter: brightness(1.08); }
+  .composer button:disabled { opacity: .45; cursor: default; }
 </style>
 </head>
 <body>
@@ -100,6 +110,7 @@
     <div class="top" data-tauri-drag-region>
       <span class="who" id="who">AgentVoice</span><span id="status">正在启动语音服务…</span>
       <span class="badge" id="badge"></span>
+      <button class="hbtn" id="chatbtn" title="展开窗口直接打字对话（与语音同一会话）">打字</button>
       <button class="hbtn" id="hist" title="展开 / 收起本次会话的对话记录">记录 ▾</button>
     </div>
     <div class="cap" id="cap" data-tauri-drag-region>agent 通过 MCP（或 av 命令）接入后，这里显示对话字幕。</div>
@@ -125,11 +136,15 @@
     </span>
   </div>
   <div class="log" id="log"></div>
+  <form class="composer" id="composer">
+    <input id="txt" type="text" autocomplete="off" placeholder="打字对话，Enter 发送（与语音同一会话，静音也可用）…" />
+    <button id="send" type="submit">发送</button>
+  </form>
  </div>
 </div>
 <script>
 const API = "http://127.0.0.1:8765";
-const W = 380, H_SMALL = 112, H_BIG = 380;
+const W = 380, H_SMALL = 112, H_BIG = 420;
 const $ = (id) => document.getElementById(id);
 const card = $("card"), orb = $("orb");
 let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false };
@@ -178,7 +193,8 @@ function renderHist() {
   log.innerHTML = hist.items.length ? hist.items.map((it) => {
     const who = it.role === "user" ? "你" : (it.agent || "agent");
     const tag = it.interrupted ? '<span class="tag">[打断]</span>' : "";
-    return `<div class="msg ${it.role === "user" ? "user" : "agent"}"><div class="meta"><b>${esc(who)}</b>${esc(it.time || "")}${tag}</div>`
+    const src = it.source === "text" ? '<span class="src">[文字]</span>' : "";
+    return `<div class="msg ${it.role === "user" ? "user" : "agent"}"><div class="meta"><b>${esc(who)}</b>${esc(it.time || "")}${src}${tag}</div>`
       + `<div class="txt">${esc(it.text)}</div></div>`;
   }).join("") : '<div class="empty">本次会话还没有对话。</div>';
   if (atBottom || resizing) log.scrollTop = log.scrollHeight;
@@ -277,9 +293,43 @@ function connect() {
 // 点状态球：静音 / 取消静音（默认一直在听）
 orb.onclick = () => post(st.muted ? "unmute" : "mute");
 
+async function openDrawer(focusInput) {
+  if (!drawerOpen) await toggleHist();
+  if (focusInput) setTimeout(() => $("txt").focus(), 40);
+}
+
+async function sendText(e) {
+  if (e) e.preventDefault();
+  const inp = $("txt");
+  const text = (inp.value || "").trim();
+  if (!text) return;
+  inp.value = "";
+  $("send").disabled = true;
+  try {
+    await fetch(API + "/input", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, interrupt: true }),
+    });
+  } catch (_) {
+    inp.value = text;
+  } finally {
+    $("send").disabled = false;
+    inp.focus();
+  }
+}
+
 $("mute").onclick = () => post(st.muted ? "unmute" : "mute");
 $("stop").onclick = () => post("stop");
+$("chatbtn").onclick = () => openDrawer(true);
 $("hist").onclick = toggleHist;
+$("composer").onsubmit = sendText;
+$("txt").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    sendText();
+  }
+});
 $("copy").onclick = copyHist;
 $("newsess").onclick = () => post("new_session");
 $("close").onclick = () => window.__TAURI__ ? window.__TAURI__.window.getCurrentWindow().close() : window.close();

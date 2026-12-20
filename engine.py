@@ -16,8 +16,8 @@ M = ROOT / "models"
 SR = 16000  # ASR / VAD 采样率
 
 
-def _min_silence(default: float = 0.32) -> float:
-    """说完后静音多久算一句结束（秒）。环境变量 AV_MIN_SILENCE 可覆盖（限制在 0.1–2.0）；默认 0.32（原 0.4），断句更快。"""
+def _min_silence(default: float = 0.26) -> float:
+    """说完后静音多久算一句结束（秒）。环境变量 AV_MIN_SILENCE 可覆盖（限制在 0.1–2.0）；默认 0.26（原 0.4→0.32→0.26），断句更跟手。"""
     try:
         v = float(os.environ.get("AV_MIN_SILENCE", "") or default)
     except ValueError:
@@ -365,6 +365,21 @@ def _fsts(d: str) -> str:
 
 
 TTS_NAMES = ["matcha", "melo", "kokoro", "kokoro-int8"]
+
+
+def default_tts(env=None, models_dir: Path = None) -> str:
+    """默认选用单一稳定中英混读音色（避免 auto 按中英文来回切模型导致音色精分）。
+    优先读 AV_TTS_ENGINE；未指定时在 models/ 里优先选 kokoro → kokoro-int8 → matcha。"""
+    env = os.environ if env is None else env
+    forced = (env.get("AV_TTS_ENGINE") or "").strip().lower()
+    if forced in ("auto", *TTS_NAMES):
+        return forced
+    base = Path(models_dir) if models_dir is not None else M
+    if (base / "kokoro-multi-lang-v1_1" / "model.onnx").is_file():
+        return "kokoro"
+    if (base / "kokoro-int8-multi-lang-v1_1" / "model.int8.onnx").is_file():
+        return "kokoro-int8"
+    return "matcha"
 
 
 def make_tts(name: str = "matcha", threads: int = 2) -> sherpa_onnx.OfflineTts:

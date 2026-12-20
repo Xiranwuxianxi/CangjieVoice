@@ -40,6 +40,7 @@ import re
 import sys
 import threading
 import time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -48,6 +49,7 @@ import sounddevice as sd
 
 import engine
 from history import HistoryStore
+from housekeeper import Housekeeper
 from talk import Player, Voice, wav_source
 
 MAX_PENDING = 5  # 最多缓存几句话
@@ -78,6 +80,50 @@ QUICK_STOP_ZH = frozenset({"停", "停下", "停一下", "停停", "等", "等�
                            "换", "换一个", "住手", "取消", "打住", "暂停"})
 QUICK_STOP_EN = frozenset({"stop", "wait", "no", "cancel", "pause", "hold"})
 NOISE_EN = frozenset({"the", "a", "an", "i", "oh", "ah", "uh", "um", "hmm", "mm", "er", "en", "and", "to", "is", "it"})
+
+_COURTESY_THANKS = re.compile(
+    r"^(?:(?:好的?|行|不用了?|没事了?|算了|不需要了?|可以了?)\s*[，,、。]?\s*)?"
+    r"(?:谢谢(?:你|啦|哈|啊|哦|了)?|多谢(?:啦|了)?|非常感谢|太感谢了?|感谢(?:你|啦)?|辛苦了?|麻烦(?:你)?了?|"
+    r"thanks?(?:\s+a\s+lot|\s+so\s+much)?|thank\s+you(?:\s+very\s+much|\s+so\s+much)?|thx|appreciate\s+it)$",
+    re.I,
+)
+_COURTESY_HELLO = re.compile(
+    r"^(?:你好(?:呀|啊|吗)?|哈喽|嗨|在吗|在不在|hello|hi(?:\s+there)?|hey(?:\s+there)?)$",
+    re.I,
+)
+_COURTESY_BYE = re.compile(
+    r"^(?:拜拜|再见|回头聊|先这样(?:吧|了)?|bye(?:\s*bye)?|goodbye|see\s+you)$",
+    re.I,
+)
+
+
+def courtesy_reply(text: str) -> str:
+    """识别单纯的礼貌致谢 / 问候 / 道别短句，返回简短自然的本地回应；非纯寒暄返回空串。"""
+    s = re.sub(r"[。.!！?？~～\s]+$", "", (text or "").strip())
+    if not s or len(s) > 24:
+        return ""
+    if _COURTESY_THANKS.match(s):
+        return "不客气，随时叫我。"
+    if _COURTESY_HELLO.match(s):
+        return "我在，你说。"
+    if _COURTESY_BYE.match(s):
+        return "好的，回头聊。"
+    return ""
+
+
+def split_speech(text: str) -> list[str]:
+    """把待播文本切成适合流式预合成的短句：
+    首句尽量短（<=16 字优先在首个停顿处切分）以压低首字出声延迟；极短尾片（<=3 字）合并防碎。"""
+    raw = [p.strip() for p in re.split(r"(?<=[。！？!?；;\n，,、：:])", text) if p.strip()]
+    if len(raw) <= 1:
+        return raw
+    merged: list[str] = []
+    for p in raw:
+        if merged and len(merged) > 1 and len(p) <= 3:
+            merged[-1] += p
+        else:
+            merged.append(p)
+    return merged
 
 
 def is_quick_stop(text: str) -> bool:
@@ -225,6 +271,11 @@ class VoiceService:
         self.asr_worker: threading.Thread | None = None
         self.probe_pending = False
         self.asr_errors = 0
+        self.voice = None
+        self.player = None
+        self._tts_cache: dict[tuple[str, float], np.ndarray] = {}
+        self.last_courtesy = 0.0
+        self.housekeeper: Housekeeper | None = None
 
     def _played(self, x: np.ndarray):
         """扬声器回调：把实际播出的声音降到 16k 交给回声消除。"""
@@ -272,7 +323,8 @@ class VoiceService:
             s = "idle"
         return {"state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
                 "listening": sorted(self.listeners), "pending": self.utter.qsize(), "full_duplex": self.full_duplex,
-                "aec": bool(self.aec), "session_id": self.history.session_id}
+                "aec": bool(self.aec), "session_id": self.history.session_id,
+                "tts": getattr(self.voice, "engine_name", getattr(self.a, "tts", ""))}
 
     def emit_state(self):
         self.emit("state", **self.state())
@@ -440,11 +492,17 @@ class VoiceService:
             self.history.add("user", text, agent=owner, interrupted=True, asr_ms=asr_ms)
             return
         active = bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW
-        self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=active)
-        if active:
-            self.last_user_end = ended_at if ended_at is not None else t0 - waited  # 只对真正交给 agent 的话计算“说完→开口”
         if not active:
+            reply = self.maybe_courtesy_reply(text)
+            if reply:
+                self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
+                self.history.add("user", text, agent="AgentVoice", asr_ms=asr_ms)
+                self.say_async("AgentVoice", reply)
+                return
+            self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=False)
             return  # 没有 agent 在对话：不排队，免得把环境里的说话声交给下一个 agent
+        self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True)
+        self.last_user_end = ended_at if ended_at is not None else t0 - waited  # 只对真正交给 agent 的话计算“说完→开口”
         listeners = sorted(self.listeners)
         self.history.add("user", text, agent=listeners[0] if len(listeners) == 1 else (self.last_agent or "agent"),
                          asr_ms=asr_ms)
@@ -452,6 +510,49 @@ class VoiceService:
             self.utter.get_nowait()
         self.utter.put((time.time(), text))
         self.emit_state()
+
+    def maybe_courtesy_reply(self, text: str) -> str:
+        """空闲态收到单纯致谢 / 问候时本地即时礼貌回应（AV_COURTESY=0 可关）；有活跃 agent 时不抢话。"""
+        if not flag(os.environ.get("AV_COURTESY"), True):
+            return ""
+        if self.voice is None or self.player is None or self.speaking_agent:
+            return ""
+        now = time.time()
+        if now - self.last_courtesy < 2.5:
+            return ""
+        reply = courtesy_reply(text)
+        if reply:
+            self.last_courtesy = now
+        return reply
+
+    def submit_text(self, text: str, interrupt: bool = True) -> dict:
+        """同一对话窗口里的文字输入通道：与语音共用队列、打断归属、历史记录与 SSE，静音时同样可用。"""
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "error": "text 不能为空"}
+        if interrupt and self.speaking_agent:
+            self.trigger_interrupt(text)
+        owner = self.interrupt_owner()
+        if owner:
+            where = self.deliver_interrupt_text(text)
+            self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", interrupt=where)
+            self.history.add("user", text, agent=owner, interrupted=True, asr_ms=0, source="text")
+            return {"ok": True, "queued": True, "interrupted": True, "where": where}
+        active = bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW
+        if not active:
+            reply = self.maybe_courtesy_reply(text)
+            if reply:
+                self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", courtesy=True)
+                self.history.add("user", text, agent="AgentVoice", asr_ms=0, source="text")
+                self.say_async("AgentVoice", reply)
+                return {"ok": True, "queued": False, "interrupted": False, "courtesy": reply}
+        self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text")
+        self.last_user_end = time.perf_counter()
+        listeners = sorted(self.listeners)
+        agent_name = listeners[0] if len(listeners) == 1 else (self.last_agent or "agent")
+        self.history.add("user", text, agent=agent_name, asr_ms=0, source="text")
+        self.queue_utterance(text)
+        return {"ok": True, "queued": True, "interrupted": False, "active": active}
 
     @staticmethod
     def looks_like_noise(text: str) -> bool:
@@ -514,10 +615,23 @@ class VoiceService:
         text = re.sub(r"^\s*([-*+]|\d+\.)\s+", "", text, flags=re.M)
         return text.strip()
 
+    def _synth_piece(self, piece: str) -> np.ndarray:
+        speed = float(getattr(self.a, "speed", 1.15))
+        key = (piece, speed)
+        cached = self._tts_cache.get(key)
+        if cached is not None:
+            return cached
+        x = self.voice.say(piece, speed)
+        if len(piece) <= 24:
+            if len(self._tts_cache) >= 16:
+                self._tts_cache.pop(next(iter(self._tts_cache)))
+            self._tts_cache[key] = x
+        return x
+
     def say(self, agent: str, text: str) -> dict:
         raw = text
         text = self.speakable(text)
-        pieces = [p.strip() for p in re.split(r"(?<=[。！？!?；;\n，,、：:])", text) if p.strip()]
+        pieces = split_speech(text)
         with self.say_lock:
             self.interrupt.clear()
             with self.heard_lock:
@@ -532,13 +646,35 @@ class VoiceService:
             self.last_agent = agent
             self.history.add("agent", raw, agent=agent)  # 记原文（念出来的是去掉 Markdown 的版本）
             first = True
+            # 单线程预合成流水线：播放当前句的同时后台合成下一句，消除句间停顿；被打断立即停产
+            synth_q: queue.Queue = queue.Queue(maxsize=2)
+
+            def _producer():
+                try:
+                    for p in pieces:
+                        if self.interrupt.is_set():
+                            break
+                        x = self._synth_piece(p)
+                        if self.interrupt.is_set():
+                            break
+                        synth_q.put(("ok", x))
+                except Exception as exc:
+                    synth_q.put(("err", exc))
+                finally:
+                    synth_q.put(("eof", None))
+
+            prod = threading.Thread(target=_producer, name="tts-prefetch", daemon=True)
+            prod.start()
             try:
-                for p in pieces:
+                while True:
+                    kind, payload = synth_q.get()
+                    if kind == "eof":
+                        break
+                    if kind == "err":
+                        raise payload
                     if self.interrupt.is_set():
                         break
-                    x = self.voice.say(p, self.a.speed)
-                    if self.interrupt.is_set():
-                        break
+                    x = payload
                     if first and self.last_user_end and time.perf_counter() - self.last_user_end < 120:
                         self.emit("latency", agent=agent, s=round(time.perf_counter() - self.last_user_end, 2))
                         self.last_user_end = 0.0
@@ -551,6 +687,7 @@ class VoiceService:
                 self.speaking_agent = ""
                 self.say_end = time.time()
                 self.emit_state()
+                prod.join(timeout=0.5)
             interrupted = self.interrupt.is_set()
             if interrupted:  # 等打断的那句话识别完（截止时间可能被 ptt_up 延长，每轮重读）
                 t_end = time.time() + INTERRUPT_GRACE + 1.0
@@ -698,6 +835,11 @@ def make_handler(svc: VoiceService):
         def do_GET(self):
             url = urlsplit(self.path)
             path = url.path
+            if path in ("/", "/index.html"):
+                ui_file = Path(__file__).resolve().parent / "app" / "ui" / "index.html"
+                if ui_file.is_file():
+                    return self._send(ui_file.read_bytes(), "text/html; charset=utf-8")
+                return self._json({"error": "ui not found"}, 404)
             if path == "/health":
                 return self._json({"ok": True, "load_s": round(svc.load_s, 1)})
             if path == "/state":
@@ -756,6 +898,9 @@ def make_handler(svc: VoiceService):
                 if r["heard"]:
                     return self._json({"text": r["heard"], "interrupted": True})
                 return self._json({"text": svc.listen(agent, timeout), "interrupted": r["interrupted"]})
+            if path == "/input":
+                r = svc.submit_text(str(body.get("text", "")), interrupt=flag(body.get("interrupt"), True))
+                return self._json(r, 200 if r.get("ok") else 400)
             if path == "/control":
                 return self._json(svc.control(str(body.get("action")), body.get("value")))
             self._json({"error": "not found"}, 404)
@@ -776,8 +921,8 @@ def utf8_stdio():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
-    ap.add_argument("--tts", default="auto", choices=["auto"] + engine.TTS_NAMES)
-    ap.add_argument("--speed", type=float, default=1.1)
+    ap.add_argument("--tts", default=engine.default_tts(), choices=["auto"] + engine.TTS_NAMES)
+    ap.add_argument("--speed", type=float, default=1.15)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--mic", type=int, default=None)
     ap.add_argument("--barge-in", action="store_true", help="关闭回声消除时仍允许打断（戴耳机时用）")
@@ -789,12 +934,15 @@ def main():
     ap.add_argument("--no-history", action="store_true", help="对话记录不落盘，只在本次运行的内存里保留")
     a = ap.parse_args()
     utf8_stdio()
+    log_path = Path(a.log) if a.log else (Path(__file__).resolve().parent / "server.log")
     if a.log:
         import faulthandler
         f = open(a.log, "a", encoding="utf-8", errors="replace", buffering=1)
         sys.stdout = sys.stderr = f
         faulthandler.enable(f)
     svc = VoiceService(a)
+    svc.housekeeper = Housekeeper(history_dir=svc.history.dir if svc.history.persist else None, log_path=log_path)
+    svc.housekeeper.start()
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     class Server(ThreadingHTTPServer):
         def handle_error(self, request, client_address):

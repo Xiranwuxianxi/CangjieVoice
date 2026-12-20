@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from .. import apps
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, encode_png_rgb, has_modifier  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
@@ -620,8 +621,63 @@ class WindowsBackend(DesktopBackend):
             return self._open(cmd.text or "")
         raise BackendUnavailable(f"未知动作 {v}")
 
+    def _focus_running_window(self, target: str) -> Optional[str]:
+        """若目标应用已有可见顶层窗口，直接还原并置顶（<5ms），避免重复启动缓慢。"""
+        if not IS_WINDOWS or apps._URL_RE.match(target.strip()) or os.path.exists(target.strip()):
+            return None
+        cands = [apps.norm_key(c) for c in apps.candidate_names(target, "win32") if len(apps.norm_key(c)) >= 2]
+        if not cands:
+            return None
+        u = self.w.user32
+        found: List[Tuple[int, str]] = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+
+        def _cb(hwnd, _lp):
+            if not u.IsWindowVisible(hwnd):
+                return True
+            n = u.GetWindowTextLengthW(hwnd)
+            if n <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(hwnd, buf, n + 1)
+            title = buf.value
+            if not title or title == "AgentVoice":
+                return True
+            t_norm = apps.norm_key(title)
+            proc = self._proc_name(hwnd)
+            p_norm = apps.norm_key(os.path.splitext(proc)[0])
+            for ck in cands:
+                if ck == p_norm or ck == t_norm or (len(ck) >= 3 and (ck in t_norm or ck in p_norm)):
+                    found.append((hwnd, title))
+                    return False
+            return True
+
+        u.EnumWindows(WNDENUMPROC(_cb), 0)
+        if not found:
+            return None
+        hwnd, title = found[0]
+        if u.IsIconic(hwnd):
+            u.ShowWindow(hwnd, 9)  # SW_RESTORE
+        u.SetForegroundWindow(hwnd)
+        return f"FocusWindow {title}"
+
     def _open(self, target: str) -> str:
-        t = APP_ALIASES.get(target.strip(), target.strip())
+        raw = target.strip()
+        if not raw:
+            raise OSError("open 目标不能为空")
+        focused = self._focus_running_window(raw)
+        if focused:
+            return focused
+        resolved = apps.default_index().resolve(raw)
+        t = resolved.target or APP_ALIASES.get(raw, raw)
+        if resolved.kind == "command" and t.lower().endswith((".cmd", ".bat")):
+            import subprocess
+            subprocess.Popen(
+                ["cmd", "/c", t],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                creationflags=0x08000000,  # CREATE_NO_WINDOW
+            )
+            return f"Launch {t}"
         os.startfile(t)  # noqa: S606  目标已经过 SafetyGate
         return f"ShellExecute {t}"
 

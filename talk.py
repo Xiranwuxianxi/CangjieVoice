@@ -110,9 +110,11 @@ class Player:
 
 
 class Voice:
-    """auto：纯中文句子用 matcha（快），含英文字母的句子用 kokoro（中英混读准）。"""
+    """语音合成封装：默认使用单一固定中英音色（如 kokoro），音色恒定不精分；
+    仅在显式指定 name="auto" 时才按句是否含英文字母在 matcha / kokoro 之间切换。"""
 
     def __init__(self, name: str, threads: int, sid):
+        self.engine_name = name
         names = ["matcha", "kokoro"] if name == "auto" else [name]
         self.tts = {n: engine.make_tts(n, threads) for n in names}
         self.sid = {n: engine.DEFAULT_SID[n] if sid is None else sid for n in names}

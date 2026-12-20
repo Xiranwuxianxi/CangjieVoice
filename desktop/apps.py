@@ -1,0 +1,434 @@
+"""跨平台全机应用发现与极速解析（Windows / macOS / Linux，100% 标准库洁净室实现）。
+
+解决只硬编码 8 个系统别名导致“打开 VS Code / 微信 / 浏览器 / 指尖时光 / 滴答清单”等打不开的问题：
+- 统一规范化查询词（去空白、大小写、常见中英文别名与常用网站直达）
+- Windows：开始菜单 / 桌面 `.lnk` + 注册表 `App Paths` + `PATH`（`shutil.which`）+ 按需懒加载 UWP（`Get-StartApps`）
+- macOS：`/Applications`、`~/Applications`、`/System/Applications` 的 `.app` 扫描 + 别名
+- Linux：`/usr/share/applications` 与 `~/.local/share/applications` 的 `.desktop` 解析 + `shutil.which` + 别名
+
+所有目录与系统调用都支持在离线单测里注入替身，三端均可安全导入。
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+CACHE_TTL_S = 300.0
+
+_URL_RE = re.compile(r"^(?:https?://|ms-settings:|shell:)", re.I)
+_DOMAIN_RE = re.compile(r"^(?:[\w-]+\.)+(?:com|cn|org|net|io|ai|dev|app|edu|gov|co|me|tv|cc|gg|xyz|top)(?:/\S*)?$", re.I)
+
+
+def norm_key(text: str) -> str:
+    """规范化应用名：小写、去掉空白与常见连接符，便于中英模糊匹配。"""
+    s = (text or "").strip().lower()
+    return re.sub(r"[\s_\-·.。\"'“”「」()（）]+", "", s)
+
+
+# 常用网站直达：说“打开 B站 / GitHub / 知乎”毫秒级直开
+SITE_ALIASES: Dict[str, str] = {
+    "bilibili": "https://www.bilibili.com", "b站": "https://www.bilibili.com", "哔哩哔哩": "https://www.bilibili.com",
+    "baidu": "https://www.baidu.com", "百度": "https://www.baidu.com",
+    "google": "https://www.google.com", "谷歌搜索": "https://www.google.com",
+    "github": "https://github.com",
+    "youtube": "https://www.youtube.com", "油管": "https://www.youtube.com",
+    "xiaohongshu": "https://www.xiaohongshu.com", "小红书": "https://www.xiaohongshu.com",
+    "zhihu": "https://www.zhihu.com", "知乎": "https://www.zhihu.com",
+    "chatgpt": "https://chatgpt.com",
+    "deepseek": "https://chat.deepseek.com",
+}
+
+# 高频软件中英别名 → 候选程序/显示名（按平台优先顺序尝试）
+# 格式：norm_key -> {"win32": [...], "darwin": [...], "linux": [...], "any": [...]}
+APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
+    "vscode": {"win32": ("Visual Studio Code", "code", "Code"), "darwin": ("Visual Studio Code",), "linux": ("code", "visual-studio-code")},
+    "visualstudiocode": {"win32": ("Visual Studio Code", "code", "Code"), "darwin": ("Visual Studio Code",), "linux": ("code",)},
+    "代码编辑器": {"win32": ("Visual Studio Code", "code"), "darwin": ("Visual Studio Code",), "linux": ("code",)},
+    "微信": {"win32": ("微信", "WeChat", "Weixin"), "darwin": ("WeChat",), "linux": ("wechat", "electronic-wechat")},
+    "wechat": {"win32": ("微信", "WeChat", "Weixin"), "darwin": ("WeChat",), "linux": ("wechat",)},
+    "qq": {"win32": ("QQ", "腾讯QQ"), "darwin": ("QQ",), "linux": ("linuxqq", "qq")},
+    "chrome": {"win32": ("Google Chrome", "chrome"), "darwin": ("Google Chrome",), "linux": ("google-chrome", "chromium", "chromium-browser")},
+    "谷歌": {"win32": ("Google Chrome", "chrome"), "darwin": ("Google Chrome",), "linux": ("google-chrome", "chromium")},
+    "谷歌浏览器": {"win32": ("Google Chrome", "chrome"), "darwin": ("Google Chrome",), "linux": ("google-chrome", "chromium")},
+    "edge": {"win32": ("Microsoft Edge", "msedge"), "darwin": ("Microsoft Edge",), "linux": ("microsoft-edge",)},
+    "浏览器": {"win32": ("Microsoft Edge", "msedge", "Google Chrome", "chrome"), "darwin": ("Safari", "Google Chrome"), "linux": ("google-chrome", "firefox", "chromium")},
+    "firefox": {"win32": ("Mozilla Firefox", "firefox"), "darwin": ("Firefox",), "linux": ("firefox",)},
+    "火狐": {"win32": ("Mozilla Firefox", "firefox"), "darwin": ("Firefox",), "linux": ("firefox",)},
+    "火狐浏览器": {"win32": ("Mozilla Firefox", "firefox"), "darwin": ("Firefox",), "linux": ("firefox",)},
+    "safari": {"darwin": ("Safari",)},
+    "终端": {"win32": ("wt", "Windows Terminal", "powershell", "cmd"), "darwin": ("Terminal", "iTerm"), "linux": ("x-terminal-emulator", "gnome-terminal", "konsole", "alacritty", "kitty")},
+    "terminal": {"win32": ("wt", "Windows Terminal", "powershell"), "darwin": ("Terminal", "iTerm"), "linux": ("x-terminal-emulator", "gnome-terminal", "konsole")},
+    "powershell": {"win32": ("pwsh", "powershell"), "darwin": ("pwsh",), "linux": ("pwsh",)},
+    "命令提示符": {"win32": ("cmd",)},
+    "命令行": {"win32": ("wt", "cmd"), "darwin": ("Terminal",), "linux": ("x-terminal-emulator", "gnome-terminal")},
+    "记事本": {"win32": ("notepad",), "darwin": ("TextEdit",), "linux": ("gedit", "kate", "mousepad")},
+    "notepad": {"win32": ("notepad",), "darwin": ("TextEdit",), "linux": ("gedit", "kate")},
+    "计算器": {"win32": ("calc",), "darwin": ("Calculator",), "linux": ("gnome-calculator", "kcalc")},
+    "calc": {"win32": ("calc",), "darwin": ("Calculator",), "linux": ("gnome-calculator",)},
+    "画图": {"win32": ("mspaint",), "darwin": ("Preview",), "linux": ("gimp", "kolourpaint")},
+    "资源管理器": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")},
+    "文件管理器": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")},
+    "文件夹": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin")},
+    "finder": {"darwin": ("Finder",), "win32": ("explorer",)},
+    "任务管理器": {"win32": ("taskmgr",), "darwin": ("Activity Monitor",), "linux": ("gnome-system-monitor", "ksysguard")},
+    "设置": {"win32": ("ms-settings:",), "darwin": ("System Settings", "System Preferences"), "linux": ("gnome-control-center", "systemsettings")},
+    "系统设置": {"win32": ("ms-settings:",), "darwin": ("System Settings", "System Preferences"), "linux": ("gnome-control-center",)},
+    "飞书": {"any": ("飞书", "Feishu", "Lark")},
+    "feishu": {"any": ("Feishu", "飞书", "Lark")},
+    "lark": {"any": ("Lark", "Feishu", "飞书")},
+    "钉钉": {"any": ("钉钉", "DingTalk")},
+    "dingtalk": {"any": ("DingTalk", "钉钉")},
+    "网易云": {"any": ("网易云音乐", "cloudmusic", "NeteaseMusic")},
+    "网易云音乐": {"any": ("网易云音乐", "cloudmusic", "NeteaseMusic")},
+    "qq音乐": {"any": ("QQ音乐", "QQMusic")},
+    "wps": {"any": ("WPS Office", "wps")},
+    "word": {"win32": ("Word", "winword", "WPS Office"), "darwin": ("Microsoft Word",), "linux": ("libreoffice",)},
+    "excel": {"win32": ("Excel", "excel", "WPS Office"), "darwin": ("Microsoft Excel",), "linux": ("libreoffice",)},
+    "ppt": {"win32": ("PowerPoint", "powerpnt", "WPS Office"), "darwin": ("Microsoft PowerPoint",), "linux": ("libreoffice",)},
+    "powerpoint": {"win32": ("PowerPoint", "powerpnt"), "darwin": ("Microsoft PowerPoint",), "linux": ("libreoffice",)},
+    "obsidian": {"any": ("Obsidian", "obsidian")},
+    "notion": {"any": ("Notion", "notion")},
+    "指尖时光": {"win32": ("指尖时光", "fingertip_desktop_demo", "Fingertip"), "any": ("指尖时光", "Fingertip")},
+    "滴答清单": {"any": ("滴答清单", "TickTick")},
+    "ticktick": {"any": ("TickTick", "滴答清单")},
+    "claude": {"any": ("Claude", "claude")},
+    "opencode": {"any": ("OpenCode", "opencode")},
+    "codex": {"any": ("Codex", "codex")},
+    "cursor": {"any": ("Cursor", "cursor")},
+    "antigravity": {"any": ("Antigravity", "agy")},
+    "剪映": {"any": ("剪映专业版", "剪映", "JianyingPro", "CapCut")},
+    "capcut": {"any": ("CapCut", "JianyingPro", "剪映")},
+    "spotify": {"any": ("Spotify", "spotify")},
+    "telegram": {"any": ("Telegram", "telegram-desktop")},
+    "discord": {"any": ("Discord", "discord")},
+    "slack": {"any": ("Slack", "slack")},
+    "steam": {"any": ("Steam", "steam")},
+}
+
+
+@dataclass(frozen=True)
+class ResolvedApp:
+    kind: str       # url | path | command | app_name | desktop_id | uwp | raw
+    target: str     # 传给系统启动器的实际目标
+    label: str = "" # 人类可读名称
+
+
+def candidate_names(query: str, platform: Optional[str] = None) -> List[str]:
+    """根据用户口令返回按优先级排列的候选匹配名列表。"""
+    plat = platform or sys.platform
+    raw = (query or "").strip().strip("“”\"'「」")
+    if not raw:
+        return []
+    key = norm_key(raw)
+    out: List[str] = []
+    entry = APP_ALIAS_TABLE.get(key)
+    if entry:
+        for k in (plat, "any"):
+            for name in entry.get(k, ()):
+                if name not in out:
+                    out.append(name)
+    if raw not in out:
+        out.append(raw)
+    return out
+
+
+def parse_desktop_file(path: Path) -> Optional[Tuple[List[str], str, str]]:
+    """解析 Linux .desktop 文件 → ([显示名...], desktop_id, exec_cmd)；NoDisplay/Hidden 返回 None。"""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    in_entry = False
+    names: List[str] = []
+    exec_cmd = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            in_entry = line == "[Desktop Entry]"
+            continue
+        if not in_entry or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k in ("NoDisplay", "Hidden") and v.lower() == "true":
+            return None
+        if k in ("Name", "GenericName") or k.startswith("Name["):
+            if v and v not in names:
+                names.append(v)
+        elif k == "Exec" and not exec_cmd:
+            # 去掉 %u / %F 等字段码
+            exec_cmd = re.sub(r"\s+%[fFuUdDnNickvm]", "", v).strip()
+    if not names and not exec_cmd:
+        return None
+    names.append(path.stem)
+    return names, path.stem, exec_cmd
+
+
+class AppIndex:
+    """带缓存的三端应用索引：支持精确/前缀/包含匹配，离线测试可注入扫描目录。"""
+
+    def __init__(self, platform: Optional[str] = None, ttl: float = CACHE_TTL_S,
+                 roots: Optional[Sequence[Path]] = None, which_fn=None, reg_reader=None, uwp_reader=None):
+        self.platform = platform or sys.platform
+        self.ttl = ttl
+        self._roots = list(roots) if roots is not None else None
+        self._which = which_fn or shutil.which
+        self._reg_reader = reg_reader
+        self._uwp_reader = uwp_reader
+        self._entries: List[Tuple[str, ResolvedApp]] = []
+        self._built_at = 0.0
+        self._uwp_loaded = False
+
+    def _stale(self) -> bool:
+        return not self._entries or (time.monotonic() - self._built_at) > self.ttl
+
+    def refresh(self) -> None:
+        entries: List[Tuple[str, ResolvedApp]] = []
+        if self.platform == "win32":
+            entries.extend(self._scan_windows())
+        elif self.platform == "darwin":
+            entries.extend(self._scan_macos())
+        else:
+            entries.extend(self._scan_linux())
+        self._entries = entries
+        self._built_at = time.monotonic()
+
+    # -- Windows 扫描：开始菜单/桌面 .lnk + 注册表 App Paths
+    def _win_roots(self) -> List[Path]:
+        if self._roots is not None:
+            return self._roots
+        dirs: List[Path] = []
+        for env_k, sub in (
+            ("APPDATA", Path("Microsoft/Windows/Start Menu/Programs")),
+            ("ProgramData", Path("Microsoft/Windows/Start Menu/Programs")),
+            ("USERPROFILE", Path("Desktop")),
+        ):
+            base = os.environ.get(env_k)
+            if base:
+                p = Path(base) / sub
+                if p.is_dir():
+                    dirs.append(p)
+        return dirs
+
+    def _scan_windows_reg(self) -> List[Tuple[str, ResolvedApp]]:
+        if self._reg_reader is not None:
+            return [(norm_key(k), ResolvedApp("path", v, k)) for k, v in self._reg_reader()]
+        if sys.platform != "win32":
+            return []
+        out: List[Tuple[str, ResolvedApp]] = []
+        try:
+            import winreg  # type: ignore
+        except ImportError:
+            return out
+        sub = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+        for root_key in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(root_key, sub) as h:
+                    idx = 0
+                    while True:
+                        try:
+                            name = winreg.EnumKey(h, idx)
+                            idx += 1
+                        except OSError:
+                            break
+                        try:
+                            with winreg.OpenKey(h, name) as app_h:
+                                val, _ = winreg.QueryValueEx(app_h, "")
+                            path_str = str(val or "").strip().strip('"')
+                            if path_str:
+                                stem = Path(name).stem
+                                out.append((norm_key(stem), ResolvedApp("path", path_str, stem)))
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        return out
+
+    def _scan_windows(self) -> List[Tuple[str, ResolvedApp]]:
+        out: List[Tuple[str, ResolvedApp]] = []
+        seen = set()
+        for root in self._win_roots():
+            if not root.is_dir():
+                continue
+            for p in root.rglob("*"):
+                if p.suffix.lower() not in (".lnk", ".exe", ".url"):
+                    continue
+                low = p.stem.lower()
+                if any(bad in low for bad in ("uninstall", "卸载", "readme", "help", "manual", "更新")):
+                    continue
+                k = norm_key(p.stem)
+                if k and (k, str(p)) not in seen:
+                    seen.add((k, str(p)))
+                    out.append((k, ResolvedApp("path", str(p), p.stem)))
+        out.extend(self._scan_windows_reg())
+        return out
+
+    def _load_windows_uwp(self) -> None:
+        if self._uwp_loaded or self.platform != "win32":
+            return
+        self._uwp_loaded = True
+        pairs: Iterable[Tuple[str, str]] = ()
+        if self._uwp_reader is not None:
+            pairs = self._uwp_reader()
+        elif sys.platform == "win32":
+            try:
+                cp = subprocess.run(
+                    ["powershell", "-NoProfile", "-Command",
+                     "Get-StartApps | ForEach-Object { \"$($_.Name)`t$($_.AppID)\" }"],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3.0,
+                )
+                tmp = []
+                for line in cp.stdout.splitlines():
+                    if "\t" in line:
+                        n, aid = line.split("\t", 1)
+                        if n.strip() and aid.strip():
+                            tmp.append((n.strip(), aid.strip()))
+                pairs = tmp
+            except (OSError, subprocess.SubprocessError):
+                pairs = ()
+        for name, aid in pairs:
+            k = norm_key(name)
+            if k:
+                self._entries.append((k, ResolvedApp("uwp", f"shell:AppsFolder\\{aid}", name)))
+
+    # -- macOS 扫描
+    def _mac_roots(self) -> List[Path]:
+        if self._roots is not None:
+            return self._roots
+        return [p for p in (Path("/Applications"), Path.home() / "Applications", Path("/System/Applications")) if p.is_dir()]
+
+    def _scan_macos(self) -> List[Tuple[str, ResolvedApp]]:
+        out: List[Tuple[str, ResolvedApp]] = []
+        for root in self._mac_roots():
+            if not root.is_dir():
+                continue
+            for p in root.iterdir():
+                if p.suffix.lower() == ".app":
+                    k = norm_key(p.stem)
+                    if k:
+                        out.append((k, ResolvedApp("app_name", p.stem, p.stem)))
+        return out
+
+    # -- Linux 扫描
+    def _linux_roots(self) -> List[Path]:
+        if self._roots is not None:
+            return self._roots
+        return [p for p in (Path("/usr/share/applications"), Path.home() / ".local/share/applications") if p.is_dir()]
+
+    def _scan_linux(self) -> List[Tuple[str, ResolvedApp]]:
+        out: List[Tuple[str, ResolvedApp]] = []
+        for root in self._linux_roots():
+            if not root.is_dir():
+                continue
+            for p in root.glob("*.desktop"):
+                parsed = parse_desktop_file(p)
+                if not parsed:
+                    continue
+                names, desktop_id, exec_cmd = parsed
+                res = ResolvedApp("desktop_id", desktop_id, names[0]) if not exec_cmd else ResolvedApp("desktop_id", desktop_id, names[0])
+                for nm in names:
+                    k = norm_key(nm)
+                    if k:
+                        out.append((k, res))
+        return out
+
+    # -- 统一匹配
+    def _match_exact(self, candidates: Sequence[str]) -> Optional[ResolvedApp]:
+        cand_keys = [norm_key(c) for c in candidates if norm_key(c)]
+        for ck in cand_keys:
+            for ek, app in self._entries:
+                if ek == ck:
+                    return app
+        return None
+
+    def _match_fuzzy(self, candidates: Sequence[str]) -> Optional[ResolvedApp]:
+        cand_keys = [norm_key(c) for c in candidates if norm_key(c)]
+        # 2. 前缀匹配（较短名字优先，避免误中无关工具）
+        for ck in cand_keys:
+            if len(ck) < 2:
+                continue
+            hits = [(len(ek), app) for ek, app in self._entries if ek.startswith(ck)]
+            if hits:
+                hits.sort(key=lambda t: t[0])
+                return hits[0][1]
+        # 3. 包含匹配
+        for ck in cand_keys:
+            if len(ck) < 2:
+                continue
+            hits = [(len(ek), app) for ek, app in self._entries if ck in ek]
+            if hits:
+                hits.sort(key=lambda t: t[0])
+                return hits[0][1]
+        return None
+
+    def resolve(self, query: str) -> ResolvedApp:
+        """把口语目标（网址 / 路径 / 应用中英文名）解析为可直接启动的 ResolvedApp。"""
+        raw = (query or "").strip().strip("“”\"'「」")
+        if not raw:
+            return ResolvedApp("raw", "")
+        if _URL_RE.match(raw):
+            return ResolvedApp("url", raw, raw)
+        if _DOMAIN_RE.match(raw):
+            return ResolvedApp("url", "https://" + raw, raw)
+        key = norm_key(raw)
+        if key in SITE_ALIASES:
+            return ResolvedApp("url", SITE_ALIASES[key], raw)
+        # 显式存在的本地文件路径
+        if os.path.exists(raw):
+            return ResolvedApp("path", raw, raw)
+
+        cands = candidate_names(raw, self.platform)
+        for c in cands:
+            if _URL_RE.match(c):
+                return ResolvedApp("url", c, raw)
+
+        if self._stale():
+            self.refresh()
+
+        # 1. 本地索引精确匹配优先
+        hit = self._match_exact(cands)
+        if hit is not None:
+            return hit
+
+        # 2. PATH 精确命中可执行文件（code / wt / notepad / chrome / firefox / ...）
+        for c in cands:
+            found = self._which(c)
+            if found:
+                return ResolvedApp("command", found, c)
+
+        # 3. Windows 懒加载 UWP / 商店应用并再试精确匹配（避免“微信”被前缀误匹配到“微信开发者工具”）
+        if self.platform == "win32" and not self._uwp_loaded:
+            self._load_windows_uwp()
+            hit = self._match_exact(cands)
+            if hit is not None:
+                return hit
+
+        # 4. 前缀 / 包含模糊匹配兜底
+        hit = self._match_fuzzy(cands)
+        if hit is not None:
+            return hit
+
+        # 找不到索引条目时：macOS 传首个别名给 `open -a`，其他平台传首个别名兜底
+        fallback = cands[0] if cands else raw
+        if self.platform == "darwin":
+            return ResolvedApp("app_name", fallback, raw)
+        return ResolvedApp("raw", fallback, raw)
+
+
+_DEFAULT_INDEX: Optional[AppIndex] = None
+
+
+def default_index() -> AppIndex:
+    global _DEFAULT_INDEX
+    if _DEFAULT_INDEX is None:
+        _DEFAULT_INDEX = AppIndex()
+    return _DEFAULT_INDEX

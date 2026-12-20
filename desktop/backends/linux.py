@@ -30,6 +30,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
+from .. import apps
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from .base import (BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb,  # noqa: F401
                    has_modifier, is_sensitive_field, which)  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
@@ -602,13 +603,17 @@ class LinuxBackend(DesktopBackend):
         return f"xdotool(XSendEvent) key {xdo_key(cmd.keys)} window={wid}"
 
     def _open(self, target: str) -> str:
-        t = target.strip()
-        opener = "xdg-open" if which("xdg-open") else "gio" if which("gio") else None
-        if opener is None:
-            raise BackendUnavailable("找不到 xdg-open / gio")
-        args = [opener, t] if opener == "xdg-open" else ["gio", "open", t]
-        if not (":" in t or t.startswith(("/", "~", "."))) and which(t):
-            args = [t]  # 应用名：直接启动可执行文件
+        resolved = apps.default_index().resolve(target)
+        t = (resolved.target or target).strip()
+        if resolved.kind == "desktop_id" and which("gtk-launch"):
+            args = ["gtk-launch", t]
+        elif resolved.kind == "command" or (not (":" in t or t.startswith(("/", "~", "."))) and which(t)):
+            args = [t]
+        else:
+            opener = "xdg-open" if which("xdg-open") else "gio" if which("gio") else None
+            if opener is None:
+                raise BackendUnavailable("找不到 xdg-open / gio")
+            args = [opener, t] if opener == "xdg-open" else ["gio", "open", t]
         subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return " ".join(args)
 

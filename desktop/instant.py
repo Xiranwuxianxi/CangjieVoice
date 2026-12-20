@@ -151,8 +151,8 @@ class InstantRouter:
                 return InstantMatch("press", ["press " + re.sub(r"\s+", "", spec).lower()])
             return None
 
-        # 打开应用或网址
-        m = re.fullmatch(r"(?:打开|启动|运行|开启|open|launch|start)\s*(.+)", s, re.I)
+        # 打开或切换应用 / 网址
+        m = re.fullmatch(r"(?:打开|启动|运行|开启|切到|切换到|回到|open|launch|start|switch\s+to)\s*(.+)", s, re.I)
         if m:
             target = m.group(1).strip().strip("“”\"'「」")
             if not target or len(target) > 40 or re.search(r"[，,；;。\s]{2,}|[|&<>`$]", target):

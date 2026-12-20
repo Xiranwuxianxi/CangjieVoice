@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from .. import apps
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, is_sensitive_field, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
@@ -566,7 +567,8 @@ class MacOSBackend(DesktopBackend):
         return ["open", "-a", t]
 
     def _open(self, target: str) -> str:
-        args = self.open_args(target)
+        resolved = apps.default_index().resolve(target)
+        args = self.open_args(resolved.target or target)
         r = subprocess.run(args, capture_output=True, timeout=15)
         if r.returncode != 0:
             raise OSError("open 失败：" + r.stderr.decode("utf-8", "replace").strip())

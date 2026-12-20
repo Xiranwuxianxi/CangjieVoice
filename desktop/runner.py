@@ -486,6 +486,8 @@ class _Ctx:
         self._add(res)
 
     def finish(self) -> RunReport:
+        self.frame = None
+        self.elements = ElementTable()
         self.rep.timing["total_ms"] = round((time.perf_counter() - self.t0) * 1000, 2)
         return self.rep
 

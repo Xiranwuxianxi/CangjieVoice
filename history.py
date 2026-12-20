@@ -67,6 +67,8 @@ def filter_items(items, limit: int | None = None, agent: str | None = None, sess
 def _md_line(it: dict) -> str:
     who = "你" if it.get("role") == "user" else (it.get("agent") or "agent")
     mark = " [打断]" if it.get("interrupted") else ""
+    if it.get("source") == "text":
+        mark += " [文字]"
     text = str(it.get("text", "")).strip().replace("\r\n", "\n").replace("\n", "\n  ")
     return f"- **{it.get('time') or clock_of(it.get('ts', 0))} {who}**{mark}：{text}"
 
@@ -146,7 +148,7 @@ class HistoryStore:
 
     # ---------- 对外接口 ----------
     def add(self, role: str, text: str, agent: str = "", interrupted: bool = False,
-            asr_ms: int | None = None, ts: float | None = None) -> dict | None:
+            asr_ms: int | None = None, ts: float | None = None, source: str = "voice") -> dict | None:
         text = (text or "").strip()
         if role not in ("user", "agent") or not text:
             return None
@@ -156,6 +158,8 @@ class HistoryStore:
             it = {"id": self.seq, "ts": round(ts, 3), "date": day_of(ts), "time": clock_of(ts), "role": role,
                   "agent": agent or "agent", "text": text, "session_id": self.session_id,
                   "interrupted": bool(interrupted), "asr_ms": asr_ms}
+            if source and source != "voice":
+                it["source"] = source
             self.items.append(it)
             if self.persist:
                 try:
