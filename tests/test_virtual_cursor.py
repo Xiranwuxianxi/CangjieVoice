@@ -59,6 +59,14 @@ class TestVirtualCursor(unittest.TestCase):
         self.assertEqual(pts[-1], (500, 300))
         self.assertEqual(cursor.bezier_glide((100, 100), (500, 300), duration_ms=0.0), [(500, 300)])
 
+        # 人手节奏自适应耗时：短距轻快、跨屏沉稳不瞬移，且支持 0ms 关闭
+        short_ms = cursor.adaptive_motion_ms((100, 100), (140, 110), base_ms=220.0)
+        far_ms = cursor.adaptive_motion_ms((100, 100), (1800, 950), base_ms=220.0)
+        self.assertGreater(far_ms, short_ms)
+        self.assertGreaterEqual(short_ms, 130.0)
+        self.assertLessEqual(far_ms, 380.0)
+        self.assertEqual(cursor.adaptive_motion_ms((100, 100), (500, 500), base_ms=0.0), 0.0)
+
         # 正常指针渲染 + 点击涟漪 + 双击双环 + 透明度淡出
         plain = cursor.render_cursor_bgra(theme="cyan", ripple_progress=0.0, alpha=1.0)
         self.assertEqual(plain.shape, (cursor.CANVAS_H, cursor.CANVAS_W, 4))

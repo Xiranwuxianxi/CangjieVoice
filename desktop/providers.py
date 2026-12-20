@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
+from . import model_adapter
 from .deepseek import (KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
                        frame_image, iter_sse, new_nonce, redact)
 from .protocol import COORD_SPACES, CoordMapper, ExecutionMode, Platform, image_dims, parse_coord_space
@@ -80,6 +81,7 @@ class CustomModelSpec:
     truncated_values: Tuple[str, ...] = ("length", "max_tokens", "MAX_TOKENS", "max_output_tokens")
     system_prompt: str = ""             # 自定义系统提示词（可用 {coords} {commands} 占位）
     max_history: int = 6
+    assist_tier: str = "auto"           # auto | strong | standard | assisted（模型强弱自适应补偿档位）
     description: str = ""
 
     # -- 构造
@@ -143,6 +145,7 @@ class CustomModelSpec:
                 raise ValueError("custom_http 非流式需要 response_text_path")
         self.max_image_side = int(min(4096, max(128, int(self.max_image_side))))
         self.max_tokens = int(max(16, int(self.max_tokens)))
+        self.assist_tier = str(self.assist_tier or "auto").strip().lower()
         return self
 
     # -- 运行期解析（环境变量）
@@ -367,7 +370,8 @@ RULES = """规则：
 - 只执行用户指令要求的操作；不要在终端里输入下载执行、提权、删除系统文件之类的命令。"""
 
 
-def build_system_prompt(spec: CustomModelSpec, mapper: CoordMapper) -> str:
+def build_system_prompt(spec: CustomModelSpec, mapper: CoordMapper,
+                        capability: Optional[model_adapter.ModelCapabilityProfile] = None) -> str:
     if spec.action_protocol == "json_actions":
         body = JSON_ACTIONS
     elif spec.action_protocol == "tool_call":
@@ -377,10 +381,15 @@ def build_system_prompt(spec: CustomModelSpec, mapper: CoordMapper) -> str:
     coords = "坐标系：" + mapper.describe()
     if spec.system_prompt:
         return spec.system_prompt.replace("{coords}", coords).replace("{commands}", body)
-    return "\n".join(["你是桌面操作规划器。根据截图（如有）、元素表和用户指令，规划要执行的界面动作。", coords, body, RULES])
+    parts = ["你是桌面操作规划器。根据截图（如有）、元素表和用户指令，规划要执行的界面动作。", coords, body]
+    if capability is not None and capability.inject_examples and spec.action_protocol == "streaming_dsl":
+        parts.append(model_adapter.ASSISTED_FEW_SHOT)
+    parts.append(RULES)
+    return "\n".join(parts)
 
 
-def build_context_text(req: PlanRequest, mapper: CoordMapper, nonce: str, vision_on: bool, max_history: int = 6) -> str:
+def build_context_text(req: PlanRequest, mapper: CoordMapper, nonce: str, vision_on: bool, max_history: int = 6,
+                       capability: Optional[model_adapter.ModelCapabilityProfile] = None) -> str:
     f = req.frame
     plat = f.platform.value if isinstance(f.platform, Platform) else str(f.platform)
     head = (f"平台：{plat}；执行模式：{ExecutionMode.parse(req.mode).value}；第 {req.round} 轮；"
@@ -389,6 +398,10 @@ def build_context_text(req: PlanRequest, mapper: CoordMapper, nonce: str, vision
         head += "本轮没有截图：请只依据元素表用 #N 操作；无法确定目标时用 say 说明并 done。"
     parts = [head, fence_untrusted("前台窗口", f"进程：{f.process_name}\n标题：{f.window_title}", nonce)]
     table = req.elements.to_prompt(f.width, f.height, mapper) if len(req.elements) else "（无：自绘界面，请按截图坐标操作）"
+    if capability is not None and capability.inject_candidates and len(req.elements):
+        hints = model_adapter.format_candidate_hints(req.task, req.elements)
+        if hints:
+            table = hints + "\n" + table
     parts.append(fence_untrusted("元素表", table, nonce))
     if req.history:
         parts.append(fence_untrusted("历史动作与结果", "\n".join(req.history[-max(1, max_history):]), nonce))
@@ -534,10 +547,12 @@ class DslEmitter:
     streaming_dsl：原样透传；json_actions：按行缓冲，每凑齐一行 JSON 就转成 DSL（非 JSON 行当作 DSL 透传）；
     tool_call：工具调用参数完整后转换；整轮没有任何工具调用时，把文本当 json_actions 兜底解析。"""
 
-    def __init__(self, protocol: str, space: str):
+    def __init__(self, protocol: str, space: str, repair: bool = True):
         self.protocol, self.space = protocol, space
+        self.repair = bool(repair)
         self._buf = ""
         self._text = ""
+        self._think = model_adapter.ThinkTagFilter()
         self.tool_calls = 0
         self.bad = 0
 
@@ -555,15 +570,31 @@ class DslEmitter:
             if not dsl:
                 self.bad += 1
             return "".join(d + "\n" for d in dsl)
+        if self.repair:
+            s = model_adapter.repair_dsl_line(s)
+            if not s:
+                return ""
         return s + "\n"
 
     def text(self, chunk: str) -> str:
-        if self.protocol == "streaming_dsl":
-            return chunk
-        if self.protocol == "tool_call":
-            self._text += chunk
+        clean = self._think.feed(chunk) if self.repair else chunk
+        if not clean:
             return ""
-        self._buf += chunk
+        if self.protocol == "streaming_dsl":
+            if not self.repair:
+                return clean
+            self._buf += clean
+            out = ""
+            while "\n" in self._buf:
+                line, self._buf = self._buf.split("\n", 1)
+                repaired = model_adapter.repair_dsl_line(line)
+                if repaired:
+                    out += repaired + "\n"
+            return out
+        if self.protocol == "tool_call":
+            self._text += clean
+            return ""
+        self._buf += clean
         out = ""
         while "\n" in self._buf:
             line, self._buf = self._buf.split("\n", 1)
@@ -586,14 +617,24 @@ class DslEmitter:
         return "".join(d + "\n" for d in dsl)
 
     def finish(self, truncated: bool) -> str:
+        flushed = self._think.flush() if self.repair else ""
         if self.protocol == "streaming_dsl":
-            return ""
+            if not self.repair:
+                return ""
+            rest, self._buf = self._buf + flushed, ""
+            if not rest.strip():
+                return ""
+            if truncated:
+                return rest  # 保留无换行的截断残行，交由 LineParser.finish(truncated=True) 记入 dropped
+            repaired = model_adapter.repair_dsl_line(rest)
+            return (repaired + "\n") if repaired else ""
         if self.protocol == "tool_call":
+            self._text += flushed
             if self.tool_calls or not self._text.strip():
                 return ""
             self.protocol, self._buf, self._text = "json_actions", self._text, ""
             return self.text("") + self.finish(truncated)
-        rest, self._buf = self._buf, ""
+        rest, self._buf = self._buf + flushed, ""
         if not rest.strip():
             return ""
         if truncated:
@@ -602,6 +643,10 @@ class DslEmitter:
         s = rest.strip()
         if s.startswith(("{", "[")):
             return self._line(s)
+        if self.repair:
+            s = model_adapter.repair_dsl_line(s)
+            if not s:
+                return ""
         return s + "\n"
 
 
@@ -1023,6 +1068,15 @@ class ProviderPlanner:
     def vision(self) -> bool:
         return bool(self.spec.vision)
 
+    @property
+    def capability(self) -> model_adapter.ModelCapabilityProfile:
+        ov = None if self.spec.assist_tier in ("", "auto") else self.spec.assist_tier
+        if ov is None and self.env is not None:
+            ov = self.env.get("AV_MODEL_ASSIST", "auto")
+        return model_adapter.infer_capability(
+            self.model, vision=self.spec.vision, wire_format=self.spec.wire_format, override=ov,
+        )
+
     def key(self) -> str:
         return self.spec.resolve_key(self.env)
 
@@ -1030,7 +1084,9 @@ class ProviderPlanner:
         return self.spec.auth == "none" or bool(self.key())
 
     def public(self) -> Dict[str, Any]:
-        return self.spec.public(self.env)
+        info = self.spec.public(self.env)
+        info["capability"] = self.capability.to_dict()
+        return info
 
     def close(self) -> None:
         self.transport.close()
@@ -1052,8 +1108,9 @@ class ProviderPlanner:
             raw = frame_image(f, spec.max_image_side, "png" if spec.image_format == "png" else "jpeg", spec.jpeg_quality)
             img = _image_parts(raw)
         model = self.model
-        system = build_system_prompt(spec, mapper)
-        user = build_context_text(req, mapper, nonce or new_nonce(), img is not None, spec.max_history)
+        cap = self.capability
+        system = build_system_prompt(spec, mapper, capability=cap)
+        user = build_context_text(req, mapper, nonce or new_nonce(), img is not None, spec.max_history, capability=cap)
         body = self.adapter.body(spec, model, system, user, img)
         if spec.extra_body:
             body = _deep_merge(body, spec.extra_body)
@@ -1107,7 +1164,7 @@ class ProviderPlanner:
 
     def _run(self, prep: Prepared, timing: PlanTiming, mapper: CoordMapper) -> Iterator[Tuple[int, str]]:
         spec, key = self.spec, self.key()
-        emitter = DslEmitter(spec.action_protocol, mapper.space)
+        emitter = DslEmitter(spec.action_protocol, mapper.space, repair=self.capability.repair_output)
         self.last_emitter = emitter
         tools: Dict[Any, List[str]] = {}       # 槽位 → [名字, 参数缓冲]
         order: List[Any] = []

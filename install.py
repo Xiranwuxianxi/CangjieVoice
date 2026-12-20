@@ -42,8 +42,22 @@ def ensure_executable(p: Path, windows=None):
 
 AV_CMD = str(launcher_path())
 NAME = "agent-voice"
+DESKTOP_NAME = "agentvoice-desktop"
 DRY = "--dry-run" in sys.argv
 REMOVE = "--remove" in sys.argv
+
+
+def desktop_python(root=ROOT, windows=None):
+    windows = (os.name == "nt") if windows is None else windows
+    venv = Path(root) / ".venv"
+    cands = [venv / "Scripts" / "python.exe"] if windows else [venv / "bin" / "python3", venv / "bin" / "python"]
+    for p in cands:
+        if p.is_file():
+            return str(p)
+    return sys.executable
+
+
+DESKTOP_PY = desktop_python()
 
 
 def backup(p: Path):
@@ -74,13 +88,17 @@ def edit_json(p: Path, path: list, value):
 
 def edit_codex(p: Path):
     text = p.read_text("utf-8") if p.exists() else ""
-    # 整段删除：表头行 + 其后所有不以 [ 开头的行
-    block_re = re.compile(rf"\n*^\[mcp_servers\.{re.escape(NAME)}\][ \t]*\n(?:^(?!\[).*\n?)*", re.M)
-    text2 = block_re.sub("", text)
-    if not REMOVE:
-        cmd = AV_CMD.replace("'", "")
-        text2 = text2.rstrip("\n") + (f"\n\n[mcp_servers.{NAME}]\ncommand = '{cmd}'\nargs = [\"mcp\"]\n"
-                                      f"tool_timeout_sec = 600\n")
+    text2 = text
+    for sec_name, cmd_str, args_toml in (
+        (NAME, AV_CMD, '["mcp"]'),
+        (DESKTOP_NAME, DESKTOP_PY, '["-m", "desktop", "mcp"]'),
+    ):
+        block_re = re.compile(rf"\n*^\[mcp_servers\.{re.escape(sec_name)}\][ \t]*\n(?:^(?!\[).*\n?)*", re.M)
+        text2 = block_re.sub("", text2)
+        if not REMOVE:
+            cmd = cmd_str.replace("'", "")
+            text2 = text2.rstrip("\n") + (f"\n\n[mcp_servers.{sec_name}]\ncommand = '{cmd}'\nargs = {args_toml}\n"
+                                          f"tool_timeout_sec = 600\n")
     if text2 == text:
         return "已是最新" if not REMOVE else "未注册，跳过"
     if not DRY:
@@ -93,35 +111,62 @@ def claude_code():
     """优先用官方命令（~/.claude.json 会被运行中的 Claude Code 频繁重写，直接改可能被覆盖）。"""
     import subprocess
     exe = shutil.which("claude")
-    if exe:
-        listed = subprocess.run([exe, "mcp", "get", NAME], capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", timeout=60)
-        exists = listed.returncode == 0
-        if REMOVE and not exists:
-            return "未注册，跳过"
-        if DRY:
-            return "将" + ("删除" if REMOVE else ("更新" if exists else "写入")) + "（claude mcp）"
-        if exists:
-            subprocess.run([exe, "mcp", "remove", NAME, "-s", "user"], capture_output=True, timeout=60)
-        if REMOVE:
-            return "已删除（claude mcp）"
-        r = subprocess.run([exe, "mcp", "add", "-s", "user", NAME, "--", AV_CMD, "mcp"], capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=60)
-        if r.returncode == 0:
-            return "已写入（claude mcp）"
-    return edit_json(HOME / ".claude.json", ["mcpServers", NAME],
-                     None if REMOVE else {"type": "stdio", "command": AV_CMD, "args": ["mcp"], "env": {}})
+    results = []
+    specs = [
+        (NAME, [AV_CMD, "mcp"], {"type": "stdio", "command": AV_CMD, "args": ["mcp"], "env": {}}),
+        (DESKTOP_NAME, [DESKTOP_PY, "-m", "desktop", "mcp"],
+         {"type": "stdio", "command": DESKTOP_PY, "args": ["-m", "desktop", "mcp"], "env": {}}),
+    ]
+    for srv_name, cli_cmd, json_val in specs:
+        if exe:
+            listed = subprocess.run([exe, "mcp", "get", srv_name], capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace", timeout=60)
+            exists = listed.returncode == 0
+            if REMOVE and not exists:
+                results.append(f"{srv_name}:未注册")
+                continue
+            if DRY:
+                results.append(f"{srv_name}:将" + ("删除" if REMOVE else ("更新" if exists else "写入")))
+                continue
+            if exists:
+                subprocess.run([exe, "mcp", "remove", srv_name, "-s", "user"], capture_output=True, timeout=60)
+            if REMOVE:
+                results.append(f"{srv_name}:已删除")
+                continue
+            r = subprocess.run([exe, "mcp", "add", "-s", "user", srv_name, "--", *cli_cmd], capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=60)
+            if r.returncode == 0:
+                results.append(f"{srv_name}:已写入")
+                continue
+        results.append(f"{srv_name}:{edit_json(HOME / '.claude.json', ['mcpServers', srv_name], None if REMOVE else json_val)}")
+    return "；".join(results)
+
+
+def _edit_opencode():
+    p = HOME / ".config" / "opencode" / "opencode.json"
+    r1 = edit_json(p, ["mcp", "servers", NAME],
+                   None if REMOVE else {"type": "local", "command": [AV_CMD, "mcp"], "enabled": True})
+    r2 = edit_json(p, ["mcp", "servers", DESKTOP_NAME],
+                   None if REMOVE else {"type": "local", "command": [DESKTOP_PY, "-m", "desktop", "mcp"],
+                                        "cwd": str(ROOT), "enabled": True})
+    return f"{NAME}:{r1}；{DESKTOP_NAME}:{r2}"
+
+
+def _edit_gemini():
+    p = HOME / ".gemini" / "settings.json"
+    r1 = edit_json(p, ["mcpServers", NAME],
+                   None if REMOVE else {"command": AV_CMD, "args": ["mcp"], "timeout": 600000})
+    r2 = edit_json(p, ["mcpServers", DESKTOP_NAME],
+                   None if REMOVE else {"command": DESKTOP_PY, "args": ["-m", "desktop", "mcp"],
+                                        "cwd": str(ROOT), "timeout": 600000})
+    return f"{NAME}:{r1}；{DESKTOP_NAME}:{r2}"
 
 
 # agent 名 → (是否已安装的判断目录, 注册函数)
 MCP = {
     "Claude Code": (HOME / ".claude", claude_code),
-    "opencode": (HOME / ".config" / "opencode", lambda: edit_json(
-        HOME / ".config" / "opencode" / "opencode.json", ["mcp", "servers", NAME],
-        None if REMOVE else {"type": "local", "command": [AV_CMD, "mcp"], "enabled": True})),
-    "Gemini CLI": (HOME / ".gemini", lambda: edit_json(
-        HOME / ".gemini" / "settings.json", ["mcpServers", NAME],
-        None if REMOVE else {"command": AV_CMD, "args": ["mcp"], "timeout": 600000})),
+    "opencode": (HOME / ".config" / "opencode", _edit_opencode),
+    "Gemini CLI": (HOME / ".gemini", _edit_gemini),
     "Codex": (HOME / ".codex", lambda: edit_codex(HOME / ".codex" / "config.toml")),
 }
 

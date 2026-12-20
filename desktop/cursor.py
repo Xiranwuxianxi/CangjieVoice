@@ -72,9 +72,10 @@ def _env_float(name: str, default: float, lo: float, hi: float) -> float:
 class CursorConfig:
     enabled: bool = True
     theme: str = "cyan"
-    motion_ms: float = 110.0       # 滑行时长（毫秒），0=瞬移
-    ripple_ms: float = 240.0       # 点击涟漪时长（毫秒，异步播放不阻塞点击）
-    idle_hide_s: float = 2.5       # 静止多久自动淡出隐藏
+    motion_ms: float = 220.0       # 自然人手基准滑行时长（毫秒，按距离自适应 140–360ms）；0=瞬移
+    adaptive_speed: bool = True    # 费茨定律距离自适应：近距离轻快、跨屏从容，如真人自然移动
+    ripple_ms: float = 260.0       # 点击涟漪时长（毫秒，异步播放不阻塞点击）
+    idle_hide_s: float = 2.8       # 静止多久自动淡出隐藏
     fps: int = 60
     preview_dry_run: bool = False  # dry-run 预览模式下是否也展示虚拟光标
 
@@ -86,9 +87,10 @@ class CursorConfig:
         cfg = cls(
             enabled=_env_bool("AV_VIRTUAL_CURSOR", True),
             theme=theme,
-            motion_ms=_env_float("AV_VIRTUAL_CURSOR_MS", 110.0, 0.0, 1200.0),
-            ripple_ms=_env_float("AV_VIRTUAL_CURSOR_RIPPLE_MS", 240.0, 0.0, 1500.0),
-            idle_hide_s=_env_float("AV_VIRTUAL_CURSOR_HIDE_S", 2.5, 0.2, 60.0),
+            motion_ms=_env_float("AV_VIRTUAL_CURSOR_MS", 220.0, 0.0, 1200.0),
+            adaptive_speed=_env_bool("AV_VIRTUAL_CURSOR_ADAPTIVE", True),
+            ripple_ms=_env_float("AV_VIRTUAL_CURSOR_RIPPLE_MS", 260.0, 0.0, 1500.0),
+            idle_hide_s=_env_float("AV_VIRTUAL_CURSOR_HIDE_S", 2.8, 0.2, 60.0),
         )
         for k, v in overrides.items():
             if v is not None and hasattr(cfg, k):
@@ -102,6 +104,7 @@ class CursorConfig:
             "enabled": self.enabled,
             "theme": self.theme,
             "motion_ms": self.motion_ms,
+            "adaptive_speed": self.adaptive_speed,
             "ripple_ms": self.ripple_ms,
             "idle_hide_s": self.idle_hide_s,
             "fps": self.fps,
@@ -111,29 +114,41 @@ class CursorConfig:
 
 # ---------------------------------------------------------------- 轨迹与矢量光栅化
 
+def adaptive_motion_ms(start: Tuple[int, int], end: Tuple[int, int], base_ms: float = 220.0) -> float:
+    """按移动距离做人手费茨定律自适应：短移轻快 (~145ms)，长跨屏从容平滑 (~340ms)，绝不瞬移也不拖沓。"""
+    if base_ms <= 0:
+        return 0.0
+    dist = math.hypot(end[0] - start[0], end[1] - start[1])
+    if dist < 2.0:
+        return 0.0
+    scale = 0.65 + 0.55 * min(1.6, math.log1p(dist / 90.0) / math.log1p(6.0))
+    return round(min(380.0, max(120.0, base_ms * scale)), 1)
+
+
 def bezier_glide(
     start: Tuple[int, int],
     end: Tuple[int, int],
     duration_ms: float,
     fps: int = 60,
 ) -> List[Tuple[int, int]]:
-    """生成带轻微自然弧线的二次贝塞尔平滑轨迹（cubic ease-out），不含起点、必含终点。"""
+    """生成带轻微自然弧线的二次贝塞尔平滑轨迹（自然人手 S-curve 加减速），不含起点、必含终点。"""
     sx, sy = int(start[0]), int(start[1])
     ex, ey = int(end[0]), int(end[1])
     if duration_ms <= 0 or (sx, sy) == (ex, ey):
         return [(ex, ey)]
     dx, dy = ex - sx, ey - sy
     dist = math.hypot(dx, dy)
-    steps = max(2, min(48, int(round(duration_ms * max(15, fps) / 1000.0))))
-    # 轻微垂直弧偏：让虚拟鼠标看起来像有惯性的独立指针，又绝不绕远路
-    bend = min(26.0, dist * 0.075)
+    steps = max(2, min(54, int(round(duration_ms * max(15, fps) / 1000.0))))
+    # 轻微垂直弧偏：像真人手腕微弧移动，自然无感、绝不绕远
+    bend = min(22.0, dist * 0.06)
     nx, ny = (-dy / dist, dx / dist) if dist > 1e-3 else (0.0, 0.0)
     cx = (sx + ex) * 0.5 + nx * bend
     cy = (sy + ey) * 0.5 + ny * bend
     pts: List[Tuple[int, int]] = []
     for i in range(1, steps + 1):
         u = i / steps
-        t = 1.0 - (1.0 - u) ** 3  # cubic ease-out：启动干脆、落点稳
+        # 平滑 S 曲线（ease-in-out + 轻缓落点）：起步顺滑、落点精准不生硬
+        t = u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
         omt = 1.0 - t
         px = omt * omt * sx + 2.0 * omt * t * cx + t * t * ex
         py = omt * omt * sy + 2.0 * omt * t * cy + t * t * ey
@@ -1195,7 +1210,14 @@ class VirtualCursor:
         target = (int(x), int(y))
         with self._lock:
             origin = start if start is not None else (self.position or target)
-            ms = self.config.motion_ms if duration_ms is None else max(0.0, float(duration_ms))
+            if duration_ms is not None:
+                ms = max(0.0, float(duration_ms))
+            elif self.config.motion_ms <= 0:
+                ms = 0.0
+            elif self.config.adaptive_speed:
+                ms = adaptive_motion_ms(origin, target, self.config.motion_ms)
+            else:
+                ms = self.config.motion_ms
             pts = bezier_glide(origin, target, ms, fps=self.config.fps)
         step_s = (ms / 1000.0 / len(pts)) if (ms > 0 and len(pts) > 1) else 0.0
         for idx, (px, py) in enumerate(pts):

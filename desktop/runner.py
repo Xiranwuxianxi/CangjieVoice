@@ -509,6 +509,10 @@ class DesktopRunner:
                 rep.timing["vision_upgrade"] = "static"
             self._feedback(decision.changed)
             self.remember(history, f"[屏幕{'有变化' if decision.changed else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
+            if not decision.changed:
+                cap = getattr(self.planner, "capability", None)
+                if cap is None or getattr(cap, "stuck_recovery", True):
+                    self.remember(history, "[纠偏提示：上一步操作后画面无变化，请改用元素表 #N 编号、快捷键或 open，避免重复点击同一位置]")
         return ctx.finish()
 
 

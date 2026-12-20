@@ -33,6 +33,7 @@ if str(ROOT) not in sys.path:
 
 import settings_store  # noqa: E402
 from desktop.deepseek import KeepAliveTransport, iter_sse  # noqa: E402
+from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -379,6 +380,7 @@ class FastVoiceBrain:
             stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
             pooled = True
         finished = False
+        think_filter = ThinkTagFilter()
         try:
             for data in iter_sse(stream):
                 if data == "[DONE]":
@@ -394,7 +396,12 @@ class FastVoiceBrain:
                 delta = choices[0].get("delta") or {}
                 piece = delta.get("content") or ""
                 if piece:
-                    yield piece
+                    clean = think_filter.feed(piece)
+                    if clean:
+                        yield clean
+            tail = think_filter.flush()
+            if tail:
+                yield tail
         finally:
             if pooled:
                 stream.finish(drain=finished)
