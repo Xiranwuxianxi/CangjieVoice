@@ -282,11 +282,13 @@ class FastVoiceBrain:
         config: Optional[FastChatConfig] = None,
         transport: Optional[KeepAliveTransport] = None,
         desktop_executor: Optional[Callable[[str], Optional[str]]] = None,
+        control_fn: Optional[Callable[[str, object], dict]] = None,
         clock: Callable[[], float] = time.perf_counter,
     ):
         self.config = config or discover_config()
         self.transport = transport or KeepAliveTransport(max_idle=2)
         self.desktop_executor = desktop_executor
+        self.control_fn = control_fn
         self.clock = clock
         self.history: List[Dict[str, str]] = []
         self._runner = None
@@ -341,8 +343,32 @@ class FastVoiceBrain:
         res = self._runner.run(text, mode=mode)
         return res.summary or "好的，已经帮你弄好了。"
 
+    def _try_volume(self, text: str) -> Optional[str]:
+        if self.control_fn is None:
+            return None
+        from server import parse_voice_volume_cmd
+        cmd = parse_voice_volume_cmd(text)
+        if not cmd:
+            return None
+        kind, val = cmd
+        if kind == "set":
+            r = self.control_fn("volume", val)
+        elif kind == "delta":
+            r = self.control_fn("volume_up" if val > 0 else "volume_down", abs(val))
+        else:
+            r = self.control_fn("volume_mute", None)
+        pct = r.get("volume_pct")
+        if pct is None and "volume" in r:
+            pct = round(float(r["volume"]) * 100)
+        if pct == 0:
+            return "好的，我的声音已静音。"
+        return f"好的，我的音量已调到百分之{pct}。" if pct is not None else "好的，我的音量已调好。"
+
     def try_instant(self, text: str) -> Optional[str]:
-        """0-LLM 秒级拦截：礼貌寒暄 / 打开切换软件 / 语音打字 / 表单填写。"""
+        """0-LLM 秒级拦截：独立音量调节 / 礼貌寒暄 / 打开切换软件 / 语音打字 / 表单填写。"""
+        vol_reply = self._try_volume(text)
+        if vol_reply:
+            return vol_reply
         reply = _fast_courtesy(text)
         if reply:
             return reply
@@ -467,7 +493,10 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     import av
     av.ensure_server()
     client = LocalAVClient(av_url)
-    brain = FastVoiceBrain(cfg)
+    brain = FastVoiceBrain(
+        cfg,
+        control_fn=lambda action, value: client.call("/control", {"action": action, "value": value}, timeout=5.0),
+    )
     agent = cfg.agent_name or "AgentVoice"
 
     def say_fn(text: str, wait: bool, record: bool) -> dict:

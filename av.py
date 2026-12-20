@@ -7,6 +7,8 @@
                           入队后立即返回，不等念完：干活前的短应答（“好的，马上点”）用它，边说边做
   av listen               只听，打印用户说的话
   av chat                 极速直连模式（关闭慢思考 + Keep-Alive 流式边出字边念 + 0-LLM 桌面秒通道，~0.6s 开口）
+  av volume [值|+10|-10|mute]
+                          单独查看或调节 AgentVoice 播报音量（0%~150%，不影响电脑其他软件声音）
   av status               服务状态
   av history [--limit N] [--agent 名字]
                           打印最近的语音对话记录（Markdown）和本地 .md 文件路径；服务没运行时直接读当天文件
@@ -239,8 +241,12 @@ MCP_TOOLS = [
          "required": ["text"]}},
     {"name": "voice_listen", "description": "只听：等用户说完一句话并返回文字。进入语音模式或 voice_reply 超时没听到时使用。",
      "inputSchema": {"type": "object", "properties": {"timeout": _T}}},
-    {"name": "voice_status", "description": "查看语音服务状态（是否在运行、谁在说话、谁在听）。",
+    {"name": "voice_status", "description": "查看语音服务状态（是否在运行、谁在说话、谁在听、独立音量）。",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "voice_volume", "description": "单独查看或调节 AgentVoice 自身播报音量（0%~150%，只调 AgentVoice，绝不改系统主音量和其他软件声音）。"
+     "value 可填 0.6 / '60%' / '+15%' / '-15%' / 'mute'；不填则返回当前音量。",
+     "inputSchema": {"type": "object", "properties": {
+         "value": {"type": "string", "description": "目标音量（如 '50%'、'0.5'、'+15%'、'-15%'、'mute'）；省略则只查询"}}}},
     {"name": "voice_history", "description": "取回最近的语音对话记录（Markdown，含说话人、时间、打断标记）和本地 .md 记录文件路径。"
      "退出语音模式或完成阶段任务时调用，并把纪要写进聊天正文留痕。不会启动语音服务。",
      "inputSchema": {"type": "object", "properties": {
@@ -278,6 +284,17 @@ def mcp_serve():
         timeout = float(args.get("timeout") or 55)
         if name == "voice_status":
             return json.dumps(call("/state"), ensure_ascii=False) if alive() else "AgentVoice 未运行（调用任一语音工具会自动启动）"
+        if name == "voice_volume":
+            ensure_server()
+            val = args.get("value")
+            if val is None or str(val).strip() == "":
+                st = call("/state")
+                return f"当前 AgentVoice 独立音量：{st.get('volume_pct', 100)}%"
+            s = str(val).strip().lower()
+            r = call("/control", {"action": "volume_mute"} if s in ("mute", "toggle") else {"action": "volume", "value": val})
+            if r.get("error"):
+                return r["error"]
+            return f"AgentVoice 独立音量已调至 {r.get('volume_pct', 100)}%（不影响系统其他声音）"
         if name == "voice_history":
             return do_history(args.get("limit") or 30, args.get("agent") or None)
         ensure_server()
@@ -381,6 +398,20 @@ def main(argv):
     ensure_server()
     if cmd == "stop-voice":
         call("/control", {"action": "stop"})
+        return
+    if cmd == "volume":
+        val = text.strip()
+        if not val:
+            st = call("/state")
+            out(f"AgentVoice 独立音量：{st.get('volume_pct', 100)}%")
+        elif val.lower() in ("mute", "toggle"):
+            r = call("/control", {"action": "volume_mute"})
+            out(f"AgentVoice 独立音量：{r.get('volume_pct', 100)}%")
+        else:
+            r = call("/control", {"action": "volume", "value": val})
+            if r.get("error"):
+                sys.exit(r["error"])
+            out(f"AgentVoice 独立音量已调至 {r.get('volume_pct', 100)}%")
         return
     if cmd in ("say", "reply") and not text.strip():
         sys.exit("缺少要说的文本")

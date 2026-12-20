@@ -9,7 +9,8 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 
 ## 两种接入方式（功能相同，任选其一）
 
-- **有 MCP 工具时优先用**：`voice_reply(text)`、`voice_say(text, wait)`、`voice_listen()`、`voice_status()`、`voice_history(limit, agent)`（来自 MCP 服务器 agent-voice）。用法与下面的命令一一对应。
+- **有 MCP 工具时优先用**：`voice_reply(text)`、`voice_say(text, wait)`、`voice_listen()`、`voice_volume(value)`、`voice_status()`、`voice_history(limit, agent)`（来自 MCP 服务器 agent-voice）。用法与下面的命令一一对应。
+  - 用户要求**单独调高/调低/静音你的声音**（不影响电脑其他软件声音）时，直接调用 `voice_volume(value)`（或 `av volume 60%` / `av volume -15%`），不要去调系统主音量。
 - **没有 MCP 时用命令行 `av`**，见下文。
 
 ## 命令

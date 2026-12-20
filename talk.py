@@ -102,9 +102,10 @@ def agent_openai(text: str, history: list):
 class Player:
     """往扬声器推音频；out_path 不为空时改为写文件（无声测试用）。"""
 
-    def __init__(self, sr: int, out_path: str = "", on_played=None):
+    def __init__(self, sr: int, out_path: str = "", on_played=None, volume: float = 1.0):
         self.sr, self.buf, self.lock = sr, np.zeros(0, np.float32), threading.Lock()
         self.on_played = on_played  # 回调：实际送到扬声器的每一块音频（给回声消除做参考）
+        self.volume = self._clamp_volume(volume)
         self.last_audio = 0.0
         self.out_path, self.rec = out_path, []
         if out_path:
@@ -112,10 +113,29 @@ class Player:
         self.stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32", callback=self._cb, blocksize=1024)
         self.stream.start()
 
+    @staticmethod
+    def _clamp_volume(v: float) -> float:
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return 1.0
+        return round(min(1.5, max(0.0, x)), 3)
+
+    def set_volume(self, v: float) -> float:
+        vol = self._clamp_volume(v)
+        with self.lock:
+            self.volume = vol
+        return vol
+
     def _cb(self, out, frames, *_):
         with self.lock:
             n = min(frames, len(self.buf))
-            out[:n, 0] = self.buf[:n]
+            vol = self.volume
+            if n:
+                chunk = self.buf[:n]
+                if vol != 1.0:
+                    chunk = np.clip(chunk * vol, -1.0, 1.0)
+                out[:n, 0] = chunk
             out[n:, 0] = 0
             self.buf = self.buf[n:]
             if n:
@@ -125,7 +145,8 @@ class Player:
 
     def push(self, a):
         if self.out_path:
-            self.rec.append(a)
+            vol = self.volume
+            self.rec.append(np.clip(a * vol, -1.0, 1.0) if vol != 1.0 else a)
             self.last_audio = time.perf_counter() + len(a) / self.sr  # 假装播放完的时间
             return
         with self.lock:

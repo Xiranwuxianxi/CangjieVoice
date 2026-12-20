@@ -114,6 +114,76 @@ def courtesy_reply(text: str) -> str:
     return ""
 
 
+VOLUME_MIN = 0.0
+VOLUME_MAX = 1.5
+VOLUME_STEP = 0.15
+_OTHER_AUDIO_RE = re.compile(r"电脑|系统|全局|主音量|视频|音乐|网页|游戏|浏览器|微信|歌曲|system|computer|pc", re.I)
+_VOL_SET_RE = re.compile(
+    r"(?:把?(?:你(?:的)?|语音|播报|助手)?(?:音量|声音)?(?:调|设|改|降|升)?(?:到|成|为)?\s*百分之\s*(\d{1,3})|"
+    r"(?:把?(?:你(?:的)?|语音|播报|助手)?(?:音量|声音)(?:调|设|改|降|升)?(?:到|成|为)?|volume(?:\s+to)?)\s*(\d{1,3})\s*%?)",
+    re.I,
+)
+_VOL_UP_RE = re.compile(
+    r"(?:(?:你(?:的)?|语音|播报)?(?:声音|音量).{0,4}(?:大|高|响|调大|调高|提高|加)|(?:大|高|响)一[点些]|"
+    r"volume\s*up|louder|turn\s+(?:your\s+)?volume\s+up)",
+    re.I,
+)
+_VOL_DOWN_RE = re.compile(
+    r"(?:(?:你(?:的)?|语音|播报)?(?:声音|音量).{0,4}(?:小|低|轻|调小|调低|降低|减)|(?:小|低|轻)一[点些]|"
+    r"volume\s*down|quieter|softer|turn\s+(?:your\s+)?volume\s+down)",
+    re.I,
+)
+_VOL_MUTE_RE = re.compile(r"(?:(?:你(?:的)?|语音|播报)(?:声音|音量)?(?:静音|关掉|闭嘴)|mute\s+(?:your\s+)?voice)", re.I)
+_VOL_UNMUTE_RE = re.compile(r"(?:恢复(?:你(?:的)?|语音|播报)?(?:声音|音量)|取消(?:语音|播报)静音|unmute\s+(?:your\s+)?voice)", re.I)
+
+
+def clamp_volume(v: float) -> float:
+    return round(min(VOLUME_MAX, max(VOLUME_MIN, float(v))), 2)
+
+
+def parse_volume_value(value, current: float = 1.0) -> float | None:
+    """解析独立音量参数：支持 0..1.5 浮点、2..150 整数百分比、'60%'、'+10' / '-15%'。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        x = float(value)
+        return clamp_volume(x / 100.0 if x > 1.5 else x)
+    s = str(value).strip()
+    if not s:
+        return None
+    rel = s[0] in ("+", "-")
+    pct = s.endswith("%")
+    num_s = s[:-1].strip() if pct else s
+    try:
+        x = float(num_s)
+    except ValueError:
+        return None
+    if pct or abs(x) > 1.5:
+        x = x / 100.0
+    return clamp_volume(current + x if rel else x)
+
+
+def parse_voice_volume_cmd(text: str) -> tuple[str, float] | None:
+    """识别口语中仅针对 AgentVoice 自身的独立调音指令；涉及电脑/系统/其他软件音量返回 None。"""
+    s = re.sub(r"[。.!！?？~～]+$", "", (text or "").strip())
+    if not s or len(s) > 32 or _OTHER_AUDIO_RE.search(s):
+        return None
+    if _VOL_MUTE_RE.search(s):
+        return ("set", 0.0)
+    if _VOL_UNMUTE_RE.search(s):
+        return ("unmute", 0.0)
+    m = _VOL_SET_RE.search(s)
+    if m and any(k in s.lower() for k in ("音量", "声音", "volume")):
+        raw = m.group(1) or m.group(2)
+        if raw is not None:
+            return ("set", clamp_volume(int(raw) / 100.0))
+    if _VOL_DOWN_RE.search(s):
+        return ("delta", -VOLUME_STEP)
+    if _VOL_UP_RE.search(s):
+        return ("delta", VOLUME_STEP)
+    return None
+
+
 def split_speech(text: str) -> list[str]:
     """自然流利分句（配合 ~100ms 极速 TTS）：
     - 整段 ≤ 28 字时一口气说完（不再逢逗号硬切，语调如真人连贯）；
@@ -250,7 +320,7 @@ class VoiceService:
         if not a.no_aec and not a.out:
             from aec import EchoCanceller
             self.aec = EchoCanceller()
-        self.player = Player(self.voice.sr, a.out, on_played=self._played if self.aec else None)
+        self.player = Player(self.voice.sr, a.out, on_played=self._played if self.aec else None, volume=self.volume)
         if not a.out:
             threading.Thread(target=self._prewarm_cache, name="tts-prewarm", daemon=True).start()
 
@@ -319,6 +389,76 @@ class VoiceService:
         self._ack_seq = 0
         self._ack_idx = 0
         self._ack_timer: threading.Timer | None = None
+        # AgentVoice 独立播报音量（仅缩放本应用输出，绝不改动系统主音量），持久化到 prefs.json
+        self.volume = self._load_volume()
+        self._last_nonzero_volume = self.volume if self.volume > 0 else 1.0
+
+    def _prefs_path(self) -> Path | None:
+        env_p = (os.environ.get("AV_PREFS_PATH") or "").strip()
+        if env_p:
+            return Path(env_p)
+        if self.history.persist and self.history.dir:
+            return Path(self.history.dir) / "prefs.json"
+        return None
+
+    def _load_volume(self) -> float:
+        p = self._prefs_path()
+        if p and p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                v = parse_volume_value(data.get("volume"))
+                if v is not None:
+                    return v
+            except Exception:
+                pass
+        env_v = parse_volume_value(os.environ.get("AV_VOLUME"))
+        return env_v if env_v is not None else 1.0
+
+    def _save_volume(self) -> None:
+        p = self._prefs_path()
+        if not p:
+            return
+        try:
+            data = {}
+            if p.is_file():
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    data = {}
+            data["volume"] = round(self.volume, 2)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(p)
+        except OSError:
+            pass
+
+    def set_volume(self, value) -> float:
+        v = parse_volume_value(value, current=self.volume)
+        if v is None:
+            return self.volume
+        self.volume = v
+        if v > 0:
+            self._last_nonzero_volume = v
+        if self.player is not None and hasattr(self.player, "set_volume"):
+            self.player.set_volume(v)
+        self._save_volume()
+        return self.volume
+
+    def apply_voice_volume(self, text: str) -> str:
+        cmd = parse_voice_volume_cmd(text)
+        if not cmd:
+            return ""
+        kind, val = cmd
+        if kind == "set":
+            v = self.set_volume(val)
+        elif kind == "delta":
+            v = self.set_volume(self.volume + val)
+        else:
+            v = self.set_volume(self._last_nonzero_volume or 1.0)
+        self.emit_state()
+        pct = round(v * 100)
+        return "我的声音已静音。" if pct == 0 else f"好的，我的音量已调到百分之{pct}。"
 
     def _played(self, x: np.ndarray):
         """扬声器回调：把实际播出的声音降到 16k 交给回声消除。"""
@@ -367,7 +507,8 @@ class VoiceService:
         return {"state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
                 "listening": sorted(self.listeners), "pending": self.utter.qsize(), "full_duplex": self.full_duplex,
                 "aec": bool(self.aec), "session_id": self.history.session_id,
-                "tts": getattr(self.voice, "engine_name", getattr(self.a, "tts", ""))}
+                "tts": getattr(self.voice, "engine_name", getattr(self.a, "tts", "")),
+                "volume": round(self.volume, 2), "volume_pct": round(self.volume * 100)}
 
     def emit_state(self):
         self.emit("state", **self.state())
@@ -587,6 +728,13 @@ class VoiceService:
             return
         active = bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW
         if not active:
+            vol_reply = self.apply_voice_volume(text)
+            if vol_reply:
+                self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
+                self.history.add("user", text, agent="AgentVoice", asr_ms=asr_ms)
+                if self.voice is not None and self.player is not None and self.volume > 0:
+                    self.say_async("AgentVoice", vol_reply)
+                return
             reply = self.maybe_courtesy_reply(text)
             if reply:
                 self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
@@ -635,6 +783,13 @@ class VoiceService:
             return {"ok": True, "queued": True, "interrupted": True, "where": where}
         active = bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW
         if not active:
+            vol_reply = self.apply_voice_volume(text)
+            if vol_reply:
+                self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", courtesy=True)
+                self.history.add("user", text, agent="AgentVoice", asr_ms=0, source="text")
+                if self.voice is not None and self.player is not None and self.volume > 0:
+                    self.say_async("AgentVoice", vol_reply)
+                return {"ok": True, "queued": False, "interrupted": False, "volume": round(self.volume, 2), "reply": vol_reply}
             reply = self.maybe_courtesy_reply(text)
             if reply:
                 self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", courtesy=True)
@@ -873,6 +1028,18 @@ class VoiceService:
         elif action == "clear":
             while not self.utter.empty():
                 self.utter.get_nowait()
+        elif action == "volume":
+            if parse_volume_value(value, current=self.volume) is None:
+                return {"error": f"无效音量值 {value!r}（支持 0~1.5 或 0%~150%）"}
+            self.set_volume(value)
+        elif action == "volume_up":
+            step = parse_volume_value(value, current=0.0) if value is not None else VOLUME_STEP
+            self.set_volume(self.volume + (step if step and step > 0 else VOLUME_STEP))
+        elif action == "volume_down":
+            step = parse_volume_value(value, current=0.0) if value is not None else VOLUME_STEP
+            self.set_volume(self.volume - (step if step and step > 0 else VOLUME_STEP))
+        elif action == "volume_mute":
+            self.set_volume(0.0 if self.volume > 0 else (self._last_nonzero_volume or 1.0))
         elif action == "new_session":
             sid = self.history.new_session()
             return {**self.state(), "ok": True, "session_id": sid}

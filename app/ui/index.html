@@ -44,17 +44,30 @@
   @keyframes spin { to { transform: rotate(360deg) } }
   @keyframes talk { from { transform: scale(.96) } to { transform: scale(1.06) } }
 
-  .mid { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 3px; }
+  .mid { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
   .top { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; white-space: nowrap; min-width: 0; }
   #status { overflow: hidden; text-overflow: ellipsis; }
   .who { color: var(--text); font-weight: 600; }
   .badge { margin-left: auto; font-size: 11px; color: var(--dim); }
-  .cap { font-size: 13.5px; line-height: 1.35; max-height: 2.7em; overflow: hidden;
+  .cap { font-size: 13px; line-height: 1.3; max-height: 2.6em; overflow: hidden;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .cap.user::before { content: "你："; color: var(--listen); }
   .cap.ignored { color: var(--dim); }
   .cap.ignored::before { content: "（没有 agent 在听）"; color: var(--dim); }
   .cap.agent::before { content: attr(data-who) "："; color: var(--speak); }
+  .volrow { display: flex; align-items: center; gap: 6px; margin-top: 2px; height: 18px; }
+  .volbtn { width: 18px; height: 18px; border: 0; border-radius: 4px; background: transparent; color: var(--dim);
+    cursor: pointer; display: grid; place-items: center; flex: none; padding: 0; }
+  .volbtn:hover { background: #ffffff14; color: var(--text); }
+  .volbtn.off { color: var(--mute); }
+  .volbtn svg { width: 13px; height: 13px; fill: currentColor; }
+  .volslider { flex: 1; min-width: 60px; height: 4px; -webkit-appearance: none; appearance: none;
+    background: rgba(255,255,255,0.14); border-radius: 999px; outline: none; cursor: pointer; }
+  .volslider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 11px; height: 11px;
+    border-radius: 50%; background: var(--speak); border: 1.5px solid #0e1417; cursor: pointer; transition: transform .1s; }
+  .volslider::-webkit-slider-thumb:hover { transform: scale(1.2); }
+  .volpct { flex: none; min-width: 32px; text-align: right; font-size: 11px; color: var(--dim);
+    font-variant-numeric: tabular-nums; }
 
   .btns { flex: none; display: flex; flex-direction: column; gap: 4px; }
   .btn { width: 28px; height: 28px; border-radius: 8px; border: 0; cursor: pointer; display: grid; place-items: center;
@@ -114,6 +127,13 @@
       <button class="hbtn" id="hist" title="展开 / 收起本次会话的对话记录">记录 ▾</button>
     </div>
     <div class="cap" id="cap" data-tauri-drag-region>agent 通过 MCP（或 av 命令）接入后，这里显示对话字幕。</div>
+    <div class="volrow" title="仅单独调节 AgentVoice 播报音量（不影响电脑其他软件声音）">
+      <button class="volbtn" id="volmute" type="button" title="单独静音 / 恢复 AgentVoice 播报声音">
+        <svg id="volico" viewBox="0 0 24 24"><path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/></svg>
+      </button>
+      <input class="volslider" id="vol" type="range" min="0" max="150" step="5" value="100" aria-label="AgentVoice 独立音量" />
+      <span class="volpct" id="volpct">100%</span>
+    </div>
   </div>
   <div class="btns">
     <button class="btn" id="mute" title="静音麦克风">
@@ -147,9 +167,21 @@ const API = "http://127.0.0.1:8765";
 const W = 380, H_SMALL = 112, H_BIG = 420;
 const $ = (id) => document.getElementById(id);
 const card = $("card"), orb = $("orb");
-let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false };
+let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false, volume: 1.0, volume_pct: 100 };
 let thinkingAgent = "";   // 已把话交给 agent，还没开口
 let lastAgent = "";
+let draggingVol = false, volTimer = 0;
+
+const VOL_SVG_ON = '<path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/>';
+const VOL_SVG_OFF = '<path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63Zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71ZM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3ZM12 4 9.91 6.09 12 8.18V4Z"/>';
+
+function renderVol(pct) {
+  const p = Math.max(0, Math.min(150, Math.round(pct)));
+  if (!draggingVol) $("vol").value = String(p);
+  $("volpct").textContent = `${p}%`;
+  $("volmute").classList.toggle("off", p === 0);
+  $("volico").innerHTML = p === 0 ? VOL_SVG_OFF : VOL_SVG_ON;
+}
 
 const label = {
   offline: "语音服务未连接", idle: "空闲：等 agent 接入", listening: "在听你说",
@@ -167,6 +199,8 @@ function render() {
   if (st.pending && s !== "offline") t += ` · 待处理 ${st.pending} 句`;
   $("status").textContent = t;
   $("mute").classList.toggle("on", !!st.muted);
+  if (typeof st.volume_pct === "number") renderVol(st.volume_pct);
+  else if (typeof st.volume === "number") renderVol(st.volume * 100);
 }
 
 function caption(kind, text, who) {
@@ -321,6 +355,22 @@ async function sendText(e) {
 
 $("mute").onclick = () => post(st.muted ? "unmute" : "mute");
 $("stop").onclick = () => post("stop");
+$("volmute").onclick = () => post("volume_mute");
+$("vol").addEventListener("pointerdown", () => { draggingVol = true; });
+$("vol").addEventListener("pointerup", () => { draggingVol = false; });
+$("vol").addEventListener("input", (e) => {
+  const pct = Number(e.target.value);
+  $("volpct").textContent = `${pct}%`;
+  $("volmute").classList.toggle("off", pct === 0);
+  $("volico").innerHTML = pct === 0 ? VOL_SVG_OFF : VOL_SVG_ON;
+  clearTimeout(volTimer);
+  volTimer = setTimeout(() => post("volume", pct / 100), 40);
+});
+$("vol").addEventListener("change", (e) => {
+  draggingVol = false;
+  clearTimeout(volTimer);
+  post("volume", Number(e.target.value) / 100);
+});
 $("chatbtn").onclick = () => openDrawer(true);
 $("hist").onclick = toggleHist;
 $("composer").onsubmit = sendText;
