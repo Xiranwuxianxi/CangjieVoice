@@ -5,6 +5,8 @@
   av say "要说的话"       只说
   av listen               只听，打印用户说的话
   av status               服务状态
+  av history [--limit N] [--agent 名字]
+                          打印最近的语音对话记录（Markdown）和本地 .md 文件路径；服务没运行时直接读当天文件
   av start | stop-voice   启动服务 / 停止当前播放
   av mcp                  作为 MCP 服务器运行（stdio），供各 agent 接入
 通用参数：--agent 名字（悬浮窗显示，默认取环境变量 AV_AGENT 或 "agent"）
@@ -17,11 +19,14 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 URL = os.environ.get("AV_URL", "http://127.0.0.1:8765")
+sys.path.insert(0, str(ROOT))
+import history  # noqa: E402  同目录、只用标准库
 
 
 def call(path, body=None, timeout=10):
@@ -93,12 +98,42 @@ def do_listen(agent, timeout, text=None):
     return f"[{int(timeout)} 秒内没有听到用户说话] 语音对话仍在进行，请再次 listen 继续等待；用户明确说结束时才退出。"
 
 
+def do_history(limit=30, agent=None):
+    """最近的对话记录（Markdown）+ 本地文件路径。服务在跑就问服务，否则读当天的 JSONL。"""
+    limit = max(1, min(int(limit or 30), 300))
+    agent = agent or None
+    if alive():
+        q = {"limit": limit, "format": "json"}
+        if agent:
+            q["agent"] = agent
+        snap = call("/history?" + urllib.parse.urlencode(q))
+        items, file_md, sid = snap.get("items") or [], snap.get("file_md"), snap.get("session_id")
+        src = "语音服务"
+    else:
+        d = history.env_dir()
+        items = history.filter_items(history.load_day(d), limit, agent)
+        today = d / (history.day_of(time.time()) + ".md")
+        file_md = str(today) if today.exists() else None
+        sid = items[-1].get("session_id") if items else None
+        src = "本地文件（语音服务未运行）"
+    head = f"AgentVoice 对话记录 · 最近 {len(items)} 条" + (f" · agent={agent}" if agent else "")
+    lines = [f"# {head}", "",
+             f"- 来源：{src}",
+             f"- 当前会话：{sid or '无'}",
+             f"- 完整记录文件：{file_md or '无（未落盘或今天还没有记录）'}", ""]
+    body = history.to_markdown(items)
+    return "\n".join(lines) + "\n" + body
+
+
 # ---------------- MCP（stdio）----------------
 MCP_INSTRUCTIONS = (
     "本机语音对话服务 AgentVoice：麦克风一直在听，带回声消除，用户可随时插话；你的话由它念出来。"
     "语音模式下每一轮都调用一次 voice_reply（先说出你的回答，再返回用户的下一句话），不要停下来等文字输入。"
     "说话要口语、简短（1-3 句），不要 Markdown、代码、链接、长路径。"
     "没听到用户说话时再调用 voice_listen 继续等，用户明确说“结束语音”才退出。"
+    "语音内容默认藏在折叠的工具调用里，聊天界面看不到：每轮调用工具时，在正文里同步写一行简短可读的文字"
+    "（例如“用户：…… / 我：……”的要点）。退出语音模式或完成一个阶段任务时，调用 voice_history 取回对话记录，"
+    "把纪要（或原文）写进聊天正文，并给出本地 .md 记录文件路径，确保会话里永久留痕。"
 )
 _T = {"type": "number", "description": "最多等用户开口多少秒（默认 55，留在 MCP 客户端的调用超时之内）"}
 MCP_TOOLS = [
@@ -110,6 +145,11 @@ MCP_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"timeout": _T}}},
     {"name": "voice_status", "description": "查看语音服务状态（是否在运行、谁在说话、谁在听）。",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "voice_history", "description": "取回最近的语音对话记录（Markdown，含说话人、时间、打断标记）和本地 .md 记录文件路径。"
+     "退出语音模式或完成阶段任务时调用，并把纪要写进聊天正文留痕。不会启动语音服务。",
+     "inputSchema": {"type": "object", "properties": {
+         "limit": {"type": "integer", "description": "最多返回多少条（默认 30，最多 300）"},
+         "agent": {"type": "string", "description": "只看和某个 agent 的对话（如 opencode、claude）；不填则全部"}}}},
 ]
 _FRIENDLY = {"claude-code": "claude", "codex-mcp-client": "codex", "gemini-cli-mcp-client": "gemini", "opencode": "opencode"}
 
@@ -129,6 +169,8 @@ def mcp_serve():
         timeout = float(args.get("timeout") or 55)
         if name == "voice_status":
             return json.dumps(call("/state"), ensure_ascii=False) if alive() else "AgentVoice 未运行（调用任一语音工具会自动启动）"
+        if name == "voice_history":
+            return do_history(args.get("limit") or 30, args.get("agent") or None)
         ensure_server()
         if name == "voice_say":
             return do_say(agent, str(args.get("text", "")))
@@ -183,6 +225,8 @@ def main(argv):
     cmd, rest = argv[0], argv[1:]
     agent = os.environ.get("AV_AGENT", "agent")
     timeout = 100.0
+    limit = 30
+    agent_filter = None
     words = []
     i = 0
     while i < len(rest):
@@ -190,6 +234,12 @@ def main(argv):
             agent, i = rest[i + 1], i + 2
         elif rest[i] == "--timeout" and i + 1 < len(rest):
             timeout, i = float(rest[i + 1]), i + 2
+        elif rest[i] == "--limit" and i + 1 < len(rest):
+            try:
+                limit = int(rest[i + 1])
+            except ValueError:
+                sys.exit("--limit 必须是整数")
+            i += 2
         else:
             words.append(rest[i])
             i += 1
@@ -206,6 +256,11 @@ def main(argv):
         return
     if cmd == "status":
         out(json.dumps(call("/state"), ensure_ascii=False) if alive() else "AgentVoice 未运行")
+        return
+    if cmd == "history":  # --agent 在这里是过滤条件，不填就看全部
+        if "--agent" in rest:
+            agent_filter = agent
+        out(do_history(limit, agent_filter))
         return
     ensure_server()
     if cmd == "stop-voice":

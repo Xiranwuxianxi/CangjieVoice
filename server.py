@@ -10,7 +10,12 @@
   POST /say     {"text","agent"}      → 说完才返回 {"interrupted":bool,"heard":str|null}
   POST /listen  {"agent","timeout"}   → 听到一句才返回 {"text":str|null}
   POST /reply   {"text","agent","timeout"} = say + listen
-  POST /control {"action": mute|unmute|stop|ptt_down|ptt_up|mode, "value":...}
+  POST /control {"action": mute|unmute|stop|ptt_down|ptt_up|mode|new_session|clear_history, "value":...}
+  GET  /history?limit=&agent=&session=&format=json|md
+                                      → 对话记录（session=current 表示当前会话）
+
+对话记录：真正进入对话的用户发言和 agent 回复写到 history/YYYY-MM-DD.jsonl 与 .md
+（--history-dir 换目录，--no-history 只留在内存不落盘）。
 """
 from __future__ import annotations
 
@@ -18,14 +23,17 @@ import argparse
 import json
 import queue
 import re
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 import sounddevice as sd
 
 import engine
+from history import HistoryStore
 from talk import Player, Voice, wav_source
 
 MAX_PENDING = 5  # 最多缓存几句话
@@ -35,16 +43,24 @@ MAX_AGE = 30  # 排队超过多少秒的话直接丢弃
 
 class VoiceService:
     def __init__(self, a):
-        self.a = a
+        self.init_state(a)
         t = time.perf_counter()
         self.vad, self.rec = engine.make_vad(), engine.make_asr(a.threads)
         self.voice = Voice(a.tts, a.threads, None)
         self.load_s = time.perf_counter() - t
-        self.aec = None
         if not a.no_aec and not a.out:
             from aec import EchoCanceller
             self.aec = EchoCanceller()
         self.player = Player(self.voice.sr, a.out, on_played=self._played if self.aec else None)
+
+    def init_state(self, a):
+        """不涉及模型和音频设备的状态（测试可以只调用这一步）。"""
+        self.a = a
+        self.load_s = 0.0
+        self.aec = None
+        self.history = HistoryStore(getattr(a, "history_dir", "") or None, persist=not getattr(a, "no_history", False),
+                                    on_change=self._history_changed)
+        self.last_agent = ""  # 最近一个来听的 agent：排队的话记在它名下
         self.utter: queue.Queue = queue.Queue()
         self.subs: list[queue.Queue] = []
         self.lock = threading.Lock()
@@ -70,6 +86,17 @@ class VoiceService:
     def full_duplex(self) -> bool:
         return bool(self.aec) or self.a.barge_in
 
+    # ---------- 对话记录 ----------
+    def _history_changed(self, kind: str, item):
+        if kind == "add":
+            self.emit("history_item", item=item)
+        else:  # 新会话 / 清空：让悬浮窗整体刷新
+            self.emit("history", **self.history_event_body())
+
+    def history_event_body(self) -> dict:
+        snap = self.history.snapshot(limit=200, session="current")
+        return {"session_id": snap["session_id"], "file_md": snap["file_md"], "items": snap["items"]}
+
     # ---------- 事件 ----------
     def emit(self, type_: str, **kw):
         ev = {"type": type_, "t": time.time(), **kw}
@@ -86,7 +113,8 @@ class VoiceService:
         else:
             s = "idle"
         return {"state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
-                "listening": sorted(self.listeners), "pending": self.utter.qsize(), "full_duplex": self.full_duplex, "aec": bool(self.aec)}
+                "listening": sorted(self.listeners), "pending": self.utter.qsize(), "full_duplex": self.full_duplex,
+                "aec": bool(self.aec), "session_id": self.history.session_id}
 
     def emit_state(self):
         self.emit("state", **self.state())
@@ -167,9 +195,11 @@ class VoiceService:
         if near_say and self.is_echo(text):
             self.emit("echo", text=text)  # 识别结果几乎都是 agent 自己刚说的话：残留回声，丢弃
             return
-        if self.interrupt.is_set() and self.speaking_agent:
+        speaker = self.speaking_agent
+        if self.interrupt.is_set() and speaker:
             self.heard_during_say = text  # 打断时说的话交给正在说话的 agent
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True)
+            self.history.add("user", text, agent=speaker, interrupted=True, asr_ms=asr_ms)
             return
         active = bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW
         self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=active)
@@ -177,6 +207,9 @@ class VoiceService:
             self.last_user_end = t0 - waited  # 只对真正交给 agent 的话计算“说完→开口”
         if not active:
             return  # 没有 agent 在对话：不排队，免得把环境里的说话声交给下一个 agent
+        listeners = sorted(self.listeners)
+        self.history.add("user", text, agent=listeners[0] if len(listeners) == 1 else (self.last_agent or "agent"),
+                         asr_ms=asr_ms)
         while self.utter.qsize() >= MAX_PENDING:
             self.utter.get_nowait()
         self.utter.put((time.time(), text))
@@ -200,6 +233,7 @@ class VoiceService:
     def listen(self, agent: str, timeout: float) -> str | None:
         with self.lock:
             self.listeners[agent] = self.listeners.get(agent, 0) + 1
+            self.last_agent = agent
         self.emit_state()
         try:
             deadline = time.time() + timeout
@@ -229,6 +263,7 @@ class VoiceService:
         return text.strip()
 
     def say(self, agent: str, text: str) -> dict:
+        raw = text
         text = self.speakable(text)
         pieces = [p.strip() for p in re.split(r"(?<=[。！？!?；;\n，,、：:])", text) if p.strip()]
         with self.say_lock:
@@ -240,6 +275,8 @@ class VoiceService:
             self.last_listen = time.time()
             self.emit_state()
             self.emit("agent", agent=agent, text=text)
+            self.last_agent = agent
+            self.history.add("agent", raw, agent=agent)  # 记原文（念出来的是去掉 Markdown 的版本）
             first = True
             try:
                 for p in pieces:
@@ -297,6 +334,12 @@ class VoiceService:
         elif action == "clear":
             while not self.utter.empty():
                 self.utter.get_nowait()
+        elif action == "new_session":
+            sid = self.history.new_session()
+            return {**self.state(), "ok": True, "session_id": sid}
+        elif action == "clear_history":
+            n = self.history.clear_memory()
+            return {**self.state(), "ok": True, "cleared": n}
         else:
             return {"error": f"unknown action {action}"}
         self.emit_state()
@@ -315,14 +358,37 @@ def make_handler(svc: VoiceService):
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
-        def _json(self, obj, code=200):
-            b = json.dumps(obj, ensure_ascii=False).encode()
+        def _send(self, b: bytes, ctype: str, code=200):
             self.send_response(code)
             self._cors()
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
+
+        def _json(self, obj, code=200):
+            self._send(json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", code)
+
+        def _history(self, query: str):
+            qs = {k: v[-1] for k, v in parse_qs(query).items()}
+            limit = None
+            if qs.get("limit"):
+                try:
+                    limit = int(qs["limit"])
+                except ValueError:
+                    return self._json({"error": "limit 必须是整数"}, 400)
+                if limit < 0:
+                    return self._json({"error": "limit 不能为负"}, 400)
+            fmt = qs.get("format", "json")
+            if fmt not in ("json", "md"):
+                return self._json({"error": "format 只能是 json 或 md"}, 400)
+            agent, session = qs.get("agent") or None, qs.get("session") or None
+            if fmt == "md":
+                return self._send(svc.history.markdown(limit, agent, session).encode("utf-8"),
+                                  "text/markdown; charset=utf-8")
+            snap = svc.history.snapshot(limit, agent, session)
+            snap["count"] = len(snap["items"])
+            return self._json(snap)
 
         def do_OPTIONS(self):
             self.send_response(204)
@@ -331,11 +397,15 @@ def make_handler(svc: VoiceService):
             self.end_headers()
 
         def do_GET(self):
-            if self.path == "/health":
+            url = urlsplit(self.path)
+            path = url.path
+            if path == "/health":
                 return self._json({"ok": True, "load_s": round(svc.load_s, 1)})
-            if self.path == "/state":
+            if path == "/state":
                 return self._json(svc.state())
-            if self.path == "/events":
+            if path == "/history":
+                return self._history(url.query)
+            if path == "/events":
                 self.send_response(200)
                 self._cors()
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -344,6 +414,7 @@ def make_handler(svc: VoiceService):
                 q: queue.Queue = queue.Queue()
                 svc.subs.append(q)
                 q.put({"type": "state", **svc.state()})
+                q.put({"type": "history", "t": time.time(), **svc.history_event_body()})
                 try:
                     while True:
                         try:
@@ -355,7 +426,8 @@ def make_handler(svc: VoiceService):
                 except OSError:
                     pass
                 finally:
-                    svc.subs.remove(q)
+                    if q in svc.subs:
+                        svc.subs.remove(q)
                 return
             self._json({"error": "not found"}, 404)
 
@@ -363,24 +435,37 @@ def make_handler(svc: VoiceService):
             n = int(self.headers.get("Content-Length") or 0)
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
-            except json.JSONDecodeError:
+            except ValueError:  # 含 JSON 语法错误和非 UTF-8 编码
                 return self._json({"error": "bad json"}, 400)
+            if not isinstance(body, dict):
+                return self._json({"error": "body 必须是 JSON 对象"}, 400)
+            path = urlsplit(self.path).path
             agent = str(body.get("agent") or "agent")[:40]
             timeout = float(body.get("timeout") or 100)
-            if self.path == "/say":
+            if path == "/say":
                 return self._json(svc.say(agent, str(body.get("text", ""))))
-            if self.path == "/listen":
+            if path == "/listen":
                 return self._json({"text": svc.listen(agent, timeout)})
-            if self.path == "/reply":
+            if path == "/reply":
                 r = svc.say(agent, str(body.get("text", "")))
                 if r["heard"]:
                     return self._json({"text": r["heard"], "interrupted": True})
                 return self._json({"text": svc.listen(agent, timeout), "interrupted": r["interrupted"]})
-            if self.path == "/control":
+            if path == "/control":
                 return self._json(svc.control(str(body.get("action")), body.get("value")))
             self._json({"error": "not found"}, 404)
 
     return H
+
+
+def utf8_stdio():
+    """Windows 下输出被重定向到文件时默认用系统代码页（GBK），server.log 里的中文会乱码：统一改成 UTF-8。"""
+    for s in (sys.stdout, sys.stderr):
+        if s is not None and hasattr(s, "reconfigure"):
+            try:
+                s.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
 
 
 def main():
@@ -395,18 +480,19 @@ def main():
     ap.add_argument("--no-aec", action="store_true", help="关闭回声消除，退回半双工")
     ap.add_argument("--wav", default="")
     ap.add_argument("--out", default="")
+    ap.add_argument("--history-dir", default="", help="对话记录目录（默认环境变量 AV_HISTORY_DIR 或项目下 history/）")
+    ap.add_argument("--no-history", action="store_true", help="对话记录不落盘，只在本次运行的内存里保留")
     a = ap.parse_args()
+    utf8_stdio()
     if a.log:
         import faulthandler
-        import sys
-        f = open(a.log, "a", encoding="utf-8", buffering=1)
+        f = open(a.log, "a", encoding="utf-8", errors="replace", buffering=1)
         sys.stdout = sys.stderr = f
         faulthandler.enable(f)
     svc = VoiceService(a)
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     class Server(ThreadingHTTPServer):
         def handle_error(self, request, client_address):
-            import sys
             if isinstance(sys.exc_info()[1], ConnectionError):
                 return  # 客户端断开（悬浮窗重连、agent 被中断）属正常，不刷日志
             super().handle_error(request, client_address)
@@ -414,6 +500,7 @@ def main():
     srv = Server(("127.0.0.1", a.port), make_handler(svc))
     srv.daemon_threads = True
     print(f"AgentVoice 就绪 http://127.0.0.1:{a.port}（模型加载 {svc.load_s:.1f}s）", flush=True)
+    print(f"对话记录：{svc.history.file_path('md') or '只留在内存（--no-history）'}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

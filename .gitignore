@@ -8,6 +8,7 @@ app/src-tauri/gen/
 # 模型（约 900MB，用 scripts/download_models.sh 下载）
 models/
 # 运行产物
+history/
 results/*.wav
 results/*.log
 *.log

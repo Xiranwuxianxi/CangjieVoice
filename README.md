@@ -26,8 +26,8 @@ python E:\Opc\AgentVoice\install.py --remove    # 撤销
 - skill `agent-voice` 装到各 agent 的 skills 目录（含 pi）。
 - 用法：对 agent 说“进入语音模式”。第一次调用语音工具时会自动弹出悬浮窗、启动服务（约 10 秒）。
 
-MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · `voice_listen()` 只听 · `voice_status()`。
-命令行等价：`av reply "…"` · `av say "…"` · `av listen` · `av status` · `av start`。
+MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · `voice_listen()` 只听 · `voice_status()` · `voice_history(limit, agent)` 取回对话记录。
+命令行等价：`av reply "…"` · `av say "…"` · `av listen` · `av status` · `av start` · `av history [--limit N] [--agent 名字]`。
 
 ## 行为
 
@@ -35,7 +35,8 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 - **随时插话**：agent 说话时你开口超过约 0.4 秒，服务会先识别这一段，确认是新内容（不是回声）就让 agent 停下，并把你的话交给它。
 - **回声消除**：WebRTC AEC3（livekit 包）。另有两层兜底：识别结果和 agent 刚说的话高度重合的当回声丢弃；agent 说话时冒出的单个英文词当杂音丢弃。
 - **全机一份**：悬浮窗单实例；服务通过 WMI 启动，不属于任何 agent 的进程树，agent 退出不会把它带走。关闭悬浮窗会同时关闭它拉起的服务。
-- **隐私**：识别全部在本机，结果只交给正在语音对话的 agent，不写盘、不上传。
+- **对话记录**：真正进入对话的用户发言（含打断）和 agent 回复存到 `history/YYYY-MM-DD.jsonl`（结构化）和 `history/YYYY-MM-DD.md`（按会话分节），服务启动时回载当天记录。接口 `GET /history?limit=&agent=&session=current&format=json|md`，`POST /control` 的 `new_session` / `clear_history`（只清内存视图，不删文件）。悬浮窗点“记录 ▾”展开本次会话，可复制或开新会话。`server.py --no-history` 不落盘，`--history-dir` 换目录。`history/` 已加入 `.gitignore`。
+- **隐私**：识别全部在本机，结果只交给正在语音对话的 agent，不上传；除上面的对话记录文件外不写盘（不存录音）。
 
 ## 实测（i5-13500H，16G，电源方案“静音办公/限制睿频”）
 

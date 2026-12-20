@@ -9,7 +9,7 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 
 ## 两种接入方式（功能相同，任选其一）
 
-- **有 MCP 工具时优先用**：`voice_reply(text)`、`voice_say(text)`、`voice_listen()`、`voice_status()`（来自 MCP 服务器 agent-voice）。用法与下面的命令一一对应。
+- **有 MCP 工具时优先用**：`voice_reply(text)`、`voice_say(text)`、`voice_listen()`、`voice_status()`、`voice_history(limit, agent)`（来自 MCP 服务器 agent-voice）。用法与下面的命令一一对应。
 - **没有 MCP 时用命令行 `av`**，见下文。
 
 ## 命令
@@ -23,6 +23,7 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 | `av reply "回复" --agent <名字> --timeout 110` | 说完立刻接着听，返回用户下一句 | `用户说：……` |
 | `av say "内容" --agent <名字>` | 只说不听（如“好，我查一下”） | `[已说完]` 或 `[被用户打断] 用户说：……` |
 | `av listen --agent <名字> --timeout 110` | 只听 | `用户说：……` |
+| `av history --limit 30 [--agent <名字>]` | 取回最近的语音对话记录（不会启动语音服务） | Markdown 记录 + 本地 `.md` 文件路径 |
 
 - `--agent` 填你自己的名字（pi、opencode、claude、codex…），悬浮窗据此显示谁在说话。
 - 服务没启动时 `av` 会自动拉起悬浮窗和服务（首次约 10 秒）。
@@ -38,6 +39,16 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 5. `[打断] 用户说：xxx`：用户在你说话时插话了，你被打断的话他没听完，以他的新话为准。
 6. `[… 秒内没有听到用户说话]`：**不要退出**，直接再 `av listen` 继续等。用户可能只是在想事情或暂时离开了。
 7. 只有在用户明确说“结束语音”“退出语音模式”“挂了吧”时才结束：`av say "好的，回头聊。"`，然后回到文字模式。
+8. 退出语音模式后，按下一节把对话纪要写进聊天正文。
+
+## 会话留痕（必须做）
+
+语音内容都在折叠的工具调用里，用户回头翻聊天记录时几乎看不到。OpenCode、Claude Code、Codex、Gemini 等所有接入的 agent 都要做到：
+
+- **语音对话期间**：每次调用 `voice_reply` / `av reply` 时，在正文里同步写一行简短可读的文字，例如 `用户：明天的待办有哪些 → 我：列了三项，写在 todo.md`。不要只调用工具不出正文。
+- **退出语音模式或完成一个阶段任务时**：调用 `voice_history`（或 `av history --limit 30 --agent <名字>`），把返回的记录整理成简短纪要（谁说了什么、做了什么决定、产出了哪些文件）写进聊天正文，并附上它给出的本地 `.md` 记录文件路径。
+- 服务端会把每条进入对话的发言自动存到 AgentVoice 目录下的 `history/日期.jsonl` 和 `history/日期.md`；正文纪要是给聊天界面留痕用的，两者都要有。
+- 正文里的纪要不会被念出来，可以用 Markdown；念给用户听的话仍按下面的说话风格。
 
 ## 说话风格（会被念出来）
 
