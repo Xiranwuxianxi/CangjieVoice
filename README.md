@@ -1,57 +1,82 @@
-# AgentVoice — 本地语音对话引擎（原型）
+# AgentVoice — 给所有 agent 用的本地语音对话
 
-纯 CPU、全本地：麦克风 → 语音检测(VAD) → 识别(ASR) → agent → 合成(TTS) → 扬声器。
-agent 本身（OpenAI 等）在外部，本地只负责“听”和“说”。
+纯 CPU、全本地、全机一份。麦克风一直在听（带回声消除，可随时插话），agent 通过 **MCP** 或 **`av` 命令**来“听”和“说”，桌面悬浮窗显示状态和字幕。
 
-## 选型（2026-12-20 在本机实测后确定）
+```
+ agent（Claude Code / opencode / Codex / Gemini / pi …）
+   │  MCP（stdio：av.cmd mcp）或 skill + av 命令
+   ▼
+ 语音服务 server.py  127.0.0.1:8765（全机一份，独立于任何 agent 运行）
+   麦克风 → WebRTC 回声消除 → Silero VAD → SenseVoice 识别
+   文本 → Matcha（中文）/ Kokoro（含英文）合成 → 扬声器
+   │  SSE 事件流
+   ▼
+ 悬浮窗 agentvoice.exe（Tauri，3MB，置顶；负责拉起服务）
+```
 
-| 环节 | 模型 | 大小 | 说明 |
-|---|---|---|---|
-| VAD | Silero VAD | 0.6 MB | 判断有没有人在说话 |
-| ASR | SenseVoice-Small int8 | 230 MB | 中英粤日韩，带标点和数字规整 |
-| TTS（中文） | Matcha zh-baker + Vocos | 72+52 MB | 极快，单一女声，**不会念英文** |
-| TTS（含英文的句子） | Kokoro v1.1 fp32 | 330 MB | 中英混读准，较慢 |
+## 接入 agent
 
-运行框架：sherpa-onnx 2.0.4（Python）。`--tts auto` 自动按句子分配给 Matcha / Kokoro。
+```powershell
+python E:\Opc\AgentVoice\install.py --dry-run   # 预览会改哪些配置
+python E:\Opc\AgentVoice\install.py             # 注册 MCP + 安装 skill（改前自动备份 *.bak-agentvoice）
+python E:\Opc\AgentVoice\install.py --remove    # 撤销
+```
 
-## 实测结果（i5-13500H，16G，电源方案“静音办公/限制睿频”，4 线程）
+- MCP 注册到：Claude Code（`~/.claude.json`）、opencode（`~/.config/opencode/opencode.json`）、Gemini CLI（`~/.gemini/settings.json`）、Codex（`~/.codex/config.toml`）。
+- skill `agent-voice` 装到各 agent 的 skills 目录（含 pi）。
+- 用法：对 agent 说“进入语音模式”。第一次调用语音工具时会自动弹出悬浮窗、启动服务（约 10 秒）。
 
-| 指标 | 结果 | 目标 |
-|---|---|---|
-| 说完 → agent 开口（echo agent，不含 LLM 思考） | **1.14–1.37 s** | ≤ 1.5 s ✅ |
-| 识别 3 秒短句 | 0.42–0.58 s | — |
-| 识别准确度（真人录音 13.7s） | 字错率 3.6% | ≤ 5–8% ✅ |
-| 合成首段 Matcha / Kokoro | 0.19 s / 1.8 s | ≤ 0.5 s（Kokoro ❌） |
-| 合成回环字错率 Matcha / Kokoro / Melo | 3.8% / 1.2% / 2.4% | — |
-| 峰值内存（auto：ASR+VAD+Matcha+Kokoro） | **1.1 GB** | ≤ 2–3 GB ✅ |
-| 待机监听 CPU | ≈ 0%（整机 0.01%） | < 5% ✅ |
-| 处理时 CPU 峰值 | 44% 整机，持续 < 1 s | — |
+MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · `voice_listen()` 只听 · `voice_status()`。
+命令行等价：`av reply "…"` · `av say "…"` · `av listen` · `av status` · `av start`。
 
-被淘汰：Kokoro int8（RTF 4.2，比实时慢 4 倍，首段 8–18 s）、Melo（首段 1.6 s，不如 Matcha 快、不如 Kokoro 准）。
-原始数据见 `results/bench-*.json`，合成样音 `results/tts_*.wav`，三轮对话录音 `results/talk_3turns.wav`。
+## 行为
 
-**已知问题**
-- SenseVoice 对中文里夹的英文单词会写错（“Python”→“pyython”）。
-- Matcha 只有一个女声，Kokoro 中文音色可用 `--sid` 换（默认 50，环境变量 `AV_KOKORO_SID`）。
-- 没有回声消除：外放时用半双工（agent 说话时不听）；想随时打断请戴耳机加 `--barge-in`。
-- 尚未用真实麦克风和真实 LLM 测过，以上延迟不含 agent 思考时间。
+- **一直在听**：不用按键。但只有 agent 处于语音对话中（最近 60 秒内调用过）时，听到的话才会交给 agent；平时你对别人说话、用语音输入法，都不会被送走。排队超过 30 秒的话会丢弃。
+- **随时插话**：agent 说话时你开口超过约 0.4 秒，服务会先识别这一段，确认是新内容（不是回声）就让 agent 停下，并把你的话交给它。
+- **回声消除**：WebRTC AEC3（livekit 包）。另有两层兜底：识别结果和 agent 刚说的话高度重合的当回声丢弃；agent 说话时冒出的单个英文词当杂音丢弃。
+- **全机一份**：悬浮窗单实例；服务通过 WMI 启动，不属于任何 agent 的进程树，agent 退出不会把它带走。关闭悬浮窗会同时关闭它拉起的服务。
+- **隐私**：识别全部在本机，结果只交给正在语音对话的 agent，不写盘、不上传。
 
-## 运行
+## 实测（i5-13500H，16G，电源方案“静音办公/限制睿频”）
+
+| 指标 | 结果 |
+|---|---|
+| 说完 → 开口（不含 agent 思考） | 复读测试 1.1–1.4 s；按组成估算可到 0.6–0.8 s（等静音 0.4 + 识别 0.1–0.25 + 首段合成 0.2） |
+| 真实 agent 端到端（pi + deepseek-flash） | 2.1–3.5 s，大部分是模型思考和工具调用 |
+| 识别准确度 | 真人录音字错率 3.6% |
+| 内存 | 服务约 1.1 GB；悬浮窗约 25–90 MB |
+| 待机 CPU | ≈ 0% |
+| 回声消除（合成测试） | 纯回声能量降到 1/10，插话识别完整 |
+| 回声消除（本机外放实测） | 冷启动和收敛后均无误打断 |
+
+**尚未验证**：真人在 agent 外放说话时插话（需要你实际说一句试试）；戴耳机场景；长时间（数小时）稳定性。
+
+## 已知问题
+
+- 中文里夹的英文单词有时会识别错（“Python”→“pyython”）。
+- Matcha 只有一个女声；Kokoro 音色可用环境变量 `AV_KOKORO_SID` 换。
+- 本机 Rust 1.86 低于最新 Tauri 要求，编译时需 `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`。
+
+## 从零搭建
 
 ```powershell
 cd E:\Opc\AgentVoice
-.venv\Scripts\python.exe talk.py --agent echo                 # 复读，测麦克风和喇叭
-$env:OPENAI_API_KEY="..."; .venv\Scripts\python.exe talk.py --agent openai   # 可选 OPENAI_BASE_URL / AV_MODEL
-.venv\Scripts\python.exe talk.py --agent cmd --cmd "codex exec -"            # 任意命令行 agent
-.venv\Scripts\python.exe bench.py --tts matcha,kokoro --threads 4            # 重跑实测
+D:\develop\miniconda\python.exe -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+bash scripts/download_models.sh                     # 约 800 MB
+cd app; npm install; $env:CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="fallback"; npx tauri build --no-bundle
 ```
-
-`--mic N` 选麦克风（`.venv\Scripts\python.exe -m sounddevice` 列设备；本机有 UGREEN USB 麦克风）。
-测试用：`--wav 录音.wav --out 回复.wav` 用文件代替麦克风/扬声器。
 
 ## 文件
 
-- `engine.py` 模型加载与识别/合成封装
-- `talk.py` 实时对话原型
-- `bench.py` 实测脚本
-- `models/` 模型（约 900 MB，来源 github.com/k2-fsa/sherpa-onnx releases）
+| 文件 | 作用 |
+|---|---|
+| `server.py` | 语音服务（HTTP + SSE，麦克风/扬声器/打断/队列） |
+| `engine.py` | 模型加载、识别、合成 |
+| `aec.py` | 回声消除封装 |
+| `talk.py` | 早期单机原型；`Player`/`Voice` 被服务复用 |
+| `av.py` / `av` / `av.cmd` | 命令行与 stdio MCP 服务器（仅标准库） |
+| `skill/agent-voice/SKILL.md` | skill 模板（安装时填入路径） |
+| `install.py` | 接入各 agent（MCP + skill） |
+| `app/` | Tauri 悬浮窗 |
+| `bench.py`、`results/` | 实测脚本与数据 |

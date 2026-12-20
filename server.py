@@ -157,6 +157,8 @@ class VoiceService:
         text = engine.transcribe(self.rec, seg)
         if not text or re.fullmatch(r"[\W_]*", text):
             return
+        if not re.search(r"[\u4e00-\u9fff]", text) and len(re.findall(r"[A-Za-z]{2,}", text)) < 2:
+            return  # 没有汉字、不足两个英文单词（如“The.”）：多半是杂音
         asr_ms = round((time.perf_counter() - t0) * 1000)
         rms = round(float(np.sqrt(np.mean(seg ** 2))), 4)
         near_say = self.speaking_agent or time.time() - self.say_end < 1.5
@@ -389,13 +391,27 @@ def main():
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--mic", type=int, default=None)
     ap.add_argument("--barge-in", action="store_true", help="关闭回声消除时仍允许打断（戴耳机时用）")
+    ap.add_argument("--log", default="", help="把输出写到文件（无控制台启动时用）")
     ap.add_argument("--no-aec", action="store_true", help="关闭回声消除，退回半双工")
     ap.add_argument("--wav", default="")
     ap.add_argument("--out", default="")
     a = ap.parse_args()
+    if a.log:
+        import faulthandler
+        import sys
+        f = open(a.log, "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = f
+        faulthandler.enable(f)
     svc = VoiceService(a)
     threading.Thread(target=svc.mic_loop, daemon=True).start()
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(svc))
+    class Server(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            import sys
+            if isinstance(sys.exc_info()[1], ConnectionError):
+                return  # 客户端断开（悬浮窗重连、agent 被中断）属正常，不刷日志
+            super().handle_error(request, client_address)
+
+    srv = Server(("127.0.0.1", a.port), make_handler(svc))
     srv.daemon_threads = True
     print(f"AgentVoice 就绪 http://127.0.0.1:{a.port}（模型加载 {svc.load_s:.1f}s）", flush=True)
     try:

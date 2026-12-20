@@ -7,6 +7,11 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 
 本机常驻一个语音服务 AgentVoice（全机一份，所有 agent 共用）：麦克风一直在听、带回声消除，用户随时可以说话或打断你；你的回复由它念出来。桌面上的悬浮窗显示字幕和状态。你只需要调用命令 `av`。
 
+## 两种接入方式（功能相同，任选其一）
+
+- **有 MCP 工具时优先用**：`voice_reply(text)`、`voice_say(text)`、`voice_listen()`、`voice_status()`（来自 MCP 服务器 agent-voice）。用法与下面的命令一一对应。
+- **没有 MCP 时用命令行 `av`**，见下文。
+
 ## 命令
 
 按所在 shell 选写法（同一个程序）：
