@@ -12,7 +12,8 @@
   open "应用名或网址"             say "要对用户说的话"
   done ["总结"]
 
-坐标默认按 norm1000（0–1000）解释并转成屏幕像素；coordinate_space="px" 时按像素原样使用。
+坐标默认按 norm1000（0–1000）解释并转成屏幕像素；coordinate_space 还支持 norm1 / pixel(px) / image_pixel / box_yx，
+click / double / move 也接受 4 个数的框（取中心），换算规则见 protocol.CoordMapper。
 空行、``` 代码围栏、// 注释行忽略。字符串用 JSON 双引号语法（支持 \\n \\" 转义）。
 """
 from __future__ import annotations
@@ -21,7 +22,7 @@ import json
 import re
 from typing import Dict, List, Optional, Tuple
 
-from .protocol import ActionCommand, ElementTable, norm1000_to_px, normalize_keys
+from .protocol import COORD_SPACES, ActionCommand, CoordMapper, ElementTable, normalize_keys, parse_coord_space
 
 _STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _NUM = r"-?\d+(?:\.\d+)?"
@@ -66,11 +67,15 @@ class LineParser:
     """
 
     def __init__(self, width: int, height: int, coordinate_space: str = "norm1000",
-                 elements: Optional[ElementTable] = None, source: str = "model"):
-        if coordinate_space not in ("norm1000", "px"):
-            raise ValueError("coordinate_space 只能是 norm1000 或 px")
+                 elements: Optional[ElementTable] = None, source: str = "model",
+                 image_size: Optional[Tuple[int, int]] = None):
+        try:
+            space = parse_coord_space(coordinate_space)
+        except ValueError:
+            raise ValueError("coordinate_space 只能是 " + " / ".join(COORD_SPACES) + "（px 是 pixel 的别名）") from None
         self.width, self.height = width, height
-        self.space = coordinate_space
+        self.space = "px" if space == "pixel" else space  # 兼容旧代码对 .space == "px" 的判断
+        self.mapper = CoordMapper(space, max(1, width), max(1, height), image_size)
         self.elements = elements if elements is not None else ElementTable()
         self.source = source
         self._buf = ""
@@ -118,9 +123,8 @@ class LineParser:
             return None
 
     def _pt(self, x: float, y: float) -> Tuple[int, int]:
-        if self.space == "norm1000":
-            return norm1000_to_px(x, y, self.width, self.height)
-        return (int(max(0, min(self.width - 1, round(x)))), int(max(0, min(self.height - 1, round(y)))))
+        """模型坐标 → 屏幕像素（五种坐标系见 protocol.CoordMapper）。"""
+        return self.mapper.to_px(x, y)
 
     def _element_center(self, eid: int, line: str) -> Tuple[int, int]:
         e = self.elements.get(eid)
@@ -148,8 +152,11 @@ class LineParser:
                 x, y = self._element_center(eid, line)
                 return mk(verb=verb, x=x, y=y, element_id=eid)
             button = "left"
-            if verb == "click" and len(toks) == 3 and toks[2].lower() in ("left", "right", "middle"):
+            if verb == "click" and len(toks) in (3, 5) and toks[-1].lower() in ("left", "right", "middle"):
                 button = toks.pop().lower()
+            if len(toks) == 4:  # 框：box_yx 下是 ymin xmin ymax xmax，其余是 x1 y1 x2 y2，取中心
+                x, y = self.mapper.box_to_px(*_nums(toks, 4, line))
+                return mk(verb=verb, x=x, y=y, button=button)
             x, y = self._pt(*_nums(toks, 2, line))
             return mk(verb=verb, x=x, y=y, button=button)
 

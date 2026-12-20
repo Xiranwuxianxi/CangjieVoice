@@ -23,6 +23,7 @@ def default_elements() -> List[UIElement]:
 
 class FakeBackend(DesktopBackend):
     name = "fake"
+    accessibility = "fake"
 
     def __init__(self, width: int = 1280, height: int = 800, platform=None,
                  process_name: str = "chrome.exe", window_title: str = "示例页面 - Google Chrome",

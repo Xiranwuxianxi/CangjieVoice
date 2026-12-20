@@ -7,7 +7,10 @@
        background 模式：xdotool `--window` 经 XSendEvent 投递 type / 无修饰键的 press（部分应用会忽略合成事件）。
 - Wayland：截屏 `grim -t ppm -`，退回 `gnome-screenshot -f`；输入用 ydotool（需要 ydotoold 守护进程与 uinput 权限）；
            前台窗口尝试 `hyprctl activewindow -j` / `swaymsg -t get_tree`；没有通用急停与后台投递接口。
-- 元素表：AT-SPI 需要 pyatspi（非标准库），这里返回空表，由视觉模型按坐标操作。
+- 元素表：AT-SPI。本包不引入第三方依赖：用系统自带的 python3 + PyGObject（gi.repository.Atspi，
+           多数桌面发行版默认安装）跑一段只读遍历脚本，输出与 macOS 相同的 APP/WIN/EL 制表符行，parse_atspi_lines 解析；
+           没有 gi 或 Atspi 时返回空表，退化为纯视觉。Wayland 下 AT-SPI 的屏幕坐标不可靠，默认不用
+           （AV_ATSPI_WAYLAND=1 强制启用）。
 
 模块在任何系统上都能安全导入：libX11 只在首次使用时加载。
 """
@@ -27,8 +30,9 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from ..protocol import ActionCommand, Platform, ScreenFrame
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, has_modifier, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
+from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
+from .base import (BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb,  # noqa: F401
+                   has_modifier, is_sensitive_field, which)  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_LINUX = sys.platform.startswith("linux")
 
@@ -58,6 +62,119 @@ YDO_BUTTON = {"left": 0x00, "right": 0x01, "middle": 0x02}
 XDO_BUTTON = {"left": "1", "right": "3", "middle": "2"}
 XK_ESCAPE = 0xFF1B
 ZPIXMAP = 2
+
+# AT-SPI 角色名 → (统一角色, 敏感, 多行)
+ATSPI_ROLES: Dict[str, Tuple[str, bool, bool]] = {
+    "push button": ("button", False, False), "button": ("button", False, False),
+    "toggle button": ("button", False, False), "check box": ("checkbox", False, False),
+    "radio button": ("radio", False, False), "text": ("edit", False, False), "entry": ("edit", False, False),
+    "spin button": ("edit", False, False), "password text": ("edit", True, False),
+    "document text": ("edit", False, True), "editbar": ("edit", False, False),
+    "combo box": ("combobox", False, False), "link": ("link", False, False),
+    "menu item": ("menuitem", False, False), "check menu item": ("menuitem", False, False),
+    "radio menu item": ("menuitem", False, False), "page tab": ("tab", False, False),
+    "list item": ("listitem", False, False), "search box": ("searchbox", False, False),
+}
+POPUP_ROLES = frozenset({"dialog", "alert", "file chooser", "color chooser", "font chooser"})
+ATSPI_MAX_SCAN = 800
+ATSPI_MAX_ELEMENTS = 60
+
+# 在系统 python3 里运行（只读）：找到 ACTIVE 状态的顶层窗口，遍历可见控件
+ATSPI_SCRIPT = r'''
+import importlib, sys
+try:
+    gi = importlib.import_module("gi")  # 系统 python3 的 PyGObject；本包自身不导入任何第三方模块
+    gi.require_version("Atspi", "2.0")
+    Atspi = importlib.import_module("gi.repository.Atspi")
+except Exception as e:
+    print("ERR\t" + type(e).__name__)
+    sys.exit(0)
+LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 800
+S = Atspi.StateType
+desk = Atspi.get_desktop(0)
+app = win = None
+for i in range(desk.get_child_count()):
+    a = desk.get_child_at_index(i)
+    if a is None:
+        continue
+    for j in range(a.get_child_count()):
+        w = a.get_child_at_index(j)
+        if w is not None and w.get_state_set().contains(S.ACTIVE):
+            app, win = a, w
+            break
+    if win is not None:
+        break
+if win is None:
+    sys.exit(0)
+clean = lambda s: (s or "").replace("\t", " ").replace("\n", " ")
+print("APP\t" + clean(app.get_name()))
+print("WIN\t" + clean(win.get_name()) + "\t" + clean(win.get_role_name()))
+stack, seen = [win], 0
+while stack and seen < LIMIT:
+    node = stack.pop()
+    seen += 1
+    try:
+        n = min(node.get_child_count(), 300)
+    except Exception:
+        n = 0
+    for k in range(n - 1, -1, -1):
+        c = node.get_child_at_index(k)
+        if c is not None:
+            stack.append(c)
+    if node is win:
+        continue
+    try:
+        st = node.get_state_set()
+        if not (st.contains(S.SHOWING) and st.contains(S.VISIBLE)):
+            continue
+        e = node.get_extents(Atspi.CoordType.SCREEN)
+        en = st.contains(S.ENABLED) or st.contains(S.SENSITIVE)
+        ml = st.contains(S.MULTI_LINE)
+        print("EL\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s" % (clean(node.get_role_name()), clean(node.get_name()),
+              e.x, e.y, e.width, e.height, "true" if en else "false", "true" if ml else "false"))
+    except Exception:
+        continue
+'''
+
+
+def parse_atspi_lines(text: str, scale: float = 1.0, limit: int = ATSPI_MAX_ELEMENTS) -> Tuple[str, str, List[UIElement]]:
+    """解析 ATSPI_SCRIPT 输出 → (应用名, 窗口标题, 元素列表)。与 macOS parse_ax_lines 同格式、同契约：
+    角色统一到 COMMON_ROLES，密码框 / 验证码框标 sensitive，零尺寸与未知角色丢弃，弹窗内元素标 popup。纯函数。"""
+    app, title, popup, normal, secret = "", "", False, [], []
+    seen = set()
+    for line in (text or "").splitlines():
+        parts = line.split("\t")
+        if parts[0] == "APP" and len(parts) >= 2:
+            app = parts[1].strip()
+        elif parts[0] == "WIN" and len(parts) >= 2:
+            title = parts[1].strip()
+            popup = (parts[2].strip().lower() if len(parts) > 2 else "") in POPUP_ROLES
+        elif parts[0] == "EL" and len(parts) >= 7:
+            info = ATSPI_ROLES.get(parts[1].strip().lower())
+            if info is None:
+                continue
+            role, sensitive, multiline = info
+            try:
+                x, y, w, h = (float(v) for v in parts[3:7])
+            except ValueError:
+                continue
+            if w <= 0 or h <= 0 or x < -10000 or y < -10000:
+                continue
+            name = parts[2].strip()
+            bounds = (int(round(x * scale)), int(round(y * scale)), int(round(w * scale)), int(round(h * scale)))
+            if (role, bounds) in seen:
+                continue
+            seen.add((role, bounds))
+            enabled = parts[7].strip().lower() != "false" if len(parts) > 7 else True
+            multiline = multiline or (len(parts) > 8 and parts[8].strip().lower() == "true")
+            item = (role, name, bounds, enabled, multiline)
+            (secret if sensitive or is_sensitive_field(role, name) else normal).append(item)
+    out: List[UIElement] = []
+    for role, name, bounds, enabled, ml in normal[:limit]:
+        out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled, multiline=ml))
+    for role, name, bounds, enabled, ml in secret:
+        out.append(UIElement(len(out) + 1, role, name, bounds, sensitive=True, popup=popup, enabled=enabled, multiline=ml))
+    return app, title, out
 
 
 def detect_session(env: Optional[Mapping[str, str]] = None) -> str:
@@ -189,6 +306,7 @@ class _Xlib:
 class LinuxBackend(DesktopBackend):
     name = "linux"
     platform = Platform.LINUX
+    accessibility = "atspi"
 
     def __init__(self, session: Optional[str] = None, esc_window: float = 0.6, tool_timeout: float = 10.0):
         self.session = session or detect_session()
@@ -198,6 +316,8 @@ class LinuxBackend(DesktopBackend):
         self._watch_stop = threading.Event()
         self._xlib: Optional[_Xlib] = None
         self._xlib_error: Optional[str] = None
+        self._size: Optional[Tuple[int, int]] = None
+        self._atspi_error: Optional[str] = None
 
     # -- 工具
     def _run(self, args: List[str], input_bytes: Optional[bytes] = None) -> bytes:
@@ -275,8 +395,42 @@ class LinuxBackend(DesktopBackend):
         px = self.grab()
         title, proc = self.foreground()
         h, w = px.shape[:2]
+        self._size = (w, h)
         return ScreenFrame(w, h, pixels=px, png=None, platform=Platform.LINUX,
                            window_title=title, process_name=proc)
+
+    def screen_size(self) -> Optional[Tuple[int, int]]:
+        if self.session == "x11":
+            xl = self.xlib()
+            if xl is not None:
+                try:
+                    return xl.size()
+                except OSError:
+                    pass
+        return self._size
+
+    # -- 元素表（AT-SPI）
+    def atspi_enabled(self, env: Optional[Mapping[str, str]] = None) -> bool:
+        env = os.environ if env is None else env
+        if not IS_LINUX or self.session == "none" or self._atspi_error:
+            return False
+        return self.session == "x11" or (env.get("AV_ATSPI_WAYLAND") or "") == "1"
+
+    def elements(self, frame: Optional[ScreenFrame] = None) -> ElementTable:
+        if not self.atspi_enabled():
+            return ElementTable()
+        py = which("python3") or "/usr/bin/python3"
+        try:
+            r = subprocess.run([py, "-c", ATSPI_SCRIPT, str(ATSPI_MAX_SCAN)], capture_output=True,
+                               timeout=min(self.tool_timeout, 3.0))
+            out = r.stdout.decode("utf-8", "replace")
+        except (OSError, subprocess.TimeoutExpired) as e:
+            self._atspi_error = f"{type(e).__name__}: {e}"
+            return ElementTable()
+        if out.startswith("ERR\t"):
+            self._atspi_error = "系统 python3 没有 gi.repository.Atspi（" + out[4:].strip() + "）"
+            return ElementTable()
+        return ElementTable(parse_atspi_lines(out)[2])
 
     # -- 前台窗口
     @staticmethod
@@ -471,5 +625,9 @@ class LinuxBackend(DesktopBackend):
         d["modes"] = (["dry-run", "background(xdotool --window)", "drive(xdotool)", "guide"] if self.session == "x11"
                       else ["dry-run", "drive(ydotool)", "guide"])
         d["emergency_stop"] = "0.6 秒内双击 Esc" if self.session == "x11" else "Wayland 下不可用"
-        d["elements"] = "无（AT-SPI 需要 pyatspi，未内置）"
+        if self.atspi_enabled():
+            d["elements"] = "AT-SPI（系统 python3 + gi.repository.Atspi）"
+        else:
+            d["elements"] = "无：" + (self._atspi_error or ("Wayland 下默认不用 AT-SPI 坐标" if self.session == "wayland"
+                                                            else "当前会话不可用"))
         return d

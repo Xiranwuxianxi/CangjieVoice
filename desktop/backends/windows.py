@@ -243,6 +243,7 @@ def win32() -> _Win32:
 
 # ---------------------------------------------------------------- 后端
 class WindowsBackend(DesktopBackend):
+    accessibility = "uia"
     name = "windows"
     platform = Platform.WINDOWS
 

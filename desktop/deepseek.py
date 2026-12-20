@@ -104,6 +104,7 @@ class PlanRequest:
     history: List[str] = field(default_factory=list)
     mode: ExecutionMode = ExecutionMode.DRY_RUN
     round: int = 1
+    vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
 
 
 @dataclass
@@ -130,9 +131,13 @@ class PlanTiming:
 class PlanStream:
     """可迭代的 (offset, text) 流；迭代结束后 timing 完整。close() 提前结束并释放连接。"""
 
-    def __init__(self, gen: Iterator[Tuple[int, str]], timing: PlanTiming):
+    def __init__(self, gen: Iterator[Tuple[int, str]], timing: PlanTiming, coordinate_space: Optional[str] = None,
+                 image_size: Optional[Tuple[int, int]] = None, planner_name: str = ""):
         self._gen = gen
         self.timing = timing
+        self.coordinate_space = coordinate_space  # 本次回复的坐标系（双模型路由时可能每轮不同）
+        self.image_size = image_size              # image_pixel 坐标系对应的截图尺寸
+        self.planner_name = planner_name
 
     def __iter__(self) -> Iterator[Tuple[int, str]]:
         return self._gen
@@ -248,7 +253,7 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         ctx.append(fence_untrusted("历史动作与结果", "\n".join(req.history[-30:]), nonce))
     ctx.append("用户指令（可信，来自用户本人）：" + req.task.strip())
     text = "\n\n".join(ctx)
-    img = frame_image(f, max_side, image_format, quality) if vision else None
+    img = frame_image(f, max_side, image_format, quality) if (vision and req.vision is not False) else None
     if img:
         mime, data = img
         url = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
@@ -457,6 +462,7 @@ class _PooledResponse:
 
 class DeepSeekFlashPlanner:
     coordinate_space = COORDINATE_SPACE
+    supports_text_only = True   # PlanRequest.vision=False 时不上传截图
 
     def __init__(self, config: Optional[DeepSeekConfig] = None, urlopen: Optional[Callable] = None,
                  log: Optional[Callable[[str], None]] = None, clock: Callable[[], float] = time.perf_counter,
@@ -598,6 +604,7 @@ class FakePlanner:
 
     coordinate_space = COORDINATE_SPACE
     model = "fake-planner"
+    supports_text_only = True
 
     def __init__(self, responses=None, chunk_size: int = 7, finish_reason: str = "stop", duplicate: bool = False):
         self.responses = responses

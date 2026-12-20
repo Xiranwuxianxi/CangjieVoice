@@ -6,6 +6,11 @@ AgentVoiceBridge：经 HTTP 消费 AgentVoice 语音总线（/listen 听、/say 
 
 语音服务 server.py 保持纯语音总线，不知道桌面控制的存在；两者只通过 127.0.0.1:8765 的 HTTP 接口解耦。
 默认执行模式是 dry-run：只报告“将会做什么”，不碰鼠标键盘。
+
+高强度连用恒定开销：规划循环的历史只保留最近 max_history（默认 6）条精简摘要，第 100 轮和第 1 轮的提示词一样长。
+L1 无图 UIA 通道（text_first）：前台窗口已有 UIA / AX / AT-SPI 元素表、且指令与某个控件名高度匹配
+（或规划器 vision=False）时，第一轮不上传截图、纯文本规划（输出 click #N）；没产出动作或执行后画面没变化，
+自动升级为带 JPEG 截图的视觉规划。
 """
 from __future__ import annotations
 
@@ -25,6 +30,10 @@ from .protocol import ActionCommand, ActionResult, ChangeGate, ElementTable, Exe
 from .safety import ConfirmFn, SafetyGate
 
 VOICE_URL = "http://127.0.0.1:8765"
+DEFAULT_MAX_HISTORY = 6
+HISTORY_ITEM_CHARS = 160
+TEXT_FIRST_MODES = ("auto", "always", "off")
+TEXT_FIRST_THRESHOLD = 0.75
 EXIT_PHRASES = re.compile(r"^(?:结束|退出|停止|关闭)(?:桌面)?(?:控制|操作|模式)?$|^(?:stop|exit|quit)(?: desktop)?$", re.I)
 YES = re.compile(r"^(?:确认|确定|是的?|好的?|可以|执行|对|没问题|yes|yeah|ok|okay|confirm|sure)", re.I)
 
@@ -88,6 +97,40 @@ class RunReport:
                 "diverged": self.diverged, "timing": self.timing, "summary": self.summary()}
 
 
+def _norm_name(s: str) -> str:
+    return re.sub(r"[\W_]+", "", str(s or "")).lower()
+
+
+def _bigrams(s: str) -> set:
+    return {s[i:i + 2] for i in range(len(s) - 1)} if len(s) >= 2 else ({s} if s else set())
+
+
+def uia_match(task: str, elements: ElementTable):
+    """指令与元素表控件名的匹配度 → (最高分 0–1, 元素或 None)。
+    控件名（≥2 个字符）整体出现在指令里记 1.0；否则按控件名的二元组被指令覆盖的比例打分；英文按整词覆盖比例。
+    单字符控件名（“X”“+”）太含糊，不参与。纯函数，微秒级。"""
+    t = _norm_name(task)
+    t_words = set(re.findall(r"[a-z0-9]+", str(task or "").lower()))
+    t_grams = _bigrams(t)
+    best, best_el = 0.0, None
+    for e in elements:
+        n = _norm_name(e.name)
+        if len(n) < 2 or not e.enabled:
+            continue
+        if n in t:
+            score = 1.0
+        else:
+            words = re.findall(r"[a-z0-9]+", e.name.lower())
+            if words and all(w.isascii() for w in words):
+                score = sum(w in t_words for w in words) / len(words)
+            else:
+                g = _bigrams(n)
+                score = len(g & t_grams) / len(g) if g else 0.0
+        if score > best:
+            best, best_el = score, e
+    return best, best_el
+
+
 class _Stop(Exception):
     """急停：中止本次运行余下的全部动作。"""
 
@@ -96,7 +139,8 @@ class DesktopRunner:
     def __init__(self, backend: DesktopBackend, planner=None, mode=ExecutionMode.DRY_RUN,
                  confirm: Optional[ConfirmFn] = None, voice: Optional["AgentVoiceBridge"] = None,
                  instant: bool = True, max_rounds: Optional[int] = None, gate: Optional[ChangeGate] = None,
-                 log: Optional[Callable[[str], None]] = None):
+                 log: Optional[Callable[[str], None]] = None, max_history: int = DEFAULT_MAX_HISTORY,
+                 text_first: str = "auto", text_first_threshold: float = TEXT_FIRST_THRESHOLD):
         self.backend = backend
         self.planner = planner
         self.mode = ExecutionMode.parse(mode)
@@ -106,6 +150,16 @@ class DesktopRunner:
         self.max_rounds = max_rounds
         self.gate = gate or ChangeGate()
         self._log = log
+        self.max_history = max(1, int(max_history))
+        tf = str(text_first if text_first is not None else "auto").strip().lower()
+        if tf in ("1", "true", "on", "yes"):
+            tf = "always"
+        elif tf in ("0", "false", "no", "none"):
+            tf = "off"
+        if tf not in TEXT_FIRST_MODES:
+            raise ValueError(f"text_first 只能是 {'/'.join(TEXT_FIRST_MODES)}")
+        self.text_first = tf
+        self.text_first_threshold = float(text_first_threshold)
 
     def log(self, msg: str) -> None:
         if self._log:
@@ -235,22 +289,62 @@ class DesktopRunner:
         return ctx.finish()
 
     # ------------------------------------------------------------ 规划循环
+    def remember(self, history: List[str], line: str) -> None:
+        """滑动窗口：只留最近 max_history 条精简摘要（每条截到 HISTORY_ITEM_CHARS 字），永不无限增长。"""
+        line = re.sub(r"\s+", " ", str(line)).strip()
+        if len(line) > HISTORY_ITEM_CHARS:
+            line = line[:HISTORY_ITEM_CHARS - 1] + "…"
+        history.append(line)
+        if len(history) > self.max_history:
+            del history[:-self.max_history]
+
+    def text_first_decision(self, elements: ElementTable, text: str):
+        """L1 无图通道是否启用 → (启用?, 原因)。"""
+        planner = self.planner
+        if self.text_first == "off" or not getattr(planner, "supports_text_only", False):
+            return False, "off"
+        if getattr(planner, "vision", True) is False:
+            return True, "vision=False"
+        if not len(elements):
+            return False, "no-elements"
+        if self.text_first == "always":
+            return True, "always"
+        score, el = uia_match(text, elements)
+        if score >= self.text_first_threshold and el is not None:
+            return True, f"uia#{el.id}:{score:.2f}"
+        return False, f"low-match:{score:.2f}"
+
+    def _feedback(self, progress: bool) -> None:
+        fb = getattr(self.planner, "feedback", None)
+        if callable(fb):
+            try:
+                fb(progress)
+            except Exception as e:  # 路由反馈只是优化项
+                self.log(f"规划器反馈失败：{type(e).__name__}: {e}")
+
     def _plan_loop(self, ctx: "_Ctx", text: str) -> RunReport:
         rep, mode = ctx.rep, ctx.mode
-        rounds = self.max_rounds or (3 if mode.executes else 1)
+        budget = self.max_rounds or (3 if mode.executes else 1)
         history: List[str] = []
-        for rnd in range(1, rounds + 1):
+        text_only, why = self.text_first_decision(ctx.elements, text)
+        rep.timing["text_first"] = why
+        rnd = 0
+        while rnd < budget:
+            rnd += 1
             rep.rounds = rnd
+            round_text_only = text_only
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
-                              mode=mode, round=rnd)
+                              mode=mode, round=rnd, vision=False if round_text_only else None)
             guard = StreamGuard()
-            parser = LineParser(ctx.frame.width, ctx.frame.height, getattr(self.planner, "coordinate_space", "norm1000"),
-                                ctx.elements, source="model")
+            parser = None
             first_round_results = len(rep.results)
             stream = None
             tp = time.perf_counter()
             try:
                 stream = self.planner.stream(req)
+                space = getattr(stream, "coordinate_space", None) or getattr(self.planner, "coordinate_space", "norm1000")
+                parser = LineParser(ctx.frame.width, ctx.frame.height, space, ctx.elements, source="model",
+                                    image_size=getattr(stream, "image_size", None))
                 for offset, chunk in stream:
                     new = guard.accept(offset, chunk)
                     if guard.diverged:
@@ -269,6 +363,8 @@ class DesktopRunner:
                 if parser.dropped:
                     rep.dropped.append(parser.dropped)
                 rep.timing.setdefault("rounds", []).append(timing.to_dict())
+                if getattr(stream, "planner_name", ""):
+                    rep.timing.setdefault("planners", []).append(stream.planner_name)
                 if rnd == 1:
                     rep.timing["ttft_ms"] = None if timing.ttft_ms is None else round(timing.ttft_ms, 1)
             except _Stop:
@@ -279,21 +375,37 @@ class DesktopRunner:
                 if stream is not None:
                     stream.close()
                 rep.timing.setdefault("plan_ms", []).append(round((time.perf_counter() - tp) * 1000, 1))
-            rep.parse_errors += [list(e) for e in parser.errors]
+                rep.timing.setdefault("vision", []).append(not round_text_only)
+            if parser is not None:
+                rep.parse_errors += [list(e) for e in parser.errors]
+            round_results = rep.results[first_round_results:]
+            if round_text_only:
+                text_only = False  # 无图只用一轮，之后一律带截图
+                hit = ctx.finished or any(r.command.is_write and r.status in ("executed", "dry-run")
+                                          for r in round_results)
+                if not hit and not (rep.errors or rep.stopped or rep.diverged):
+                    rep.timing["vision_upgrade"] = "no-hit"
+                    self.remember(history, "[无图规划没有可执行的动作，改用截图]")
+                    budget += 1  # 升级轮不占原本的轮数
+                    continue
             if ctx.finished or rep.errors or rep.stopped or not mode.executes:
                 break
-            executed = [r for r in rep.results[first_round_results:] if r.status == "executed" and r.command.is_write]
+            executed = [r for r in round_results if r.status == "executed" and r.command.is_write]
             if not executed:
+                self._feedback(False)
                 break
-            for r in rep.results[first_round_results:]:
-                history.append(f"{r.command.to_dsl()} → {r.status}{('：' + r.detail) if r.detail else ''}")
+            for r in round_results:
+                self.remember(history, f"{r.command.to_dsl()} → {r.status}{('：' + r.detail) if r.detail else ''}")
             try:
                 ctx.frame, ctx.elements = self.observe()
             except Exception as e:
                 rep.errors.append(f"截屏失败：{type(e).__name__}: {e}")
                 break
             decision = self.gate.check(ctx.frame)
-            history.append(f"[屏幕{'有变化' if decision.changed else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
+            if round_text_only and not decision.changed:
+                rep.timing["vision_upgrade"] = "static"
+            self._feedback(decision.changed)
+            self.remember(history, f"[屏幕{'有变化' if decision.changed else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
         return ctx.finish()
 
 

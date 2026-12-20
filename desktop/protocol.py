@@ -94,6 +94,105 @@ def px_to_norm1000(x: float, y: float, width: int, height: int) -> Tuple[int, in
     return int(_clamp(nx, 0, NORM)), int(_clamp(ny, 0, NORM))
 
 
+# ---------------------------------------------------------------- 多坐标系
+
+COORD_SPACES = ("norm1000", "norm1", "pixel", "image_pixel", "box_yx")
+_COORD_ALIASES = {"px": "pixel", "screen": "pixel", "screen_pixel": "pixel", "norm": "norm1000", "n1000": "norm1000",
+                  "normalized": "norm1", "image": "image_pixel", "img": "image_pixel", "yx": "box_yx",
+                  "box": "box_yx", "box_2d": "box_yx"}
+
+
+def parse_coord_space(value) -> str:
+    v = str(value or "norm1000").strip().lower().replace("-", "_")
+    v = _COORD_ALIASES.get(v, v)
+    if v not in COORD_SPACES:
+        raise ValueError(f"未知坐标系 {value!r}，可选 {', '.join(COORD_SPACES)}")
+    return v
+
+
+def image_dims(width: int, height: int, max_side: int) -> Tuple[int, int]:
+    """截图缩到长边 ≤ max_side 后的尺寸（与 deepseek._downscale 的取整规则一致），image_pixel 坐标以它为准。"""
+    if max(width, height) <= max_side:
+        return int(width), int(height)
+    scale = max_side / float(max(width, height))
+    return max(1, int(round(width * scale))), max(1, int(round(height * scale)))
+
+
+class CoordMapper:
+    """模型坐标 ⇄ 屏幕物理像素。五种坐标系：
+
+      norm1000     x,y ∈ [0,1000]，左上 0,0 右下 1000,1000
+      norm1        x,y ∈ [0,1] 浮点
+      pixel        屏幕物理像素（原样，钳到屏幕内）
+      image_pixel  发给模型的（可能缩小过的）截图里的像素，按像素中心对齐换算回屏幕像素
+      box_yx       0–1000 归一化、先 y 后 x 的点 (y, x)，或框 [ymin, xmin, ymax, xmax]（取中心）
+
+    输出严格落在 [0,w-1]×[0,h-1]；同尺寸 image_pixel ↔ pixel 为恒等映射。"""
+
+    def __init__(self, space: str, width: int, height: int, image_size: Optional[Tuple[int, int]] = None):
+        if width <= 0 or height <= 0:
+            raise ValueError("屏幕尺寸必须为正")
+        self.space = parse_coord_space(space)
+        self.width, self.height = int(width), int(height)
+        iw, ih = image_size if image_size else (width, height)
+        self.image_w, self.image_h = max(1, int(iw)), max(1, int(ih))
+
+    def _clamp_px(self, x: float, y: float) -> Tuple[int, int]:
+        return (int(_clamp(round(x), 0, self.width - 1)), int(_clamp(round(y), 0, self.height - 1)))
+
+    def to_px(self, a: float, b: float) -> Tuple[int, int]:
+        """模型给出的一对数（box_yx 下是 y, x）→ 屏幕像素 (x, y)。"""
+        a, b = float(a), float(b)
+        sp = self.space
+        if sp == "norm1000":
+            return norm1000_to_px(a, b, self.width, self.height)
+        if sp == "norm1":
+            return self._clamp_px(_clamp(a, 0.0, 1.0) * (self.width - 1), _clamp(b, 0.0, 1.0) * (self.height - 1))
+        if sp == "pixel":
+            return self._clamp_px(a, b)
+        if sp == "image_pixel":
+            sx, sy = self.width / self.image_w, self.height / self.image_h
+            return self._clamp_px((a + 0.5) * sx - 0.5, (b + 0.5) * sy - 0.5)
+        return norm1000_to_px(b, a, self.width, self.height)  # box_yx：先 y 后 x
+
+    def box_to_px(self, v0: float, v1: float, v2: float, v3: float) -> Tuple[int, int]:
+        """框的中心 → 屏幕像素。box_yx 下是 [ymin,xmin,ymax,xmax]，其余坐标系是 [x1,y1,x2,y2]。"""
+        return self.to_px((float(v0) + float(v2)) / 2.0, (float(v1) + float(v3)) / 2.0)
+
+    def from_px(self, x: float, y: float):
+        """屏幕像素 → 模型坐标（给元素表用）；box_yx 返回 (y, x)。"""
+        sp = self.space
+        if sp == "norm1000":
+            return px_to_norm1000(x, y, self.width, self.height)
+        if sp == "norm1":
+            fx = 0.0 if self.width == 1 else _clamp(float(x), 0, self.width - 1) / (self.width - 1)
+            fy = 0.0 if self.height == 1 else _clamp(float(y), 0, self.height - 1) / (self.height - 1)
+            return round(fx, 4), round(fy, 4)
+        if sp == "pixel":
+            return int(_clamp(round(x), 0, self.width - 1)), int(_clamp(round(y), 0, self.height - 1))
+        if sp == "image_pixel":
+            sx, sy = self.image_w / self.width, self.image_h / self.height
+            return (int(_clamp(round((x + 0.5) * sx - 0.5), 0, self.image_w - 1)),
+                    int(_clamp(round((y + 0.5) * sy - 0.5), 0, self.image_h - 1)))
+        nx, ny = px_to_norm1000(x, y, self.width, self.height)
+        return ny, nx
+
+    def describe(self) -> str:
+        """给模型的坐标系说明（写进系统提示词）。"""
+        sp = self.space
+        if sp == "norm1000":
+            return "norm1000——屏幕左上角 0,0，右下角 1000,1000，与截图实际分辨率无关；坐标写成 X Y。"
+        if sp == "norm1":
+            return "norm1——屏幕左上角 0,0，右下角 1,1（小数，如 0.512 0.334）；坐标写成 X Y。"
+        if sp == "pixel":
+            return f"pixel——屏幕物理像素，左上角 0,0，右下角 {self.width - 1},{self.height - 1}；坐标写成 X Y。"
+        if sp == "image_pixel":
+            return (f"image_pixel——你看到的截图的像素坐标（截图 {self.image_w}x{self.image_h}），"
+                    f"左上角 0,0，右下角 {self.image_w - 1},{self.image_h - 1}；坐标写成 X Y。")
+        return ("box_yx——0 到 1000 归一化、先 y 后 x：点写成 Y X；也可以给框 [ymin, xmin, ymax, xmax]"
+                "（DSL 里写成 click YMIN XMIN YMAX XMAX，取框中心）。")
+
+
 # ---------------------------------------------------------------- 按键
 
 MODIFIERS = ("ctrl", "shift", "alt", "cmd", "win")
@@ -159,6 +258,9 @@ class ScreenFrame:
 
 
 INPUT_ROLES = frozenset({"edit", "textbox", "text", "searchbox", "search", "combobox", "textfield", "input"})
+# 三端元素表统一的角色词汇：Windows UIA / macOS AX / Linux AT-SPI 的原生角色都映射到这里
+COMMON_ROLES = frozenset({"button", "edit", "searchbox", "combobox", "checkbox", "radio", "link", "listitem",
+                          "menuitem", "tab", "list"})
 
 
 @dataclass
@@ -219,12 +321,12 @@ class ElementTable:
     def hit_sensitive(self, x: float, y: float) -> bool:
         return any(e.contains(x, y) for e in self.masked)
 
-    def to_prompt(self, width: int, height: int) -> str:
-        """给模型看的元素表：#id 角色 "名称" @ norm1000 中心点（及弹窗/多行标记）。"""
+    def to_prompt(self, width: int, height: int, mapper: Optional["CoordMapper"] = None) -> str:
+        """给模型看的元素表：#id 角色 "名称" @ 中心点（默认 norm1000；传 mapper 时用模型自己的坐标系）。"""
         lines = []
         for e in self._items:
             cx, cy = e.center
-            nx, ny = px_to_norm1000(cx, cy, width, height)
+            nx, ny = mapper.from_px(cx, cy) if mapper is not None else px_to_norm1000(cx, cy, width, height)
             flags = [f for f, on in (("popup", e.popup), ("multiline", e.multiline), ("disabled", not e.enabled)) if on]
             name = e.name.replace("\n", " ").replace('"', "'")[:60]
             lines.append(f'#{e.id} {e.role} "{name}" @ {nx},{ny}' + (f" [{','.join(flags)}]" if flags else ""))

@@ -20,11 +20,21 @@
 
 对话记录：真正进入对话的用户发言和 agent 回复写到 history/YYYY-MM-DD.jsonl 与 .md
 （--history-dir 换目录，--no-history 只留在内存不落盘）。
+
+插话（全双工）：
+  AV_BARGE_DELAY   开口后多少秒开始判插话（默认 0.25；旧版是 2.0 秒盲区）
+  AV_BARGE_WINDOW  连续检测到多长人声才去识别（默认 0.22 秒），识别轮询间隔 0.15 秒
+  快词秒断：“停 / 等等 / 不对 / 取消 / stop / wait / cancel …”单字单词也能立即打断；
+  打断后 INTERRUPT_GRACE 秒内落地的整句都归属这次打断（交给 /say 的 heard 或进待听队列），不会丢。
+麦克风线程只做采样、回声消除、VAD 和 O(1) 环形缓冲写入；ASR 解码在独立工作线程里做。
+SSE 订阅队列有界（SSE_MAX 条，满了丢最旧的事件）。
 """
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
+import os
 import queue
 import re
 import sys
@@ -45,6 +55,102 @@ ACTIVE_WINDOW = 60  # agent 最近一次来听之后多少秒内，算“对话�
 MAX_AGE = 30  # 排队超过多少秒的话直接丢弃
 MAX_ASYNC_SAY = 20  # wait=false 的后台播报最多排多少句
 ASYNC_DRAIN_TIMEOUT = 600  # 同步 say/reply 最多等后台播报队列多少秒
+SSE_MAX = 256  # 每个 SSE 订阅者最多积压多少条事件（满了丢最旧的）
+INTERRUPT_GRACE = 4.0  # 打断后多少秒内落地的用户整句都归属这次打断
+BARGE_POLL = 0.15  # 插话识别的最小间隔（秒）
+PROBE_MAX_S = 6.0  # 插话探测最多送多长的音频去识别
+PRE_ROLL_S = 0.3  # 每句话前面补多少秒（VAD 起点略晚）
+
+
+def env_float(name: str, default: float, lo: float, hi: float) -> float:
+    try:
+        v = float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+    return min(hi, max(lo, v))
+
+
+BARGE_DELAY = env_float("AV_BARGE_DELAY", 0.25, 0.0, 5.0)
+BARGE_WINDOW = env_float("AV_BARGE_WINDOW", 0.22, 0.05, 2.0)
+
+# 单字 / 单词秒断：命中就立即停播，不受“至少 2 个汉字 / 2 个英文词”门槛限制
+QUICK_STOP_ZH = frozenset({"停", "停下", "停一下", "停停", "等", "等等", "等下", "等一下", "不对", "别", "别说了",
+                           "换", "换一个", "住手", "取消", "打住", "暂停"})
+QUICK_STOP_EN = frozenset({"stop", "wait", "no", "cancel", "pause", "hold"})
+NOISE_EN = frozenset({"the", "a", "an", "i", "oh", "ah", "uh", "um", "hmm", "mm", "er", "en", "and", "to", "is", "it"})
+
+
+def is_quick_stop(text: str) -> bool:
+    """整句只有快词（可重复，如“停停停”“stop stop”“hold on”）才算。"""
+    t = (text or "").strip().lower()
+    if not t:
+        return False
+    zh = re.sub(r"[\W_]+", "", t)
+    if zh and not re.search(r"[a-z]", zh):
+        if zh in QUICK_STOP_ZH:
+            return True
+        for w in sorted(QUICK_STOP_ZH, key=len, reverse=True):  # 重复的快词：停停停 / 等等等
+            if len(zh) % len(w) == 0 and zh == w * (len(zh) // len(w)):
+                return True
+        return False
+    words = re.findall(r"[a-z]+", t)
+    if not words or len(words) > 3 or re.search(r"[\u4e00-\u9fff]", t):
+        return False
+    return all(w in QUICK_STOP_EN or (w == "on" and "hold" in words) for w in words)
+
+
+class RingBuffer:
+    """固定容量的环形采样缓冲：写入 O(块长)，与容量无关（替代每块都整体搬动 30 秒数据的 np.roll）。
+    位置用“累计写入样本数”的绝对下标表示，read(a0, a1) 取绝对区间 [a0, a1) 中仍在缓冲里的部分。"""
+
+    def __init__(self, capacity: int):
+        self.cap = int(capacity)
+        self.buf = np.zeros(self.cap, np.float32)
+        self.total = 0  # 累计写入的样本数
+
+    def write(self, x: np.ndarray) -> None:
+        x = np.asarray(x, np.float32)
+        n = len(x)
+        if n == 0:
+            return
+        if n > self.cap:  # 比容量还长：只保留最后 cap 个
+            self.total += n - self.cap
+            x, n = x[-self.cap:], self.cap
+        i = self.total % self.cap
+        first = min(n, self.cap - i)
+        self.buf[i:i + first] = x[:first]
+        if first < n:
+            self.buf[:n - first] = x[first:]
+        self.total += n
+
+    @property
+    def oldest(self) -> int:
+        return max(0, self.total - self.cap)
+
+    def read(self, a0: int, a1: int) -> np.ndarray:
+        a0, a1 = max(int(a0), self.oldest), min(int(a1), self.total)
+        if a1 <= a0:
+            return np.zeros(0, np.float32)
+        i, n = a0 % self.cap, a1 - a0
+        if i + n <= self.cap:
+            return self.buf[i:i + n].copy()
+        return np.concatenate([self.buf[i:], self.buf[:i + n - self.cap]])
+
+    def last(self, n: int) -> np.ndarray:
+        return self.read(self.total - int(n), self.total)
+
+
+def offer(q: queue.Queue, item) -> None:
+    """往有界队列里放；满了先丢最旧的一条再放（SSE 订阅者断线或太慢时不让内存无限增长）。"""
+    while True:
+        try:
+            q.put_nowait(item)
+            return
+        except queue.Full:
+            try:
+                q.get_nowait()
+            except queue.Empty:
+                pass
 
 
 def flag(value, default: bool = True) -> bool:
@@ -102,6 +208,23 @@ class VoiceService:
         self.say_worker: threading.Thread | None = None
         self.async_pending = 0
         self.async_cv = threading.Condition()
+        # 打断归属：trigger_interrupt() 记下被打断的 agent 和截止时间，窗口内落地的整句都归它
+        self.heard_lock = threading.Lock()
+        self.interrupt_epoch = 0
+        self.interrupt_deadline = 0.0
+        self.interrupt_agent = ""
+        self.say_waiting = False  # say() 还没取走 heard_during_say
+        self.ptt_interrupted = False  # 这次按住说话打断了 agent（松开时延长归属窗口）
+        # 麦克风状态（process_chunk 用）与 ASR 工作线程
+        self.ring = RingBuffer(engine.SR * 30)
+        self.speech_run = 0
+        self.last_check = 0.0
+        self.level_t = 0.0
+        self.asr_q: queue.PriorityQueue = queue.PriorityQueue()
+        self.asr_seq = itertools.count()
+        self.asr_worker: threading.Thread | None = None
+        self.probe_pending = False
+        self.asr_errors = 0
 
     def _played(self, x: np.ndarray):
         """扬声器回调：把实际播出的声音降到 16k 交给回声消除。"""
@@ -127,7 +250,16 @@ class VoiceService:
     def emit(self, type_: str, **kw):
         ev = {"type": type_, "t": time.time(), **kw}
         for q in list(self.subs):
-            q.put(ev)
+            offer(q, ev)
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=SSE_MAX)
+        self.subs.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        if q in self.subs:
+            self.subs.remove(q)
 
     def state(self) -> dict:
         if self.muted:
@@ -156,81 +288,161 @@ class VoiceService:
             self.mic_stream = sd.InputStream(samplerate=engine.SR, channels=1, dtype="float32", blocksize=512,
                                              device=self.a.mic, callback=lambda d, *_: q.put(d[:, 0].copy()))
             self.mic_stream.start()
-        ring = np.zeros(engine.SR * 30, np.float32)
-        fed, PRE = 0, int(engine.SR * 0.3)
-        level_t = 0.0
-        speech_run = 0  # agent 说话时，连续检测到人声的样本数
-        last_check = 0.0
+        self.start_asr_worker()
         while True:
-            chunk = q.get()
-            if self.aec:
-                self.aec.far_cap(engine.SR // 2)
-                chunk = self.aec.near(chunk)
-                if not len(chunk):
-                    continue
-            if self.muted:
-                continue
-            now = time.perf_counter()
-            if now - level_t > 0.1:  # 音量给悬浮窗做动画
-                level_t = now
-                self.emit("level", rms=round(float(np.sqrt(np.mean(chunk ** 2))), 4))
-            if self.ptt_buf is not None:  # 按住说话中：只录音，松开后整段识别
-                self.ptt_buf.append(chunk)
-                continue
-            if self.mode == "ptt":
-                continue
-            speaking = self.player.busy() and not self.a.out
-            if speaking and not self.full_duplex:
-                continue  # 半双工（关了回声消除时）：agent 说话时不听，避免把它自己的声音当输入
-            ring = np.roll(ring, -len(chunk))
-            ring[-len(chunk):] = chunk
-            fed += len(chunk)
-            self.vad.accept_waveform(chunk)
-            speech_run = speech_run + len(chunk) if (speaking and self.vad.is_speech_detected()) else 0
-            if (self.full_duplex and speaking and not self.interrupt.is_set() and speech_run > engine.SR * 0.4
-                    and time.time() - self.say_start > (0.8 if self.played_s > 5 else 2.0) and now - last_check > 0.3):
-                # 开口 0.8 秒内不判（留给回声消除收敛）；之后先识别这段声音，确认是“人说的新内容”才打断
-                last_check = now
-                probe = engine.transcribe(self.rec, ring[-min(speech_run, len(ring)):])
-                if self.meaningful(probe) and not self.is_echo(probe):
-                    self.interrupt.set()
-                    self.player.stop()
-                    self.emit("interrupted", agent=self.speaking_agent, probe=probe)
-            while not self.vad.empty():
-                seg = np.asarray(self.vad.front.samples, np.float32)
-                start = self.vad.front.start
-                self.vad.pop()
-                pre_from = max(start - PRE, fed - len(ring))
-                if pre_from < start:
-                    i0 = len(ring) - (fed - pre_from)
-                    seg = np.concatenate([ring[i0:i0 + (start - pre_from)], seg])
-                self.got_speech(seg, engine.MIN_SILENCE)
+            self.process_chunk(q.get())
 
-    def got_speech(self, seg: np.ndarray, waited: float):
+    def process_chunk(self, chunk: np.ndarray, now: float | None = None):
+        """处理一块麦克风采样：回声消除 → 环形缓冲 → VAD → 插话探测/整句识别都只“投递”给 ASR 线程，绝不在这里解码。"""
+        if self.aec:
+            self.aec.far_cap(engine.SR // 2)
+            chunk = self.aec.near(chunk)
+            if not len(chunk):
+                return
+        if self.muted:
+            return
+        now = time.perf_counter() if now is None else now
+        if now - self.level_t > 0.1:  # 音量给悬浮窗做动画
+            self.level_t = now
+            self.emit("level", rms=round(float(np.sqrt(np.mean(chunk ** 2))), 4))
+        if self.ptt_buf is not None:  # 按住说话中：只录音，松开后整段识别
+            self.ptt_buf.append(chunk)
+            return
+        if self.mode == "ptt":
+            return
+        speaking = self.player.busy() and not self.a.out
+        if speaking and not self.full_duplex:
+            return  # 半双工（关了回声消除时）：agent 说话时不听，避免把它自己的声音当输入
+        self.ring.write(chunk)
+        self.vad.accept_waveform(chunk)
+        self.speech_run = self.speech_run + len(chunk) if (speaking and self.vad.is_speech_detected()) else 0
+        if (self.full_duplex and speaking and not self.interrupt.is_set() and self.speech_run > engine.SR * BARGE_WINDOW
+                and time.time() - self.say_start > BARGE_DELAY and now - self.last_check > BARGE_POLL):
+            # 开口 BARGE_DELAY 秒后就开始判；先识别这段声音，确认是“人说的新内容”或快词才打断
+            self.last_check = now
+            self.submit_probe(self.ring.last(min(self.speech_run, int(engine.SR * PROBE_MAX_S))))
+        pre = int(engine.SR * PRE_ROLL_S)
+        while not self.vad.empty():
+            seg = np.asarray(self.vad.front.samples, np.float32)
+            start = self.vad.front.start
+            self.vad.pop()
+            pre_from = max(start - pre, self.ring.oldest)
+            if pre_from < start:
+                seg = np.concatenate([self.ring.read(pre_from, start), seg])
+            self.submit_segment(seg, engine.MIN_SILENCE)
+
+    # ---------- ASR 工作线程 ----------
+    def start_asr_worker(self):
+        with self.lock:
+            if self.asr_worker is None or not self.asr_worker.is_alive():
+                self.asr_worker = threading.Thread(target=self._asr_loop, name="asr", daemon=True)
+                self.asr_worker.start()
+
+    def submit_probe(self, samples: np.ndarray):
+        """插话探测：同一时间只排一个（优先级高于整句识别），跟不上就跳过这次。"""
+        if self.probe_pending:
+            return
+        self.probe_pending = True
+        self.start_asr_worker()
+        self.asr_q.put((0, next(self.asr_seq), ("probe", samples, self.say_start)))
+
+    def submit_segment(self, seg: np.ndarray, waited: float):
+        self.start_asr_worker()
+        self.asr_q.put((1, next(self.asr_seq), ("seg", seg, waited, time.perf_counter() - waited)))
+
+    def _asr_loop(self):
+        while True:
+            _, _, job = self.asr_q.get()
+            try:
+                self.run_asr_job(job)
+            except Exception as e:  # 一次识别失败不能让线程退出
+                self.asr_errors += 1
+                print(f"识别出错：{e!r}", flush=True)
+            finally:
+                self.asr_q.task_done()
+
+    def run_asr_job(self, job):
+        if job[0] == "probe":
+            self.probe_pending = False
+            self.handle_probe(job[1], job[2])
+        else:
+            self.got_speech(job[1], job[2], ended_at=job[3])
+
+    def handle_probe(self, samples: np.ndarray, say_start: float):
+        if self.interrupt.is_set() or not self.speaking_agent or say_start != self.say_start:
+            return  # 已经打断过 / 这句已经说完 / 已经换了一句
+        probe = engine.transcribe(self.rec, samples)
+        if not probe:
+            return
+        if self.quick_stop_hit(probe) or (self.meaningful(probe) and not self.is_echo(probe)):
+            self.trigger_interrupt(probe)
+
+    # ---------- 打断 ----------
+    def trigger_interrupt(self, probe: str = "", grace: float = INTERRUPT_GRACE):
+        """立即停播并开一个归属窗口：grace 秒内落地的用户整句都交给被打断的 agent。"""
+        agent = self.speaking_agent
+        self.player.stop()
+        self.interrupt.set()
+        with self.heard_lock:
+            self.interrupt_epoch += 1
+            if agent:
+                self.interrupt_agent = agent
+                self.interrupt_deadline = time.time() + grace
+        self.emit("interrupted", agent=agent, probe=probe, epoch=self.interrupt_epoch)
+
+    def interrupt_owner(self) -> str:
+        """当前这句话该归属哪个被打断的 agent；不在打断窗口里返回空串。"""
+        if self.interrupt.is_set() and self.speaking_agent:
+            return self.speaking_agent
+        if self.interrupt_agent and time.time() < self.interrupt_deadline:
+            return self.interrupt_agent
+        return ""
+
+    def quick_stop_hit(self, text: str) -> bool:
+        """快词，并且不是 agent 自己正在说的词的回声（agent 的话里含这个词时不走快通道）。"""
+        if not is_quick_stop(text):
+            return False
+        said = re.sub(r"[\W_]+", "", self.say_text).lower()
+        word = re.sub(r"[\W_]+", "", text).lower()
+        return not (said and word and word[:2] in said)
+
+    def deliver_interrupt_text(self, text: str) -> str:
+        """打断窗口里的整句：被打断的 say() 还在等就交给它（heard），否则进待听队列。返回去向。"""
+        with self.heard_lock:
+            if self.interrupt.is_set() and (self.speaking_agent or self.say_waiting):
+                self.heard_during_say = text if not self.heard_during_say else self.heard_during_say + " " + text
+                return "heard"
+        self.queue_utterance(text)
+        return "queue"
+
+    def got_speech(self, seg: np.ndarray, waited: float, ended_at: float | None = None):
         t0 = time.perf_counter()
         text = engine.transcribe(self.rec, seg)
         if not text or re.fullmatch(r"[\W_]*", text):
             return
-        if not re.search(r"[\u4e00-\u9fff]", text) and len(re.findall(r"[A-Za-z]{2,}", text)) < 2:
-            return  # 没有汉字、不足两个英文单词（如“The.”）：多半是杂音
+        quick = self.quick_stop_hit(text)  # 快词，且不是 agent 自己话里的词（否则可能是回声）
+        if self.speaking_agent and quick and not self.interrupt.is_set():
+            self.trigger_interrupt(text)  # 探测没赶上（太短）：整句识别出快词也立即打断
+        owner = self.interrupt_owner()
+        if not (quick or owner) and self.looks_like_noise(text):
+            return
         asr_ms = round((time.perf_counter() - t0) * 1000)
         rms = round(float(np.sqrt(np.mean(seg ** 2))), 4)
         near_say = self.speaking_agent or time.time() - self.say_end < 1.5
-        if near_say and not self.interrupt.is_set() and not self.meaningful(text):
+        if near_say and not (quick or owner) and not self.meaningful(text):
             return  # agent 说话时冒出的单字/单词，多半是残留回声或杂音
-        if near_say and self.is_echo(text):
+        if near_say and not quick and self.is_echo(text):
             self.emit("echo", text=text)  # 识别结果几乎都是 agent 自己刚说的话：残留回声，丢弃
             return
-        speaker = self.speaking_agent
-        if self.interrupt.is_set() and speaker:
-            self.heard_during_say = text  # 打断时说的话交给正在说话的 agent
-            self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True)
-            self.history.add("user", text, agent=speaker, interrupted=True, asr_ms=asr_ms)
+        if owner:
+            where = self.deliver_interrupt_text(text)  # 打断窗口内：交给被打断的 agent，绝不丢
+            self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, interrupt=where)
+            self.history.add("user", text, agent=owner, interrupted=True, asr_ms=asr_ms)
             return
         active = bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW
         self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=active)
         if active:
-            self.last_user_end = t0 - waited  # 只对真正交给 agent 的话计算“说完→开口”
+            self.last_user_end = ended_at if ended_at is not None else t0 - waited  # 只对真正交给 agent 的话计算“说完→开口”
         if not active:
             return  # 没有 agent 在对话：不排队，免得把环境里的说话声交给下一个 agent
         listeners = sorted(self.listeners)
@@ -240,6 +452,20 @@ class VoiceService:
             self.utter.get_nowait()
         self.utter.put((time.time(), text))
         self.emit_state()
+
+    @staticmethod
+    def looks_like_noise(text: str) -> bool:
+        """没有汉字时：英文只有一个无意义的虚词（如“The.”）或不足 2 个字母，多半是杂音；
+        单个有意义的英文词（yes / Python / okay）和完整英文句子保留。"""
+        if re.search(r"[\u4e00-\u9fff]", text):
+            return False
+        words = re.findall(r"[A-Za-z][A-Za-z']*", text)
+        if len(words) >= 2:
+            return False
+        if len(words) == 1:
+            w = words[0].lower()
+            return len(w) < 2 or w in NOISE_EN
+        return not re.search(r"\d", text)  # 只有符号 / 孤立外文字符；纯数字（如报验证码“3 7 5”）保留
 
     @staticmethod
     def meaningful(text: str) -> bool:
@@ -294,7 +520,9 @@ class VoiceService:
         pieces = [p.strip() for p in re.split(r"(?<=[。！？!?；;\n，,、：:])", text) if p.strip()]
         with self.say_lock:
             self.interrupt.clear()
-            self.heard_during_say = None
+            with self.heard_lock:
+                self.heard_during_say = None
+                self.say_waiting = True
             self.speaking_agent = agent
             self.say_text = text
             self.say_start = time.time()
@@ -323,12 +551,14 @@ class VoiceService:
                 self.speaking_agent = ""
                 self.say_end = time.time()
                 self.emit_state()
-            if self.interrupt.is_set():  # 等打断的那句话识别完
-                for _ in range(100):
-                    if self.heard_during_say:
-                        break
-                    time.sleep(0.05)
-            return {"interrupted": self.interrupt.is_set(), "heard": self.heard_during_say}
+            interrupted = self.interrupt.is_set()
+            if interrupted:  # 等打断的那句话识别完（截止时间可能被 ptt_up 延长，每轮重读）
+                t_end = time.time() + INTERRUPT_GRACE + 1.0
+                while not self.heard_during_say and time.time() < min(self.interrupt_deadline, t_end):
+                    time.sleep(0.03)
+            with self.heard_lock:  # 取走之后再落地的话由 deliver_interrupt_text 送进待听队列
+                heard, self.say_waiting = self.heard_during_say, False
+            return {"interrupted": interrupted, "heard": heard}
 
     # ---------- 非阻塞播报 ----------
     def say_async(self, agent: str, text: str) -> dict:
@@ -376,25 +606,28 @@ class VoiceService:
         elif action == "unmute":
             self.muted = False
         elif action == "stop":
-            self.interrupt.set()
-            self.player.stop()
+            self.trigger_interrupt("", grace=0.0)  # 按钮急停：不等用户接着说话
         elif action == "mode":
             self.mode = "ptt" if value == "ptt" else "vad"
         elif action == "ptt_down":
             if self.ptt_buf is not None:  # 键盘自动重复，忽略
                 return self.state()
+            self.ptt_interrupted = bool(self.speaking_agent)
             if self.speaking_agent:  # 按下说话即打断
-                self.interrupt.set()
-                self.player.stop()
+                self.trigger_interrupt("ptt")
             self.ptt_buf = []
             self.emit("ptt", down=True)
         elif action == "ptt_up":
             buf, self.ptt_buf = self.ptt_buf, None
             self.emit("ptt", down=False)
+            if self.ptt_interrupted and self.interrupt_agent:
+                self.ptt_interrupted = False
+                with self.heard_lock:  # 按住说了很久：松开时把打断归属窗口延长到识别完
+                    self.interrupt_deadline = max(self.interrupt_deadline, time.time() + INTERRUPT_GRACE)
             if buf:
                 seg = np.concatenate(buf)
                 if len(seg) > engine.SR * 0.3:
-                    threading.Thread(target=self.got_speech, args=(seg, 0.0), daemon=True).start()
+                    self.submit_segment(seg, 0.0)
         elif action == "save":  # 测试用：把 --out 录到的回复写盘
             self.player.save()
         elif action == "clear":
@@ -477,10 +710,9 @@ def make_handler(svc: VoiceService):
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
                 self.end_headers()
-                q: queue.Queue = queue.Queue()
-                svc.subs.append(q)
-                q.put({"type": "state", **svc.state()})
-                q.put({"type": "history", "t": time.time(), **svc.history_event_body()})
+                q = svc.subscribe()  # 有界：满了丢最旧的事件
+                offer(q, {"type": "state", **svc.state()})
+                offer(q, {"type": "history", "t": time.time(), **svc.history_event_body()})
                 try:
                     while True:
                         try:
@@ -492,8 +724,7 @@ def make_handler(svc: VoiceService):
                 except OSError:
                     pass
                 finally:
-                    if q in svc.subs:
-                        svc.subs.remove(q)
+                    svc.unsubscribe(q)
                 return
             self._json({"error": "not found"}, 404)
 

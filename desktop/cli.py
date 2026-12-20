@@ -8,6 +8,15 @@
   python -m desktop mcp [--fake]                    MCP 工具：desktop_observe / desktop_run / desktop_act / desktop_status
 
 --fake：离线假后端 + 确定性假规划器，不碰真实鼠标键盘、不联网。
+
+模型选择（desktop/providers.py）：
+  python -m desktop --list-providers                列出内置预设（不含密钥）
+  --provider NAME|FILE.json                         单模型：预设名（deepseek-v4.1-flash-1214 / openai-chat /
+                                                    openai-responses / anthropic / gemini / qwen-vl / ollama …）或模型规格 JSON
+  --model-config FILE.json                          自定义结构模型配置（可含 providers / default / fast / strong）
+  --fast-model X --strong-model Y                   快慢双模型路由（DualModelPlanner）
+  --text-first auto|always|off                      L1 无图 UIA 通道（默认 auto）
+不给以上参数时沿用旧行为：有 DEEPSEEK_API_KEY 就用 DeepSeek Flash，否则只有快通道。环境变量 AV_PROVIDER 等同 --provider。
 """
 from __future__ import annotations
 
@@ -24,7 +33,8 @@ from typing import List, Optional
 from . import __version__
 from .backends import create_backend
 from .deepseek import DeepSeekConfig, DeepSeekFlashPlanner, FakePlanner, redact
-from .protocol import ExecutionMode, px_to_norm1000
+from .protocol import COORD_SPACES, ExecutionMode, px_to_norm1000
+from . import providers as prov
 from .runner import VOICE_URL, AgentVoiceBridge, DesktopRunner
 
 MODES = [m.value for m in ExecutionMode]
@@ -54,11 +64,31 @@ def tty_confirm(cmd, reason: str) -> bool:
     return ans in ("y", "yes", "是", "确认")
 
 
-def make_planner(fake: bool):
+def make_planner(args=False):
+    """args 可以是旧接口的 bool（fake），也可以是 argparse 结果（带 --provider / --model-config / 双模型参数）。"""
+    fake = args if isinstance(args, bool) else bool(getattr(args, "fake", False))
     if fake:
         return FakePlanner()
+    if not isinstance(args, bool):
+        provider = getattr(args, "provider", None) or os.environ.get("AV_PROVIDER") or None
+        config = getattr(args, "model_config", None)
+        fast, strong = getattr(args, "fast_model", None), getattr(args, "strong_model", None)
+        if config:
+            cfg = prov.load_model_config(config)
+            fast, strong = fast or cfg["fast"], strong or cfg["strong"]
+            provider = provider or cfg["default"]
+        if fast is not None and strong is not None:
+            return prov.build_planner(None, fast=fast, strong=strong, log=_err)
+        if (fast is None) != (strong is None):
+            provider = provider or fast or strong
+        if provider is not None:
+            return prov.build_planner(provider, log=_err)
     cfg = DeepSeekConfig.from_env()
     return DeepSeekFlashPlanner(cfg, log=_err) if cfg.api_key else None
+
+
+def _runner_opts(args) -> dict:
+    return {"text_first": getattr(args, "text_first", None) or "auto"}
 
 
 def make_runner(args, confirm=None) -> DesktopRunner:
@@ -66,7 +96,7 @@ def make_runner(args, confirm=None) -> DesktopRunner:
     if not args.fake and not backend.available():
         raise SystemExit(f"{backend.name} 后端在本机不可用（缺少系统接口或命令），可先用 --fake 离线试运行；"
                          "详见 python -m desktop doctor")
-    return DesktopRunner(backend, make_planner(args.fake), mode=args.mode, confirm=confirm, log=None)
+    return DesktopRunner(backend, make_planner(args), mode=args.mode, confirm=confirm, log=None, **_runner_opts(args))
 
 
 def observe_payload(runner: DesktopRunner, include_image: bool = False):
@@ -91,6 +121,8 @@ def status_payload(runner: DesktopRunner) -> dict:
     planner = runner.planner
     if isinstance(planner, DeepSeekFlashPlanner):
         pinfo = planner.config.public()
+    elif planner is not None and callable(getattr(planner, "public", None)):
+        pinfo = planner.public()
     elif planner is not None:
         pinfo = {"model": getattr(planner, "model", type(planner).__name__), "offline": True}
     else:
@@ -100,6 +132,7 @@ def status_payload(runner: DesktopRunner) -> dict:
     except Exception as e:  # doctor 只做诊断，失败也要给出其余信息
         backend = {"backend": runner.backend.name, "error": f"{type(e).__name__}: {e}"}
     return {"version": __version__, "mode_default": runner.mode.value, "modes": MODES, "backend": backend,
+            "text_first": runner.text_first, "max_history": runner.max_history,
             "planner": pinfo, "voice_bus": {"url": VOICE_URL, "alive": AgentVoiceBridge().alive()},
             "python": sys.version.split()[0], "os": f"{_platform.system()} {_platform.release()}"}
 
@@ -120,7 +153,7 @@ MCP_TOOLS = [
                                                       "mode": _MODE}, "required": ["text"]}},
     {"name": "desktop_act", "description": "直接执行 DSL（每行一条：click X Y / click #N / type \"文本\" / press ctrl+f / scroll down 5 / open \"网址\" …），同样经过安全闸门。",
      "inputSchema": {"type": "object", "properties": {"dsl": {"type": "string"}, "mode": _MODE,
-                                                      "coordinate_space": {"type": "string", "enum": ["norm1000", "px"]}},
+                                                      "coordinate_space": {"type": "string", "enum": list(COORD_SPACES) + ["px"]}},
                      "required": ["dsl"]}},
     {"name": "desktop_status", "description": "后端、规划器（不含密钥）、语音总线与默认模式的诊断信息。",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -275,26 +308,44 @@ def cmd_observe(args) -> int:
 
 def cmd_doctor(args) -> int:
     backend = create_backend(fake=args.fake)
-    runner = DesktopRunner(backend, make_planner(args.fake), mode=args.mode)
+    runner = DesktopRunner(backend, make_planner(args), mode=args.mode, **_runner_opts(args))
     print(json.dumps(status_payload(runner), ensure_ascii=False, indent=1))
     return 0
 
 
 def cmd_mcp(args) -> int:
     backend = create_backend(fake=args.fake)
-    runner = DesktopRunner(backend, make_planner(args.fake), mode=args.mode, confirm=None)
+    runner = DesktopRunner(backend, make_planner(args), mode=args.mode, confirm=None, **_runner_opts(args))
     mcp_serve(runner)
+    return 0
+
+
+def cmd_list_providers(args) -> int:
+    if getattr(args, "model_config", None):
+        prov.load_model_config(args.model_config)
+    print(json.dumps({"providers": prov.REGISTRY.describe(), "wire_formats": list(prov.WIRE_FORMATS),
+                      "coord_spaces": list(COORD_SPACES), "action_protocols": list(prov.ACTION_PROTOCOLS),
+                      "auth": list(prov.AUTH_MODES) + ["header:<Name>"]}, ensure_ascii=False, indent=1))
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="python -m desktop", description="AgentVoice 第二阶段：三端桌面 GUI 控制")
+    p.add_argument("--list-providers", action="store_true", help="列出内置模型预设（不含密钥）后退出")
+    p.add_argument("--model-config", default=None, help="配合 --list-providers：同时列出该 JSON 里的自定义模型")
     sub = p.add_subparsers(dest="cmd")
 
     def common(sp):
         sp.add_argument("--mode", default="dry-run", choices=MODES, help="执行模式（默认 dry-run）")
         sp.add_argument("--fake", action="store_true", help="离线假后端 + 假规划器")
         sp.add_argument("--json", action="store_true", help="输出 JSON 报告")
+        sp.add_argument("--provider", default=None, help="模型预设名或模型规格 JSON（见 --list-providers）")
+        sp.add_argument("--model-config", default=None, help="自定义结构模型 JSON 配置文件")
+        sp.add_argument("--fast-model", default=None, help="快模型（预设名或 JSON），与 --strong-model 一起启用双模型路由")
+        sp.add_argument("--strong-model", default=None, help="强模型（预设名或 JSON）")
+        sp.add_argument("--text-first", default="auto", choices=["auto", "always", "off"],
+                        help="L1 无图 UIA 通道：auto=元素表高匹配时首轮不传截图（默认）")
+        sp.add_argument("--list-providers", action="store_true", help="列出内置模型预设后退出")
 
     r = sub.add_parser("run", help="执行一条自然语言指令")
     common(r)
@@ -307,7 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
     a = sub.add_parser("act", help="直接执行 DSL（每个参数一行）")
     common(a)
     a.add_argument("dsl", nargs="+", help="DSL 行，如 'click 500 500' 'type \"你好\"'")
-    a.add_argument("--coordinate-space", default="norm1000", choices=["norm1000", "px"])
+    a.add_argument("--coordinate-space", default="norm1000", choices=list(COORD_SPACES) + ["px"])
     a.set_defaults(func=cmd_act)
 
     o = sub.add_parser("observe", help="截屏并打印前台窗口与元素表")
@@ -328,6 +379,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     _utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "list_providers", False):
+        return cmd_list_providers(args)
     if not getattr(args, "func", None):
         parser.print_help()
         return 2

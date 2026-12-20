@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -46,22 +47,316 @@ def make_vad(min_silence: float = MIN_SILENCE) -> sherpa_onnx.VoiceActivityDetec
     return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=60)
 
 
-def make_asr(threads: int = 2) -> sherpa_onnx.OfflineRecognizer:
-    d = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
-    return sherpa_onnx.OfflineRecognizer.from_sense_voice(
-        model=_p(d, "model.int8.onnx"),
-        tokens=_p(d, "tokens.txt"),
-        num_threads=threads,
-        use_itn=True,  # 输出带标点、数字
-        language=os.environ.get("AV_ASR_LANG", "zh"),  # auto 会把杂音识别成日文/韩文，固定中文更稳（仍能识别夹杂的英文）
-    )
+# ---------------- ASR：可插拔后端 + 后处理 ----------------
+#
+# AV_ASR_ENGINE   local_sensevoice（默认）| local_whisper | http_asr
+# AV_ASR_LANG     auto（默认）| zh | en | ja | ko | yue —— auto 让中英混说、纯英文都能识别；
+#                 杂音被识别成孤立日/韩文的问题交给 clean_text() 的滤网处理，而不是锁死中文
+# AV_ASR_FIXES    纠偏表扩展：JSON 字符串 {"错词":"正词"}，或指向 JSON 文件的路径
+# local_whisper:  AV_WHISPER_DIR（默认在 models/ 下找名字含 whisper 的目录，需 encoder/decoder/tokens）
+# http_asr:       AV_ASR_URL（OpenAI 兼容，…/v1 或完整 …/audio/transcriptions）、AV_ASR_KEY、AV_ASR_MODEL
+
+ASR_ENGINES = ("local_sensevoice", "local_whisper", "http_asr")
+SENSEVOICE_DIR = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 
 
-def transcribe(rec, samples: np.ndarray, sr: int = SR) -> str:
-    s = rec.create_stream()
-    s.accept_waveform(sr, samples)
-    rec.decode_stream(s)
-    return s.result.text.strip()
+def asr_lang(env=None) -> str:
+    env = os.environ if env is None else env
+    v = (env.get("AV_ASR_LANG") or "auto").strip().lower()
+    return v if v in ("auto", "zh", "en", "ja", "ko", "yue") else "auto"
+
+
+class AsrBackend:
+    """统一接口：transcribe_raw(samples, sr) → 原始文本。后处理（滤网 / 纠偏）由模块级 transcribe() 统一做。"""
+
+    name = "base"
+
+    def transcribe_raw(self, samples: np.ndarray, sr: int = SR) -> str:
+        raise RuntimeError(f"{type(self).__name__} 没有实现 transcribe_raw")
+
+    def describe(self) -> dict:
+        return {"engine": self.name}
+
+
+class _SherpaOffline(AsrBackend):
+    def __init__(self, rec):
+        self.rec = rec
+
+    def transcribe_raw(self, samples: np.ndarray, sr: int = SR) -> str:
+        s = self.rec.create_stream()
+        s.accept_waveform(sr, np.asarray(samples, np.float32))
+        self.rec.decode_stream(s)
+        return s.result.text.strip()
+
+
+class SenseVoiceAsr(_SherpaOffline):
+    name = "local_sensevoice"
+
+    def __init__(self, threads: int = 2, lang: str = "auto"):
+        self.lang = lang
+        super().__init__(sherpa_onnx.OfflineRecognizer.from_sense_voice(
+            model=_p(SENSEVOICE_DIR, "model.int8.onnx"), tokens=_p(SENSEVOICE_DIR, "tokens.txt"),
+            num_threads=threads, use_itn=True, language=lang))
+
+    def describe(self) -> dict:
+        return {"engine": self.name, "lang": self.lang}
+
+
+def find_whisper_dir(models_dir: Path = None, env=None) -> "Path | None":
+    """找本地 sherpa-onnx Whisper 模型目录：AV_WHISPER_DIR 优先，否则 models/ 下名字含 whisper 的目录。
+    目录里要有 *encoder*.onnx、*decoder*.onnx 和 *tokens.txt（优先 int8）。"""
+    env = os.environ if env is None else env
+    cands = []
+    if env.get("AV_WHISPER_DIR"):
+        cands.append(Path(env["AV_WHISPER_DIR"]))
+    base = Path(models_dir) if models_dir is not None else M
+    if base.is_dir():
+        cands += sorted(d for d in base.iterdir() if d.is_dir() and "whisper" in d.name.lower())
+    for d in cands:
+        if whisper_files(d):
+            return d
+    return None
+
+
+def whisper_files(d: Path) -> "tuple[str, str, str] | None":
+    d = Path(d)
+    if not d.is_dir():
+        return None
+
+    def pick(pattern: str):
+        fs = sorted(d.glob(pattern))
+        fs.sort(key=lambda f: (".int8." not in f.name, len(f.name)))  # 优先 int8，其次名字短的
+        return str(fs[0]) if fs else None
+
+    enc, dec, tok = pick("*encoder*.onnx"), pick("*decoder*.onnx"), pick("*tokens.txt")
+    return (enc, dec, tok) if enc and dec and tok else None
+
+
+class WhisperAsr(_SherpaOffline):
+    name = "local_whisper"
+
+    def __init__(self, model_dir: Path, threads: int = 2, lang: str = "auto"):
+        files = whisper_files(model_dir)
+        if not files:
+            raise FileNotFoundError(f"{model_dir} 里没有 whisper encoder/decoder/tokens")
+        self.model_dir, self.lang = Path(model_dir), lang
+        enc, dec, tok = files
+        super().__init__(sherpa_onnx.OfflineRecognizer.from_whisper(
+            encoder=enc, decoder=dec, tokens=tok, language="" if lang in ("auto", "yue") else lang,
+            task="transcribe", num_threads=threads))
+
+    def describe(self) -> dict:
+        return {"engine": self.name, "lang": self.lang, "model_dir": str(self.model_dir)}
+
+
+def wav_bytes(samples: np.ndarray, sr: int = SR) -> bytes:
+    """float32 [-1,1] → 16 bit 单声道 WAV（纯标准库 wave）。"""
+    import io
+    import wave
+    pcm = (np.clip(np.asarray(samples, np.float32), -1, 1) * 32767).astype("<i2").tobytes()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(sr))
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+def multipart_body(fields: dict, files: dict, boundary: str = "") -> "tuple[bytes, str]":
+    """手写 multipart/form-data：fields {名: 文本}，files {名: (文件名, 字节, MIME)} → (body, Content-Type)。"""
+    import secrets
+    boundary = boundary or "avb" + secrets.token_hex(12)
+    out = []
+    for k, v in fields.items():
+        out.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8"))
+    for k, (fname, data, mime) in files.items():
+        out.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; filename="{fname}"\r\n'
+                   f"Content-Type: {mime}\r\n\r\n".encode("utf-8") + data + b"\r\n")
+    out.append(f"--{boundary}--\r\n".encode("ascii"))
+    return b"".join(out), f"multipart/form-data; boundary={boundary}"
+
+
+class HttpAsr(AsrBackend):
+    """任意 OpenAI 兼容 /audio/transcriptions 接口；纯标准库 urllib + 手写 multipart 上传 WAV。"""
+
+    name = "http_asr"
+
+    def __init__(self, url: str, key: str = "", model: str = "whisper-1", lang: str = "auto",
+                 timeout: float = 30.0, urlopen=None):
+        if not url:
+            raise ValueError("http_asr 需要 AV_ASR_URL")
+        u = url.rstrip("/")
+        self.url = u if u.endswith("/audio/transcriptions") else u + "/audio/transcriptions"
+        self.key, self.model, self.lang, self.timeout = key, model or "whisper-1", lang, timeout
+        import urllib.request
+        self._urlopen = urlopen or urllib.request.urlopen
+
+    def _redact(self, s: str) -> str:
+        s = str(s)
+        if self.key and len(self.key) >= 4:
+            s = s.replace(self.key, "***")
+        return re.sub(r"(?i)(bearer\s+)\S+", r"\1***", s)
+
+    def transcribe_raw(self, samples: np.ndarray, sr: int = SR) -> str:
+        import json
+        import urllib.error
+        import urllib.request
+        fields = {"model": self.model, "response_format": "json"}
+        if self.lang != "auto":
+            fields["language"] = self.lang
+        body, ctype = multipart_body(fields, {"file": ("speech.wav", wav_bytes(samples, sr), "audio/wav")})
+        headers = {"Content-Type": ctype, "Accept": "application/json", "User-Agent": "agentvoice-asr/1.0"}
+        if self.key:
+            headers["Authorization"] = "Bearer " + self.key
+        req = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
+        try:
+            with self._urlopen(req, timeout=self.timeout) as r:
+                raw = r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read(500).decode("utf-8", "replace")
+            except Exception:  # 读错误体失败不影响报错
+                detail = ""
+            raise RuntimeError(self._redact(f"http_asr HTTP {e.code}: {detail}")) from None
+        except (urllib.error.URLError, OSError) as e:
+            raise RuntimeError(self._redact(f"http_asr 连接 {self.url} 失败：{getattr(e, 'reason', e)}")) from None
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            return raw.strip()  # response_format=text 的服务
+        return str(obj.get("text") or "").strip() if isinstance(obj, dict) else ""
+
+    def describe(self) -> dict:
+        return {"engine": self.name, "url": self.url, "model": self.model, "lang": self.lang, "key_set": bool(self.key)}
+
+
+def make_asr(threads: int = 2, engine: str = None, env=None) -> AsrBackend:
+    """按 AV_ASR_ENGINE 创建 ASR 后端。local_whisper 找不到模型时回退 SenseVoice（并打印原因），不让服务起不来。"""
+    env = os.environ if env is None else env
+    name = (engine or env.get("AV_ASR_ENGINE") or "local_sensevoice").strip().lower()
+    lang = asr_lang(env)
+    if name == "http_asr":
+        return HttpAsr(env.get("AV_ASR_URL", ""), env.get("AV_ASR_KEY", ""), env.get("AV_ASR_MODEL", "whisper-1"), lang)
+    if name == "local_whisper":
+        d = find_whisper_dir(env=env)
+        if d is not None:
+            return WhisperAsr(d, threads, lang)
+        print("AV_ASR_ENGINE=local_whisper 但 models/ 下没有 whisper 模型，回退 local_sensevoice", flush=True)
+    elif name not in ASR_ENGINES:
+        print(f"未知 AV_ASR_ENGINE={name}，使用 local_sensevoice", flush=True)
+    return SenseVoiceAsr(threads, lang)
+
+
+# ---- 后处理 1：杂音滤网
+_KANA_HANGUL = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]")
+_HAN = re.compile(r"[\u4e00-\u9fff]")
+_LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'+#.-]*")
+NOISE_MAX_S = 1.2      # 短于这个时长、又只有日/韩文字符的识别结果视为杂音
+NOISE_RMS = 0.012      # 或者能量低于这个值
+
+
+def noise_filter(text: str, samples: np.ndarray = None, sr: int = SR) -> str:
+    """auto 模式下的杂音滤网：
+    - 只含日/韩文（假名 / 谚文）字符的结果：片段很短（<1.2 秒）或能量很低时判为杂音，返回空串；
+    - 中文 / 英文句子里夹着的 1–2 个孤立假名 / 谚文字符删掉（多半是尾音被误识别）；
+    - 英文、中英混说、数字原样保留。"""
+    t = (text or "").strip()
+    if not t or not _KANA_HANGUL.search(t):
+        return t
+    has_main = bool(_HAN.search(t) or _LATIN_WORD.search(t))
+    if not has_main:
+        dur = len(samples) / sr if samples is not None else 0.0
+        rms = float(np.sqrt(np.mean(np.square(samples)))) if samples is not None and len(samples) else 0.0
+        if samples is None or dur < NOISE_MAX_S or rms < NOISE_RMS:
+            return ""
+        return t  # 长且响亮的整句日/韩语：用户可能真在说，保留
+    # 主体是中文/英文：删掉孤立的（连续 ≤2 个）假名/谚文
+    t = re.sub(r"(?<![\u3040-\u30ff\uac00-\ud7af])[\u3040-\u30ff\u31f0-\u31ff\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]{1,2}"
+               r"(?![\u3040-\u30ff\uac00-\ud7af])", "", t)
+    return re.sub(r"\s{2,}", " ", t).strip()
+
+
+# ---- 后处理 2：技术英文词纠偏
+DEFAULT_FIXES = {
+    "pyython": "Python", "pyhton": "Python", "pythen": "Python", "python": "Python", "派森": "Python",
+    "sky dive": "skydive", "skydive": "skydive",
+    "open ai": "OpenAI", "openai": "OpenAI", "open a i": "OpenAI",
+    "deep seek": "DeepSeek", "deepseek": "DeepSeek", "deep sick": "DeepSeek",
+    "claude": "Claude", "clawed": "Claude", "cloud code": "Claude Code", "claude code": "Claude Code", "克劳德": "Claude",
+    "codex": "Codex", "code x": "Codex", "codecs": "Codex",
+    "mcp": "MCP", "m c p": "MCP", "agent voice": "AgentVoice", "agentvoice": "AgentVoice",
+    "github": "GitHub", "git hub": "GitHub", "chat gpt": "ChatGPT", "chatgpt": "ChatGPT", "gpt": "GPT",
+    "gemini": "Gemini", "javascript": "JavaScript", "typescript": "TypeScript", "json": "JSON", "api": "API",
+    "vs code": "VS Code", "vscode": "VS Code", "linux": "Linux", "mac os": "macOS", "macos": "macOS",
+    "windows": "Windows", "ollama": "Ollama", "qwen": "Qwen", "whisper": "Whisper", "sense voice": "SenseVoice",
+}
+
+
+def load_fixes(env=None) -> dict:
+    """默认纠偏表 + AV_ASR_FIXES（JSON 字符串或 JSON 文件路径）。格式错误时忽略扩展并打印原因。"""
+    import json
+    env = os.environ if env is None else env
+    fixes = dict(DEFAULT_FIXES)
+    spec = (env.get("AV_ASR_FIXES") or "").strip()
+    if spec:
+        try:
+            if not spec.startswith("{"):
+                spec = Path(spec).expanduser().read_text(encoding="utf-8")
+            extra = json.loads(spec)
+            if not isinstance(extra, dict):
+                raise ValueError("顶层必须是对象")
+            fixes.update({str(k): str(v) for k, v in extra.items() if str(k).strip()})
+        except (OSError, ValueError) as e:
+            print(f"AV_ASR_FIXES 无效，已忽略：{e}", flush=True)
+    return fixes
+
+
+def compile_fixes(fixes: dict):
+    """编译成 [(正则, 替换)]：英文键按整词匹配、忽略大小写、词间空白可多可少；中文键按原文匹配。长键优先。"""
+    out = []
+    for k in sorted(fixes, key=len, reverse=True):
+        v = fixes[k]
+        key = k.strip()
+        if re.search(r"[A-Za-z]", key):
+            body = r"\s*".join(re.escape(w) for w in key.split())
+            pat = re.compile(r"(?<![A-Za-z])" + body + r"(?![A-Za-z])", re.I)
+        else:
+            pat = re.compile(re.escape(key))
+        out.append((pat, v))
+    return out
+
+
+_FIXES = None
+
+
+def apply_fixes(text: str, compiled=None) -> str:
+    global _FIXES
+    if compiled is None:
+        if _FIXES is None:
+            _FIXES = compile_fixes(load_fixes())
+        compiled = _FIXES
+    for pat, rep in compiled:
+        text = pat.sub(lambda m, r=rep: r, text)
+    return text
+
+
+def clean_text(text: str, samples: np.ndarray = None, sr: int = SR) -> str:
+    """识别结果统一后处理：杂音滤网 → 纠偏表。"""
+    t = noise_filter(text, samples, sr)
+    return apply_fixes(t) if t else t
+
+
+def transcribe(rec, samples: np.ndarray, sr: int = SR, clean: bool = True) -> str:
+    """rec 可以是 AsrBackend，也可以是旧代码直接传进来的 sherpa-onnx OfflineRecognizer。"""
+    if isinstance(rec, AsrBackend):
+        text = rec.transcribe_raw(samples, sr)
+    else:
+        s = rec.create_stream()
+        s.accept_waveform(sr, samples)
+        rec.decode_stream(s)
+        text = s.result.text.strip()
+    return clean_text(text, samples, sr) if clean else text
 
 
 # ---------------- TTS ----------------

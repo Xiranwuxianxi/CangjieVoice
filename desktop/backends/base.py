@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import abc
+import re
 import importlib
 import io
 import shutil
@@ -228,11 +229,28 @@ class BackendUnavailable(RuntimeError):
     """当前系统/会话缺少该后端需要的接口或命令。"""
 
 
+SENSITIVE_NAME = re.compile(r"密码|口令|支付密码|验证码|password|passcode|passwd|\bpin\b|cvv|cvc|security code", re.I)
+
+
+def is_sensitive_field(role: str, name: str) -> bool:
+    """输入类控件且名字像密码 / 验证码：三端统一按敏感控件处理（不进元素表）。"""
+    return role in ("edit", "combobox", "searchbox") and bool(SENSITIVE_NAME.search(name or ""))
+
+
 class DesktopBackend(abc.ABC):
-    """所有平台后端的统一接口。execute() 负责按模式分派，子类实现 _drive / _background。"""
+    """所有平台后端的统一接口。execute() 负责按模式分派，子类实现 _drive / _background。
+
+    三端契约（Windows / macOS / Linux 一致）：
+      - 所有坐标（截图、元素 bounds、命令 x/y、cursor_position、screen_size）都是屏幕物理像素；
+        macOS Retina 的“点”在后端内部换算，模型侧坐标系由 protocol.CoordMapper 统一换算到这里
+      - elements() 的角色属于 protocol.COMMON_ROLES；密码 / 验证码类控件标 sensitive，不交给模型
+      - accessibility 标明元素表来源：uia / ax / atspi（fake 为离线假数据）；没有可用接口时返回空表，退化为纯视觉
+      - foreground_info() 不截屏、不编码；screen_size() 不截屏（未知时 None）"""
 
     name = "base"
     platform: Platform = Platform.current()
+    accessibility = "none"
+    coordinate_contract = "physical-px"
 
     @abc.abstractmethod
     def capture(self) -> ScreenFrame:
@@ -272,7 +290,8 @@ class DesktopBackend(abc.ABC):
         return True
 
     def doctor(self) -> Dict[str, object]:
-        return {"backend": self.name, "platform": self.platform.value, "available": self.available()}
+        return {"backend": self.name, "platform": self.platform.value, "available": self.available(),
+                "accessibility": self.accessibility, "coordinates": self.coordinate_contract}
 
     def execute(self, cmd: ActionCommand, mode: ExecutionMode) -> ActionResult:
         mode = ExecutionMode.parse(mode)

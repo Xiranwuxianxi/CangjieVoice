@@ -27,7 +27,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, is_sensitive_field, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_MACOS = sys.platform == "darwin"
 
@@ -146,6 +146,30 @@ AX_ROLES = {"axtextfield": ("edit", False, False), "axsecuretextfield": ("edit",
             "axlink": ("link", False, False), "axtabgroup": ("list", False, False)}
 
 
+FG_SCRIPT = r'''
+tell application "System Events"
+  set p to first application process whose frontmost is true
+  set t to ""
+  try
+    set t to (name of front window of p) as text
+  end try
+  return (name of p) & tab & t
+end tell
+'''
+
+
+def parse_fg_line(text: str) -> Tuple[str, str]:
+    """FG_SCRIPT 输出 "应用\t窗口标题" → (标题, 应用)。"""
+    app, _, title = (text or "").strip("\r\n").partition("\t")
+    return title.strip(), app.strip()
+
+
+def physical_size(logical_w: float, logical_h: float, scale: float) -> Tuple[int, int]:
+    """“点”尺寸 × Retina 比例 → 物理像素尺寸。"""
+    s = scale if scale and scale > 0 else 1.0
+    return int(round(logical_w * s)), int(round(logical_h * s))
+
+
 def parse_ax_lines(text: str, scale: float = 1.0) -> Tuple[str, str, List[UIElement]]:
     """解析 AX_SCRIPT 输出 → (应用名, 窗口标题, 元素列表)。坐标从“点”换算成像素。纯函数，可离线测试。"""
     app, title, popup, found = "", "", False, []
@@ -171,6 +195,7 @@ def parse_ax_lines(text: str, scale: float = 1.0) -> Tuple[str, str, List[UIElem
             name = parts[2].strip()
             if name == "missing value":
                 name = ""
+            sensitive = sensitive or is_sensitive_field(role, name)
             enabled = parts[7].strip().lower() != "false" if len(parts) > 7 else True
             bounds = (int(round(x * scale)), int(round(y * scale)), int(round(w * scale)), int(round(h * scale)))
             found.append(UIElement(len(found) + 1, role, name, bounds, sensitive=sensitive, popup=popup,
@@ -249,6 +274,7 @@ def quartz() -> _Quartz:
 class MacOSBackend(DesktopBackend):
     name = "macos"
     platform = Platform.MACOS
+    accessibility = "ax"
 
     def __init__(self, esc_window: float = 0.6, osascript_timeout: float = 4.0):
         self._esc = DoubleTapDetector(esc_window)
@@ -257,6 +283,8 @@ class MacOSBackend(DesktopBackend):
         self.osascript_timeout = osascript_timeout
         self._scale = 1.0
         self._last_ax: Optional[Tuple[float, Tuple[str, str, List[UIElement]]]] = None
+        self._last_fg: Optional[Tuple[float, Tuple[str, str]]] = None
+        self._pixel_size: Optional[Tuple[int, int]] = None
 
     def available(self) -> bool:
         if not IS_MACOS:
@@ -347,6 +375,7 @@ class MacOSBackend(DesktopBackend):
         px = self.grab()
         title, proc = self.foreground()
         h, w = px.shape[:2]
+        self._pixel_size = (w, h)
         return ScreenFrame(w, h, pixels=px, png=None, platform=Platform.MACOS,
                            window_title=title, process_name=proc)
 
@@ -368,6 +397,50 @@ class MacOSBackend(DesktopBackend):
     def foreground(self) -> Tuple[str, str]:
         app, title, _ = self._ax()
         return title, app
+
+    def foreground_info(self) -> Tuple[str, str]:
+        """只问前台应用名和窗口标题（不遍历元素、不截屏），0.3 秒内复用。"""
+        now = time.monotonic()
+        if self._last_fg and now - self._last_fg[0] <= 0.3:
+            return self._last_fg[1]
+        self._require()
+        try:
+            r = subprocess.run(["osascript", "-e", FG_SCRIPT], capture_output=True, timeout=self.osascript_timeout)
+            info = parse_fg_line(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else ("", "")
+        except (OSError, subprocess.TimeoutExpired):
+            info = ("", "")
+        self._last_fg = (now, info)
+        return info
+
+    def screen_size(self) -> Optional[Tuple[int, int]]:
+        """主屏物理像素尺寸：截过图就用截图尺寸，否则用 CGDisplayMode 的像素宽高，再退回 点×比例。"""
+        if self._pixel_size:
+            return self._pixel_size
+        if not IS_MACOS:
+            return None
+        try:
+            cg = self.q.cg
+            for name, res, args in (("CGDisplayCopyDisplayMode", ctypes.c_void_p, [ctypes.c_uint32]),
+                                    ("CGDisplayModeGetPixelWidth", ctypes.c_size_t, [ctypes.c_void_p]),
+                                    ("CGDisplayModeGetPixelHeight", ctypes.c_size_t, [ctypes.c_void_p]),
+                                    ("CGDisplayModeRelease", None, [ctypes.c_void_p])):
+                f = getattr(cg, name)
+                f.restype, f.argtypes = res, args
+            mode = cg.CGDisplayCopyDisplayMode(cg.CGMainDisplayID())
+            if mode:
+                try:
+                    w, h = int(cg.CGDisplayModeGetPixelWidth(mode)), int(cg.CGDisplayModeGetPixelHeight(mode))
+                finally:
+                    cg.CGDisplayModeRelease(mode)
+                if w > 0 and h > 0:
+                    lw, _ = self.logical_size()
+                    self._scale = w / lw if lw else self._scale
+                    self._pixel_size = (w, h)
+                    return self._pixel_size
+            lw, lh = self.logical_size()
+            return physical_size(lw, lh, self._scale)
+        except (OSError, AttributeError, BackendUnavailable):
+            return None
 
     def elements(self, frame: Optional[ScreenFrame] = None) -> ElementTable:
         if frame is not None and frame.width:
