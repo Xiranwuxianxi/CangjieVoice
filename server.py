@@ -14,7 +14,7 @@
                                         之后的同步 /say、/reply 会先等队列播完；播报被打断时插话转入待听队列
   POST /listen  {"agent","timeout"}   → 听到一句才返回 {"text":str|null}
   POST /reply   {"text","agent","timeout"} = say + listen
-  POST /control {"action": mute|unmute|stop|ptt_down|ptt_up|mode|new_session|clear_history, "value":...}
+  POST /control {"action": mute|unmute|stop|ptt_down|ptt_up|mode|media_duck|new_session|clear_history, "value":...}
   GET  /history?limit=&agent=&session=&format=json|md
                                       → 对话记录（session=current 表示当前会话）
 
@@ -50,6 +50,7 @@ import sounddevice as sd
 import engine
 from history import HistoryStore
 from housekeeper import Housekeeper
+from media_duck import MediaDucker, NoopAudioDucker
 from talk import Player, Voice, wav_source
 
 MAX_PENDING = 5  # 最多缓存几句话
@@ -312,7 +313,7 @@ def flag(value, default: bool = True) -> bool:
 
 class VoiceService:
     def __init__(self, a):
-        self.init_state(a)
+        self.init_state(a, realtime=not a.out)
         t = time.perf_counter()
         self.vad, self.rec = engine.make_vad(), engine.make_asr(a.threads)
         self.voice = Voice(a.tts, a.threads, None)
@@ -334,9 +335,10 @@ class VoiceService:
             except Exception:
                 break
 
-    def init_state(self, a):
+    def init_state(self, a, *, realtime=False):
         """不涉及模型和音频设备的状态（测试可以只调用这一步）。"""
         self.a = a
+        self.ducker = MediaDucker(backend=None if realtime and not a.out else NoopAudioDucker())
         self.load_s = 0.0
         self.aec = None
         self.history = HistoryStore(getattr(a, "history_dir", "") or None, persist=not getattr(a, "no_history", False),
@@ -507,6 +509,7 @@ class VoiceService:
         return {"state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
                 "listening": sorted(self.listeners), "pending": self.utter.qsize(), "full_duplex": self.full_duplex,
                 "aec": bool(self.aec), "session_id": self.history.session_id,
+                "media_duck": self.ducker.status(),
                 "tts": getattr(self.voice, "engine_name", getattr(self.a, "tts", "")),
                 "volume": round(self.volume, 2), "volume_pct": round(self.volume * 100)}
 
@@ -551,7 +554,10 @@ class VoiceService:
             return  # 半双工（关了回声消除时）：agent 说话时不听，避免把它自己的声音当输入
         self.ring.write(chunk)
         self.vad.accept_waveform(chunk)
-        self.speech_run = self.speech_run + len(chunk) if (speaking and self.vad.is_speech_detected()) else 0
+        speech = self.vad.is_speech_detected()
+        if speech and (self.listeners or time.time() - self.last_listen < ACTIVE_WINDOW or self.ducker.config.idle):
+            self.ducker.touch("user_vad", ttl_s=0.2)
+        self.speech_run = self.speech_run + len(chunk) if speaking and speech else 0
         if (self.full_duplex and speaking and not self.interrupt.is_set() and self.speech_run > engine.SR * BARGE_WINDOW
                 and time.time() - self.say_start > BARGE_DELAY and now - self.last_check > BARGE_POLL):
             # 开口 BARGE_DELAY 秒后就开始判；先识别这段声音，确认是“人说的新内容”或快词才打断
@@ -918,6 +924,7 @@ class VoiceService:
 
             prod = threading.Thread(target=_producer, name="tts-prefetch", daemon=True)
             prod.start()
+            self.ducker.acquire("agent_say")
             try:
                 while True:
                     kind, payload = synth_q.get()
@@ -937,6 +944,7 @@ class VoiceService:
                 while self.player.busy(0) and not self.interrupt.is_set() and not self.a.out:
                     time.sleep(0.03)
             finally:
+                self.ducker.release("agent_say")
                 self.speaking_agent = ""
                 self.say_end = time.time()
                 self.emit_state()
@@ -1004,6 +1012,11 @@ class VoiceService:
             self.trigger_interrupt("", grace=0.0)  # 按钮急停：不等用户接着说话
         elif action == "mode":
             self.mode = "ptt" if value == "ptt" else "vad"
+        elif action == "media_duck":
+            try:
+                self.ducker.configure(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                return {"error": str(exc)}
         elif action == "ptt_down":
             if self.ptt_buf is not None:  # 键盘自动重复，忽略
                 return self.state()
@@ -1011,9 +1024,11 @@ class VoiceService:
             if self.speaking_agent:  # 按下说话即打断
                 self.trigger_interrupt("ptt")
             self.ptt_buf = []
+            self.ducker.acquire("ptt")
             self.emit("ptt", down=True)
         elif action == "ptt_up":
             buf, self.ptt_buf = self.ptt_buf, None
+            self.ducker.release("ptt")
             self.emit("ptt", down=False)
             if self.ptt_interrupted and self.interrupt_agent:
                 self.ptt_interrupted = False
@@ -1237,6 +1252,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        svc.ducker.close()
         svc.player.save()
 
 

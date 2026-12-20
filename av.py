@@ -9,6 +9,8 @@
   av chat                 极速直连模式（关闭慢思考 + Keep-Alive 流式边出字边念 + 0-LLM 桌面秒通道，~0.6s 开口）
   av volume [值|+10|-10|mute]
                           单独查看或调节 AgentVoice 播报音量（0%~150%，不影响电脑其他软件声音）
+  av duck [on|off|duck|mute|pause|status]
+                          设置或查看对话期间其他软件的音频避让
   av status               服务状态
   av history [--limit N] [--agent 名字]
                           打印最近的语音对话记录（Markdown）和本地 .md 文件路径；服务没运行时直接读当天文件
@@ -398,6 +400,15 @@ def main(argv):
     ensure_server()
     if cmd == "stop-voice":
         call("/control", {"action": "stop"})
+        return
+    if cmd == "duck":
+        value = text.strip().lower() or "status"
+        if value not in ("on", "off", "duck", "mute", "pause", "status"):
+            sys.exit("用法：av duck [on|off|duck|mute|pause|status]")
+        st = call("/state") if value == "status" else call("/control", {"action": "media_duck", "value": value})
+        if "media_duck" not in st:
+            sys.exit(st.get("error", "当前服务不支持媒体避让，请重启服务"))
+        out(json.dumps(st["media_duck"], ensure_ascii=False))
         return
     if cmd == "volume":
         val = text.strip()

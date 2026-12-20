@@ -25,9 +25,11 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 | `av say "内容" --agent <名字>` | 只说不听，说完才返回 | `[已说完]` 或 `[被用户打断] 用户说：……` |
 | `av say "好的，马上点" --no-wait --agent <名字>` | 入队后**立即返回**、不等念完，边说边干活 | `[已排队播报，未等说完] …` |
 | `av listen --agent <名字> --timeout 110` | 只听 | `用户说：……` |
+| `av duck [on\|off\|duck\|mute\|pause\|status]` | 开关或切换其他软件的音频避让 | 当前避让状态 |
 | `av chat` | 极速无思考流式直连（0.6s 级首字开口 + 0-LLM 秒开软件/打字/填表） | 实时语音通话 |
 | `av history --limit 30 [--agent <名字>]` | 取回最近的语音对话记录（不会启动语音服务） | Markdown 记录 + 本地 `.md` 文件路径 |
 
+- 对话中有人说话、按住说话或 Agent 播报时，默认把其他软件音量压到最高 12%，结束 1.2 秒后恢复。空闲时不触发。`av duck mute` 临时静音，`av duck pause` 临时暂停（Linux 和 Windows 暂停不可用时退回静音），`av duck off` 关闭。macOS 仅支持 Music 和 Spotify。AgentVoice 自身音量仍用 `av volume`。
 - `--agent` 填你自己的名字（pi、opencode、claude、codex…），悬浮窗据此显示谁在说话。
 - 服务没启动时 `av` 会自动拉起悬浮窗和服务（首次约 10 秒）。
 - 命令会一直阻塞到用户说完（`say --no-wait` 除外，它立即返回）。必须在前台运行，不要放到后台。
