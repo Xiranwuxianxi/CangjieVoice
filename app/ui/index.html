@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AgentVoice</title>
+<style>
+  :root {
+    --bg: rgba(22, 24, 29, 0.92);
+    --line: rgba(255, 255, 255, 0.08);
+    --text: #e9ebef;
+    --dim: #9aa1ad;
+    --idle: #6b7280;
+    --listen: #34d399;
+    --think: #fbbf24;
+    --speak: #60a5fa;
+    --mute: #f87171;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: transparent; overflow: hidden; height: 100%;
+    font: 13px/1.4 "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; color: var(--text);
+    user-select: none; -webkit-user-select: none; }
+  .card { position: absolute; inset: 6px; border-radius: 16px; background: var(--bg);
+    border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(0,0,0,.35);
+    display: flex; align-items: center; gap: 12px; padding: 0 10px 0 12px; }
+  /* 状态球：点住 = 按住说话 */
+  .orb { position: relative; flex: none; width: 56px; height: 56px; border-radius: 50%; cursor: pointer;
+    background: radial-gradient(circle at 35% 30%, #fff3, transparent 60%), var(--c, var(--idle));
+    transition: background-color .2s, transform .08s; transform: scale(var(--s, 1)); }
+  .orb::after { content: ""; position: absolute; inset: -6px; border-radius: 50%;
+    border: 2px solid var(--c, var(--idle)); opacity: 0; }
+  [data-state=listening] .orb { --c: var(--listen); }
+  [data-state=listening] .orb::after { animation: ring 1.6s ease-out infinite; }
+  [data-state=thinking] .orb { --c: var(--think); }
+  [data-state=thinking] .orb::after { opacity: .9; border-color: var(--think) transparent transparent transparent;
+    animation: spin .9s linear infinite; }
+  [data-state=speaking] .orb { --c: var(--speak); animation: talk .5s ease-in-out infinite alternate; }
+  [data-state=muted] .orb { --c: var(--mute); }
+  [data-state=offline] .orb { --c: #3f434b; }
+  .ptt .orb { --c: var(--listen) !important; box-shadow: 0 0 0 4px #34d39955; }
+  .orb svg { position: absolute; inset: 0; margin: auto; width: 24px; height: 24px; fill: #fff; opacity: .92; }
+  @keyframes ring { from { transform: scale(.9); opacity: .8 } to { transform: scale(1.35); opacity: 0 } }
+  @keyframes spin { to { transform: rotate(360deg) } }
+  @keyframes talk { from { transform: scale(.96) } to { transform: scale(1.06) } }
+
+  .mid { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 3px; }
+  .top { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; white-space: nowrap; min-width: 0; }
+  #status { overflow: hidden; text-overflow: ellipsis; }
+  .who { color: var(--text); font-weight: 600; }
+  .badge { margin-left: auto; font-size: 11px; color: var(--dim); }
+  .cap { font-size: 13.5px; line-height: 1.35; max-height: 2.7em; overflow: hidden;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .cap.user::before { content: "你："; color: var(--listen); }
+  .cap.ignored { color: var(--dim); }
+  .cap.ignored::before { content: "（没有 agent 在听）"; color: var(--dim); }
+  .cap.agent::before { content: attr(data-who) "："; color: var(--speak); }
+
+  .btns { flex: none; display: flex; flex-direction: column; gap: 4px; }
+  .btn { width: 28px; height: 28px; border-radius: 8px; border: 0; cursor: pointer; display: grid; place-items: center;
+    background: transparent; color: var(--dim); }
+  .btn:hover { background: #ffffff14; color: var(--text); }
+  .btn.on { color: var(--mute); }
+  .btn svg { width: 16px; height: 16px; fill: currentColor; }
+</style>
+</head>
+<body>
+<div class="card" id="card" data-state="offline" data-tauri-drag-region>
+  <div class="orb" id="orb" title="一直在听，可随时插话；点一下静音 / 取消静音">
+    <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+  </div>
+  <div class="mid" data-tauri-drag-region>
+    <div class="top" data-tauri-drag-region>
+      <span class="who" id="who">AgentVoice</span><span id="status">正在启动语音服务…</span>
+      <span class="badge" id="badge"></span>
+    </div>
+    <div class="cap" id="cap" data-tauri-drag-region>agent 用 av reply 连进来后，这里显示对话字幕。</div>
+  </div>
+  <div class="btns">
+    <button class="btn" id="mute" title="静音麦克风">
+      <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+    </button>
+    <button class="btn" id="stop" title="让 agent 停止说话">
+      <svg viewBox="0 0 24 24"><path d="M7 7h10v10H7z"/></svg>
+    </button>
+    <button class="btn" id="close" title="关闭（同时关闭语音服务）">
+      <svg viewBox="0 0 24 24"><path d="M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>
+    </button>
+  </div>
+</div>
+<script>
+const API = "http://127.0.0.1:8765";
+const $ = (id) => document.getElementById(id);
+const card = $("card"), orb = $("orb");
+let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false };
+let thinkingAgent = "";   // 已把话交给 agent，还没开口
+let lastAgent = "";
+
+const label = {
+  offline: "语音服务未连接", idle: "空闲：等 agent 接入", listening: "在听你说",
+  thinking: "思考中…", speaking: "正在说", muted: "麦克风已静音",
+};
+
+function render() {
+  let s = st.state;
+  if (s === "idle" && thinkingAgent) s = "thinking";
+  card.dataset.state = s;
+  const who = st.speaking || (s === "thinking" ? thinkingAgent : "") || st.listening[0] || lastAgent || "AgentVoice";
+  $("who").textContent = who;
+  let t = label[s] || s;
+  if (st.listening.length > 1) t += `（${st.listening.length} 个 agent 在等）`;
+  if (st.pending && s !== "offline") t += ` · 待处理 ${st.pending} 句`;
+  $("status").textContent = t;
+  $("mute").classList.toggle("on", !!st.muted);
+}
+
+function caption(kind, text, who) {
+  const c = $("cap");
+  c.className = "cap " + kind;
+  if (who) c.dataset.who = who;
+  c.textContent = text;
+}
+
+function post(action, value) {
+  return fetch(API + "/control", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, value }) }).catch(() => {});
+}
+
+function connect() {
+  const es = new EventSource(API + "/events");
+  es.onmessage = (m) => {
+    const e = JSON.parse(m.data);
+    switch (e.type) {
+      case "state": st = e; if (e.speaking) thinkingAgent = ""; break;
+      case "user": caption(e.queued ? "user" : "ignored", e.text); break;
+      case "delivered": thinkingAgent = e.agent; lastAgent = e.agent; break;
+      case "agent": thinkingAgent = ""; lastAgent = e.agent; caption("agent", e.text, e.agent); break;
+      case "latency": $("badge").textContent = `${e.s}s`; $("badge").title = "你说完到 agent 开口（含 agent 思考）"; break;
+      case "interrupted": $("badge").textContent = "你插话了"; break;
+      case "echo": break;
+      case "level": if (st.state === "listening")
+        orb.style.setProperty("--s", (1 + Math.min(e.rms * 6, 0.18)).toFixed(3)); break;
+    }
+    render();
+  };
+  es.onerror = () => { es.close(); st = { ...st, state: "offline", listening: [], speaking: "", pending: 0 }; thinkingAgent = ""; render(); setTimeout(connect, 1500); };
+}
+
+// 点状态球：静音 / 取消静音（默认一直在听）
+orb.onclick = () => post(st.muted ? "unmute" : "mute");
+
+$("mute").onclick = () => post(st.muted ? "unmute" : "mute");
+$("stop").onclick = () => post("stop");
+$("close").onclick = () => window.__TAURI__ ? window.__TAURI__.window.getCurrentWindow().close() : window.close();
+
+render();
+connect();
+</script>
+</body>
+</html>

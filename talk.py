@@ -1,0 +1,311 @@
+"""实时语音对话原型：麦克风 → VAD → 识别 → agent → 合成 → 扬声器。
+
+用法：
+  .venv/Scripts/python.exe talk.py --agent echo            # 复读，测试链路
+  .venv/Scripts/python.exe talk.py --agent openai          # OpenAI 兼容接口，流式回复、边出字边发声
+       需要环境变量 OPENAI_API_KEY；可选 OPENAI_BASE_URL、AV_MODEL
+  .venv/Scripts/python.exe talk.py --agent cmd --cmd "codex exec -"   # 任意命令行 agent：文本走 stdin，回复读 stdout
+  加 --barge-in 允许说话打断 agent（建议戴耳机，否则扬声器声音会被麦克风当成你在说话）
+Ctrl+C 退出。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+import urllib.request
+
+import numpy as np
+import sounddevice as sd
+
+import engine
+
+SENT_END = re.compile(r"([。！？!?；;\n]|[，,](?=.{12,}))")  # 句末切分；长句在逗号处也切
+
+
+# ---------------- agent 后端 ----------------
+def agent_echo(text: str, history: list):
+    yield f"你刚才说的是：{text}"
+
+
+def agent_cmd(cmd: str):
+    def run(text: str, history: list):
+        out = subprocess.run(cmd, input=text, capture_output=True, text=True, encoding="utf-8", shell=True, timeout=600)
+        yield out.stdout.strip() or out.stderr.strip() or "命令没有输出。"
+    return run
+
+
+def agent_openai(text: str, history: list):
+    base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    model = os.environ.get("AV_MODEL", "gpt-4o-mini")
+    history.append({"role": "user", "content": text})
+    msgs = [{"role": "system", "content": "你在进行语音对话。回答简短口语化，不用 Markdown、列表或代码块。"}] + history[-20:]
+    req = urllib.request.Request(
+        f"{base}/chat/completions",
+        data=json.dumps({"model": model, "messages": msgs, "stream": True}).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
+    )
+    full = []
+    with urllib.request.urlopen(req, timeout=120) as r:
+        for line in r:
+            line = line.decode("utf-8").strip()
+            if not line.startswith("data:") or line.endswith("[DONE]"):
+                continue
+            delta = json.loads(line[5:])["choices"][0]["delta"].get("content") or ""
+            full.append(delta)
+            yield delta
+    history.append({"role": "assistant", "content": "".join(full)})
+
+
+# ---------------- 播放器 ----------------
+class Player:
+    """往扬声器推音频；out_path 不为空时改为写文件（无声测试用）。"""
+
+    def __init__(self, sr: int, out_path: str = "", on_played=None):
+        self.sr, self.buf, self.lock = sr, np.zeros(0, np.float32), threading.Lock()
+        self.on_played = on_played  # 回调：实际送到扬声器的每一块音频（给回声消除做参考）
+        self.last_audio = 0.0
+        self.out_path, self.rec = out_path, []
+        if out_path:
+            return
+        self.stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32", callback=self._cb, blocksize=1024)
+        self.stream.start()
+
+    def _cb(self, out, frames, *_):
+        with self.lock:
+            n = min(frames, len(self.buf))
+            out[:n, 0] = self.buf[:n]
+            out[n:, 0] = 0
+            self.buf = self.buf[n:]
+            if n:
+                self.last_audio = time.perf_counter()
+        if self.on_played:
+            self.on_played(out[:, 0].copy())
+
+    def push(self, a):
+        if self.out_path:
+            self.rec.append(a)
+            self.last_audio = time.perf_counter() + len(a) / self.sr  # 假装播放完的时间
+            return
+        with self.lock:
+            self.buf = np.concatenate([self.buf, a])
+
+    def stop(self):
+        with self.lock:
+            self.buf = np.zeros(0, np.float32)
+
+    def busy(self, tail: float = 0.3) -> bool:
+        """正在播放，或刚播完 tail 秒内（扬声器余音还可能被麦克风收进来）。"""
+        return len(self.buf) > 0 or time.perf_counter() - self.last_audio < tail
+
+    def save(self):
+        if self.out_path and self.rec:
+            import soundfile as sf
+            sf.write(self.out_path, np.concatenate(self.rec), self.sr)
+
+
+class Voice:
+    """auto：纯中文句子用 matcha（快），含英文字母的句子用 kokoro（中英混读准）。"""
+
+    def __init__(self, name: str, threads: int, sid):
+        names = ["matcha", "kokoro"] if name == "auto" else [name]
+        self.tts = {n: engine.make_tts(n, threads) for n in names}
+        self.sid = {n: engine.DEFAULT_SID[n] if sid is None else sid for n in names}
+        self.sr = max(t.sample_rate for t in self.tts.values())
+        self.auto = name == "auto"
+        for n, t in self.tts.items():  # 预热，避免第一句特别慢
+            t.generate("你好。" if n == "matcha" else "OK，你好。", sid=self.sid[n])
+
+    def pick(self, s: str) -> str:
+        if self.auto:
+            return "kokoro" if re.search(r"[A-Za-z]", s) else "matcha"
+        return next(iter(self.tts))
+
+    _en = None
+
+    @classmethod
+    def en_words(cls) -> set:
+        if cls._en is None:
+            f = engine.M / "kokoro-multi-lang-v1_1" / "lexicon-us-en.txt"
+            cls._en = {l.split(" ", 1)[0] for l in f.read_text("utf-8").splitlines()} if f.exists() else set()
+        return cls._en
+
+    @classmethod
+    def clean(cls, s: str) -> str:
+        s = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"百分之\1", s)
+        s = re.sub(r"[*#`>_~|]+", "", s)  # Markdown 符号不念
+        s = re.sub(r"(?<=[A-Za-z0-9])\.(?=[A-Za-z])", " dot ", s)  # notes.txt → notes dot txt
+        for k, v in {"todo": "to do", "json": "jason", "github": "git hub", "README": "read me", "npm": "N P M"}.items():
+            s = re.sub(rf"\b{k}\b", v, s, flags=re.I)
+        words = cls.en_words()
+        if words:  # 词典里没有的短英文词按字母念（txt → T X T），否则会被跳过
+            s = re.sub(r"[A-Za-z]+", lambda m: m[0] if m[0].lower() in words or len(m[0]) > 5
+                       else " ".join(m[0].upper()), s)
+        return s.strip()
+
+    def say(self, s: str, speed: float) -> np.ndarray:
+        s = self.clean(s)
+        n = self.pick(s)
+        au = self.tts[n].generate(s, sid=self.sid[n], speed=speed)
+        x = np.asarray(au.samples, np.float32)
+        if au.sample_rate != self.sr:  # 统一采样率，线性插值足够用于语音
+            t = np.arange(int(len(x) * self.sr / au.sample_rate)) * au.sample_rate / self.sr
+            x = np.interp(t, np.arange(len(x)), x).astype(np.float32)
+        return x
+
+
+def wav_source(path: str, q: queue.Queue, done: threading.Event):
+    """把录音文件按实时速度喂进来，模拟麦克风。"""
+    import soundfile as sf
+    a, sr = sf.read(path, dtype="float32", always_2d=True)
+    a = a.mean(axis=1)
+    if sr != engine.SR:
+        t = np.arange(int(len(a) * engine.SR / sr)) * sr / engine.SR
+        a = np.interp(t, np.arange(len(a)), a).astype(np.float32)
+    a = np.concatenate([np.zeros(engine.SR // 2, np.float32), a, np.zeros(engine.SR * 2, np.float32)])
+    for i in range(0, len(a), 512):
+        q.put(a[i:i + 512])
+        time.sleep(512 / engine.SR)
+    done.set()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--agent", default="echo", choices=["echo", "openai", "cmd"])
+    ap.add_argument("--cmd", default="")
+    ap.add_argument("--tts", default="auto", choices=["auto"] + engine.TTS_NAMES)
+    ap.add_argument("--sid", type=int, default=None)
+    ap.add_argument("--speed", type=float, default=1.1)
+    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--mic", type=int, default=None, help="麦克风设备号（python -m sounddevice 查看）")
+    ap.add_argument("--barge-in", action="store_true")
+    ap.add_argument("--wav", default="", help="用录音文件代替麦克风（测试用）")
+    ap.add_argument("--out", default="", help="把 agent 的声音写到文件而不是播放（测试用）")
+    a = ap.parse_args()
+
+    agent = {"echo": agent_echo, "openai": agent_openai, "cmd": agent_cmd(a.cmd)}[a.agent]
+    print("加载模型…", flush=True)
+    t = time.perf_counter()
+    vad, rec = engine.make_vad(), engine.make_asr(a.threads)
+    voice = Voice(a.tts, a.threads, a.sid)
+    print(f"加载完成 {time.perf_counter() - t:.1f}s", flush=True)
+    player = Player(voice.sr, a.out)
+    say_q: queue.Queue = queue.Queue()
+    gen = {"id": 0}  # 每轮新输入 / 打断时 +1，丢弃旧回复
+    t_user_end = {"t": 0.0}
+    pending = {"n": 0}
+
+    def tts_worker():
+        while True:
+            gid, s = say_q.get()
+            try:
+                if gid != gen["id"] or not s.strip():
+                    continue
+                pieces = [s]
+                if True:  # 按逗号/冒号切小段：先合成先播，首段越短开口越快
+                    pieces = [p for p in re.split(r"(?<=[，,、：:])", s) if p.strip()]
+                for piece in pieces:
+                    if gid != gen["id"]:
+                        break
+                    x = voice.say(piece, a.speed)
+                    if gid == gen["id"]:
+                        if t_user_end["t"]:
+                            print(f"   ⏱ 说完→开口 {time.perf_counter() - t_user_end['t']:.2f}s（含 agent 思考）", flush=True)
+                            t_user_end["t"] = 0.0
+                        player.push(x)
+            finally:
+                pending["n"] -= 1
+
+    threading.Thread(target=tts_worker, daemon=True).start()
+    history: list = []
+
+    def speak(gid, say):
+        print(f"🤖 {say}", flush=True)
+        pending["n"] += 1
+        say_q.put((gid, say))
+
+    def handle(text: str, gid: int):
+        buf = ""
+        try:
+            for piece in agent(text, history):
+                if gid != gen["id"]:
+                    return
+                buf += piece
+                parts = SENT_END.split(buf)
+                # parts = [句, 分隔符, 句, 分隔符, ..., 残余]
+                for i in range(0, len(parts) - 1, 2):
+                    say = (parts[i] + parts[i + 1]).strip()
+                    if say:
+                        speak(gid, say)
+                buf = parts[-1]
+            if buf.strip():
+                speak(gid, buf.strip())
+        except Exception as e:
+            print(f"agent 出错：{e!r}", flush=True)
+            speak(gid, "抱歉，agent 出错了。")
+        finally:
+            pending["n"] -= 1
+
+    q: queue.Queue = queue.Queue()
+    done = threading.Event()
+    if a.wav:
+        threading.Thread(target=wav_source, args=(a.wav, q, done), daemon=True).start()
+        mic = None
+    else:
+        mic = sd.InputStream(samplerate=engine.SR, channels=1, dtype="float32", blocksize=512, device=a.mic,
+                             callback=lambda d, *_: q.put(d[:, 0].copy()))
+        mic.start()
+    print("开始说话吧（Ctrl+C 退出）", flush=True)
+    ring = np.zeros(engine.SR * 30, np.float32)  # 最近 30 秒原始音频，用来补回 VAD 判定前被截掉的句首
+    fed = 0  # 已送进 VAD 的样本总数
+    PRE = int(engine.SR * 0.3)
+    try:
+        while True:
+            try:
+                chunk = q.get(timeout=0.1)
+            except queue.Empty:
+                if done.is_set() and pending["n"] <= 0:
+                    break
+                continue
+            if not a.barge_in and player.busy() and not a.out:
+                continue  # 半双工：agent 说话时不听，避免把自己的声音当输入
+            ring = np.roll(ring, -len(chunk))
+            ring[-len(chunk):] = chunk
+            fed += len(chunk)
+            vad.accept_waveform(chunk)
+            if a.barge_in and player.busy(0) and vad.is_speech_detected():
+                gen["id"] += 1
+                player.stop()
+                print("   ✋ 被打断", flush=True)
+            while not vad.empty():
+                seg = np.asarray(vad.front.samples, np.float32)
+                start = vad.front.start
+                vad.pop()
+                pre_from = max(start - PRE, fed - len(ring))
+                if pre_from < start:  # 句首前补 0.3 秒
+                    i0 = len(ring) - (fed - pre_from)
+                    seg = np.concatenate([ring[i0:i0 + (start - pre_from)], seg])
+                t0 = time.perf_counter()
+                text = engine.transcribe(rec, seg)
+                if not text:
+                    continue
+                print(f"🧑 {text}   （识别 {(time.perf_counter() - t0) * 1000:.0f}ms）", flush=True)
+                gen["id"] += 1
+                t_user_end["t"] = t0 - engine.MIN_SILENCE  # 加回 VAD 等待静音判定的时间
+                pending["n"] += 1
+                threading.Thread(target=handle, args=(text, gen["id"]), daemon=True).start()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if mic:
+            mic.stop()
+        player.save()
+
+
+if __name__ == "__main__":
+    main()

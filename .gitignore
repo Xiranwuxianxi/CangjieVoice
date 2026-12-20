@@ -1,0 +1,15 @@
+# 环境与依赖
+.venv/
+__pycache__/
+*.pyc
+app/node_modules/
+app/src-tauri/target/
+app/src-tauri/gen/
+# 模型（约 900MB，用 scripts/download_models.sh 下载）
+models/
+# 运行产物
+results/*.wav
+results/*.log
+*.log
+scratch/
+app/icon-src.png

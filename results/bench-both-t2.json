@@ -1,0 +1,101 @@
+{
+  "cpu": "i5-13500H",
+  "threads": 2,
+  "base_mem_mb": 36,
+  "asr_vad_load_s": 2.14,
+  "asr_vad_mem_mb": 303,
+  "asr_human": {
+    "file": "male-v5-13s.wav",
+    "audio_s": 13.65,
+    "latency_s": 1.011,
+    "rtf": 0.074,
+    "ref": "实践出真知。深度学习、神经网络、注意机制，这些词听起来复杂，拆开来看就是在做一件事：让机器学会找规律。百分之八十七点五的用户表示满意。",
+    "hyp": "实践出真知，深度学习神经网络，注意机句这些词听起来复杂，拆开看就是在做一件事，让机器学会找规律，87.5%的用户表示满意。",
+    "cer": 0.036
+  },
+  "asr_3s_latency_s": 0.228,
+  "idle_listen_cpu_pct_of_one_core": 0.44,
+  "idle_listen_cpu_pct_total": 0.028,
+  "tts_kokoro_load_s": 3.49,
+  "tts_kokoro_mem_mb": 276,
+  "tts_kokoro": [
+    {
+      "text": "好的，我已经把这个问题记下来了，稍后会通知你。",
+      "first_chunk_s": 8.133,
+      "total_s": 13.041,
+      "audio_s": 4.94,
+      "rtf": 2.641,
+      "asr": "好的，我已经把这个问题记下来了，稍后会通知你。",
+      "cer": 0.0
+    },
+    {
+      "text": "这个方案的主要风险在于内存占用，我们需要先做实测。",
+      "first_chunk_s": 18.019,
+      "total_s": 28.026,
+      "audio_s": 5.58,
+      "rtf": 5.019,
+      "asr": "这个方案的主要风险在于内存占用，我们需要先做实测。",
+      "cer": 0.0
+    },
+    {
+      "text": "请问你想先处理哪一个任务？",
+      "first_chunk_s": 13.391,
+      "total_s": 13.391,
+      "audio_s": 2.82,
+      "rtf": 4.747,
+      "asr": "请问你想先处理哪一个任务？",
+      "cer": 0.0
+    },
+    {
+      "text": "我刚刚检查了代码，发现有一个函数没有处理空值的情况。",
+      "first_chunk_s": 11.333,
+      "total_s": 26.379,
+      "audio_s": 5.57,
+      "rtf": 4.732,
+      "asr": "我刚刚检查了代码，发现有一个函数没有处理空值的情况。",
+      "cer": 0.0
+    },
+    {
+      "text": "今天的会议改到下午了，地点还是在三楼会议室。",
+      "first_chunk_s": 10.5,
+      "total_s": 21.55,
+      "audio_s": 5.27,
+      "rtf": 4.085,
+      "asr": "今天的会议改到下午了，地点还是在三楼会议室。",
+      "cer": 0.0
+    },
+    {
+      "text": "你可以试试重新启动应用，如果还不行，再告诉我。",
+      "first_chunk_s": 10.983,
+      "total_s": 25.683,
+      "audio_s": 5.72,
+      "rtf": 4.49,
+      "asr": "你可以试试重新启动应用，如果还不行，再告诉我。",
+      "cer": 0.0
+    },
+    {
+      "text": "语音识别的结果已经同步到文档里了。",
+      "first_chunk_s": 14.123,
+      "total_s": 14.123,
+      "audio_s": 3.41,
+      "rtf": 4.138,
+      "asr": "语音识别的结果已经同步到文档里了。",
+      "cer": 0.0
+    },
+    {
+      "text": "我们用 Python 写了一个简单的测试脚本。",
+      "first_chunk_s": 14.709,
+      "total_s": 14.709,
+      "audio_s": 3.56,
+      "rtf": 4.133,
+      "asr": "我们用拍on写了一个简单的测试脚本。",
+      "cer": 0.2
+    }
+  ],
+  "tts_kokoro_first_chunk_avg_s": 12.649,
+  "tts_kokoro_rtf_avg": 4.248,
+  "loopback_kokoro_cer_avg": 0.025,
+  "tts_melo_error": "RuntimeError('Load model from E:\\\\Opc\\\\AgentVoice\\\\models\\\\vits-melo-tts-zh_en\\\\model.int8.onnx failed:Protobuf parsing failed.')",
+  "total_rss_mb": 382,
+  "e2e_kokoro_s": 13.28
+}
