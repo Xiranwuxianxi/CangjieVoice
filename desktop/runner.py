@@ -30,7 +30,8 @@ from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
 from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
 from .instant import InstantRouter
-from .protocol import ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform, ScreenFrame, UIElement
+from .protocol import (PASSIVE_ROLES, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
+                       ScreenFrame, UIElement)
 from .safety import ConfirmFn, SafetyGate
 
 VOICE_URL = "http://127.0.0.1:8765"
@@ -157,6 +158,22 @@ _ROLE_WORDS = (
 )
 
 
+# 纯文字/图片节点（UIA Text 补充候选等）与真正可交互控件同分或接近时，让位给交互控件
+PASSIVE_PENALTY = 0.15
+# click_element 点中输入框后、打字前等焦点落稳（replace 时还要再等一下才 ctrl+a，避免把全选发到旧焦点）
+FOCUS_SETTLE_S = 0.08
+REPLACE_SETTLE_S = 0.12
+
+
+def _is_passive(e: UIElement) -> bool:
+    return (e.role or "").lower() in PASSIVE_ROLES
+
+
+def prefer_interactive(ranked):
+    """[(分数, 元素)] 重新排序：纯文字/图片节点扣 PASSIVE_PENALTY 再比较，分数本身不改。"""
+    return sorted(ranked, key=lambda it: (-(it[0] - (PASSIVE_PENALTY if _is_passive(it[1]) else 0.0)), it[1].id))
+
+
 def element_card(e: UIElement, score: Optional[float] = None, how: str = "") -> dict:
     card = {"id": e.id, "ref": f"#{e.id}", "role": e.role, "name": e.name}
     if score is not None:
@@ -186,7 +203,7 @@ def match_element(query: str, elements: ElementTable, prefer_input: bool = False
         if e is not None and e.enabled and not e.sensitive:
             return e, 1.0, "id", [(1.0, e)]
         return None, 0.0, "id", []
-    ranked = model_adapter.rank_candidate_elements(q, elements, limit=5)
+    ranked = prefer_interactive(model_adapter.rank_candidate_elements(q, elements, limit=8))[:5]
     if ranked:
         best_score, best = ranked[0]
         if prefer_input and not best.is_input:  # 随后要打字：候选里有输入框就选它（往按钮里打字毫无意义）
@@ -204,7 +221,7 @@ def match_element(query: str, elements: ElementTable, prefer_input: bool = False
             if qn in n or (len(n) >= 2 and n in qn):
                 loose.append((round(min(len(qn), len(n)) / max(len(qn), len(n)), 3), e))
     if loose:
-        loose.sort(key=lambda it: (-it[0], it[1].id))
+        loose = prefer_interactive(loose)
         if prefer_input:
             loose.sort(key=lambda it: (not it[1].is_input, -it[0], it[1].id))
         return loose[0][1], loose[0][0], "substring", loose[:5]
@@ -615,6 +632,9 @@ class DesktopRunner:
                 rep.errors.append(f"点击 #{el.id} 没有执行（{rep.results[-1].detail if rep.results else '未知原因'}），"
                                   "为避免输入到错误位置，已跳过后续输入")
             elif lines:
+                if type_text and mode is not ExecutionMode.DRY_RUN:
+                    # 现代前端输入框点下去后要一两帧才真正拿到焦点：先等落稳再全选 / 打字，避免打到旧焦点或丢首字
+                    time.sleep(REPLACE_SETTLE_S if replace else FOCUS_SETTLE_S)
                 for cmd in parser.parse_all("\n".join(lines) + "\n"):
                     ctx.handle(cmd)
         except _Stop:

@@ -10,7 +10,7 @@
   （PostMessage 无法可靠模拟修饰键状态），也不支持 move/drag
 - 急停：后台线程轮询 GetAsyncKeyState(VK_ESCAPE)，0.6 秒内连按两次 Esc 即急停
 - 元素表：枚举前台窗口的 Win32 子控件（Edit/Button/ComboBox…），ES_PASSWORD 标为敏感；
-  Chromium/Electron/UWP 等自绘界面没有子控件句柄时，改用 UI Automation（uia.py，后台线程限时 80ms，
+  Chromium/Electron/UWP 等自绘界面没有子控件句柄时，改用 UI Automation（uia.py，后台线程限时 350ms，
   截屏开始时就预取，与 BitBlt 并行）补齐；UIA 不可用或超时则静默回退空表
 
 模块在任何系统上都能安全导入：Win32 句柄只在 Windows 上、首次使用时加载。
@@ -49,6 +49,9 @@ SRCCOPY, CAPTUREBLT, DIB_RGB_COLORS = 0x00CC0020, 0x40000000, 0
 GWL_STYLE = -16
 ES_MULTILINE, ES_PASSWORD = 0x4, 0x20
 GA_ROOT, SW_RESTORE, ASFW_ANY = 2, 9, 0xFFFFFFFF
+HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x0001, 0x0002, 0x0010, 0x0040
+CLICK_EDGE_INSET = 2   # 点控件时离边框至少这么多物理像素，避免点在 1px 描边/相邻控件上
 SHELL_CLASSES = {"progman", "workerw", "shell_traywnd", "shell_secondarytraywnd"}
 APP_TARGET_EXTENSIONS = {".exe", ".lnk", ".cmd", ".bat"}
 OPEN_FOCUS_TIMEOUT, OPEN_FOCUS_INTERVAL = 1.2, 0.08
@@ -62,7 +65,7 @@ VK: Dict[str, int] = {
     "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE, "capslock": 0x14, "printscreen": 0x2C,
 }
 EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B}
-TYPE_FOCUS_DELAY = 0.015  # 点输入框后等焦点切过去再打字（原 0.05s）
+TYPE_FOCUS_DELAY = 0.065  # 点输入框后等焦点落稳再打字（现代浏览器 / Electron 输入框 15ms 来不及，会丢首字）
 APP_ALIASES = {"记事本": "notepad", "计算器": "calc", "画图": "mspaint", "资源管理器": "explorer",
                "文件管理器": "explorer", "任务管理器": "taskmgr", "命令提示符": "cmd", "设置": "ms-settings:"}
 
@@ -119,6 +122,29 @@ def glide_points(start: Tuple[int, int], end: Tuple[int, int], glide_ms: float,
         pts.append((int(round(start[0] + (end[0] - start[0]) * e)), int(round(start[1] + (end[1] - start[1]) * e))))
     pts[-1] = tuple(end)
     return pts
+
+
+def clamp_point(x: int, y: int, bounds: Optional[Tuple[int, int, int, int]] = None,
+                screen: Optional[Tuple[int, int]] = None, inset: int = CLICK_EDGE_INSET) -> Tuple[int, int]:
+    """把点击坐标钳到目标控件可见区域内（离边框 inset 像素，控件太小就取中心），再钳到物理屏幕 [0, w-1]×[0, h-1]。"""
+    x, y = int(round(x)), int(round(y))
+    if bounds is not None:
+        bx, by, bw, bh = (int(v) for v in bounds)
+        if bw > 0 and bh > 0:
+            if screen is not None:  # 先求控件与屏幕的可见交集
+                sw, sh = screen
+                x0, y0, x1, y1 = max(bx, 0), max(by, 0), min(bx + bw, sw), min(by + bh, sh)
+                if x1 > x0 and y1 > y0:
+                    bx, by, bw, bh = x0, y0, x1 - x0, y1 - y0
+            ix = min(inset, max(0, (bw - 1) // 2))
+            iy = min(inset, max(0, (bh - 1) // 2))
+            x = min(max(x, bx + ix), bx + bw - 1 - ix)
+            y = min(max(y, by + iy), by + bh - 1 - iy)
+    if screen is not None:
+        sw, sh = screen
+        x = min(max(x, 0), max(0, sw - 1))
+        y = min(max(y, 0), max(0, sh - 1))
+    return x, y
 
 
 def _env_float(name: str, default: float) -> float:
@@ -213,6 +239,8 @@ class _Win32:
             ("SetActiveWindow", vp, [vp]), ("GetAncestor", vp, [vp, ctypes.c_uint]),
             ("AttachThreadInput", ctypes.c_int, [ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int]),
             ("AllowSetForegroundWindow", ctypes.c_int, [ctypes.c_ulong]),
+            ("SetWindowPos", ctypes.c_int, [vp, ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                            ctypes.c_int, ctypes.c_uint]),
         ]:
             f = getattr(u, name)
             f.restype, f.argtypes = res, args
@@ -283,6 +311,8 @@ class WindowsBackend(DesktopBackend):
         self._gdi_lock = threading.Lock()
         self._proc_cache: Dict[int, Tuple[float, str]] = {}
         self.last_elements_source = ""
+        self._last_bounds: Dict[int, Tuple[int, int, int, int]] = {}
+        self.last_front_raised = False
 
     def available(self) -> bool:
         if not IS_WINDOWS:
@@ -459,9 +489,21 @@ class WindowsBackend(DesktopBackend):
         if found:
             self.last_elements_source = "win32"
             self._uia_pending = None
-            return ElementTable(found)
-        self.last_elements_source = "none"
-        return ElementTable(self._uia_elements(root, popup))
+        else:
+            self.last_elements_source = "none"
+            found = self._uia_elements(root, popup)
+        self._last_bounds = {e.id: tuple(e.bounds) for e in found}
+        return ElementTable(found)
+
+    def _precise_point(self, cmd: ActionCommand) -> Tuple[int, int]:
+        """点击前把坐标钳到目标控件（#N）可见区域内，并校验物理像素屏幕边界。"""
+        bounds = self._last_bounds.get(cmd.element_id) if getattr(cmd, "element_id", None) else None
+        try:
+            sw, sh = self.screen_size()
+            screen = (int(sw), int(sh)) if isinstance(sw, int) and isinstance(sh, int) and sw > 0 and sh > 0 else None
+        except Exception:
+            screen = None
+        return clamp_point(cmd.x, cmd.y, bounds, screen)
 
     def _prefetch_elements(self) -> None:
         if self._uia is None or self._uia.disabled:
@@ -603,15 +645,17 @@ class WindowsBackend(DesktopBackend):
     def _drive(self, cmd: ActionCommand) -> str:
         self._ensure_watch()
         v = cmd.verb
+        px, py = self._precise_point(cmd) if (cmd.has_point and v in ("click", "double", "focus", "type")) \
+            else (cmd.x, cmd.y)
         if self.auto_front and cmd.has_point and v in ("click", "double", "focus", "type", "scroll", "drag"):
-            hwnd = self.w.user32.WindowFromPoint(POINT(cmd.x, cmd.y))
+            hwnd = self.w.user32.WindowFromPoint(POINT(px, py))
             if hwnd:
                 self._bring_to_front(hwnd)
         if v in ("click", "double", "focus"):
             count = 2 if v == "double" else 1
             if cmd.has_point:
-                self._click_at(cmd.x, cmd.y, cmd.button, count)
-                return f"SendInput {v} @ {cmd.x},{cmd.y}（原子）"
+                self._click_at(px, py, cmd.button, count)
+                return f"SendInput {v} @ {px},{py}（原子）"
             self._click(cmd.button, count)
             return f"SendInput {v}（原地）"
         if v == "move":
@@ -638,7 +682,7 @@ class WindowsBackend(DesktopBackend):
             return f"SendInput scroll {cmd.direction} {cmd.amount}"
         if v == "type":
             if cmd.has_point:
-                self._click_at(cmd.x, cmd.y)
+                self._click_at(px, py)
                 time.sleep(TYPE_FOCUS_DELAY)
             self._type_text(cmd.text or "")
             return f"SendInput type {len(cmd.text or '')} 字"
@@ -681,10 +725,34 @@ class WindowsBackend(DesktopBackend):
 
         if u.GetForegroundWindow() == root:
             return True
+        # Windows 11 前台锁（后台 MCP 进程常见）：SetForegroundWindow 只闪任务栏。
+        # 脉冲置顶 TOPMOST → NOTOPMOST 不需要前台权限就能把窗口实打实抬到 Z 序最顶层，且不会锁死 TopMost
+        self.last_front_raised = self._pulse_topmost(root) or self.last_front_raised
+        if u.GetForegroundWindow() == root:
+            return True
         switch = getattr(u, "SwitchToThisWindow", None)
         if switch is not None:
             switch(root, True)
         return u.GetForegroundWindow() == root
+
+    def _pulse_topmost(self, root) -> bool:
+        u = self.w.user32
+        set_pos = getattr(u, "SetWindowPos", None)
+        if set_pos is None:
+            return False
+        flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+        try:
+            up = set_pos(root, HWND_TOPMOST, 0, 0, 0, 0, flags)
+            down = set_pos(root, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+        except (OSError, ctypes.ArgumentError):
+            return False
+        return bool(up) and bool(down)
+
+    def bring_to_front(self, hwnd) -> bool:
+        """对外的强置前：前台切换成功，或至少已被脉冲置顶抬到 Z 序最顶层（肉眼可见）都算成功。"""
+        self.last_front_raised = False
+        ok = self._bring_to_front(hwnd)
+        return bool(ok or self.last_front_raised)
 
     def _focus_running_window(self, target: str) -> Optional[str]:
         """找到目标应用已有的可见顶层窗口。"""
@@ -853,3 +921,21 @@ class WindowsBackend(DesktopBackend):
                      "last_error": self._uia.last_error, "stats": dict(self._uia.stats)})
         d["emergency_stop"] = "0.6 秒内双击 Esc"
         return d
+
+
+_FRONT_BACKEND: Optional[WindowsBackend] = None
+
+
+def bring_hwnd_to_front(hwnd) -> bool:
+    """可复用的窗口强置前（供 explorer.open_folder 等调用）：SW_RESTORE + AttachThreadInput + BringWindowToTop +
+    SetForegroundWindow，被前台锁拦住时再脉冲置顶（HWND_TOPMOST → HWND_NOTOPMOST）+ SwitchToThisWindow 兜底。
+    非 Windows 或任何异常返回 False。"""
+    global _FRONT_BACKEND
+    if not IS_WINDOWS or not hwnd:
+        return False
+    try:
+        if _FRONT_BACKEND is None:
+            _FRONT_BACKEND = WindowsBackend(uia=False, auto_front=True)
+        return _FRONT_BACKEND.bring_to_front(hwnd)
+    except Exception:
+        return False

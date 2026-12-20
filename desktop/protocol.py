@@ -260,7 +260,9 @@ class ScreenFrame:
 INPUT_ROLES = frozenset({"edit", "textbox", "text", "searchbox", "search", "combobox", "textfield", "input"})
 # 三端元素表统一的角色词汇：Windows UIA / macOS AX / Linux AT-SPI 的原生角色都映射到这里
 COMMON_ROLES = frozenset({"button", "edit", "searchbox", "combobox", "checkbox", "radio", "link", "listitem",
-                          "menuitem", "tab", "list"})
+                          "menuitem", "tab", "list", "label"})
+# 只读文字类角色（UIA Text 补充候选等）：可点击，但匹配时排在真正可交互控件之后
+PASSIVE_ROLES = frozenset({"label", "statictext", "image"})
 
 
 @dataclass

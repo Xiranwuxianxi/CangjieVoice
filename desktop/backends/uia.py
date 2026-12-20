@@ -4,9 +4,13 @@
 此时用 UIA 一次 FindAllBuildCache（单次跨进程调用 + 属性缓存）取前台窗口里屏幕上可见的可交互控件，
 补齐元素表，让模型可以直接 click #N。
 
-- 只采 Button / CheckBox / ComboBox / Edit / Hyperlink / ListItem / MenuItem / TabItem，最多 60 个
+- 采 Button / CheckBox / ComboBox / Edit / Hyperlink / ListItem / MenuItem / TabItem / RadioButton，最多 120 个；
+  有名称的 Image（图标按钮）按 button 补充，网页里短名称的 Text（如 <span>上传图文</span>）按 label 作为补充候选，
+  只填剩余名额，绝不挤占标准交互控件
+- Name 为空时用 HelpText（网页输入框 placeholder 常放这里）补齐名称
+- 过滤超大容器（宽 > 屏幕 90% 且高 > 屏幕 70%，输入框除外），避免点到页面正中间空地
 - IsPassword 或名称像密码的输入框标为 sensitive：不进模型可见的元素表，只保留区域给 SafetyGate 判定
-- 在专用后台线程（MTA）里查询，调用方最多等 timeout（默认 80ms）；超时、UIA 不可用、任何异常一律返回 None，
+- 在专用后台线程（MTA）里查询，调用方最多等 timeout（默认 350ms，AV_UIA_TIMEOUT_MS 可覆盖）；超时、UIA 不可用、任何异常一律返回 None，
   调用方静默回退空表，绝不阻塞或抛错
 - records_to_elements() 是纯函数，可在任何系统上离线测试
 
@@ -27,19 +31,32 @@ from ..protocol import UIElement
 from .wincom import GUID, HRESULT_T, VP, check, failed, release, variant_bool, variant_i4, vcall
 
 IS_WINDOWS = sys.platform == "win32"
-DEFAULT_TIMEOUT = 0.08
-MAX_ELEMENTS = 60
-MAX_SCAN = 600          # FindAll 结果最多读这么多个（Chrome 大页面可能上千）
+DEFAULT_TIMEOUT = 0.35   # 实测 Claude 窗口 ~126ms、复杂网页 150–400ms；80ms 会把整张表丢空
+MAX_ELEMENTS = 120
+MAX_SCAN = 1200          # FindAll / 子树缓存最多读这么多个（Chrome 大页面可能上千）
 MAX_SENSITIVE = 20
 
 CONTROL_ROLES = {
     50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit",
     50005: "link", 50007: "listitem", 50011: "menuitem", 50019: "tab",
+    50013: "radio",
+    50006: "button",   # Image：只保留有名称、面积合理的（图标按钮），无名装饰图丢弃
+    50020: "label",    # Text：只把短名称的作为补充候选（不用 "text"：全局 INPUT_ROLES 里 text 代表输入框）
 }
+UIA_IMAGE_TYPE = 50006
+UIA_TEXT_TYPE = 50020
+SUPPLEMENT_TYPES = frozenset({UIA_IMAGE_TYPE, UIA_TEXT_TYPE})
+INTERACTIVE_ROLES = frozenset({"button", "checkbox", "combobox", "edit", "link", "listitem", "menuitem", "tab",
+                               "radio"})
+TEXT_NAME_MAX = 40
+SUPPLEMENT_MAX_AREA = 0.12     # 补充候选（图片/文本）面积不超过屏幕的 12%
+SUPPLEMENT_MIN_SIDE = 4        # 也不能小到点不中
+BIG_CONTAINER_W, BIG_CONTAINER_H = 0.90, 0.70
 UIA_BoundingRectanglePropertyId = 30001
 UIA_ControlTypePropertyId = 30003
 UIA_NamePropertyId = 30005
 UIA_IsEnabledPropertyId = 30010
+UIA_HelpTextPropertyId = 30013
 UIA_IsPasswordPropertyId = 30019
 UIA_IsOffscreenPropertyId = 30022
 TreeScope_Descendants = 4
@@ -60,20 +77,35 @@ class UIARecord:
     enabled: bool = True
     password: bool = False
     offscreen: bool = False
+    help_text: str = ""
+
+
+def _clean_name(text) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def _contains(outer: Tuple[int, int, int, int], inner: Tuple[int, int, int, int], slack: int = 2) -> bool:
+    ox, oy, ow, oh = outer
+    ix, iy, iw, ih = inner
+    return (ix >= ox - slack and iy >= oy - slack and ix + iw <= ox + ow + slack and iy + ih <= oy + oh + slack)
 
 
 def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS, popup: bool = False,
                         screen: Optional[Tuple[int, int]] = None) -> List[UIElement]:
     """UIA 原始记录 → UIElement 列表（编号从 1 起）。
 
-    过滤：不认识的控件类型、屏幕外、零面积、完全落在屏幕外、重复（同角色同区域）。
+    过滤：不认识的控件类型、屏幕外、零面积、完全落在屏幕外、重复（同角色同区域）、超大容器（输入框除外）。
+    Name 为空时用 HelpText 补齐。Image 只保留有名称且面积合理的（当 button）；Text 只保留 1..40 字、可用、
+    面积合理、不落在已有交互控件里的（当 label），二者都只填标准交互控件剩下的名额。
     超过 limit 时优先丢掉没有名称的非输入控件。敏感输入框单独保留（最多 MAX_SENSITIVE 个），不占 limit。
     """
     normal: List[Tuple[str, str, Tuple[int, int, int, int], bool]] = []
+    extra: List[Tuple[str, str, Tuple[int, int, int, int], bool]] = []
     sensitive: List[Tuple[str, str, Tuple[int, int, int, int], bool]] = []
     seen = set()
     for r in records:
-        role = CONTROL_ROLES.get(int(r.control_type))
+        ctype = int(r.control_type)
+        role = CONTROL_ROLES.get(ctype)
         if role is None or r.offscreen:
             continue
         left, top, right, bottom = (int(v) for v in r.rect)
@@ -85,16 +117,31 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
         w, h = right - left, bottom - top
         if w <= 0 or h <= 0:
             continue
+        if screen is not None and role != "edit" and \
+                w > screen[0] * BIG_CONTAINER_W and h > screen[1] * BIG_CONTAINER_H:
+            continue  # 整个网页 / 面板这样的超大容器：点它的中心等于点空地
+        name = _clean_name(r.name)
+        if not name:
+            name = _clean_name(getattr(r, "help_text", ""))
+        name = name[:80]
+        if ctype in SUPPLEMENT_TYPES:
+            if not name or not r.enabled or min(w, h) < SUPPLEMENT_MIN_SIDE:
+                continue
+            if ctype == UIA_TEXT_TYPE and len(name) > TEXT_NAME_MAX:
+                continue
+            if screen is not None and w * h > screen[0] * screen[1] * SUPPLEMENT_MAX_AREA:
+                continue
         key = (role, left, top, w, h)
         if key in seen:
             continue
         seen.add(key)
-        name = re.sub(r"\s+", " ", str(r.name or "")).strip()[:80]
         is_secret = bool(r.password) or (role in ("edit", "combobox") and bool(_SENSITIVE_NAME.search(name)))
         item = (role, name, (left, top, w, h), bool(r.enabled))
         if is_secret:
             if len(sensitive) < MAX_SENSITIVE:
                 sensitive.append(item)
+        elif ctype in SUPPLEMENT_TYPES:
+            extra.append(item)
         else:
             normal.append(item)
     if len(normal) > limit:
@@ -103,6 +150,21 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
                         key=lambda i: (0 if (normal[i][1] or normal[i][0] in ("edit", "combobox")) else 1, i))
         keep = sorted(ranked[:limit])
         normal = [normal[i] for i in keep]
+    # 补充候选：不与已有交互控件重合（按钮里的文字 span 交给按钮本身），只填剩余名额，排在标准控件之后
+    room = max(0, limit - len(normal))
+    if room and extra:
+        boxes = [b for _r, _n, b, _e in normal]
+        picked = []
+        for item in extra:
+            if len(picked) >= room:
+                break
+            role, name, bounds, _en = item
+            if role == "label" and any(_contains(b, bounds) for b in boxes):
+                continue
+            if role == "button" and any(b == bounds for b in boxes):
+                continue
+            picked.append(item)
+        normal = normal + picked
     out: List[UIElement] = []
     for role, name, bounds, enabled in normal[:limit]:
         out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled))
@@ -170,7 +232,8 @@ class UIAClient:
         check(vcall(self.uia, 20, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(req)), "CreateCacheRequest")
         self._keep.append(req)
         for prop in (UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId,
-                     UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_IsOffscreenPropertyId):
+                     UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_IsOffscreenPropertyId,
+                     UIA_HelpTextPropertyId):
             check(vcall(req, 3, HRESULT_T, [ctypes.c_int], prop), "CacheRequest.AddProperty")
         if subtree:
             # 整棵子树一次性缓存，TreeFilter 只保留目标控件：比 FindAll 少很多跨进程往返（实测快 30–50%）
@@ -182,9 +245,12 @@ class UIAClient:
     def _record(self, el) -> UIARecord:
         r = _RECT()
         vcall(el, 75, HRESULT_T, [ctypes.POINTER(_RECT)], ctypes.byref(r))
-        return UIARecord(self._cached_int(el, 53), self._cached_name(el), (r.left, r.top, r.right, r.bottom),
+        name = self._cached_name(el)
+        # CachedHelpText（vtable 63）：只在 Name 为空时才多读一次，网页输入框的 placeholder 常在这里
+        help_text = "" if name.strip() else self._cached_bstr(el, 63)
+        return UIARecord(self._cached_int(el, 53), name, (r.left, r.top, r.right, r.bottom),
                          enabled=bool(self._cached_int(el, 60)), password=bool(self._cached_int(el, 67)),
-                         offscreen=bool(self._cached_int(el, 70)))
+                         offscreen=bool(self._cached_int(el, 70)), help_text=help_text)
 
     def _walk_cached(self, el, out: List[UIARecord], max_scan: int, depth: int = 0) -> None:
         if depth > 64 or len(out) >= max_scan:
@@ -215,8 +281,11 @@ class UIAClient:
         return 0 if (hr & 0xFFFFFFFF) >= 0x80000000 else v.value
 
     def _cached_name(self, el) -> str:
+        return self._cached_bstr(el, 55)
+
+    def _cached_bstr(self, el, index: int) -> str:
         b = VP()
-        hr = vcall(el, 55, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(b))
+        hr = vcall(el, index, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(b))
         if (hr & 0xFFFFFFFF) >= 0x80000000 or not b.value:
             return ""
         try:

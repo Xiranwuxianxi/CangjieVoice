@@ -5,21 +5,32 @@
 2. “把我现在打开的文件夹里的发布包发到小红书”——直接读取当前已打开的资源管理器 / Finder 窗口路径、
    选中文件以及目录内的图片 / 视频 / 文案文件清单（含正文前 600 字预览），让 Agent 1 次调用拿齐全部素材，
    不再瞎猜路径或耗几十秒跑零散脚本。
+3. 原生支持 Arke 文件管理器（arke.exe，标题 “<目录名> - Arke”）：读 %APPDATA%\\Arke\\settings.json 的
+   session_windows / session / recent 补齐完整路径与全部标签，与 Explorer 窗口按真实 Z 序合并；
+   打开文件夹走系统默认文件管理器（os.startfile，绝不传 CREATE_NO_WINDOW）并强置前。
 """
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"})
 VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi"})
 TEXT_EXTS = frozenset({".md", ".txt", ".json"})
 
-_HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # 只用于后台 PowerShell 查询；打开文件夹绝不能用
+
+ARKE_PROCESS = "arke.exe"
+ARKE_TITLE_SUFFIX = " - Arke"
+EXPLORER_CLASSES = frozenset({"cabinetwclass", "explorewclass"})
+OPEN_FOLDER_TIMEOUT, OPEN_FOLDER_INTERVAL = 1.2, 0.08
 
 FOLDER_ALIASES: Dict[str, Sequence[str]] = {
     "桌面": ("Desktop",), "桌面文件夹": ("Desktop",), "desktop": ("Desktop",),
@@ -142,11 +153,267 @@ def parse_macos_finder_lines(text: str) -> List[dict]:
     return out
 
 
+# ---------------------------------------------------------------- Arke 文件管理器（%APPDATA%\Arke\settings.json）
+
+def _path_name(path: str) -> str:
+    """跨平台取目录名（同时认 / 和 \\，去掉末尾分隔符；盘符根目录返回 'E:'）。"""
+    p = str(path or "").rstrip("\\/")
+    name = re.split(r"[\\/]", p)[-1] if p else ""
+    return name
+
+
+def _norm_path(path: str) -> str:
+    p = str(path or "").strip().rstrip("\\/")
+    return ntpath.normcase(ntpath.normpath(p)) if p else ""
+
+
+def _tab_path(tab: Any) -> str:
+    """Arke 标签 {"panes": [...], "active_pane": i} → 当前活动 pane 路径（兼容直接是字符串 / {"path": ...}）。"""
+    if isinstance(tab, str):
+        return tab
+    if not isinstance(tab, dict):
+        return ""
+    panes = tab.get("panes")
+    if isinstance(panes, list) and panes:
+        try:
+            idx = int(tab.get("active_pane") or 0)
+        except (TypeError, ValueError):
+            idx = 0
+        idx = idx if 0 <= idx < len(panes) else 0
+        pane = panes[idx]
+        if isinstance(pane, dict):
+            pane = pane.get("path") or ""
+        return str(pane or "")
+    return str(tab.get("path") or "")
+
+
+def _parse_arke_window(win: Any) -> Optional[dict]:
+    if not isinstance(win, dict):
+        return None
+    raw_tabs = win.get("tabs") if isinstance(win.get("tabs"), list) else []
+    tabs = [p for p in (_tab_path(t) for t in raw_tabs) if p]
+    if not tabs:
+        return None
+    try:
+        active = int(win.get("active") or 0)
+    except (TypeError, ValueError):
+        active = 0
+    active_path = _tab_path(raw_tabs[active]) if 0 <= active < len(raw_tabs) else ""
+    return {"active_path": active_path or tabs[0], "tabs": tabs}
+
+
+def parse_arke_settings(data: Any) -> dict:
+    """解析 Arke settings.json → {open_folders_in_arke, windows:[{active_path, tabs}], active_paths, all_tabs, recent}。
+
+    windows 先列 session_windows（每个窗口一项），再补 session（与已有窗口活动路径重复则跳过）。纯函数，可离线测试。"""
+    out = {"open_folders_in_arke": False, "windows": [], "active_paths": [], "all_tabs": [], "recent": []}
+    if not isinstance(data, dict):
+        return out
+    out["open_folders_in_arke"] = bool(data.get("open_folders_in_arke"))
+    wins: List[dict] = []
+    sw = data.get("session_windows")
+    for w in (sw if isinstance(sw, list) else []):
+        parsed = _parse_arke_window(w)
+        if parsed:
+            wins.append(parsed)
+    sess = _parse_arke_window(data.get("session"))
+    if sess and all(_norm_path(sess["active_path"]) != _norm_path(w["active_path"]) for w in wins):
+        wins.append(sess)
+    out["windows"] = wins
+    seen_a, seen_t = set(), set()
+    for w in wins:
+        key = _norm_path(w["active_path"])
+        if key and key not in seen_a:
+            seen_a.add(key)
+            out["active_paths"].append(w["active_path"])
+        for t in w["tabs"]:
+            tk = _norm_path(t)
+            if tk and tk not in seen_t:
+                seen_t.add(tk)
+                out["all_tabs"].append(t)
+    rec = data.get("recent")
+    out["recent"] = [str(r) for r in (rec if isinstance(rec, list) else []) if isinstance(r, str) and r.strip()]
+    return out
+
+
+def arke_settings_path(env: Optional[Dict[str, str]] = None) -> Optional[Path]:
+    env = os.environ if env is None else env
+    appdata = env.get("APPDATA")
+    return Path(appdata) / "Arke" / "settings.json" if appdata else None
+
+
+def load_arke_settings(path: Optional[Path] = None) -> dict:
+    """读取并解析 Arke settings.json；不存在 / 读写竞争 / 格式坏了都返回空解析结果，不抛错。"""
+    p = path or arke_settings_path()
+    if p is None or not p.is_file():
+        return parse_arke_settings(None)
+    for _ in range(2):  # Arke 实时写入，偶尔读到半截文件：重试一次
+        try:
+            return parse_arke_settings(json.loads(p.read_text(encoding="utf-8-sig")))
+        except (OSError, ValueError):
+            time.sleep(0.01)
+    return parse_arke_settings(None)
+
+
+def arke_title_folder(title: str) -> Optional[str]:
+    """“宣传发布包_Social - Arke” → “宣传发布包_Social”；不是 Arke 标题返回 None。"""
+    t = str(title or "").strip()
+    if t.endswith(ARKE_TITLE_SUFFIX):
+        return t[:-len(ARKE_TITLE_SUFFIX)].strip() or None
+    return None
+
+
+def is_arke_window(win: dict) -> bool:
+    proc = str(win.get("process") or "").lower()
+    if proc:
+        return proc == ARKE_PROCESS or proc == "arke"
+    return arke_title_folder(str(win.get("title") or "")) is not None
+
+
+def is_explorer_window(win: dict) -> bool:
+    return str(win.get("class") or "").lower() in EXPLORER_CLASSES
+
+
+def match_arke_folder(name: str, settings: dict, used: Optional[set] = None) -> Optional[dict]:
+    """按窗口标题里的目录名，在 Arke 会话里找完整路径与全部标签：
+    未占用窗口的活动路径 → 任一窗口活动路径 → 任一标签路径 → recent。找不到返回 None。"""
+    key = str(name or "").strip().casefold()
+    if not key:
+        return None
+    used = used if used is not None else set()
+    wins = settings.get("windows") or []
+    same = [i for i, w in enumerate(wins) if _path_name(w["active_path"]).casefold() == key]
+    if same:
+        i = next((j for j in same if j not in used), same[0])  # 多个同名窗口时依次分配
+        used.add(i)
+        return {"path": wins[i]["active_path"], "tabs": list(wins[i]["tabs"]), "source": "session"}
+    for i, w in enumerate(wins):
+        for t in w["tabs"]:
+            if _path_name(t).casefold() == key:
+                used.add(i)
+                return {"path": t, "tabs": list(w["tabs"]), "source": "tab"}
+    for r in settings.get("recent") or []:
+        if _path_name(r).casefold() == key:
+            return {"path": r, "tabs": [r], "source": "recent"}
+    return None
+
+
+def _enum_windows_win32() -> List[dict]:
+    """ctypes EnumWindows：按真实 Z 序（最靠前在前）列出可见、有标题的顶层窗口 {hwnd,title,class,process,z}。
+    只对文件管理器候选（Arke 标题 / CabinetWClass）查进程名，整个枚举通常 <10ms。非 Windows 返回 []。"""
+    if not sys.platform.startswith("win"):
+        return []
+    try:
+        import ctypes
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        vp = ctypes.c_void_p
+        enum_proc = ctypes.WINFUNCTYPE(ctypes.c_int, vp, ctypes.c_ssize_t)
+        u.EnumWindows.argtypes, u.EnumWindows.restype = [enum_proc, ctypes.c_ssize_t], ctypes.c_int
+        u.IsWindowVisible.argtypes, u.IsWindowVisible.restype = [vp], ctypes.c_int
+        u.IsIconic.argtypes, u.IsIconic.restype = [vp], ctypes.c_int
+        u.GetWindowTextLengthW.argtypes, u.GetWindowTextLengthW.restype = [vp], ctypes.c_int
+        u.GetWindowTextW.argtypes, u.GetWindowTextW.restype = [vp, ctypes.c_wchar_p, ctypes.c_int], ctypes.c_int
+        u.GetClassNameW.argtypes, u.GetClassNameW.restype = [vp, ctypes.c_wchar_p, ctypes.c_int], ctypes.c_int
+        u.GetWindowThreadProcessId.argtypes = [vp, ctypes.POINTER(ctypes.c_ulong)]
+        u.GetWindowThreadProcessId.restype = ctypes.c_ulong
+        k.OpenProcess.argtypes, k.OpenProcess.restype = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong], vp
+        k.CloseHandle.argtypes = [vp]
+        k.QueryFullProcessImageNameW.argtypes = [vp, ctypes.c_ulong, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong)]
+    except (OSError, AttributeError):
+        return []
+
+    def proc_name(pid: int) -> str:
+        try:
+            import psutil  # type: ignore
+            return psutil.Process(pid).name()
+        except Exception:
+            pass
+        h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(520)
+            n = ctypes.c_ulong(520)
+            if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+                return ntpath.basename(buf.value)
+            return ""
+        finally:
+            k.CloseHandle(h)
+
+    out: List[dict] = []
+
+    def cb(hwnd, _lp):
+        if not u.IsWindowVisible(hwnd):
+            return 1
+        n = u.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return 1
+        tb = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(hwnd, tb, n + 1)
+        cb_ = ctypes.create_unicode_buffer(256)
+        u.GetClassNameW(hwnd, cb_, 256)
+        title, cls = tb.value, cb_.value
+        rec = {"hwnd": int(hwnd or 0), "title": title, "class": cls, "process": "", "z": len(out),
+               "minimized": bool(u.IsIconic(hwnd))}
+        if title.endswith(ARKE_TITLE_SUFFIX) or cls.lower() in EXPLORER_CLASSES:
+            pid = ctypes.c_ulong(0)
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            rec["process"] = proc_name(pid.value)
+        out.append(rec)
+        return 1
+
+    try:
+        u.EnumWindows(enum_proc(cb), 0)
+    except OSError:
+        return out
+    return out
+
+
+def arke_open_folders(windows: Sequence[dict], settings: dict) -> List[dict]:
+    """把可见 Arke 窗口（标题 “<目录名> - Arke”）与 settings 会话匹配成完整路径 + 全部标签。纯函数。"""
+    out: List[dict] = []
+    used: set = set()
+    for w in windows:
+        name = arke_title_folder(str(w.get("title") or ""))
+        if not name or not is_arke_window(w):
+            continue
+        hit = match_arke_folder(name, settings, used)
+        if hit is None:
+            continue
+        out.append({"title": name, "path": hit["path"], "selected": [], "hwnd": int(w.get("hwnd") or 0),
+                    "app": "arke", "tabs": hit["tabs"], "match": hit["source"], "z": int(w.get("z", 10 ** 6))})
+    return out
+
+
+def merge_open_folders(arke: Sequence[dict], explorer_wins: Sequence[dict], windows: Sequence[dict]) -> List[dict]:
+    """合并 Arke 与 Explorer 窗口，按真实 Z 序排序（当前最靠前的文件管理器窗口排第 0 位）。纯函数。"""
+    zmap = {int(w.get("hwnd") or 0): int(w.get("z", 10 ** 6)) for w in windows if w.get("hwnd")}
+    merged: List[dict] = []
+    for e in explorer_wins:
+        item = dict(e)
+        item.setdefault("app", "explorer")
+        item["z"] = zmap.get(int(item.get("hwnd") or 0), 10 ** 6)
+        merged.append(item)
+    for a in arke:
+        item = dict(a)
+        item["z"] = zmap.get(int(item.get("hwnd") or 0), int(item.get("z", 10 ** 6)))
+        merged.append(item)
+    merged.sort(key=lambda it: it["z"])  # 稳定排序：同 Z 保持原顺序
+    return merged
+
+
 def list_open_folders(
     platform_name: Optional[str] = None,
     runner: Optional[Callable[[Sequence[str]], str]] = None,
+    window_lister: Optional[Callable[[], List[dict]]] = None,
+    arke_settings: Optional[dict] = None,
 ) -> List[dict]:
-    """列出当前屏幕已打开的文件管理器窗口路径与选中项（Win / macOS / Linux 通用）。"""
+    """列出当前屏幕已打开的文件管理器窗口路径与选中项（Win / macOS / Linux 通用）。
+
+    Windows：ctypes 枚举顶层窗口拿真实 Z 序 → 可见 Arke 窗口按标题 + settings.json 会话补齐完整路径与标签（app=arke）；
+    只有存在 Explorer 窗口（CabinetWClass）时才跑 Shell.Application 查询（app=explorer），只用 Arke 时 <50ms。
+    窗口枚举不可用（如注入了 runner 的离线测试）时退回原来的 Explorer 查询。"""
     plat = (platform_name or sys.platform).lower()
 
     def _run(cmd: Sequence[str]) -> str:
@@ -159,7 +426,21 @@ def list_open_folders(
         return r.stdout if r.returncode == 0 else ""
 
     if plat.startswith("win"):
-        return parse_windows_explorer_json(_run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _WIN_OPEN_EXPLORER_PS]))
+        if window_lister is not None:
+            windows = list(window_lister() or [])
+        elif runner is None:
+            windows = _enum_windows_win32()
+        else:
+            windows = []
+        arke: List[dict] = []
+        if any(is_arke_window(w) and arke_title_folder(str(w.get("title") or "")) for w in windows):
+            settings = arke_settings if arke_settings is not None else load_arke_settings()
+            arke = arke_open_folders(windows, settings)
+        need_shell = (not windows) or any(is_explorer_window(w) for w in windows)
+        explorer_wins = parse_windows_explorer_json(
+            _run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _WIN_OPEN_EXPLORER_PS])
+        ) if need_shell else []
+        return merge_open_folders(arke, explorer_wins, windows)
     if plat == "darwin":
         return parse_macos_finder_lines(_run(["osascript", "-e", _MAC_OPEN_FINDER_AS]))
     # Linux：尝试读取活动窗口标题中可能带有的路径（无侵入）
@@ -215,25 +496,120 @@ def inspect_folder(path: str | Path, max_files: int = 40, preview_chars: int = 6
     }
 
 
+def _same_path(a: str, b: str) -> bool:
+    return bool(a) and bool(b) and _norm_path(a) == _norm_path(b)
+
+
+def arke_is_default_handler(settings: Optional[dict] = None) -> bool:
+    """Arke 接管了“打开文件夹”（settings.open_folders_in_arke=true）。"""
+    st = settings if settings is not None else load_arke_settings()
+    return bool(st.get("open_folders_in_arke"))
+
+
+def find_folder_window(path_str: str, windows: Sequence[dict]) -> Optional[dict]:
+    """在顶层窗口里找显示目标文件夹的 Arke / Explorer 窗口（标题含目录名），按 Z 序取最靠前的。纯函数。"""
+    name = _path_name(path_str).casefold()
+    if not name:
+        return None
+    for w in windows:
+        title = str(w.get("title") or "")
+        arke_name = arke_title_folder(title)
+        if arke_name is not None and is_arke_window(w):
+            if arke_name.casefold() == name:
+                return w
+            continue
+        if is_explorer_window(w):
+            t = title.strip().casefold()
+            # Explorer 标题：“文件夹名”或“文件夹名 - 文件资源管理器 / File Explorer”（多标签时为当前标签）
+            if t == name or t.startswith(name + " - ") or t == _norm_path(path_str):
+                return w
+    return None
+
+
+def _default_front(hwnd: int) -> bool:
+    try:
+        from .backends.windows import bring_hwnd_to_front
+    except Exception:
+        return False
+    return bring_hwnd_to_front(hwnd)
+
+
 def open_folder(
     target: str,
     platform_name: Optional[str] = None,
     home: Optional[Path] = None,
     opener: Optional[Callable[[str], None]] = None,
+    list_open: Optional[Callable[[], List[dict]]] = None,
+    window_lister: Optional[Callable[[], List[dict]]] = None,
+    front: Optional[Callable[[int], bool]] = None,
+    arke_settings: Optional[dict] = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    timeout: float = OPEN_FOLDER_TIMEOUT,
+    interval: float = OPEN_FOLDER_INTERVAL,
 ) -> dict:
-    """打开本地文件夹并尽量置前显示（支持路径与“下载/桌面/文档/图片/当前文件夹”等中文别名）。"""
+    """打开本地文件夹并强制置前显示（支持路径与“下载/桌面/文档/图片”等中文别名）。
+
+    Windows：
+    1. 目标已在某个可见 Arke / Explorer 窗口里打开 → 直接强置前该窗口，返回 reused=True；
+    2. 否则 os.startfile 交给系统默认文件管理器（Arke 接管时就是 Arke）正常前台打开——绝不传 CREATE_NO_WINDOW；
+    3. 最多轮询 1.2s（每 80ms）找到新出现的目标窗口并强置前（脉冲置顶突破 Win11 前台锁），返回 brought_to_front。
+    注入 opener 且未注入 list_open/window_lister 时（离线测试）只调用 opener，不探测真实窗口。"""
     plat = (platform_name or sys.platform).lower()
     resolved = resolve_folder_path(target, home=home)
     if resolved is None:
         return {"ok": False, "error": f"找不到文件夹：{target}"}
     path_str = str(resolved)
+    base = {"ok": True, "path": path_str, "name": resolved.name}
+    is_win = plat.startswith("win")
+    probe = is_win and (opener is None or list_open is not None or window_lister is not None)
+    front_fn = front or _default_front
+
+    if probe:
+        try:
+            wins = (list_open or (lambda: list_open_folders(platform_name=plat, window_lister=window_lister,
+                                                             arke_settings=arke_settings)))()
+        except Exception:
+            wins = []
+        hit = next((w for w in wins if w.get("hwnd") and _same_path(str(w.get("path") or ""), path_str)), None)
+        if hit is not None:
+            ok = bool(front_fn(int(hit["hwnd"])))
+            return {**base, "reused": True, "brought_to_front": ok, "app": hit.get("app", "explorer"),
+                    "hwnd": int(hit["hwnd"])}
+
+    handler = "default"
     if opener is not None:
         opener(path_str)
-    elif plat.startswith("win"):
-        subprocess.Popen(["explorer.exe", path_str], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         stdin=subprocess.DEVNULL, creationflags=_HIDDEN)
+    elif is_win:
+        settings = arke_settings if arke_settings is not None else load_arke_settings()
+        handler = "arke" if arke_is_default_handler(settings) else "explorer"
+        try:
+            os.startfile(path_str)  # noqa: S606  系统默认文件管理器（Arke / Explorer）前台打开
+        except (OSError, AttributeError):
+            subprocess.Popen(["explorer.exe", path_str], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             stdin=subprocess.DEVNULL)
     elif plat == "darwin":
         subprocess.Popen(["open", path_str], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     else:
         subprocess.Popen(["xdg-open", path_str], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-    return {"ok": True, "path": path_str, "name": resolved.name}
+
+    if not probe:
+        return base
+
+    lister = window_lister or _enum_windows_win32
+    deadline = clock() + max(0.0, timeout)
+    while True:
+        try:
+            win = find_folder_window(path_str, lister() or [])
+        except Exception:
+            win = None
+        if win is not None and win.get("hwnd"):
+            ok = bool(front_fn(int(win["hwnd"])))
+            app = "arke" if arke_title_folder(str(win.get("title") or "")) is not None else "explorer"
+            return {**base, "reused": False, "brought_to_front": ok, "handler": handler, "app": app,
+                    "hwnd": int(win["hwnd"])}
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
+        sleep(min(interval, remaining))
+    return {**base, "reused": False, "brought_to_front": False, "handler": handler}

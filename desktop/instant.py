@@ -25,7 +25,9 @@ _PREFIX = re.compile(r"^(?:请|麻烦|帮我|给我|你|请你|帮忙|please|pls
 _SUFFIX = re.compile(r"(?:一下|一点|吧|呗|啊|呀|了|谢谢|please|thanks)?\s*[。.!！?？~]*$", re.I)
 
 _BROWSERS = ("chrome", "msedge", "edge", "firefox", "safari", "brave", "opera", "vivaldi", "arc", "chromium",
-             "360se", "qqbrowser", "sogouexplorer", "浏览器")
+             "360se", "qqbrowser", "sogouexplorer", "tabbit", "浏览器")
+# 文件管理器（Arke 替代 Explorer）：不是浏览器，浏览器专属快捷键不在这里生效
+_FILE_MANAGERS = ("arke", "explorer", "finder", "nautilus", "dolphin", "thunar")
 
 _KEY_WORDS = {
     "回车": "enter", "enter": "enter", "return": "enter", "确认键": "enter", "空格": "space", "space": "space",
@@ -49,7 +51,14 @@ class _State:
     last_scroll_at: float = -1e9
 
 
+def _is_file_manager(process_name: str = "", window_title: str = "") -> bool:
+    proc = (process_name or "").lower().removesuffix(".exe")
+    return proc in _FILE_MANAGERS or (window_title or "").rstrip().endswith(" - Arke")
+
+
 def _is_browser(process_name: str = "", window_title: str = "") -> bool:
+    if _is_file_manager(process_name, window_title):
+        return False  # 例如 Arke 里打开的文件夹叫 “Chrome 下载” 也不能当浏览器
     blob = f"{process_name} {window_title}".lower()
     return any(b in blob for b in _BROWSERS)
 

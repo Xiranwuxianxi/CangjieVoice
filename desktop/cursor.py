@@ -208,33 +208,61 @@ def _dist_to_poly_edges(xs: np.ndarray, ys: np.ndarray, poly: List[Tuple[float, 
     return best
 
 
-_GRID_CACHE: Dict[Tuple[int, int, int, int], Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_GRID_CACHE: Dict[tuple, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+_STATIC_CACHE: Dict[tuple, np.ndarray] = {}
+_STATIC_CACHE_MAX = 32
+
+MIN_SCALE, MAX_SCALE = 1.0, 2.2
 
 
-def _base_geometry(w: int = CANVAS_W, h: int = CANVAS_H, hx: int = HOTSPOT_X, hy: int = HOTSPOT_Y):
-    key = (w, h, hx, hy)
+def clamp_scale(scale) -> float:
+    """视觉缩放比例钳到 [1.0, 2.2]（再大会挡住太多界面），非法值退回 1.0。"""
+    try:
+        v = float(scale)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(v):
+        return 1.0
+    return round(min(MAX_SCALE, max(MIN_SCALE, v)), 3)
+
+
+def dpi_to_scale(dpi) -> float:
+    """系统 DPI（96 = 100%）→ 光标视觉缩放比例，钳在 1.0..2.2。"""
+    try:
+        d = float(dpi)
+    except (TypeError, ValueError):
+        return 1.0
+    return clamp_scale(d / 96.0) if d > 0 else 1.0
+
+
+def scaled_canvas(scale: float = 1.0) -> Tuple[int, int, int, int]:
+    """按缩放比例返回 (画布宽, 画布高, 热点 x, 热点 y)；scale=1.0 时与 CANVAS_W/H、HOTSPOT_X/Y 完全一致。"""
+    s = clamp_scale(scale)
+    if s == 1.0:
+        return CANVAS_W, CANVAS_H, HOTSPOT_X, HOTSPOT_Y
+    return (int(round(CANVAS_W * s)), int(round(CANVAS_H * s)),
+            int(round(HOTSPOT_X * s)), int(round(HOTSPOT_Y * s)))
+
+
+def _base_geometry(w: int = CANVAS_W, h: int = CANVAS_H, hx: int = HOTSPOT_X, hy: int = HOTSPOT_Y,
+                   scale: float = 1.0):
+    key = (w, h, hx, hy, round(float(scale), 3))
     hit = _GRID_CACHE.get(key)
     if hit is not None:
         return hit
+    k = float(scale)
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    # 尖端位于 (hx, hy) 的 AI 虚拟箭头多边形
-    poly = [
-        (hx, hy),
-        (hx, hy + 23.0),
-        (hx + 6.0, hy + 18.0),
-        (hx + 10.5, hy + 26.5),
-        (hx + 14.0, hy + 24.8),
-        (hx + 9.6, hy + 16.2),
-        (hx + 17.5, hy + 16.0),
-    ]
+    # 尖端位于 (hx, hy) 的 AI 虚拟箭头多边形（按 scale 等比放大）
+    shape = [(0.0, 0.0), (0.0, 23.0), (6.0, 18.0), (10.5, 26.5), (14.0, 24.8), (9.6, 16.2), (17.5, 16.0)]
+    poly = [(hx + dx * k, hy + dy * k) for dx, dy in shape]
     inside = _point_in_poly_mask(xx, yy, poly)
     edge_d = _dist_to_poly_edges(xx, yy, poly)
-    # 带 1.5px 偏移的柔和投影
-    sh_poly = [(x + 1.5, y + 2.0) for x, y in poly]
+    # 带偏移的柔和投影
+    sh_poly = [(x + 1.5 * k, y + 2.0 * k) for x, y in poly]
     sh_inside = _point_in_poly_mask(xx, yy, sh_poly)
     sh_d = np.where(sh_inside, 0.0, _dist_to_poly_edges(xx, yy, sh_poly))
     rad = np.hypot(xx - hx, yy - hy)
-    val = (inside, edge_d, sh_d, rad, np.hypot(xx - (hx + 22.0), yy - (hy + 22.0)))
+    val = (inside, edge_d, sh_d, rad, np.hypot(xx - (hx + 22.0 * k), yy - (hy + 22.0 * k)))
     _GRID_CACHE[key] = val
     return val
 
@@ -244,15 +272,32 @@ def render_cursor_bgra(
     ripple_progress: float = 0.0,
     ripple_kind: str = "left",
     alpha: float = 1.0,
-    w: int = CANVAS_W,
-    h: int = CANVAS_H,
-    hx: int = HOTSPOT_X,
-    hy: int = HOTSPOT_Y,
+    w: Optional[int] = None,
+    h: Optional[int] = None,
+    hx: Optional[int] = None,
+    hy: Optional[int] = None,
+    scale: float = 1.0,
 ) -> np.ndarray:
-    """渲染预乘 Alpha 的 32-bit BGRA 光标与点击涟漪画布（供 Win32 UpdateLayeredWindow 直接使用）。"""
+    """渲染预乘 Alpha 的 32-bit BGRA 光标与点击涟漪画布（供 Win32 UpdateLayeredWindow 直接使用）。
+
+    scale：高分屏视觉放大倍数（钳在 1.0..2.2）。画布、箭头、黑白双描边、外光环、涟漪全部等比放大；
+    scale=1.0 时画布仍是 CANVAS_W × CANVAS_H。静止帧（无涟漪、alpha=1）按 (theme, scale, 画布) 缓存复用，
+    返回只读数组。"""
+    k = clamp_scale(scale)
+    dw, dh, dhx, dhy = scaled_canvas(k)
+    w = dw if w is None else int(w)
+    h = dh if h is None else int(h)
+    hx = dhx if hx is None else int(hx)
+    hy = dhy if hy is None else int(hy)
+    static = not (0.0 < float(ripple_progress) < 1.0) and float(alpha) >= 1.0
+    cache_key = (theme, k, w, h, hx, hy)
+    if static:
+        hit = _STATIC_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
     fill_rgb, glow_rgb = THEMES.get(theme, THEMES["cyan"])
     ring_rgb = BUTTON_RING_RGB.get(ripple_kind, glow_rgb)
-    inside, edge_d, sh_d, rad, dot_d = _base_geometry(w, h, hx, hy)
+    inside, edge_d, sh_d, rad, dot_d = _base_geometry(w, h, hx, hy, k)
 
     out = np.zeros((h, w, 4), dtype=np.float32)  # RGBA [0..1] 非预乘，最后统一预乘转 BGRA
 
@@ -268,37 +313,39 @@ def render_cursor_bgra(
     if 0.0 < ripple_progress < 1.0:
         p = float(ripple_progress)
         fade = (1.0 - p) ** 1.4
-        r1 = 5.0 + p * 34.0
-        ring1 = np.clip(1.0 - np.abs(rad - r1) / 2.4, 0.0, 1.0) * (0.85 * fade)
+        r1 = (5.0 + p * 34.0) * k
+        ring1 = np.clip(1.0 - np.abs(rad - r1) / (2.4 * k), 0.0, 1.0) * (0.85 * fade)
         blend(ring_rgb, ring1)
         # 中心柔和闪光
-        core = np.clip(1.0 - rad / (10.0 + p * 12.0), 0.0, 1.0) * (0.28 * fade)
+        core = np.clip(1.0 - rad / ((10.0 + p * 12.0) * k), 0.0, 1.0) * (0.28 * fade)
         blend(ring_rgb, core)
         if ripple_kind == "double" and p > 0.18:
             p2 = (p - 0.18) / 0.82
             fade2 = (1.0 - p2) ** 1.3
-            r2 = 4.0 + p2 * 26.0
-            ring2 = np.clip(1.0 - np.abs(rad - r2) / 2.0, 0.0, 1.0) * (0.8 * fade2)
+            r2 = (4.0 + p2 * 26.0) * k
+            ring2 = np.clip(1.0 - np.abs(rad - r2) / (2.0 * k), 0.0, 1.0) * (0.8 * fade2)
             blend(fill_rgb, ring2)
 
-    # 2) 指针周围轻晕 + 阴影
-    halo = np.clip(1.0 - rad / 18.0, 0.0, 1.0) * 0.22
+    # 2) 指针周围高对比外光环 + 阴影
+    halo = np.clip(1.0 - rad / (18.0 * k), 0.0, 1.0) * 0.26
     blend(glow_rgb, halo)
-    shadow = np.clip(1.0 - sh_d / 3.5, 0.0, 1.0) * 0.35
+    shadow = np.clip(1.0 - sh_d / (3.5 * k), 0.0, 1.0) * 0.35
     blend((10, 14, 22), shadow)
 
-    # 3) 深色外描边 + 主题亮色指针 + 白色高光内芯
-    stroke = np.where(inside, 1.0, np.clip(1.9 - edge_d, 0.0, 1.0))
+    # 3) 白色外描边（深色背景上也醒目）+ 深色内描边 + 主题亮色指针 + 白色高光内芯
+    white_rim = np.where(inside, 0.0, np.clip(3.1 * k - edge_d, 0.0, 1.0))
+    blend((255, 255, 255), white_rim * 0.92)
+    stroke = np.where(inside, 1.0, np.clip(1.9 * k - edge_d, 0.0, 1.0))
     blend((15, 23, 42), stroke * 0.96)
-    fill_mask = np.where(inside, np.clip((edge_d - 0.4) / 1.0, 0.25, 1.0), 0.0)
+    fill_mask = np.where(inside, np.clip((edge_d - 0.4 * k) / (1.0 * k), 0.25, 1.0), 0.0)
     blend(fill_rgb, fill_mask)
-    inner_hi = np.where(inside & (edge_d > 2.2), 0.35, 0.0)
+    inner_hi = np.where(inside & (edge_d > 2.2 * k), 0.35, 0.0)
     blend((255, 255, 255), inner_hi)
 
     # 4) 右下角极简 AI 脉冲徽章圆点（让用户一眼分清这是 AI 虚拟鼠标）
-    badge_ring = np.clip(5.2 - dot_d, 0.0, 1.0) * 0.92
+    badge_ring = np.clip(5.2 * k - dot_d, 0.0, 1.0) * 0.92
     blend((15, 23, 42), badge_ring)
-    badge_core = np.clip(3.6 - dot_d, 0.0, 1.0) * 0.98
+    badge_core = np.clip(3.6 * k - dot_d, 0.0, 1.0) * 0.98
     blend(fill_rgb, badge_core)
 
     # 统一乘以淡入淡出 alpha，并转成 Win32 UpdateLayeredWindow 所需的预乘 BGRA uint8
@@ -308,10 +355,42 @@ def render_cursor_bgra(
     bgra[..., 1] = np.clip(out[..., 1] * total_a * 255.0, 0, 255).astype(np.uint8)
     bgra[..., 2] = np.clip(out[..., 0] * total_a * 255.0, 0, 255).astype(np.uint8)
     bgra[..., 3] = np.clip(total_a * 255.0, 0, 255).astype(np.uint8)
-    return np.ascontiguousarray(bgra)
+    bgra = np.ascontiguousarray(bgra)
+    if static:
+        if len(_STATIC_CACHE) >= _STATIC_CACHE_MAX:
+            _STATIC_CACHE.clear()
+        bgra.setflags(write=False)
+        _STATIC_CACHE[cache_key] = bgra
+    return bgra
 
 
 # ---------------------------------------------------------------- Win32 原生透明穿透浮层
+
+WM_NCHITTEST = 0x0084
+WM_MOUSEACTIVATE = 0x0021
+HTTRANSPARENT = -1
+MA_NOACTIVATE = 3
+PM_REMOVE = 0x0001
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+LOGPIXELSX = 88
+
+
+def cursor_wndproc_override(msg: int) -> Optional[int]:
+    """浮层窗口过程的特判：命中测试一律穿透（HTTRANSPARENT），鼠标激活一律不激活（MA_NOACTIVATE）；其余交给 DefWindowProc。"""
+    if msg == WM_NCHITTEST:
+        return HTTRANSPARENT
+    if msg == WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE
+    return None
+
+
+def overlay_scale_from_env(default: Optional[float] = None) -> Optional[float]:
+    """AV_CURSOR_SCALE 手动覆盖光标视觉缩放（1.0..2.2）；未设置返回 default。"""
+    raw = os.environ.get("AV_CURSOR_SCALE", "").strip()
+    if not raw:
+        return default
+    return clamp_scale(raw)
+
 
 class _OverlayBase:
     native = False
@@ -374,6 +453,16 @@ if IS_WINDOWS:
 
     _WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t)
 
+    class _MSG(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", ctypes.c_void_p), ("message", ctypes.c_uint), ("wParam", ctypes.c_size_t),
+            ("lParam", ctypes.c_ssize_t), ("time", ctypes.c_ulong), ("pt", _POINT), ("lPrivate", ctypes.c_ulong),
+        ]
+
+    _HWND_TOPMOST = -1
+    _SWP_NOACTIVATE = 0x0010
+    _SWP_SHOWWINDOW = 0x0040
+
     class _WNDCLASSEXW(ctypes.Structure):
         _fields_ = [
             ("cbSize", ctypes.c_uint), ("style", ctypes.c_uint), ("lpfnWndProc", _WNDPROC),
@@ -388,9 +477,13 @@ class Win32CursorOverlay(_OverlayBase):
 
     native = True
 
-    def __init__(self, theme: str = "cyan", idle_hide_s: float = 2.5):
+    def __init__(self, theme: str = "cyan", idle_hide_s: float = 2.5, scale: Optional[float] = None):
         self.theme = theme
         self.idle_hide_s = idle_hide_s
+        # None = 按系统 DPI 自动（2520×1680 @150–200% 时箭头约放大 1.5–2 倍）；AV_CURSOR_SCALE 可手动覆盖
+        self._scale_override = clamp_scale(scale) if scale is not None else overlay_scale_from_env(None)
+        self.dpi_scale = 1.0
+        self.messages_pumped = 0
         self._q: "queue.Queue[tuple]" = queue.Queue()
         self._ready = threading.Event()
         self._closed = False
@@ -423,6 +516,38 @@ class Win32CursorOverlay(_OverlayBase):
         self._q.put(("quit",))
         self._thread.join(timeout=1.0)
 
+    def _enable_dpi_awareness(self, u) -> None:
+        """进程 / 线程级 Per-Monitor V2 DPI 感知：坐标与 SendInput、截屏同为物理像素，画布不被系统二次拉伸模糊。"""
+        for fname in ("SetProcessDpiAwarenessContext", "SetThreadDpiAwarenessContext"):
+            fn = getattr(u, fname, None)
+            if fn is None:
+                continue
+            try:
+                fn.argtypes, fn.restype = [ctypes.c_ssize_t], ctypes.c_void_p
+                fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            except Exception:
+                pass
+
+    def _system_dpi(self, u, g) -> float:
+        fn = getattr(u, "GetDpiForSystem", None)
+        if fn is not None:
+            try:
+                fn.argtypes, fn.restype = [], ctypes.c_uint
+                dpi = int(fn())
+                if dpi > 0:
+                    return float(dpi)
+            except Exception:
+                pass
+        try:
+            hdc = u.GetDC(None)
+            try:
+                g.GetDeviceCaps.argtypes, g.GetDeviceCaps.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_int
+                return float(g.GetDeviceCaps(hdc, LOGPIXELSX) or 96)
+            finally:
+                u.ReleaseDC(None, hdc)
+        except Exception:
+            return 96.0
+
     def _run(self) -> None:
         if not IS_WINDOWS:
             self._ready.set()
@@ -432,6 +557,7 @@ class Win32CursorOverlay(_OverlayBase):
             g = ctypes.WinDLL("gdi32", use_last_error=True)
             k = ctypes.WinDLL("kernel32", use_last_error=True)
             vp = ctypes.c_void_p
+            self._enable_dpi_awareness(u)
             k.GetModuleHandleW.argtypes, k.GetModuleHandleW.restype = [ctypes.c_wchar_p], vp
             u.DefWindowProcW.argtypes = [vp, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
             u.DefWindowProcW.restype = ctypes.c_ssize_t
@@ -448,6 +574,13 @@ class Win32CursorOverlay(_OverlayBase):
                 ctypes.c_ulong, ctypes.POINTER(_BLENDFUNCTION), ctypes.c_ulong,
             ]
             u.UpdateLayeredWindow.restype = ctypes.c_int
+            u.SetWindowPos.argtypes = [vp, ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                       ctypes.c_uint]
+            u.SetWindowPos.restype = ctypes.c_int
+            u.PeekMessageW.argtypes = [ctypes.POINTER(_MSG), vp, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]
+            u.PeekMessageW.restype = ctypes.c_int
+            u.TranslateMessage.argtypes, u.TranslateMessage.restype = [ctypes.POINTER(_MSG)], ctypes.c_int
+            u.DispatchMessageW.argtypes, u.DispatchMessageW.restype = [ctypes.POINTER(_MSG)], ctypes.c_ssize_t
             u.SetWindowDisplayAffinity.argtypes, u.SetWindowDisplayAffinity.restype = [vp, ctypes.c_ulong], ctypes.c_int
             u.GetDC.argtypes, u.GetDC.restype = [vp], vp
             u.ReleaseDC.argtypes, u.ReleaseDC.restype = [vp, vp], ctypes.c_int
@@ -460,9 +593,22 @@ class Win32CursorOverlay(_OverlayBase):
             ]
             g.CreateDIBSection.restype = vp
 
+            # 高分屏视觉比例：按系统 DPI 放大画布 / 箭头 / 描边 / 光环 / 涟漪（钳在 1.0..2.2）
+            scale = self._scale_override if self._scale_override is not None else dpi_to_scale(self._system_dpi(u, g))
+            self.dpi_scale = scale
+            cw, ch, hot_x, hot_y = scaled_canvas(scale)
+
             hinst = k.GetModuleHandleW(None)
             cls_name = f"AgentVoiceVirtualCursor_{id(self)}"
-            wndproc = _WNDPROC(lambda hwnd, msg, wp, lp: u.DefWindowProcW(hwnd, msg, wp, lp))
+
+            def _wndproc(hwnd_, msg, wp, lp):
+                override = cursor_wndproc_override(msg)
+                if override is not None:
+                    return override
+                return u.DefWindowProcW(hwnd_, msg, wp, lp)
+
+            wndproc = _WNDPROC(_wndproc)
+            self._wndproc_ref = wndproc  # 防止回调被 GC
             wc = _WNDCLASSEXW(
                 cbSize=ctypes.sizeof(_WNDCLASSEXW),
                 lpfnWndProc=wndproc,
@@ -472,7 +618,7 @@ class Win32CursorOverlay(_OverlayBase):
             u.RegisterClassExW(ctypes.byref(wc))
             ex = _WS_EX_LAYERED | _WS_EX_TRANSPARENT | _WS_EX_TOPMOST | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE
             hwnd = u.CreateWindowExW(ex, cls_name, "AgentVoiceCursor", _WS_POPUP,
-                                     -CANVAS_W, -CANVAS_H, CANVAS_W, CANVAS_H, None, None, hinst, None)
+                                     -cw, -ch, cw, ch, None, None, hinst, None)
             if not hwnd:
                 self._ready.set()
                 return
@@ -483,22 +629,34 @@ class Win32CursorOverlay(_OverlayBase):
             hdc_mem = g.CreateCompatibleDC(hdc_screen)
             bi = _BITMAPINFO()
             bi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-            bi.bmiHeader.biWidth = CANVAS_W
-            bi.bmiHeader.biHeight = -CANVAS_H  # 自上而下
+            bi.bmiHeader.biWidth = cw
+            bi.bmiHeader.biHeight = -ch  # 自上而下
             bi.bmiHeader.biPlanes = 1
             bi.bmiHeader.biBitCount = 32
             bits = ctypes.c_void_p()
             hbmp = g.CreateDIBSection(hdc_screen, ctypes.byref(bi), _DIB_RGB_COLORS, ctypes.byref(bits), None, 0)
             old_bmp = g.SelectObject(hdc_mem, hbmp)
             u.ReleaseDC(None, hdc_screen)
-            buf_view = np.ctypeslib.as_array((ctypes.c_ubyte * (CANVAS_W * CANVAS_H * 4)).from_address(bits.value))
-            buf_view = buf_view.reshape(CANVAS_H, CANVAS_W, 4)
+            buf_view = np.ctypeslib.as_array((ctypes.c_ubyte * (cw * ch * 4)).from_address(bits.value))
+            buf_view = buf_view.reshape(ch, cw, 4)
 
             self._ok = True
             self._ready.set()
         except Exception:
             self._ready.set()
             return
+
+        msg_buf = _MSG()
+
+        def pump() -> None:
+            """泵空本线程的 Win32 消息队列：长驻 MCP 进程里不泵消息，约 5 秒后 DWM 判定窗口假死并停止合成。"""
+            n = 0
+            while n < 64 and u.PeekMessageW(ctypes.byref(msg_buf), None, 0, 0, PM_REMOVE):
+                u.TranslateMessage(ctypes.byref(msg_buf))
+                u.DispatchMessageW(ctypes.byref(msg_buf))
+                n += 1
+            if n:
+                self.messages_pumped += n
 
         visible = False
         cx, cy = 0, 0
@@ -508,17 +666,22 @@ class Win32CursorOverlay(_OverlayBase):
         ripple_kind = "left"
         last_active = 0.0
         blend = _BLENDFUNCTION(_AC_SRC_OVER, 0, 255, _AC_SRC_ALPHA)
-        size = _SIZE(CANVAS_W, CANVAS_H)
+        size = _SIZE(cw, ch)
         src_pt = _POINT(0, 0)
+        pos_flags = _SWP_NOACTIVATE | _SWP_SHOWWINDOW
 
         def paint(px: int, py: int, r_prog: float = 0.0, alpha: float = 1.0):
             nonlocal visible
-            bgra = render_cursor_bgra(theme=theme, ripple_progress=r_prog, ripple_kind=ripple_kind, alpha=alpha)
+            bgra = render_cursor_bgra(theme=theme, ripple_progress=r_prog, ripple_kind=ripple_kind, alpha=alpha,
+                                      scale=scale)
             buf_view[...] = bgra
-            dst = _POINT(int(px - HOTSPOT_X), int(py - HOTSPOT_Y))
+            left, top = int(px - hot_x), int(py - hot_y)
+            dst = _POINT(left, top)
             if not visible:
                 u.ShowWindow(hwnd, _SW_SHOWNOACTIVATE)
                 visible = True
+            # 每次显示 / 移动 / 点击都重新断言真置顶：浏览器、Electron、Arke 抬到前台时会把浮层压下去
+            u.SetWindowPos(hwnd, _HWND_TOPMOST, left, top, cw, ch, pos_flags)
             u.UpdateLayeredWindow(hwnd, None, ctypes.byref(dst), ctypes.byref(size), hdc_mem,
                                   ctypes.byref(src_pt), 0, ctypes.byref(blend), _ULW_ALPHA)
 
@@ -530,10 +693,11 @@ class Win32CursorOverlay(_OverlayBase):
 
         try:
             while True:
+                pump()
                 now = time.monotonic()
                 animating = (ripple_dur > 0.0 and (now - ripple_start) < ripple_dur)
                 fading = (visible and last_active > 0.0 and (now - last_active) >= self.idle_hide_s)
-                timeout = 0.016 if (animating or fading) else (0.15 if visible else 0.5)
+                timeout = 0.016 if (animating or fading) else (0.1 if visible else 0.25)
                 ev = None
                 try:
                     ev = self._q.get(timeout=timeout)
@@ -552,6 +716,7 @@ class Win32CursorOverlay(_OverlayBase):
                     pass
 
                 if ev is not None:
+                    pump()
                     kind = ev[0]
                     if kind == "quit":
                         break
@@ -572,6 +737,7 @@ class Win32CursorOverlay(_OverlayBase):
                     elif kind == "hide":
                         ripple_dur = 0.0
                         do_hide()
+                    pump()
                     continue
 
                 now = time.monotonic()
@@ -1295,6 +1461,7 @@ class VirtualCursor:
             "overlay_backend": type(self._overlay).__name__,
             "position": list(self.position) if self.position else None,
             "events": len(self.events),
+            "dpi_scale": float(getattr(self._overlay, "dpi_scale", 1.0) or 1.0),
         }
 
 
