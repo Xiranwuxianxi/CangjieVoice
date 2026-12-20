@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -55,6 +56,41 @@ _COURTESY_THANKS = re.compile(
 )
 _COURTESY_HELLO = re.compile(r"^(?:你好(?:呀|啊|吗)?|哈喽|嗨|在吗|在不在|hello|hi(?:\s+there)?|hey(?:\s+there)?)$", re.I)
 _COURTESY_BYE = re.compile(r"^(?:拜拜|再见|回头聊|先这样(?:吧|了)?|bye(?:\s*bye)?|goodbye|see\s+you)$", re.I)
+
+
+def _report_text(report, fallback: str) -> str:
+    """把 RunReport（summary 可能是方法）安全转成非空口语字符串。"""
+    if report is None:
+        return fallback
+    summary = getattr(report, "summary", None)
+    text = ""
+    if callable(summary):
+        try:
+            text = str(summary() or "")
+        except Exception:
+            text = ""
+    elif summary is not None:
+        text = str(summary)
+    if not text.strip():
+        text = str(getattr(report, "done", "") or "")
+    text = text.strip()
+    return text or fallback
+
+
+def _friendly_error(exc: BaseException) -> str:
+    """按异常类型给出真实口语提示，避免把模型/鉴权错误一律说成网络卡顿。"""
+    raw = f"{type(exc).__name__}: {exc}"
+    low = raw.lower()
+    if "404" in raw or "model not exist" in low or "model_not_found" in low:
+        return "模型名不存在，请在设置页检查模型名称。"
+    if ("401" in raw or "403" in raw or "unauthorized" in low
+            or "invalid api" in low or "invalid_api" in low or "permission" in low):
+        return "接口密钥无效或权限不足，请在设置页检查。"
+    if "429" in raw or "rate limit" in low or "ratelimit" in low or "quota" in low:
+        return "模型请求太频繁或额度满了，稍后再试。"
+    if isinstance(exc, (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException)):
+        return "刚才网络卡了一下，你再说一遍。"
+    return "刚才处理出了点小问题，详情已记在日志里。"
 
 
 def _fast_courtesy(text: str) -> str:
@@ -396,9 +432,9 @@ class FastVoiceBrain:
             self._runner = DesktopRunner(backend=create_backend(), planner=None)
         if form_req is not None:
             res = self._runner.fill_form(form_req.values, mode=mode, use_profile=form_req.use_profile)
-            return res.summary or "表单已填好。"
+            return _report_text(res, "表单已填好。")
         res = self._runner.run(text, mode=mode)
-        return res.summary or "好的，已经帮你弄好了。"
+        return _report_text(res, "好的，已经帮你弄好了。")
 
     def _try_volume(self, text: str) -> Optional[str]:
         if self.control_fn is None:
@@ -524,10 +560,7 @@ class FastVoiceBrain:
                 runner = self._get_desktop_runner()
                 mode = ExecutionMode.parse(self.config.desktop_mode)
                 report = runner.run(user_text, mode=mode)
-                summary = getattr(report, "summary", None)
-                reply = (summary() if callable(summary) else str(summary or "")).strip()
-                if not reply:
-                    reply = str(getattr(report, "done", "") or "").strip() or "好的，已经处理好了。"
+                reply = _report_text(report, "好的，已经处理好了。")
             except Exception:
                 reply = "刚才没操作成功，你再说一遍。"
             say_fn(reply, False, False)
@@ -639,7 +672,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                 print(f"我（{tag}）：{res['reply']}", flush=True)
             except Exception as e:
                 print(f"回复失败：{e!r}", flush=True)
-                say_fn("刚才网络卡了一下，你再说一遍。", False, True)
+                say_fn(_friendly_error(e), False, True)
     except KeyboardInterrupt:
         pass
     finally:

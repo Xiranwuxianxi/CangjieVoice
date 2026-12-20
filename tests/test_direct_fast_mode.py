@@ -371,6 +371,41 @@ class DirectBrainDesktopTests(unittest.TestCase):
         self.assertEqual(events[0], ("clause", "好，马上处理。"))
         self.assertEqual(result["clauses"], ["好，马上处理。", "好了。"])
 
+    def test_instant_report_summary_method_is_serializable_string(self):
+        cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="k", model="m")
+
+        class Report:
+            def summary(self):
+                return "已经打开计算器了。"
+
+        class Runner:
+            def run(self, text, mode=None):
+                return Report()
+
+        class Router:
+            def route(self, text, plat):
+                return object()
+
+        brain = fast_chat.FastVoiceBrain(cfg)
+        brain._runner = Runner()
+        brain._instant_router = Router()
+        out = brain._run_desktop_instant("随便来一下")
+        self.assertIsInstance(out, str)
+        self.assertEqual(out, "已经打开计算器了。")
+        self.assertEqual(json.loads(json.dumps(out, ensure_ascii=False)), "已经打开计算器了。")
+        brain.close()
+
+    def test_friendly_error_maps_404_model_error(self):
+        msg = fast_chat._friendly_error(RuntimeError("HTTP 404 Model not exist"))
+        self.assertEqual(msg, "模型名不存在，请在设置页检查模型名称。")
+        self.assertNotIn("刚才网络卡了一下", msg)
+        self.assertEqual(fast_chat._friendly_error(RuntimeError("HTTP 401 Unauthorized")),
+                         "接口密钥无效或权限不足，请在设置页检查。")
+        self.assertEqual(fast_chat._friendly_error(RuntimeError("HTTP 429 rate limit")),
+                         "模型请求太频繁或额度满了，稍后再试。")
+        self.assertEqual(fast_chat._friendly_error(TimeoutError("timed out")), "刚才网络卡了一下，你再说一遍。")
+        self.assertEqual(fast_chat._friendly_error(ValueError("boom")), "刚才处理出了点小问题，详情已记在日志里。")
+
     def test_voice_confirm_blocks_and_allows_high_risk_action(self):
         cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="k", model="m",
                                        desktop_mode="drive")
