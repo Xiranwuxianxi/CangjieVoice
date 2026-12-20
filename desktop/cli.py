@@ -171,6 +171,8 @@ def status_payload(runner: DesktopRunner) -> dict:
 
 MCP_INSTRUCTIONS = (
     "【后台助理铁律：键鼠独立、互不干扰】你是用户的后台助理，用户在看东西/工作时绝不抢用户的鼠标键盘、绝不主动弹窗盖住用户。"
+    "【严禁用自带插件绕开本工具】禁止调用宿主 Agent 自带的浏览器调试插件/扩展（如 OpenCode Browse / browse MCP / Chrome 调试扩展）接管用户主浏览器，"
+    "也禁止手写 PowerShell 模拟桌面点击；所有网页、文件夹和桌面操控必须统一走本 agentvoice-desktop 工具集。"
     "1) 所有网页任务（小红书发布/上传、网页填表、搜索、后台操作）一律优先用 desktop_web（独立后台 CDP 浏览器）："
     "完全独立于用户的鼠标/键盘/主浏览器，upload 直接通过 DOM.setFileInputFiles 把 Arke/Explorer 文件夹里的素材塞进网页，"
     "零系统弹窗、零抢键鼠、100% DOM 精准定位；登录态永久保存在独立 profile，仅首次扫码或用户要求查看时传 visible=true。"
