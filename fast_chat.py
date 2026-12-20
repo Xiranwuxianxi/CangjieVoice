@@ -43,6 +43,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "- 复杂问题控制在 1–2 句核心要点，口语化，绝不用 Markdown、列表、代码块、链接或长路径；\n"
     "- 用户道谢、打招呼或道别时简短自然地礼貌回应。未实际执行操作不得声称消息已发送，也不得编造权限或鼠标连接故障。"
     "用户说没看见、没发出去或没生效时，绝不要犟嘴说我这边显示已发送成功或让用户刷新，必须诚实承认并说明马上去核查。"
+    "不要凭空声称无法操作页面或点击视频；操作结果必须以实际执行为准。"
 )
 
 EXIT_RE = re.compile(r"^(?:结束语音|退出语音(?:模式)?|挂了吧|先挂了|关闭语音(?:对话)?)$")
@@ -122,6 +123,7 @@ def current_platform() -> Platform:
 
 # 多步电脑操作意图（轻量规则，0-LLM 判断是否交给桌面流式规划器；纯聊天问答不命中）
 _DESKTOP_ACTION_RE = re.compile(
+    r"(?:刷|看(?:一下|看|这个|那个|第[一二三四五六七八九十\d]+个)?|播(?:放)?|暂停|全屏|点(?:个|一下|开|进去|击|赞)?|选(?:一个|这个|那个|第[一二三四五六七八九十\d]+个)?|进(?:入|去)|翻(?:页|到)|往[上下左右]|拉[上下]|放大|缩小|刷新|后退|前进|收藏|投币|关注|评论|弹幕)|"
     r"(?:点击|点一下|点开|点右上|点右下|点左上|点左下|双击|右键|左键|选中|勾选|取消勾选|拖拽|拖动|滚动|滑动|悬停|"
     r"输入|打字|填入|填写|填表|清空|替换|粘贴|剪切|撤销|全选|"
     r"打开|启动|关闭|关掉|切到|切换到|切回|最小化|最大化|置顶|"
@@ -131,6 +133,7 @@ _DESKTOP_ACTION_RE = re.compile(
     re.I,
 )
 _DESKTOP_CONTEXT_RE = re.compile(
+    r"(?:视频|首页|主页|推荐|列表|第[一二三四五六七八九十\d]+个|B站|哔哩哔哩|bilibili|抖音|小红书|知乎|微博|淘宝|京东|YouTube|油管|谷歌|百度|播放器|进度条|评论区|标题|封面|卡片|链接|网页里|页面里)|"
     r"(?:屏幕|桌面|窗口|文件夹|文件管理器|网页|网站|页面|浏览器|标签页|网址|输入框|搜索框|按钮|图标|菜单|"
     r"工具栏|任务栏|托盘|通知栏|弹窗|对话框|下拉框|应用|软件|程序|企业微信|微信|钉钉|飞书|QQ|"
     r"左上角|右上角|左下角|右下角|设置页|设置里|当前屏幕|当前窗口|文件夹里的)",
@@ -138,6 +141,10 @@ _DESKTOP_CONTEXT_RE = re.compile(
 )
 _DESKTOP_EXPLAIN_RE = re.compile(r"^(?:请?你?解释|说明|讲解|介绍|科普|什么是|为什么|为啥|怎么理解|讲讲|讲一下|说说)")
 _IMPERATIVE_GUARD_RE = re.compile(r"(?:帮我|请你|点击|点一下|打开|上传|发送|截图|截屏|填表|输入|传上|切换到)")
+_DESKTOP_FOLLOW_RE = re.compile(
+    r"没看见|没看到|没发出去|没收到|你没发|还没发|没点|没反应|假的|根本没|发错|发给|发个|点发送|再试一次|继续|"
+    r"这个|那个|第[一二三四五六七八九十\d]+个|点开|点它|^(?:刷|搜)$"
+)
 
 
 def is_desktop_task(text: str) -> bool:
@@ -170,6 +177,7 @@ class FastChatConfig:
     source: str = ""               # env | settings | opencode | none（凭据来源，不含密钥）
     extra_headers: Optional[Dict[str, str]] = None   # 来自配置后台的自定义请求头 / 请求体字段
     extra_body: Optional[Dict[str, object]] = None
+    desktop_always: bool = True
 
     @property
     def endpoint(self) -> str:
@@ -184,6 +192,7 @@ class FastChatConfig:
             "thinking": self.thinking,
             "max_turns": self.max_turns,
             "desktop_enabled": self.desktop_enabled,
+            "desktop_always": self.desktop_always,
             "desktop_mode": self.desktop_mode,
             "source": self.source,
         }
@@ -360,6 +369,7 @@ class FastVoiceBrain:
         self._desktop_runner = desktop_runner
         self._instant_router = None
         self._last_desktop_task = None
+        self._previous_desktop_task = None
 
     def close(self) -> None:
         runner = getattr(self, "_desktop_runner", None)
@@ -379,6 +389,7 @@ class FastVoiceBrain:
             model=c.model or "deepseek-v4.1-flash-1214",
             thinking="disabled",
             vision=True,
+            image_format="auto", max_image_side=1024,
         )
         return DeepSeekFlashPlanner(dcfg, transport=self.transport)
 
@@ -396,7 +407,8 @@ class FastVoiceBrain:
             planner=planner,
             mode=ExecutionMode.parse(self.config.desktop_mode),
             confirm=self.confirm_fn,
-            max_rounds=12, input_guard_ms=0,
+            max_rounds=8, input_guard_ms=0,
+            text_first="off" if self.config.desktop_always else "auto",
         )
         return self._desktop_runner
 
@@ -469,11 +481,13 @@ class FastVoiceBrain:
             return "好的，我的声音已静音。"
         return f"好的，我的音量已调到百分之{pct}。" if pct is not None else "好的，我的音量已调好。"
 
-    def try_instant(self, text: str) -> Optional[str]:
+    def try_instant(self, text: str, *, desktop_follow: bool = False) -> Optional[str]:
         """0-LLM 秒级拦截：独立音量调节 / 礼貌寒暄 / 打开切换软件 / 语音打字 / 表单填写。"""
         vol_reply = self._try_volume(text)
         if vol_reply:
             return vol_reply
+        if desktop_follow:
+            return None
         reply = _fast_courtesy(text)
         if reply:
             return reply
@@ -544,14 +558,21 @@ class FastVoiceBrain:
         is_interrupted: Optional[Callable[[], bool]] = None,
         on_clause: Optional[Callable[[str], None]] = None,
     ) -> dict:
-        """处理一轮用户输入：秒通道 → 多步桌面流式规划 → 流式语音聊天。"""
+        """先试秒通道，默认用截图规划，显式关闭后可走纯文本流式回复。"""
         t0 = self.clock()
-        follow = bool(self._last_desktop_task and self.clock() - self._last_desktop_task[1] <= 90 and re.search(r"没看见|没看到|没发出去|没收到|你没发|还没发|没点|没反应|假的|根本没|发错|发给|发个|点发送|再试一次|继续", user_text))
-        instant = None if follow else self.try_instant(user_text)
+        last_task = self._last_desktop_task
+        short_text = user_text.strip().rstrip("。.!！?？~～").rstrip()
+        follow = bool(
+            self.config.desktop_enabled and last_task and t0 - last_task[1] <= 120
+            and len(short_text) <= 24
+            and (_COURTESY_HELLO.fullmatch(short_text) or _DESKTOP_FOLLOW_RE.search(short_text))
+        )
+        instant = self.try_instant(user_text, desktop_follow=follow)
         if instant is not None:
             dt_ms = round((self.clock() - t0) * 1000.0, 1)
             say_fn(instant, False, True)
-            if is_desktop_task(user_text):
+            if self.config.desktop_enabled and is_desktop_task(user_text):
+                self._previous_desktop_task = None
                 self._last_desktop_task = (user_text, self.clock())
             self._remember(user_text, instant)
             return {
@@ -563,9 +584,12 @@ class FastVoiceBrain:
                 "clauses": [instant],
             }
 
-        if self.config.desktop_enabled and (follow or is_desktop_task(user_text)):
-            target = ("用户反馈刚才的操作没看到效果（" + user_text + "），请先重新查看真实屏幕，如果目标软件不在前台请先切到目标软件，确认未完成则立刻重新执行到位（原任务：" + self._last_desktop_task[0] + "）") if follow else user_text
-            self._last_desktop_task = (target, self.clock())
+        if self.config.desktop_enabled and (self.config.desktop_always or follow or is_desktop_task(user_text)):
+            target = user_text
+            if follow:
+                recent_tasks = (self._previous_desktop_task, last_task)
+                context = "；".join(task[0][:160] for task in recent_tasks if task and t0 - task[1] <= 120)
+                target = f"近期用户原话（仅作参考）：{context}。重新查看真实屏幕。当前用户要求：{user_text}"
             ack = "好，马上处理。"
             emit = on_clause or self.on_clause
             if emit is not None:
@@ -577,17 +601,21 @@ class FastVoiceBrain:
                 runner = self._get_desktop_runner()
                 mode = ExecutionMode.parse(self.config.desktop_mode)
                 router = getattr(runner, "router", None)
-                compound = bool(re.search(r"[，,；;]|然后|并且|再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", target))
+                use_planner = follow or bool(
+                    re.search(r"[，,；;]|然后|并且|再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", user_text)
+                )
                 try:
-                    if compound and hasattr(runner, "router"):
+                    if use_planner and hasattr(runner, "router"):
                         runner.router = None
                     report = runner.run(target, mode=mode)
                 finally:
-                    if compound and hasattr(runner, "router"):
+                    if use_planner and hasattr(runner, "router"):
                         runner.router = router
                 reply = _report_text(report, "好的，已经处理好了。")
             except Exception:
                 reply = "刚才没操作成功，你再说一遍。"
+            self._previous_desktop_task = last_task if follow else None
+            self._last_desktop_task = (user_text, self.clock())
             say_fn(reply, False, False)
             self._remember(user_text, reply)
             if record_fn is not None:

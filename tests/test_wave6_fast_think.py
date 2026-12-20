@@ -241,6 +241,7 @@ class TestFastChatBrain(unittest.TestCase):
         self.assertEqual(r2["reply"], "已帮你打开计算器。")
 
         # 3) 流式 LLM 分句边出字边送播，最后合并记录一次完整文本
+        brain.config.desktop_always = False
         spoken.clear()
         with mock.patch.object(brain, "stream_deltas", return_value=iter(["没问题呀，", "现在速度已经", "非常流利了。"])):
             r3 = brain.handle_turn(

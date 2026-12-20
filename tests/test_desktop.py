@@ -885,6 +885,17 @@ class TestRunner(unittest.TestCase):
         self.assertTrue(any("屏幕有变化" in h for h in hist))
         self.assertEqual(rep.done, "到底了")
 
+    def test_stops_after_two_unchanged_visual_rounds(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        gate = mock.Mock()
+        gate.check.return_value = SimpleNamespace(changed=False, reason="static", mad=0.0)
+        fp = FakePlanner(responses=["click 300 300\n"] * 8)
+        rep = self.runner(fp, mode="drive", instant=False, max_rounds=8, gate=gate).run("点击页面目标")
+        self.assertEqual(rep.rounds, 2)
+        self.assertEqual(len(fp.requests), 2)
+        self.assertIn("连续两次操作后画面没有变化，已停止重试", rep.errors)
+
     def test_no_planner_and_capture_failure(self):
         rep = self.runner(None).run("把第三封邮件标为已读")
         self.assertEqual(rep.route, "none")

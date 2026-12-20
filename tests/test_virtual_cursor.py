@@ -108,17 +108,14 @@ class TestVirtualCursor(unittest.TestCase):
         self.assertEqual(ov.pulses, [])
 
     def test_windows_atomic_click_restores_user_cursor(self):
-        wb = WindowsBackend(cursor_glide_ms=0.0, uia=False, restore_cursor=True)
+        wb = WindowsBackend(cursor_glide_ms=0.0, uia=False, restore_cursor=True, click_settle_ms=0.0)
         sent_batches: list[list] = []
         with mock.patch.object(wb, "screen_size", return_value=(1920, 1080)), \
              mock.patch.object(wb, "cursor_position", return_value=(100, 200)), \
              mock.patch.object(wb, "_send", side_effect=lambda batch: sent_batches.append(batch)):
             wb._click_at(960, 540, "left", 1)
-        # 原子批次：[move(target), down, up, move(orig)] 共 4 条事件，一次 SendInput 落完且不抢用户鼠标
-        self.assertEqual(len(sent_batches), 1)
-        self.assertEqual(len(sent_batches[0]), 4)
-        self.assertEqual(sent_batches[0][0].u.mi.dx, sent_batches[0][0].u.mi.dx)
-        self.assertNotEqual(sent_batches[0][0].u.mi.dx, sent_batches[0][-1].u.mi.dx)
+        self.assertEqual([len(b) for b in sent_batches], [1, 1, 1, 1])
+        self.assertNotEqual(sent_batches[0][0].u.mi.dx, sent_batches[-1][0].u.mi.dx)
 
         # 关闭 restore_cursor 时保持 3 条事件（[move(target), down, up]）
         wb.restore_cursor = False
@@ -127,7 +124,14 @@ class TestVirtualCursor(unittest.TestCase):
              mock.patch.object(wb, "cursor_position", return_value=(100, 200)), \
              mock.patch.object(wb, "_send", side_effect=lambda batch: sent_batches.append(batch)):
             wb._click_at(960, 540, "left", 1)
-        self.assertEqual(len(sent_batches[0]), 3)
+        self.assertEqual([len(b) for b in sent_batches], [1, 1, 1])
+        sent_batches.clear()
+        with mock.patch.object(wb, "screen_size", return_value=(1920, 1080)), \
+             mock.patch.object(wb, "_send", side_effect=lambda batch: sent_batches.append(batch)):
+            wb._click_at(960, 540, "left", 2)
+        self.assertEqual([len(b) for b in sent_batches], [1, 1, 1, 1, 1])
+        self.assertEqual(sent_batches[1][0].u.mi.dwFlags, sent_batches[3][0].u.mi.dwFlags)
+        self.assertEqual(sent_batches[2][0].u.mi.dwFlags, sent_batches[4][0].u.mi.dwFlags)
 
     def test_mcp_desktop_cursor_tool(self):
         ov = RecordingOverlay()

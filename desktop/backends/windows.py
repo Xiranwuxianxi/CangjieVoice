@@ -297,7 +297,7 @@ class WindowsBackend(DesktopBackend):
 
     def __init__(self, esc_window: float = 0.6, cursor_glide_ms: Optional[float] = None, uia: Optional[bool] = None,
                  uia_timeout: Optional[float] = None, restore_cursor: Optional[bool] = None,
-                 auto_front: Optional[bool] = None):
+                 auto_front: Optional[bool] = None, click_settle_ms: Optional[float] = None):
         self._esc = DoubleTapDetector(esc_window)
         self._watch: Optional[threading.Thread] = None
         self._watch_stop = threading.Event()
@@ -308,6 +308,7 @@ class WindowsBackend(DesktopBackend):
         self.restore_cursor = (os.environ.get("AV_RESTORE_CURSOR", "1").strip().lower() not in ("0", "false", "no", "off")
                                if restore_cursor is None else bool(restore_cursor))
         self.auto_front = os.environ.get("AV_AUTO_FRONT", "1") != "0" if auto_front is None else bool(auto_front)
+        self.click_settle_ms = max(0.0, _env_float("AV_CLICK_SETTLE_MS", 18.0) if click_settle_ms is None else float(click_settle_ms))
         use_uia = os.environ.get("AV_UIA", "1") != "0" if uia is None else bool(uia)
         timeout = _env_float("AV_UIA_TIMEOUT_MS", UIA_TIMEOUT * 1000) / 1000 if uia_timeout is None else uia_timeout
         self._uia: Optional[UIAFinder] = UIAFinder(timeout=min(max(timeout, 0.0), 0.5)) if use_uia else None
@@ -659,16 +660,27 @@ class WindowsBackend(DesktopBackend):
         self._send(self._click_inputs(button, count))
 
     def _click_at(self, x, y, button="left", count=1):
-        """移动 + 按下/抬起（+ 可选归位）合成一次原子 SendInput：
-        系统按顺序注入，中间不会插进别的输入；开启 restore_cursor 时点完同微秒归位物理指针，配合虚拟光标不抢用户鼠标。"""
+        """分阶段移动、点击和归位，留出界面处理指针事件的时间。"""
         size = self.screen_size()
-        orig = self.cursor_position() if (self.restore_cursor and self.cursor_glide_ms <= 0) else None
+        orig = self.cursor_position() if self.restore_cursor else None
         if self.cursor_glide_ms > 0:
             self._glide(x, y, size)
-        batch = [self._move_input(x, y, size)] + self._click_inputs(button, count)
+        settle = self.click_settle_ms / 1000.0
+        self._send([self._move_input(x, y, size)])
+        if settle:
+            time.sleep(settle)
+        down, up = MOUSE_BUTTONS[button]
+        for i in range(count):
+            self._send([self._mouse(down)])
+            if settle:
+                time.sleep(max(0.018, settle))
+            self._send([self._mouse(up)])
+            if i + 1 < count and settle:
+                time.sleep(0.035)
         if orig is not None and orig != (int(x), int(y)):
-            batch.append(self._move_input(orig[0], orig[1], size))
-        self._send(batch)
+            if settle:
+                time.sleep(max(0.020, settle))
+            self._send([self._move_input(orig[0], orig[1], size)])
 
     def _type_text(self, text: str):
         events = []
@@ -690,11 +702,13 @@ class WindowsBackend(DesktopBackend):
             hwnd = self.w.user32.WindowFromPoint(POINT(px, py))
             if hwnd:
                 self._bring_to_front(hwnd)
+                if self.last_front_raised and self.click_settle_ms > 0:
+                    time.sleep(0.035)
         if v in ("click", "double", "focus"):
             count = 2 if v == "double" else 1
             if cmd.has_point:
                 self._click_at(px, py, cmd.button, count)
-                return f"SendInput {v} @ {px},{py}（原子）"
+                return f"SendInput {v} @ {px},{py}"
             self._click(cmd.button, count)
             return f"SendInput {v}（原地）"
         if v == "move":

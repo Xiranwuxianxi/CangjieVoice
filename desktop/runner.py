@@ -853,6 +853,7 @@ class DesktopRunner:
         text_only, why = self.text_first_decision(ctx.elements, text)
         rep.timing["text_first"] = why
         rnd = 0
+        no_change_streak = 0
         while rnd < budget:
             rnd += 1
             ctx.round_failed = False
@@ -930,6 +931,14 @@ class DesktopRunner:
             if round_text_only and not decision.changed:
                 rep.timing["vision_upgrade"] = "static"
             self._feedback(decision.changed)
+            if decision.changed:
+                no_change_streak = 0
+            elif not round_text_only:
+                no_change_streak += 1
+            if no_change_streak >= 2:
+                if not rep.done and not rep.errors:
+                    rep.errors.append("连续两次操作后画面没有变化，已停止重试")
+                break
             self.remember(history, f"[屏幕{'有变化' if decision.changed else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
             if not decision.changed:
                 cap = getattr(self.planner, "capability", None)

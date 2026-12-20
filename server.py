@@ -581,6 +581,24 @@ class VoiceService:
     def _is_direct_mode(self) -> bool:
         return self.settings.get("brain_mode") == "direct"
 
+    def _direct_brain_alive(self) -> bool:
+        proc = getattr(self, "_brain_process", None)
+        return proc is not None and proc.poll() is None
+
+    def _active_listener(self) -> bool:
+        recent = time.time() - self.last_listen < ACTIVE_WINDOW
+        if not self._is_direct_mode():
+            return bool(self.listeners) or recent
+        active = DIRECT_AGENT in self.listeners or self._direct_brain_alive() or recent
+        proc = getattr(self, "_brain_process", None)
+        if not active and proc is not None and proc.poll() is not None:
+            try:
+                self.set_brain_mode("direct")
+            except Exception:
+                pass
+            active = DIRECT_AGENT in self.listeners or self._direct_brain_alive() or time.time() - self.last_listen < ACTIVE_WINDOW
+        return active
+
     def _queue_for_active_mode(self):
         return self._direct_utter if self._is_direct_mode() else self.utter
 
@@ -595,6 +613,8 @@ class VoiceService:
             s = "speaking"
         elif listening:
             s = "listening"
+        elif self._is_direct_mode() and self._direct_brain_alive():
+            s = "thinking"
         else:
             s = "idle"
         return {"brain_mode": self.settings.get("brain_mode"), "state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
@@ -1005,7 +1025,7 @@ class VoiceService:
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, interrupt=where)
             self.history.add("user", text, agent=DIRECT_AGENT if self._is_direct_mode() else owner, interrupted=True, asr_ms=asr_ms)
             return
-        active = (DIRECT_AGENT in self.listeners if self._is_direct_mode() else bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW)
+        active = self._active_listener()
         if not active:
             vol_reply = self.apply_voice_volume(text)
             if vol_reply:
@@ -1061,7 +1081,7 @@ class VoiceService:
             self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", interrupt=where)
             self.history.add("user", text, agent=DIRECT_AGENT if self._is_direct_mode() else owner, interrupted=True, asr_ms=0, source="text")
             return {"ok": True, "queued": True, "interrupted": True, "where": where}
-        active = (DIRECT_AGENT in self.listeners if self._is_direct_mode() else bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW)
+        active = self._active_listener()
         if not active:
             vol_reply = self.apply_voice_volume(text)
             if vol_reply:

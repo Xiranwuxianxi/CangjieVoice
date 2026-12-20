@@ -507,5 +507,69 @@ class DirectIsolationRegression(unittest.TestCase):
         brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig())
         with mock.patch("desktop.backends.create_backend", return_value=FakeBackend()), mock.patch("desktop.runner.DesktopRunner") as factory:
             brain._get_desktop_runner()
-        self.assertGreaterEqual(factory.call_args.kwargs["max_rounds"], 10)
+        self.assertEqual(factory.call_args.kwargs["max_rounds"], 8)
         self.assertEqual(factory.call_args.kwargs["input_guard_ms"], 0)
+        self.assertEqual(factory.call_args.kwargs["text_first"], "off")
+
+    def test_default_routes_unmatched_utterances_with_screenshot(self):
+        cfg = fast_chat.FastChatConfig()
+        self.assertIs(cfg.desktop_always, True)
+        for utterance in ("大李子那个", "给我弄一下右边那个蓝色的小方块", "今天周几"):
+            with self.subTest(utterance=utterance):
+                planner = FakePlanner(responses=['done "收到。"\n'])
+                brain = fast_chat.FastVoiceBrain(cfg, desktop_planner=planner)
+                self.addCleanup(brain.close)
+                with mock.patch("desktop.backends.create_backend", return_value=FakeBackend()), \
+                     mock.patch.object(brain, "stream_deltas") as text_chat:
+                    result = brain.handle_turn(utterance, lambda *args: {})
+                text_chat.assert_not_called()
+                self.assertIs(result["desktop"], True)
+                self.assertEqual(result["reply"], "收到。")
+                self.assertEqual(len(planner.requests), 1)
+                self.assertEqual(planner.requests[0].task, utterance)
+                self.assertGreater(planner.requests[0].frame.width, 0)
+                self.assertIsNot(planner.requests[0].vision, False)
+
+    def test_hello_after_desktop_task_keeps_context(self):
+        now = [10.0]
+        runner = mock.Mock()
+        runner.run.return_value = type("Report", (), {"done": "收到。"})()
+        brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(), desktop_runner=runner, clock=lambda: now[0])
+        self.addCleanup(brain.close)
+        say = mock.Mock()
+        brain.handle_turn("给云梦晓发消息", say)
+        now[0] += 5
+        result = brain.handle_turn("你好", say)
+        self.assertIs(result["desktop"], True)
+        self.assertNotIn("我在，你说。", result["clauses"])
+        self.assertEqual(runner.run.call_count, 2)
+        target = runner.run.call_args.args[0]
+        self.assertIn("给云梦晓发消息", target)
+        self.assertTrue(target.endswith("当前用户要求：你好"))
+        now[0] += 90
+        brain.handle_turn("没看见", say)
+        target = runner.run.call_args.args[0]
+        self.assertIn("给云梦晓发消息；你好", target)
+        self.assertEqual(target.count("近期用户原话"), 1)
+        now[0] += 121
+        self.assertEqual(brain.handle_turn("你好", say)["reply"], "我在，你说。")
+        self.assertEqual(runner.run.call_count, 3)
+
+    def test_video_intent_and_image_config(self):
+        for text in ("我想刷大李子，切切你在首页的这个视频", "我就要看这个第一个视频", "帮我点开第二个视频", "全屏播放"):
+            self.assertTrue(fast_chat.is_desktop_task(text), text)
+        for text in ("今天周几", "解释一下快速排序", "今天天气怎么样", "讲个笑话", "什么是量子力学"):
+            self.assertFalse(fast_chat.is_desktop_task(text), text)
+        cfg = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig())._build_desktop_planner().config
+        self.assertEqual((cfg.image_format, cfg.max_image_side), ("auto", 1024))
+
+    def test_alive_direct_brain_accepts_input(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            svc = make_svc(Path(directory))
+            svc.settings.update({"brain_mode": "direct"})
+            svc._brain_process = FakeProcess([])
+            self.assertEqual(svc.state()["state"], "thinking")
+            with mock.patch.object(server.engine, "transcribe", return_value="打开视频"):
+                svc.got_speech(np.full(4000, 0.2, np.float32), 0.2)
+            self.assertEqual(svc._direct_utter.get_nowait()[1], "打开视频")
+            self.assertTrue(svc.submit_text("继续", interrupt=False)["queued"])
