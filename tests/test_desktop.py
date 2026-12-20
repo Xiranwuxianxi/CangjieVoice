@@ -47,6 +47,22 @@ PY = sys.executable
 FAKE_KEY = "sk-test0123456789abcdef"
 
 
+class TestFailedRoundTruth(unittest.TestCase):
+    def test_failed_write_rejects_done(self):
+        from desktop.runner import _Ctx, RunReport
+        from desktop.protocol import ActionResult
+        for status in ("denied", "blocked", "error"):
+            runner = DesktopRunner(backend=FakeBackend())
+            frame, elements = runner.observe()
+            report = RunReport("测试", "drive")
+            ctx = _Ctx(runner, report, ExecutionMode.DRIVE, frame, elements, time.perf_counter())
+            ctx._add(ActionResult(ActionCommand("press", keys=("enter",)), status))
+            ctx.handle(ActionCommand("done", text="已发送"))
+            self.assertIsNone(report.done)
+            self.assertFalse(report.ok)
+            self.assertEqual(report.results[-1].status, "skipped")
+
+
 def run_cli(*args, timeout=60, stdin=None):
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
     env.pop("DEEPSEEK_API_KEY", None)

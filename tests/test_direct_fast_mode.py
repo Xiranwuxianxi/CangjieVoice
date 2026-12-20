@@ -29,6 +29,27 @@ from desktop.protocol import ExecutionMode  # noqa: E402
 from settings_store import SettingsError, SettingsStore, apply_hotwords  # noqa: E402
 
 
+class TestTruthfulDirectMode(unittest.TestCase):
+    def test_defaults_and_report(self):
+        from types import SimpleNamespace as NS
+        self.assertFalse(fast_chat.FastChatConfig().require_confirm)
+        self.assertEqual(fast_chat._report_text(NS(done="已执行 1 步。"), "兜底"), "兜底")
+        failed = NS(command=NS(is_write=True), status="blocked", detail="拒绝")
+        report = NS(done="已发送", executed=0, results=[failed])
+        self.assertNotIn("已发送", fast_chat._report_text(report, "兜底"))
+
+    def test_feedback_routes_to_desktop(self):
+        from types import SimpleNamespace as NS
+        for feedback in ("没看见", "没发出去"):
+            runner = mock.Mock()
+            runner.run.return_value = NS(done="正在核查", results=[])
+            brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(), desktop_runner=runner)
+            brain._last_desktop_task = ("给小明发消息", brain.clock())
+            result = brain.handle_turn(feedback, lambda *args: {})
+            self.assertTrue(result["desktop"])
+            self.assertIn("重新查看真实屏幕", runner.run.call_args.args[0])
+
+
 class FakeVoice:
     sr = 16000
     engine_name = "matcha-zh-en"

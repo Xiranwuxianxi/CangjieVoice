@@ -855,6 +855,7 @@ class DesktopRunner:
         rnd = 0
         while rnd < budget:
             rnd += 1
+            ctx.round_failed = False
             rep.rounds = rnd
             round_text_only = text_only
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
@@ -951,6 +952,7 @@ class _Ctx:
         self.safety = SafetyGate(frame.platform, mode, runner.confirm)
         self.focused: Optional[UIElement] = None
         self.finished = False
+        self.round_failed = False
         self.wrote = False
 
     def _target(self, cmd: ActionCommand) -> Optional[UIElement]:
@@ -963,6 +965,8 @@ class _Ctx:
         return None
 
     def _add(self, res: ActionResult) -> None:
+        if res.command.is_write and res.status in ("blocked", "denied", "error"):
+            self.round_failed = True
         if "first_action_ms" not in self.rep.timing:
             self.rep.timing["first_action_ms"] = round((time.perf_counter() - self.t0) * 1000, 2)
         self.rep.results.append(res)
@@ -1041,6 +1045,9 @@ class _Ctx:
             self._add(ActionResult(cmd, "spoken", cmd.text or "", "L0"))
             return
         if cmd.verb == "done":
+            if self.mode.executes and self.round_failed:
+                self._add(ActionResult(cmd, "skipped", "本轮存在未成功操作，忽略提前 done", "L0"))
+                return
             self.rep.done = cmd.text or ""
             self.finished = True
             self._add(ActionResult(cmd, "done", cmd.text or "", "L0"))

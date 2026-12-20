@@ -42,6 +42,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "- 简单闲聊或确认只用 1 句（8–25 字），直接先给结论，不要铺垫和废话；\n"
     "- 复杂问题控制在 1–2 句核心要点，口语化，绝不用 Markdown、列表、代码块、链接或长路径；\n"
     "- 用户道谢、打招呼或道别时简短自然地礼貌回应。未实际执行操作不得声称消息已发送，也不得编造权限或鼠标连接故障。"
+    "用户说没看见、没发出去或没生效时，绝不要犟嘴说我这边显示已发送成功或让用户刷新，必须诚实承认并说明马上去核查。"
 )
 
 EXIT_RE = re.compile(r"^(?:结束语音|退出语音(?:模式)?|挂了吧|先挂了|关闭语音(?:对话)?)$")
@@ -63,6 +64,14 @@ def _report_text(report, fallback: str) -> str:
         return fallback
     if getattr(report, "stopped", False):
         return "好的，已经停下来了。"
+    results = getattr(report, "results", None) or []
+    failed = [r for r in results if getattr(getattr(r, "command", None), "is_write", False)
+              and getattr(r, "status", "") in ("blocked", "denied", "error")]
+    executed = getattr(report, "executed", None)
+    if executed is None:
+        executed = sum(getattr(r, "status", "") == "executed" for r in results)
+    if failed and executed == 0:
+        return "刚才没操作成功：" + (str(getattr(failed[0], "detail", "") or "没有真的发出去。"))
     errors = getattr(report, "errors", None)
     if not getattr(report, "ok", True) and errors:
         return "操作没完成：" + str(errors[0])
@@ -71,7 +80,7 @@ def _report_text(report, fallback: str) -> str:
         summary = getattr(report, "summary", None)
         text = str(summary() if callable(summary) else summary or "")
     text = re.sub(r"[，,]?已执行\s*\d+\s*步|[（(]?L[0-4]\s*快路径[）)]?|(?:一|二|三|四|第[一二三四\d]+)级(?:反射|直连|规划|安全|闸门)?|等待确认窗口状态", "", text, flags=re.I)
-    return text.strip(" ，,；;（）()") or fallback
+    return text.strip() if text.strip(" \t\r\n，,。.!！?？；;：:（）()") else fallback
 
 
 def _friendly_error(exc: BaseException) -> str:
@@ -157,6 +166,7 @@ class FastChatConfig:
     agent_name: str = "AgentVoice"
     desktop_enabled: bool = True
     desktop_mode: str = "drive"    # drive | dry-run | guide
+    require_confirm: bool = False
     source: str = ""               # env | settings | opencode | none（凭据来源，不含密钥）
     extra_headers: Optional[Dict[str, str]] = None   # 来自配置后台的自定义请求头 / 请求体字段
     extra_body: Optional[Dict[str, object]] = None
@@ -536,7 +546,7 @@ class FastVoiceBrain:
     ) -> dict:
         """处理一轮用户输入：秒通道 → 多步桌面流式规划 → 流式语音聊天。"""
         t0 = self.clock()
-        follow = bool(self._last_desktop_task and self.clock() - self._last_desktop_task[1] <= 60 and re.search(r"你没发|还没发|发给|发个|点发送|再试一次|继续", user_text))
+        follow = bool(self._last_desktop_task and self.clock() - self._last_desktop_task[1] <= 90 and re.search(r"没看见|没看到|没发出去|没收到|你没发|还没发|没点|没反应|假的|根本没|发错|发给|发个|点发送|再试一次|继续", user_text))
         instant = None if follow else self.try_instant(user_text)
         if instant is not None:
             dt_ms = round((self.clock() - t0) * 1000.0, 1)
@@ -554,7 +564,7 @@ class FastVoiceBrain:
             }
 
         if self.config.desktop_enabled and (follow or is_desktop_task(user_text)):
-            target = user_text + ("（承接上一步：" + self._last_desktop_task[0] + "）" if follow else "")
+            target = ("用户反馈刚才的操作没看到效果（" + user_text + "），请先重新查看真实屏幕，如果目标软件不在前台请先切到目标软件，确认未完成则立刻重新执行到位（原任务：" + self._last_desktop_task[0] + "）") if follow else user_text
             self._last_desktop_task = (target, self.clock())
             ack = "好，马上处理。"
             emit = on_clause or self.on_clause
@@ -658,7 +668,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     brain = FastVoiceBrain(
         cfg,
         control_fn=lambda action, value: client.call("/control", {"action": action, "value": value}, timeout=5.0),
-        confirm_fn=confirm_fn,
+        confirm_fn=confirm_fn if cfg.require_confirm else lambda cmd, reason: True,
     )
 
     def say_fn(text: str, wait: bool, record: bool) -> dict:
@@ -703,6 +713,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--thinking", default=None, choices=["off", "on"])
     ap.add_argument("--mode", default="drive", choices=["drive", "dry-run", "guide"])
     ap.add_argument("--no-desktop", action="store_true")
+    ap.add_argument("--confirm", action="store_true")
     ap.add_argument("--agent", default="AgentVoice")
     ap.add_argument("--url", default=os.environ.get("AV_URL", "http://127.0.0.1:8765"))
     ap.add_argument("--timeout", type=float, default=100.0)
@@ -715,6 +726,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         thinking=a.thinking,
         desktop_enabled=not a.no_desktop,
         desktop_mode=a.mode,
+        require_confirm=a.confirm,
         agent_name=a.agent,
     )
     if a.once:

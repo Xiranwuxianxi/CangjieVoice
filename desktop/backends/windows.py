@@ -376,8 +376,27 @@ class WindowsBackend(DesktopBackend):
             finally:
                 self.w.kernel32.CloseHandle(h)
 
+    def _target_foreground_hwnd(self):
+        u = self.w.user32
+        fg = u.GetForegroundWindow()
+        if not fg or self._window_text(fg).strip().casefold() != "agentvoice":
+            return fg
+        found = []
+        def visit(hwnd, _):
+            if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
+                return 1
+            if self._window_text(hwnd).strip().casefold() == "agentvoice" or self._class_name(hwnd).casefold() in SHELL_CLASSES:
+                return 1
+            rect = RECT()
+            if not u.GetWindowRect(hwnd, ctypes.byref(rect)) or rect.right <= rect.left or rect.bottom <= rect.top:
+                return 1
+            found.append(hwnd)
+            return 0
+        u.EnumWindows(self.w.EnumProc(visit), 0)
+        return found[0] if found else fg
+
     def foreground(self) -> Tuple[str, str]:
-        hwnd = self.w.user32.GetForegroundWindow()
+        hwnd = self._target_foreground_hwnd()
         if not hwnd:
             return "", ""
         pid = ctypes.c_ulong(0)
@@ -474,7 +493,7 @@ class WindowsBackend(DesktopBackend):
     # -- 元素表
     def elements(self, frame: Optional[ScreenFrame] = None) -> ElementTable:
         u = self.w.user32
-        root = u.GetForegroundWindow()
+        root = self._target_foreground_hwnd()
         if not root:
             return ElementTable()
         popup = self._class_name(root) == "#32770"
@@ -529,7 +548,7 @@ class WindowsBackend(DesktopBackend):
         if self._uia is None or self._uia.disabled:
             return
         try:
-            hwnd = self.w.user32.GetForegroundWindow()
+            hwnd = self._target_foreground_hwnd()
             if hwnd:
                 box = self._uia.submit(hwnd)
                 if box is not None:
