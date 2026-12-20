@@ -962,11 +962,14 @@ class DesktopRunner:
             reflect_errors = 0
             for r in round_results:
                 self.remember(history, f"{r.command.to_dsl()} → {r.status}{('：' + r.detail) if r.detail else ''}")
+            prev_title = ctx.frame.window_title
             try:
                 ctx.frame, ctx.elements = self.observe()
             except Exception as e:
                 rep.errors.append(f"截屏失败：{type(e).__name__}: {e}")
                 break
+            if ctx.frame.window_title and ctx.frame.window_title != prev_title:
+                self.remember(history, f"[窗口标题已切换：「{prev_title or '（无）'}」→「{ctx.frame.window_title}」；若已打开目标页面/视频请直接 done，切勿再去搜索切走]")
             decision = self.gate.check(ctx.frame)
             if round_text_only and not decision.changed:
                 rep.timing["vision_upgrade"] = "static"

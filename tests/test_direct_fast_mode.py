@@ -56,7 +56,7 @@ class TestReflectionFastMode(unittest.TestCase):
         failure = NS(command=NS(is_write=True), status="error", detail="missing")
         report = NS(ok=False, executed=1, results=[failure], errors=[], done="已打开网站")
         self.assertEqual(fast_chat._report_text(report, "兜底"), "已打开网站")
-        for word in ("文件管理器", "网页", "文章", "反思"):
+        for word in ("文件管理器", "网页", "文章", "反思", "同音", "语音识别", "切走", "alt+left", "cmd+[", "后退"):
             self.assertIn(word, SYSTEM_PROMPT)
 
 

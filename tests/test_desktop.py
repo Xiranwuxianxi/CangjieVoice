@@ -911,6 +911,21 @@ class TestRunner(unittest.TestCase):
         self.assertTrue(any("屏幕有变化" in h for h in hist))
         self.assertEqual(rep.done, "到底了")
 
+    def test_window_title_change_in_next_round_history(self):
+        class NavigatingBackend(FakeBackend):
+            def _drive(self, cmd):
+                result = super()._drive(cmd)
+                if cmd.verb == "click":
+                    self.window_title = "视频标题 - YouTube"
+                return result
+
+        backend = NavigatingBackend(window_title="YouTube")
+        fp = FakePlanner(responses=["click 300 300\n", 'done "已打开"\n'])
+        self.runner(fp, backend=backend, mode="drive", instant=False).run("打开视频")
+        self.assertEqual(len(fp.requests), 2)
+        self.assertTrue(any("窗口标题已切换" in h and "YouTube」→「视频标题 - YouTube" in h
+                            for h in fp.requests[1].history))
+
     def test_stops_after_two_unchanged_visual_rounds(self):
         from types import SimpleNamespace
         from unittest import mock
