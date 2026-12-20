@@ -49,7 +49,7 @@
     .bar { gap: 7px; padding: 4px 7px 4px 9px; }
     .orb { width: 38px; height: 38px; }
     .orb svg { width: 17px; height: 17px; }
-    #badge, #chatbtn { display: none; }
+    #badge, #chatbtn, #setbtn { display: none; }
     .volpct { display: none; }
     .btns { flex-direction: row; gap: 1px; }
     .btn { width: 23px; height: 23px; }
@@ -156,6 +156,7 @@
       <button class="hbtn" id="mini" title="一键缩小为迷你条 / 恢复（也可拖动任意边缘或角落自由缩放）">缩小</button>
       <button class="hbtn" id="chatbtn" title="展开窗口直接打字对话（与语音同一会话）">打字</button>
       <button class="hbtn" id="hist" title="展开 / 收起本次会话的对话记录">记录 ▾</button>
+      <button class="hbtn" id="setbtn" title="打开本地配置后台：模型 URL / API Key / AI 实时承接 / 避让 / 音量">设置</button>
     </div>
     <div class="cap" id="cap" data-tauri-drag-region>agent 通过 MCP（或 av 命令）接入后，这里显示对话字幕。</div>
     <div class="volrow" title="仅单独调节 AgentVoice 播报音量（不影响电脑其他软件声音）">
@@ -462,6 +463,16 @@ $("vol").addEventListener("change", (e) => {
 $("mini").onclick = toggleMini;
 $("chatbtn").onclick = () => openDrawer(true);
 $("hist").onclick = toggleHist;
+// 设置：浏览器里直接新标签打开 /settings；Tauri 悬浮窗里让服务用系统默认浏览器打开
+function openSettings() {
+  const local = /^https?:$/.test(location.protocol) && ["127.0.0.1", "localhost"].includes(location.hostname);
+  if (!window.__TAURI__ && local) {
+    window.open("/settings", "_blank", "noopener");
+    return;
+  }
+  post("open_settings");
+}
+$("setbtn").onclick = openSettings;
 
 // 绑定 8 方向无边框窗口边缘/角落自由拖拽缩放
 document.querySelectorAll(".rz").forEach((el) => {

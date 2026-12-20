@@ -84,7 +84,15 @@ def make_planner(args=False):
         if provider is not None:
             return prov.build_planner(provider, log=_err)
     cfg = DeepSeekConfig.from_env()
-    return DeepSeekFlashPlanner(cfg, log=_err) if cfg.api_key else None
+    if cfg.api_key:
+        return DeepSeekFlashPlanner(cfg, log=_err)
+    spec = prov.settings_spec()  # 没设环境变量：备选读取本地配置后台（打包用户填一次即可同时驱动对话与桌面）
+    if spec is not None:
+        try:
+            return prov.build_planner(spec, log=_err)
+        except (ValueError, KeyError) as e:
+            _err(f"配置后台里的桌面模型无效：{e}")
+    return None
 
 
 def _runner_opts(args) -> dict:

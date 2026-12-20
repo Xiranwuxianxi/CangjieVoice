@@ -12,6 +12,8 @@
   av duck [on|off|duck|mute|pause|status]
                           设置或查看对话期间其他软件的音频避让
   av status               服务状态
+  av settings             在默认浏览器打开本地配置后台（模型 URL / API Key / 多方案 / 拟人承接 / 避让 / 音量）
+                          加 --print 只打印地址不打开浏览器
   av history [--limit N] [--agent 名字]
                           打印最近的语音对话记录（Markdown）和本地 .md 文件路径；服务没运行时直接读当天文件
   av start | stop-voice   启动服务 / 停止当前播放
@@ -396,6 +398,17 @@ def main(argv):
         if "--agent" in rest:
             agent_filter = agent
         out(do_history(limit, agent_filter))
+        return
+    if cmd == "settings":
+        ensure_server()
+        url = URL.rstrip("/") + "/settings"
+        if "--print" not in rest:
+            import webbrowser
+            try:
+                webbrowser.open(url, new=2)
+            except Exception:
+                pass
+        out(f"AgentVoice 配置后台：{url}")
         return
     ensure_server()
     if cmd == "stop-voice":

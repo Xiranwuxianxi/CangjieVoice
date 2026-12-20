@@ -14,9 +14,22 @@
                                         之后的同步 /say、/reply 会先等队列播完；播报被打断时插话转入待听队列
   POST /listen  {"agent","timeout"}   → 听到一句才返回 {"text":str|null}
   POST /reply   {"text","agent","timeout"} = say + listen
-  POST /control {"action": mute|unmute|stop|ptt_down|ptt_up|mode|media_duck|new_session|clear_history, "value":...}
+  POST /control {"action": mute|unmute|stop|ptt_down|ptt_up|mode|media_duck|new_session|clear_history|open_settings,
+                 "value":...}
   GET  /history?limit=&agent=&session=&format=json|md
                                       → 对话记录（session=current 表示当前会话）
+
+本地配置后台（只允许本机页面访问，密钥一律脱敏）：
+  GET  /settings                      → app/ui/settings.html
+  GET  /api/settings                  → 脱敏配置 + 预设 + 配置文件路径 + 服务状态
+  POST /api/settings                  → 校验并保存，热更新拟人承接 / 媒体避让 / 音量 / 清理策略
+  POST /api/settings/test             → 测试 URL + Key + Model 连通与首响延迟
+  POST /api/settings/preview_ack      → 试一句 AI 实时承接
+  POST /api/settings/profiles {"action":"save|switch","name"} / DELETE /api/settings/profiles {"name"}
+
+AI 实时拟人承接（smart_ack.py）：listen() 把用户的话交给 agent 的瞬间在后台并行生成一句紧扣话题的承接，
+agent 超过 smart_ack.delay_s（默认 0.85 秒，环境变量 AV_THINK_ACK_S 优先）还没开口就播出来；agent 先开口、
+用户插话或静音时立即取消。AV_THINK_ACK=0 关闭。
 
 对话记录：真正进入对话的用户发言和 agent 回复写到 history/YYYY-MM-DD.jsonl 与 .md
 （--history-dir 换目录，--no-history 只留在内存不落盘）。
@@ -32,6 +45,7 @@ SSE 订阅队列有界（SSE_MAX 条，满了丢最旧的事件）。
 from __future__ import annotations
 
 import argparse
+import copy
 import itertools
 import json
 import os
@@ -40,6 +54,7 @@ import re
 import sys
 import threading
 import time
+import webbrowser
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -50,7 +65,11 @@ import sounddevice as sd
 import engine
 from history import HistoryStore
 from housekeeper import Housekeeper
+import settings_store
+import smart_ack
 from media_duck import MediaDucker, NoopAudioDucker
+from settings_store import SettingsError, SettingsStore
+from smart_ack import SmartAckEngine
 from talk import Player, Voice, wav_source
 
 MAX_PENDING = 5  # 最多缓存几句话
@@ -75,9 +94,13 @@ def env_float(name: str, default: float, lo: float, hi: float) -> float:
 
 BARGE_DELAY = env_float("AV_BARGE_DELAY", 0.25, 0.0, 5.0)
 BARGE_WINDOW = env_float("AV_BARGE_WINDOW", 0.22, 0.05, 2.0)
-THINK_ACK_S = env_float("AV_THINK_ACK_S", 1.6, 0.3, 15.0)
-THINK_ACK_PHRASES = ("嗯，我看一下。", "好的，稍等一下。", "嗯，我想一下。")
-PREWARM_PHRASES = ("不客气，随时叫我。", "我在，你说。", "好的，回头聊。") + THINK_ACK_PHRASES
+THINK_ACK_S = 0.85  # 默认承接延迟（秒）；实际取 settings.smart_ack.delay_s，环境变量 AV_THINK_ACK_S 优先
+# 兼容旧名：现在是话题感知兜底的通用短语池（不再是固定套话）
+THINK_ACK_PHRASES = smart_ack.GENERIC_PHRASES
+PREWARM_PHRASES = ("不客气，随时叫我。", "我在，你说。", "好的，回头聊。") + smart_ack.all_fallback_phrases()
+TTS_CACHE_MAX = max(64, len(PREWARM_PHRASES) + 24)  # 短句 TTS 缓存条数（预热短语 + 常用短回复）
+ACK_SYNTH_MARGIN = 0.35  # 承接超时后再给合成留的余量（秒）
+SETTINGS_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost")
 
 # 单字 / 单词秒断：命中就立即停播，不受“至少 2 个汉字 / 2 个英文词”门槛限制
 QUICK_STOP_ZH = frozenset({"停", "停下", "停一下", "停停", "等", "等等", "等下", "等一下", "不对", "别", "别说了",
@@ -382,18 +405,64 @@ class VoiceService:
         self.asr_errors = 0
         self.voice = None
         self.player = None
+        self._tts_lock = threading.Lock()
         self._tts_cache: dict[tuple[str, float], np.ndarray] = {}
         self.last_courtesy = 0.0
         self.housekeeper: Housekeeper | None = None
-        # 思考过渡提示（反冷场）：把用户话交给外部 agent 后若超过 THINK_ACK_S 仍未开口，
-        # 播放 0ms 预缓存的极短过渡语（不污染 history，不打断真正回复）
+        # 本地配置中心：真实运行时用用户配置目录（AV_CONFIG_PATH / --config 可改）；测试 / --out 离线模式只在内存里，
+        # 绝不读写用户真实的 %APPDATA%\AgentVoice\config.json
+        self.port = int(getattr(a, "port", 8765) or 8765)
+        self.settings = self._make_settings(a, realtime)
+        self.settings_transport = None  # 测试连接用的传输层（测试可注入 mock）
+        if self.settings.persist or getattr(a, "config", ""):
+            resolver = None  # 环境变量 → 配置中心 → opencode.json
+        else:
+            st = self.settings
+            resolver = lambda: settings_store.resolve_chat_endpoint(st, env={}, opencode_cfg=False)  # noqa: E731
+        self.smart_ack = SmartAckEngine(self.settings, resolver=resolver)
+        # AI 实时拟人承接（反冷场）：把用户话交给外部 agent 的瞬间并行生成紧扣话题的承接，
+        # agent 超过 delay_s 仍未开口才播放（不污染 history，不打断真正回复）
         self._ack_lock = threading.Lock()
         self._ack_seq = 0
-        self._ack_idx = 0
-        self._ack_timer: threading.Timer | None = None
+        self._ack_cancel: threading.Event | None = None
         # AgentVoice 独立播报音量（仅缩放本应用输出，绝不改动系统主音量），持久化到 prefs.json
         self.volume = self._load_volume()
         self._last_nonzero_volume = self.volume if self.volume > 0 else 1.0
+        self._apply_startup_prefs()
+
+    @staticmethod
+    def _make_settings(a, realtime: bool) -> SettingsStore:
+        explicit = str(getattr(a, "config", "") or "").strip()
+        if explicit:
+            return SettingsStore(Path(explicit).expanduser(), persist=True)
+        if realtime and not getattr(a, "out", ""):
+            try:
+                return SettingsStore.default()
+            except Exception as e:  # 配置目录不可用时退回内存，服务照常启动
+                print(f"配置中心不可用，改用内存配置：{type(e).__name__}", flush=True)
+        return SettingsStore.memory()
+
+    def _apply_startup_prefs(self) -> None:
+        """启动时套用后台保存的偏好（只有用户在配置页里明确设置过的项才生效）。"""
+        prefs = self.settings.get("preferences")
+        duck = self._duck_patch(prefs)
+        if duck:
+            try:
+                self.ducker.configure(duck)
+            except (TypeError, ValueError):
+                pass
+
+    @staticmethod
+    def _duck_patch(prefs: dict) -> dict:
+        mode, level = prefs.get("media_duck_mode"), prefs.get("media_duck_level")
+        out: dict = {}
+        if mode == "off":
+            out["enabled"] = False
+        elif mode:
+            out.update(enabled=True, mode=mode)
+        if level is not None:
+            out["level"] = float(level)
+        return out
 
     def _prefs_path(self) -> Path | None:
         env_p = (os.environ.get("AV_PREFS_PATH") or "").strip()
@@ -413,6 +482,11 @@ class VoiceService:
                     return v
             except Exception:
                 pass
+        settings = getattr(self, "settings", None)
+        if settings is not None:  # 配置后台保存过的音量（prefs.json 没有时才用）
+            v = parse_volume_value(settings.get("preferences").get("volume"))
+            if v is not None:
+                return v
         env_v = parse_volume_value(os.environ.get("AV_VOLUME"))
         return env_v if env_v is not None else 1.0
 
@@ -619,55 +693,177 @@ class VoiceService:
         if self.quick_stop_hit(probe) or (self.meaningful(probe) and not self.is_echo(probe)):
             self.trigger_interrupt(probe)
 
-    # ---------- 思考过渡（防冷场） ----------
+    # ---------- AI 实时拟人承接（防冷场） ----------
     def _cancel_think_ack(self):
         with self._ack_lock:
             self._ack_seq += 1
-            t, self._ack_timer = self._ack_timer, None
-        if t is not None:
-            t.cancel()
+            ev, self._ack_cancel = self._ack_cancel, None
+        if ev is not None:
+            ev.set()
+
+    def _ack_conf(self) -> dict | None:
+        """当前承接参数；关闭时返回 None。环境变量 AV_THINK_ACK=0 关闭、AV_THINK_ACK_S 覆盖延迟。"""
+        if not flag(os.environ.get("AV_THINK_ACK"), True):
+            return None
+        cfg = self.settings.get("smart_ack")
+        if not cfg.get("enabled", True):
+            return None
+        delay = float(cfg.get("delay_s", THINK_ACK_S))
+        if (os.environ.get("AV_THINK_ACK_S") or "").strip():
+            delay = env_float("AV_THINK_ACK_S", delay, 0.2, 15.0)
+        return {"delay": delay, "timeout": float(cfg.get("timeout_s", 1.8)), "ai": bool(cfg.get("ai_enabled", True))}
 
     def _arm_think_ack(self, agent: str, text: str):
-        if not flag(os.environ.get("AV_THINK_ACK"), True):
+        """listen() 交付用户话的瞬间调用：立刻在后台并行生成承接，本函数零等待返回。"""
+        conf = self._ack_conf()
+        if conf is None:
             return
         if self.voice is None or self.player is None or self.muted:
             return
         if len((text or "").strip()) < 4:
             return
-        delay = env_float("AV_THINK_ACK_S", THINK_ACK_S, 0.3, 15.0)
+        ev = threading.Event()
         with self._ack_lock:
             self._ack_seq += 1
             seq = self._ack_seq
-            old = self._ack_timer
-            t = threading.Timer(delay, self._fire_think_ack, args=(seq, agent))
-            t.daemon = True
-            self._ack_timer = t
+            old, self._ack_cancel = self._ack_cancel, ev
         if old is not None:
-            old.cancel()
-        t.start()
+            old.set()
+        threading.Thread(target=self._think_ack_worker, args=(seq, ev, agent, text, conf), name="smart-ack",
+                         daemon=True).start()
 
-    def _fire_think_ack(self, seq: int, agent: str):
-        with self._ack_lock:
-            if seq != self._ack_seq:
-                return
-            self._ack_timer = None
-            phrase = THINK_ACK_PHRASES[self._ack_idx % len(THINK_ACK_PHRASES)]
-            self._ack_idx += 1
-        if self.muted or self.speaking_agent or self.interrupt.is_set() or self.voice is None or self.player is None:
+    def _ack_blocked(self, seq: int, ev: threading.Event) -> bool:
+        return (ev.is_set() or seq != self._ack_seq or self.muted or bool(self.speaking_agent)
+                or self.interrupt.is_set() or self.voice is None or self.player is None)
+
+    def _think_ack_worker(self, seq: int, ev: threading.Event, agent: str, text: str, conf: dict):
+        t0 = time.monotonic()
+        box: dict = {}
+        done = threading.Event()
+
+        def gen():
+            try:
+                if conf["ai"]:
+                    box["r"] = self.smart_ack.generate(text, timeout_s=conf["timeout"])
+                else:
+                    box["r"] = (self.smart_ack.fallback(text), "fallback")
+                if not ev.is_set():  # 等待期间先把音频合成好，到点 0ms 出声
+                    box["x"] = self._synth_piece(box["r"][0])
+            except Exception as e:  # noqa: BLE001 - 承接失败绝不影响主流程
+                box["err"] = e
+            finally:
+                done.set()
+
+        threading.Thread(target=gen, name="smart-ack-gen", daemon=True).start()
+        if ev.wait(conf["delay"]):  # agent 在 delay 内开口 / 用户插话 / 静音：取消
             return
+        hard = t0 + max(conf["delay"], conf["timeout"]) + ACK_SYNTH_MARGIN
+        while not done.is_set():
+            left = hard - time.monotonic()
+            if left <= 0:
+                break
+            if ev.wait(min(0.03, left)):
+                return
+        if self._ack_blocked(seq, ev):
+            return
+        r, x = box.get("r"), box.get("x")
+        if r is None:  # 超时仍未返回：话题本地兜底
+            r, x = (self.smart_ack.fallback(text), "fallback"), None
+        phrase, source = r
+        if x is None:
+            try:
+                x = self._synth_piece(phrase)
+            except Exception:
+                return
         if self.player.busy(0):
             return
-        try:
-            x = self._synth_piece(phrase)
-        except Exception:
-            return
-        with self._ack_lock:
-            if seq != self._ack_seq:
+        with self._ack_lock:  # say()/打断/静音都会先拿这把锁取消：这里检查通过后才推送，绝不抢话
+            if self._ack_blocked(seq, ev):
                 return
-        if self.muted or self.speaking_agent or self.interrupt.is_set():
-            return
-        self.player.push(x)
-        self.emit("backchannel", agent=agent, text=phrase)
+            self.player.push(x)
+        self.emit("backchannel", agent=agent, text=phrase, source=source)
+
+    # ---------- 本地配置后台 ----------
+    def settings_payload(self) -> dict:
+        pub = self.settings.public_dict()
+        pub["preferences"] = {**pub["preferences"], "volume": round(self.volume, 2)}
+        duck = self.ducker.status()
+        if pub["preferences"].get("media_duck_mode") is None:
+            pub["preferences"]["media_duck_mode"] = duck.get("mode") if duck.get("enabled") else "off"
+        if pub["preferences"].get("media_duck_level") is None:
+            pub["preferences"]["media_duck_level"] = duck.get("level")
+        if pub["preferences"].get("history_keep_days") is None and self.housekeeper is not None:
+            pub["preferences"]["history_keep_days"] = self.housekeeper.history_keep_days
+        ep = self.smart_ack.endpoint() or settings_store.resolve_chat_endpoint(
+            self.settings, env={}, opencode_cfg=False)
+        return {
+            "settings": pub,
+            "presets": copy.deepcopy(settings_store.PROVIDER_PRESETS),
+            "wire_formats": list(settings_store.WIRE_FORMATS),
+            "config_path": str(self.settings.path) if self.settings.path else "",
+            "persist": self.settings.persist,
+            "load_error": self.settings.load_error,
+            "status": {**self.state(), "chat_endpoint": settings_store.public_endpoint(ep),
+                       "smart_ack": {"ai_available": self.smart_ack.ai_available(),
+                                     "last_phrase": self.smart_ack.last_phrase,
+                                     "last_source": self.smart_ack.last_source, "stats": dict(self.smart_ack.stats)},
+                       "port": self.port},
+        }
+
+    def apply_settings(self, patch: dict) -> dict:
+        """POST /api/settings：校验落盘后热更新运行状态（拟人承接每次读取最新配置，无需额外处理）。"""
+        self.settings.update(patch)
+        prefs_patch = patch.get("preferences") if isinstance(patch.get("preferences"), dict) else {}
+        prefs = self.settings.get("preferences")
+        if "volume" in prefs_patch and prefs.get("volume") is not None:
+            self.set_volume(prefs["volume"])
+        if {"media_duck_mode", "media_duck_level"} & set(prefs_patch):
+            duck = self._duck_patch(prefs)
+            if duck:
+                self.ducker.configure(duck)
+        if "history_keep_days" in prefs_patch and prefs.get("history_keep_days") is not None \
+                and self.housekeeper is not None:
+            self.housekeeper.history_keep_days = int(prefs["history_keep_days"])
+        self.emit_state()
+        self.emit("settings", **self.settings.public_dict())
+        return self.settings_payload()
+
+    def test_settings_connection(self, body: dict) -> dict:
+        """POST /api/settings/test：表单里的值优先，空的 / 掩码的密钥沿用已保存的（结果一律脱敏）。"""
+        saved = self.settings.endpoint_for(str(body.get("target") or "chat"))
+        cfg = dict(saved)
+        for k in ("base_url", "model", "wire_format", "auth", "thinking"):
+            v = body.get(k)
+            if isinstance(v, str) and v.strip():
+                cfg[k] = v.strip().rstrip("/") if k == "base_url" else v.strip()
+        for k in ("extra_headers", "extra_body"):
+            if k in body:
+                try:
+                    cfg[k] = settings_store._as_dict(body[k], k)
+                except SettingsError as e:
+                    return {"ok": False, "latency_ms": 0.0, "reply": "", "error": str(e)}
+        key = body.get("api_key")
+        if isinstance(key, str) and key.strip() and settings_store.MASK not in key:
+            cfg["api_key"] = key.strip()
+        if body.get("use_resolved") and not cfg.get("base_url"):
+            ep = self.smart_ack.endpoint()
+            if ep:
+                cfg.update(ep)
+        r = settings_store.test_connection(cfg, transport=self.settings_transport)
+        secrets = tuple(x for x in (str(cfg.get("api_key") or ""), str(saved.get("api_key") or "")) if x)
+        return {k: (settings_store.redact(v, secrets) if isinstance(v, str) else v) for k, v in r.items()}
+
+    def open_settings(self) -> str:
+        url = f"http://127.0.0.1:{self.port}/settings"
+
+        def _open():
+            try:
+                webbrowser.open(url, new=2)
+            except Exception as e:  # noqa: BLE001
+                print(f"打开配置页失败：{type(e).__name__}", flush=True)
+
+        threading.Thread(target=_open, name="open-settings", daemon=True).start()
+        return url
 
     # ---------- 打断 ----------
     def trigger_interrupt(self, probe: str = "", grace: float = INTERRUPT_GRACE):
@@ -875,15 +1071,16 @@ class VoiceService:
     def _synth_piece(self, piece: str) -> np.ndarray:
         speed = float(getattr(self.a, "speed", 1.15))
         key = (piece, speed)
-        cached = self._tts_cache.get(key)
-        if cached is not None:
-            return cached
-        x = self.voice.say(piece, speed)
-        if len(piece) <= 24:
-            if len(self._tts_cache) >= 16:
-                self._tts_cache.pop(next(iter(self._tts_cache)))
-            self._tts_cache[key] = x
-        return x
+        with self._tts_lock:
+            cached = self._tts_cache.get(key)
+            if cached is not None:
+                return cached
+            x = self.voice.say(piece, speed)
+            if len(piece) <= 24:
+                if len(self._tts_cache) >= TTS_CACHE_MAX:
+                    self._tts_cache.pop(next(iter(self._tts_cache)))
+                self._tts_cache[key] = x
+            return x
 
     def say(self, agent: str, text: str, record: bool = True) -> dict:
         self._cancel_think_ack()
@@ -1061,6 +1258,8 @@ class VoiceService:
         elif action == "clear_history":
             n = self.history.clear_memory()
             return {**self.state(), "ok": True, "cleared": n}
+        elif action == "open_settings":
+            return {**self.state(), "ok": True, "url": self.open_settings()}
         else:
             return {"error": f"unknown action {action}"}
         self.emit_state()
@@ -1077,7 +1276,7 @@ def make_handler(svc: VoiceService):
         def _cors(self):
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 
         def _send(self, b: bytes, ctype: str, code=200):
             self.send_response(code)
@@ -1089,6 +1288,72 @@ def make_handler(svc: VoiceService):
 
         def _json(self, obj, code=200):
             self._send(json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", code)
+
+        def _ui(self, name: str):
+            ui_file = Path(__file__).resolve().parent / "app" / "ui" / name
+            if ui_file.is_file():
+                return self._send(ui_file.read_bytes(), "text/html; charset=utf-8")
+            return self._json({"error": "ui not found"}, 404)
+
+        def _settings_allowed(self) -> bool:
+            """配置接口只给本机页面用：Host 必须是回环地址（防 DNS rebinding），带 Origin 时必须是本服务自己的页面
+            或 Tauri 悬浮窗（防任意网站跨域改掉 Base URL 骗走已保存的密钥）。"""
+            host = (self.headers.get("Host") or "").strip().lower()
+            hostname = urlsplit("//" + host).hostname if host else ""
+            if host and hostname not in ("127.0.0.1", "localhost", "::1"):
+                return False
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if not origin:
+                return True
+            if origin in SETTINGS_ORIGINS:
+                return True
+            o = urlsplit(origin)
+            return o.scheme in ("http", "https") and o.hostname in ("127.0.0.1", "localhost", "::1") \
+                and (o.port or 80) == svc.port
+
+        def _settings_get(self, path: str):
+            if not self._settings_allowed():
+                return self._json({"error": "forbidden"}, 403)
+            if path == "/api/settings":
+                return self._json(svc.settings_payload())
+            return self._json({"error": "not found"}, 404)
+
+        def _settings_post(self, path: str, body: dict):
+            if not self._settings_allowed():
+                return self._json({"error": "forbidden"}, 403)
+            try:
+                if path == "/api/settings":
+                    patch = body.get("settings") if isinstance(body.get("settings"), dict) else body
+                    return self._json({"ok": True, **svc.apply_settings(patch)})
+                if path == "/api/settings/test":
+                    return self._json(svc.test_settings_connection(body))
+                if path == "/api/settings/preview_ack":
+                    text = str(body.get("text") or "").strip()[:300]
+                    if not text:
+                        return self._json({"error": "text 不能为空"}, 400)
+                    timeout = body.get("timeout_s")
+                    r = svc.smart_ack.preview(text, timeout_s=float(timeout) if timeout else None)
+                    return self._json({"ok": True, **r})
+                if path == "/api/settings/profiles":
+                    action = str(body.get("action") or "save")
+                    name = str(body.get("name") or "").strip()
+                    if action in ("switch", "activate"):
+                        svc.settings.switch_profile(name)
+                    elif action == "delete":
+                        svc.settings.delete_profile(name)
+                    elif action == "save":
+                        data = {k: body[k] for k in settings_store.ENDPOINT_SECTIONS if isinstance(body.get(k), dict)}
+                        svc.settings.save_profile(name, label=str(body.get("label") or ""), data=data or None,
+                                                  activate=flag(body.get("activate"), True))
+                    else:
+                        return self._json({"error": f"unknown action {action}"}, 400)
+                    svc.emit("settings", **svc.settings.public_dict())
+                    return self._json({"ok": True, **svc.settings_payload()})
+            except SettingsError as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+            except (TypeError, ValueError) as e:
+                return self._json({"ok": False, "error": settings_store.redact(e)}, 400)
+            return self._json({"error": "not found"}, 404)
 
         def _history(self, query: str):
             qs = {k: v[-1] for k, v in parse_qs(query).items()}
@@ -1121,10 +1386,11 @@ def make_handler(svc: VoiceService):
             url = urlsplit(self.path)
             path = url.path
             if path in ("/", "/index.html"):
-                ui_file = Path(__file__).resolve().parent / "app" / "ui" / "index.html"
-                if ui_file.is_file():
-                    return self._send(ui_file.read_bytes(), "text/html; charset=utf-8")
-                return self._json({"error": "ui not found"}, 404)
+                return self._ui("index.html")
+            if path in ("/settings", "/settings.html"):
+                return self._ui("settings.html")
+            if path.startswith("/api/settings"):
+                return self._settings_get(path)
             if path == "/health":
                 return self._json({"ok": True, "load_s": round(svc.load_s, 1)})
             if path == "/state":
@@ -1196,7 +1462,24 @@ def make_handler(svc: VoiceService):
                 return self._json(r, 200 if r.get("ok") else 400)
             if path == "/control":
                 return self._json(svc.control(str(body.get("action")), body.get("value")))
+            if path.startswith("/api/settings"):
+                return self._settings_post(path, body)
             self._json({"error": "not found"}, 404)
+
+        def do_DELETE(self):
+            url = urlsplit(self.path)
+            n = int(self.headers.get("Content-Length") or 0)
+            try:
+                body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            except ValueError:
+                return self._json({"error": "bad json"}, 400)
+            if not isinstance(body, dict):
+                return self._json({"error": "body 必须是 JSON 对象"}, 400)
+            if url.path != "/api/settings/profiles":
+                return self._json({"error": "not found"}, 404)
+            qs = {k: v[-1] for k, v in parse_qs(url.query).items()}
+            name = str(body.get("name") or qs.get("name") or "").strip()
+            return self._settings_post(url.path, {"action": "delete", "name": name})
 
     return H
 
@@ -1225,6 +1508,7 @@ def main():
     ap.add_argument("--out", default="")
     ap.add_argument("--history-dir", default="", help="对话记录目录（默认环境变量 AV_HISTORY_DIR 或项目下 history/）")
     ap.add_argument("--no-history", action="store_true", help="对话记录不落盘，只在本次运行的内存里保留")
+    ap.add_argument("--config", default="", help="配置文件路径（默认 AV_CONFIG_PATH / AV_CONFIG_DIR 或系统用户配置目录）")
     a = ap.parse_args()
     utf8_stdio()
     log_path = Path(a.log) if a.log else (Path(__file__).resolve().parent / "server.log")
@@ -1234,7 +1518,9 @@ def main():
         sys.stdout = sys.stderr = f
         faulthandler.enable(f)
     svc = VoiceService(a)
-    svc.housekeeper = Housekeeper(history_dir=svc.history.dir if svc.history.persist else None, log_path=log_path)
+    keep_days = svc.settings.get("preferences").get("history_keep_days")
+    svc.housekeeper = Housekeeper(history_dir=svc.history.dir if svc.history.persist else None, log_path=log_path,
+                                  history_keep_days=keep_days)
     svc.housekeeper.start()
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     class Server(ThreadingHTTPServer):
@@ -1247,6 +1533,7 @@ def main():
     srv.daemon_threads = True
     print(f"AgentVoice 就绪 http://127.0.0.1:{a.port}（模型加载 {svc.load_s:.1f}s）", flush=True)
     print(f"对话记录：{svc.history.file_path('md') or '只留在内存（--no-history）'}", flush=True)
+    print(f"配置后台：http://127.0.0.1:{a.port}/settings（配置文件 {svc.settings.path or '仅内存'}）", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

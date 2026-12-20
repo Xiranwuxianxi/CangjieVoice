@@ -1,0 +1,856 @@
+"""AgentVoice 本地用户配置中心（纯标准库，Win / macOS / Linux 通用，零第三方依赖）。
+
+配置文件独立于代码目录，打包升级不丢配置：
+  1. 环境变量 AV_CONFIG_PATH（完整文件路径）或 AV_CONFIG_DIR（目录，文件名 config.json）
+  2. Windows  %APPDATA%\\AgentVoice\\config.json
+     macOS    ~/Library/Application Support/AgentVoice/config.json
+     Linux    $XDG_CONFIG_HOME/agentvoice/config.json（默认 ~/.config/agentvoice/config.json），POSIX 下权限 0600
+
+安全规则：
+  - public_dict() 永远不返回明文 api_key，只给 api_key_masked（如 sk-****...1234）和 api_key_set；
+  - update() 收到空串或带 **** 掩码的 api_key 时保留原密钥，只有 clear_api_key=true 才清空；
+  - 所有错误信息、测试连接结果都会把密钥脱敏。
+
+统一凭据解析 resolve_chat_endpoint()：显式环境变量（AV_CHAT_* > DEEPSEEK_* > OPENAI_*）→ 本配置中心 →
+只读兜底 ~/.config/opencode/opencode.json。
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+
+SCHEMA_VERSION = 1
+WIRE_FORMATS = ("openai_chat", "openai_responses", "anthropic", "gemini", "custom_http")
+THINKING_MODES = ("off", "on")
+MEDIA_DUCK_MODES = ("duck", "mute", "pause", "off")
+COORD_SPACES = ("norm1000", "norm1", "pixel", "image_pixel", "box_yx")
+ACTION_PROTOCOLS = ("streaming_dsl", "json_actions", "tool_call")
+DEFAULT_CHAT_MODEL = "deepseek-v4.1-flash-1214"
+MASK = "****"
+ENDPOINT_SECTIONS = ("chat", "desktop")  # 带模型接入信息（含密钥）的配置段
+PROFILE_NAME_RE = re.compile(r"^[\w\u4e00-\u9fff .\-]{1,40}$")
+
+# 预设只含公开的默认 base_url / model / wire_format / label，绝不含任何密钥
+PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
+    "bailian": {"label": "阿里云百炼", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "model": "qwen-flash", "wire_format": "openai_chat", "auth": "bearer",
+                "note": "OpenAI 兼容模式；也可填百炼上的 DeepSeek 等模型名"},
+    "deepseek": {"label": "DeepSeek 官方", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat",
+                 "wire_format": "openai_chat", "auth": "bearer", "note": "OpenAI 兼容"},
+    "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "gpt-4.1-mini",
+               "wire_format": "openai_chat", "auth": "bearer", "note": "Chat Completions"},
+    "anthropic": {"label": "Anthropic", "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-5-5",
+                  "wire_format": "anthropic", "auth": "x-api-key", "note": "Messages API"},
+    "gemini": {"label": "Google Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta",
+               "model": "gemini-2.5-flash", "wire_format": "gemini", "auth": "header:x-goog-api-key",
+               "note": "generateContent"},
+    "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "model": "openai/gpt-4.1-mini",
+                   "wire_format": "openai_chat", "auth": "bearer", "note": "OpenAI 兼容聚合网关"},
+    "ollama": {"label": "本地 Ollama", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:7b",
+               "wire_format": "openai_chat", "auth": "none", "note": "本机模型，无需 API Key"},
+    "custom": {"label": "自定义结构模型", "base_url": "", "model": "", "wire_format": "openai_chat", "auth": "bearer",
+               "note": "任意兼容网关；可配 wire_format / extra_headers / extra_body"},
+}
+
+_CHAT_DEFAULT: Dict[str, Any] = {
+    "preset": "custom", "base_url": "", "api_key": "", "model": "", "thinking": "off", "wire_format": "openai_chat",
+    "auth": "", "extra_headers": {}, "extra_body": {},
+}
+_DESKTOP_DEFAULT: Dict[str, Any] = {
+    "reuse_chat": True, "preset": "custom", "base_url": "", "api_key": "", "model": "", "wire_format": "openai_chat",
+    "coord_space": "norm1000", "action_protocol": "streaming_dsl", "extra_headers": {}, "extra_body": {},
+}
+_SMART_ACK_DEFAULT: Dict[str, Any] = {
+    "enabled": True, "ai_enabled": True, "delay_s": 0.85, "timeout_s": 1.8, "style_hint": "",
+}
+# None = 沿用服务当前值（prefs.json / 环境变量 / 内置默认）
+_PREFS_DEFAULT: Dict[str, Any] = {
+    "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
+}
+
+
+def default_settings() -> Dict[str, Any]:
+    return {
+        "version": SCHEMA_VERSION,
+        "active_profile": "",
+        "profiles": {},
+        "chat": copy.deepcopy(_CHAT_DEFAULT),
+        "desktop": copy.deepcopy(_DESKTOP_DEFAULT),
+        "smart_ack": copy.deepcopy(_SMART_ACK_DEFAULT),
+        "preferences": copy.deepcopy(_PREFS_DEFAULT),
+    }
+
+
+class SettingsError(ValueError):
+    """配置校验失败（消息可直接展示给用户，不含密钥）。"""
+
+
+# ======================================================================== 路径
+
+def default_config_path(env: Optional[Mapping[str, str]] = None, platform: Optional[str] = None,
+                        home: Optional[Path] = None) -> Path:
+    env = os.environ if env is None else env
+    p = (env.get("AV_CONFIG_PATH") or "").strip()
+    if p:
+        return Path(p).expanduser()
+    d = (env.get("AV_CONFIG_DIR") or "").strip()
+    if d:
+        return Path(d).expanduser() / "config.json"
+    platform = platform or sys.platform
+    home = Path(home) if home is not None else Path.home()
+    if platform.startswith("win"):
+        base = (env.get("APPDATA") or "").strip()
+        root = Path(base) if base else home / "AppData" / "Roaming"
+        return root / "AgentVoice" / "config.json"
+    if platform == "darwin":
+        return home / "Library" / "Application Support" / "AgentVoice" / "config.json"
+    xdg = (env.get("XDG_CONFIG_HOME") or "").strip()
+    return (Path(xdg) if xdg else home / ".config") / "agentvoice" / "config.json"
+
+
+# ======================================================================== 脱敏
+
+def mask_key(key: str) -> str:
+    key = str(key or "").strip()
+    if not key:
+        return ""
+    if len(key) < 12:
+        return MASK
+    return f"{key[:3]}{MASK}...{key[-4:]}"
+
+
+_SECRET_PATTERNS = [
+    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), r"\1***"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{6,}"), "sk-***"),
+    (re.compile(r"(?i)((?:api[_-]?key|x-api-key|x-goog-api-key|authorization|token|key)[\"']?\s*[:=]\s*[\"']?)"
+                r"[^\s\"',;&}]+"), r"\1***"),
+]
+
+
+def redact(text: Any, secrets: Tuple[str, ...] = ()) -> str:
+    s = str(text)
+    for sec in secrets:
+        if sec and len(str(sec)) >= 4:
+            s = s.replace(str(sec), "***")
+    for pat, rep in _SECRET_PATTERNS:
+        s = pat.sub(rep, s)
+    return s
+
+
+_SENSITIVE_HEADER = re.compile(r"(?i)auth|key|token|secret|cookie")
+
+
+def _mask_headers(h: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: (mask_key(str(v)) or MASK if _SENSITIVE_HEADER.search(str(k)) else v) for k, v in (h or {}).items()}
+
+
+def _public_section(sec: Dict[str, Any]) -> Dict[str, Any]:
+    out = copy.deepcopy(sec)
+    if "api_key" in out:
+        key = out.pop("api_key") or ""
+        out["api_key_set"] = bool(key)
+        out["api_key_masked"] = mask_key(key)
+    if isinstance(out.get("extra_headers"), dict):
+        out["extra_headers"] = _mask_headers(out["extra_headers"])
+    return out
+
+
+# ======================================================================== 校验工具
+
+def _as_bool(v: Any, name: str) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    s = str(v).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off", ""):
+        return False
+    raise SettingsError(f"{name} 必须是开关值（true/false）")
+
+
+def _as_float(v: Any, name: str, lo: float, hi: float) -> float:
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        raise SettingsError(f"{name} 必须是数字") from None
+    if x != x:  # NaN
+        raise SettingsError(f"{name} 必须是数字")
+    return round(min(hi, max(lo, x)), 3)
+
+
+def _as_dict(v: Any, name: str) -> Dict[str, Any]:
+    if v is None or v == "":
+        return {}
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            raise SettingsError(f"{name} 必须是 JSON 对象") from None
+    if not isinstance(v, dict):
+        raise SettingsError(f"{name} 必须是 JSON 对象")
+    return v
+
+
+def _as_text(v: Any, name: str, limit: int = 500) -> str:
+    if v is None:
+        return ""
+    if not isinstance(v, (str, int, float)):
+        raise SettingsError(f"{name} 必须是字符串")
+    s = str(v).strip()
+    if len(s) > limit:
+        raise SettingsError(f"{name} 太长（最多 {limit} 字符）")
+    return s
+
+
+def _check_url(u: str, name: str) -> str:
+    if not u:
+        return ""
+    parts = urllib.parse.urlsplit(u)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise SettingsError(f"{name} 必须是 http(s):// 开头的地址")
+    return u.rstrip("/")
+
+
+def _auth_ok(a: str) -> bool:
+    return a in ("", "bearer", "x-api-key", "query", "none") or (a.lower().startswith("header:") and len(a) > 7)
+
+
+def _is_masked(v: str) -> bool:
+    return MASK in v or v in ("***",)
+
+
+def _merge_endpoint(cur: Dict[str, Any], patch: Dict[str, Any], name: str, desktop: bool = False) -> Dict[str, Any]:
+    """校验并合并一个模型接入段（chat / desktop / profile 内的段）。"""
+    out = copy.deepcopy(cur)
+    p = dict(patch)
+    clear = _as_bool(p.pop("clear_api_key", False), f"{name}.clear_api_key")
+    for k in ("api_key_set", "api_key_masked"):  # 前端回传的只读展示字段
+        p.pop(k, None)
+    if "api_key" in p:
+        v = _as_text(p.pop("api_key"), f"{name}.api_key", 4096)
+        if v and not _is_masked(v):
+            out["api_key"] = v
+    if clear:
+        out["api_key"] = ""
+    known = set(_DESKTOP_DEFAULT if desktop else _CHAT_DEFAULT)
+    unknown = sorted(set(p) - known)
+    if unknown:
+        raise SettingsError(f"{name} 有未知字段：{', '.join(unknown)}")
+    for k, v in p.items():
+        if k == "reuse_chat":
+            out[k] = _as_bool(v, f"{name}.{k}")
+        elif k == "preset":
+            v = _as_text(v, f"{name}.preset", 40) or "custom"
+            if v not in PROVIDER_PRESETS:
+                raise SettingsError(f"{name}.preset 只能是 {' / '.join(PROVIDER_PRESETS)}")
+            out[k] = v
+        elif k == "base_url":
+            out[k] = _check_url(_as_text(v, f"{name}.base_url", 500), f"{name}.base_url")
+        elif k == "model":
+            out[k] = _as_text(v, f"{name}.model", 200)
+        elif k == "thinking":
+            v = _as_text(v, f"{name}.thinking", 10).lower() or "off"
+            if v not in THINKING_MODES:
+                raise SettingsError(f"{name}.thinking 只能是 off / on")
+            out[k] = v
+        elif k == "wire_format":
+            v = _as_text(v, f"{name}.wire_format", 40) or "openai_chat"
+            if v not in WIRE_FORMATS:
+                raise SettingsError(f"{name}.wire_format 只能是 {' / '.join(WIRE_FORMATS)}")
+            out[k] = v
+        elif k == "auth":
+            v = _as_text(v, f"{name}.auth", 80)
+            if not _auth_ok(v):
+                raise SettingsError(f"{name}.auth 只能是 bearer / x-api-key / query / none / header:<Name>")
+            out[k] = v if v.lower().startswith("header:") else v.lower()
+        elif k == "coord_space":
+            v = _as_text(v, f"{name}.coord_space", 40) or "norm1000"
+            if v not in COORD_SPACES:
+                raise SettingsError(f"{name}.coord_space 只能是 {' / '.join(COORD_SPACES)}")
+            out[k] = v
+        elif k == "action_protocol":
+            v = _as_text(v, f"{name}.action_protocol", 40) or "streaming_dsl"
+            if v not in ACTION_PROTOCOLS:
+                raise SettingsError(f"{name}.action_protocol 只能是 {' / '.join(ACTION_PROTOCOLS)}")
+            out[k] = v
+        elif k == "extra_headers":
+            new = {str(hk): str(hv) for hk, hv in _as_dict(v, f"{name}.extra_headers").items()}
+            old = cur.get("extra_headers") or {}
+            for hk, hv in list(new.items()):  # 敏感头回传的是掩码：保留原值
+                if _is_masked(hv) and hk in old:
+                    new[hk] = old[hk]
+            out[k] = new
+        elif k == "extra_body":
+            out[k] = _as_dict(v, f"{name}.extra_body")
+    return out
+
+
+def _merge_smart_ack(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+    out = copy.deepcopy(cur)
+    unknown = sorted(set(patch) - set(_SMART_ACK_DEFAULT))
+    if unknown:
+        raise SettingsError(f"smart_ack 有未知字段：{', '.join(unknown)}")
+    for k, v in patch.items():
+        if k in ("enabled", "ai_enabled"):
+            out[k] = _as_bool(v, f"smart_ack.{k}")
+        elif k == "delay_s":
+            out[k] = _as_float(v, "smart_ack.delay_s", 0.2, 10.0)
+        elif k == "timeout_s":
+            out[k] = _as_float(v, "smart_ack.timeout_s", 0.3, 10.0)
+        elif k == "style_hint":
+            out[k] = _as_text(v, "smart_ack.style_hint", 120)
+    return out
+
+
+def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
+    out = copy.deepcopy(cur)
+    unknown = sorted(set(patch) - set(_PREFS_DEFAULT))
+    if unknown:
+        raise SettingsError(f"preferences 有未知字段：{', '.join(unknown)}")
+    for k, v in patch.items():
+        if v is None or v == "":
+            out[k] = None
+        elif k == "volume":
+            x = _as_float(v, "preferences.volume", 0.0, 150.0)
+            out[k] = round(min(1.5, x / 100.0 if x > 1.5 else x), 2)
+        elif k == "media_duck_mode":
+            v = _as_text(v, "preferences.media_duck_mode", 10).lower()
+            if v not in MEDIA_DUCK_MODES:
+                raise SettingsError("preferences.media_duck_mode 只能是 duck / mute / pause / off")
+            out[k] = v
+        elif k == "media_duck_level":
+            out[k] = _as_float(v, "preferences.media_duck_level", 0.0, 0.8)
+        elif k == "history_keep_days":
+            out[k] = int(_as_float(v, "preferences.history_keep_days", 0, 3650))
+    return out
+
+
+def _normalize(data: Any) -> Dict[str, Any]:
+    """把磁盘上读到的（可能旧版 / 手改过的）数据规整成完整结构；坏字段回落默认值。"""
+    base = default_settings()
+    if not isinstance(data, dict):
+        return base
+    for sec, merger in (("chat", lambda c, p: _merge_endpoint(c, p, "chat")),
+                        ("desktop", lambda c, p: _merge_endpoint(c, p, "desktop", desktop=True)),
+                        ("smart_ack", _merge_smart_ack), ("preferences", _merge_prefs)):
+        raw = data.get(sec)
+        if isinstance(raw, dict):
+            for k, v in raw.items():  # 逐字段合并：一个坏字段不连累整段
+                try:
+                    base[sec] = merger(base[sec], {k: v})
+                except SettingsError:
+                    pass
+    profiles = data.get("profiles")
+    if isinstance(profiles, list):
+        profiles = {str(p.get("name")): p for p in profiles if isinstance(p, dict) and p.get("name")}
+    if isinstance(profiles, dict):
+        for name, prof in profiles.items():
+            if not (isinstance(prof, dict) and PROFILE_NAME_RE.match(str(name))):
+                continue
+            entry = {"label": str(prof.get("label") or name)[:60], "chat": copy.deepcopy(_CHAT_DEFAULT),
+                     "desktop": copy.deepcopy(_DESKTOP_DEFAULT), "updated": float(prof.get("updated") or 0)}
+            for sec, desk in (("chat", False), ("desktop", True)):
+                if isinstance(prof.get(sec), dict):
+                    for k, v in prof[sec].items():
+                        try:
+                            entry[sec] = _merge_endpoint(entry[sec], {k: v}, f"profiles.{name}.{sec}", desktop=desk)
+                        except SettingsError:
+                            pass
+            base["profiles"][str(name)] = entry
+    act = str(data.get("active_profile") or "")
+    base["active_profile"] = act if act in base["profiles"] else ""
+    return base
+
+
+# ======================================================================== 存储
+
+class SettingsStore:
+    """线程安全的持久化配置。path=None 或 persist=False 时只在内存里（测试 / 隔离运行）。"""
+
+    def __init__(self, path: Optional[os.PathLike] = None, persist: bool = True,
+                 on_change: Optional[Callable[[Dict[str, Any]], None]] = None):
+        self.path = Path(path) if path else None
+        self.persist = bool(persist and self.path)
+        self.on_change = on_change
+        self.load_error = ""
+        self._lock = threading.RLock()
+        self._data = default_settings()
+        self.reload()
+
+    @classmethod
+    def default(cls, env: Optional[Mapping[str, str]] = None) -> "SettingsStore":
+        return cls(default_config_path(env), persist=True)
+
+    @classmethod
+    def memory(cls, data: Optional[Dict[str, Any]] = None) -> "SettingsStore":
+        st = cls(None, persist=False)
+        if data:
+            st._data = _normalize(data)
+        return st
+
+    # -- 读
+    def reload(self) -> None:
+        with self._lock:
+            self.load_error = ""
+            if not (self.path and self.path.is_file()):
+                return
+            try:
+                raw = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as e:
+                self.load_error = f"配置文件读取失败，已使用默认值：{type(e).__name__}"
+                return
+            self._data = _normalize(raw)
+
+    def snapshot(self) -> Dict[str, Any]:
+        """内部完整数据（含明文密钥）的副本：只给进程内逻辑用，绝不能直接返回给 HTTP。"""
+        with self._lock:
+            return copy.deepcopy(self._data)
+
+    def get(self, section: str) -> Dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self._data[section])
+
+    def desktop_effective(self) -> Dict[str, Any]:
+        """桌面操控实际要用的接入段：reuse_chat 时复用 chat（坐标/动作协议仍取 desktop 段）。"""
+        with self._lock:
+            d = copy.deepcopy(self._data["desktop"])
+            if d.get("reuse_chat"):
+                c = self._data["chat"]
+                for k in ("preset", "base_url", "api_key", "model", "wire_format", "extra_headers", "extra_body"):
+                    d[k] = copy.deepcopy(c.get(k))
+                d["auth"] = c.get("auth", "")
+            return d
+
+    def endpoint_for(self, target: str = "chat") -> Dict[str, Any]:
+        """按用途取实际生效的接入段（含明文密钥，仅进程内使用）：chat 或 desktop（desktop 会处理 reuse_chat）。"""
+        return self.desktop_effective() if target == "desktop" else self.get("chat")
+
+    def public_dict(self) -> Dict[str, Any]:
+        with self._lock:
+            d = copy.deepcopy(self._data)
+        d["chat"] = _public_section(d["chat"])
+        d["desktop"] = _public_section(d["desktop"])
+        for name, prof in d["profiles"].items():
+            prof["chat"] = _public_section(prof["chat"])
+            prof["desktop"] = _public_section(prof["desktop"])
+        return d
+
+    # -- 写
+    def update(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        """校验并合并部分更新，成功后原子落盘；返回 public_dict()。失败抛 SettingsError，原配置不变。"""
+        if not isinstance(patch, dict):
+            raise SettingsError("配置更新必须是 JSON 对象")
+        patch = dict(patch)
+        top_clear = patch.pop("clear_api_key", None)
+        unknown = sorted(set(patch) - {"chat", "desktop", "smart_ack", "preferences", "active_profile", "version",
+                                       "profiles"})
+        if unknown:
+            raise SettingsError(f"未知配置项：{', '.join(unknown)}")
+        with self._lock:
+            new = copy.deepcopy(self._data)
+            chat_patch = _as_dict(patch.get("chat"), "chat")
+            if top_clear is not None:
+                chat_patch = {**chat_patch, "clear_api_key": top_clear}
+            if chat_patch:
+                new["chat"] = _merge_endpoint(new["chat"], chat_patch, "chat")
+            if patch.get("desktop") is not None:
+                new["desktop"] = _merge_endpoint(new["desktop"], _as_dict(patch["desktop"], "desktop"), "desktop",
+                                                 desktop=True)
+            if patch.get("smart_ack") is not None:
+                new["smart_ack"] = _merge_smart_ack(new["smart_ack"], _as_dict(patch["smart_ack"], "smart_ack"))
+            if patch.get("preferences") is not None:
+                new["preferences"] = _merge_prefs(new["preferences"], _as_dict(patch["preferences"], "preferences"))
+            if "active_profile" in patch and patch["active_profile"]:
+                name = str(patch["active_profile"])
+                if name not in new["profiles"]:
+                    raise SettingsError(f"没有名为 {name!r} 的配置方案")
+                new["active_profile"] = name
+            self._commit(new)
+        return self.public_dict()
+
+    def save_profile(self, name: str, label: str = "", data: Optional[Dict[str, Any]] = None,
+                     activate: bool = True) -> Dict[str, Any]:
+        """把当前 chat/desktop（可先叠加 data 里的修改）存成命名方案。"""
+        name = str(name or "").strip()
+        if not PROFILE_NAME_RE.match(name):
+            raise SettingsError("方案名 1–40 个字符，只能含中英文、数字、空格、点、下划线和短横线")
+        with self._lock:
+            new = copy.deepcopy(self._data)
+            if data:
+                data = _as_dict(data, "profile")
+                if data.get("chat") is not None:
+                    new["chat"] = _merge_endpoint(new["chat"], _as_dict(data["chat"], "chat"), "chat")
+                if data.get("desktop") is not None:
+                    new["desktop"] = _merge_endpoint(new["desktop"], _as_dict(data["desktop"], "desktop"), "desktop",
+                                                     desktop=True)
+            if name not in new["profiles"] and len(new["profiles"]) >= 50:
+                raise SettingsError("最多保存 50 个配置方案")
+            new["profiles"][name] = {"label": (str(label).strip() or name)[:60], "chat": copy.deepcopy(new["chat"]),
+                                     "desktop": copy.deepcopy(new["desktop"]), "updated": round(time.time(), 1)}
+            if activate:
+                new["active_profile"] = name
+            self._commit(new)
+        return self.public_dict()
+
+    def switch_profile(self, name: str) -> Dict[str, Any]:
+        with self._lock:
+            prof = self._data["profiles"].get(str(name or ""))
+            if prof is None:
+                raise SettingsError(f"没有名为 {name!r} 的配置方案")
+            new = copy.deepcopy(self._data)
+            new["chat"] = copy.deepcopy(prof["chat"])
+            new["desktop"] = copy.deepcopy(prof["desktop"])
+            new["active_profile"] = str(name)
+            self._commit(new)
+        return self.public_dict()
+
+    def delete_profile(self, name: str) -> Dict[str, Any]:
+        with self._lock:
+            if str(name or "") not in self._data["profiles"]:
+                raise SettingsError(f"没有名为 {name!r} 的配置方案")
+            new = copy.deepcopy(self._data)
+            del new["profiles"][str(name)]
+            if new["active_profile"] == name:
+                new["active_profile"] = ""
+            self._commit(new)
+        return self.public_dict()
+
+    def _commit(self, new: Dict[str, Any]) -> None:
+        if self.persist:
+            self._write(new)
+        self._data = new
+        cb = self.on_change
+        if cb is not None:
+            try:
+                cb(self.public_dict())
+            except Exception:
+                pass
+
+    def _write(self, data: Dict[str, Any]) -> None:
+        """原子保存：同目录临时文件写完 fsync 再 os.replace；POSIX 下文件权限 0600。"""
+        assert self.path is not None
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(str(tmp), flags, 0o600)
+            try:
+                os.write(fd, payload)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if os.name == "posix":
+                os.chmod(str(tmp), 0o600)
+            os.replace(str(tmp), str(self.path))
+        except OSError as e:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise SettingsError(f"配置保存失败：{type(e).__name__}: {e.strerror or e}") from None
+
+
+# ======================================================================== 凭据解析
+
+def read_opencode_fallback(path: Optional[Path] = None) -> Tuple[str, str, str]:
+    """只读读取本机 ~/.config/opencode/opencode.json 中已配好的极速模型（兼容开发机），绝不打印密钥。"""
+    p = Path(path) if path else (Path.home() / ".config" / "opencode" / "opencode.json")
+    if not p.is_file():
+        return "", "", ""
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return "", "", ""
+    providers = data.get("provider") or {}
+    if not isinstance(providers, dict):
+        return "", "", ""
+    ordered = sorted(providers.items(), key=lambda kv: 0 if kv[0] == "bailian" else 1)
+    for _, prov in ordered:
+        if not isinstance(prov, dict):
+            continue
+        opts = prov.get("options") or {}
+        base = str(opts.get("baseURL") or opts.get("base_url") or "").strip()
+        key = str(opts.get("apiKey") or opts.get("api_key") or "").strip()
+        models = prov.get("models") or {}
+        if not (base and key and isinstance(models, dict) and models):
+            continue
+        model_ids = list(models.keys())
+        pick = next((m for m in model_ids if "flash" in m.lower() or "mini" in m.lower()), "")
+        if not pick:
+            pick = next((m for m in model_ids if not (isinstance(models[m], dict) and models[m].get("reasoning"))),
+                        model_ids[0])
+        return base, key, pick
+    return "", "", ""
+
+
+def endpoint_usable(ep: Optional[Mapping[str, Any]]) -> bool:
+    if not ep or not ep.get("base_url"):
+        return False
+    return bool(ep.get("api_key")) or str(ep.get("auth") or "") == "none"
+
+
+def resolve_chat_endpoint(store: Any = None, env: Optional[Mapping[str, str]] = None,
+                          opencode_cfg: Any = None) -> Dict[str, Any]:
+    """统一解析对话模型凭据。
+
+    优先级：显式环境变量（AV_CHAT_* > DEEPSEEK_* > OPENAI_*）→ 本配置中心已保存的 chat 段 →
+    只读兜底 opencode.json（仅在前两者都没配全时补缺）。
+    store=None 读默认配置文件，store=False 跳过；opencode_cfg=False 跳过 opencode 兜底。
+    返回 dict（含明文 api_key，只给进程内调用方用），source ∈ env / settings / opencode / none。"""
+    env = os.environ if env is None else env
+    base = (env.get("AV_CHAT_BASE_URL") or env.get("DEEPSEEK_BASE_URL") or env.get("OPENAI_BASE_URL") or "").strip()
+    key = (env.get("AV_CHAT_API_KEY") or env.get("DEEPSEEK_API_KEY") or env.get("OPENAI_API_KEY") or "").strip()
+    model = (env.get("AV_CHAT_MODEL") or env.get("AV_MODEL") or env.get("DEEPSEEK_MODEL") or "").strip()
+    thinking = (env.get("AV_CHAT_THINKING") or env.get("AV_THINKING") or "").strip().lower()
+    ep: Dict[str, Any] = {"base_url": base, "api_key": key, "model": model, "thinking": thinking,
+                          "wire_format": "openai_chat", "auth": "", "extra_headers": {}, "extra_body": {},
+                          "preset": "", "source": "env" if (base and key) else "none"}
+    if not (base and key):
+        st = None
+        if store is None:
+            try:
+                st = SettingsStore.default(env if env is not os.environ else None)
+            except Exception:
+                st = None
+        elif store is not False:
+            st = store
+        chat = st.get("chat") if st is not None else None
+        if chat and endpoint_usable(chat):
+            ep.update({"base_url": base or chat["base_url"], "api_key": key or chat.get("api_key", ""),
+                       "model": model or chat.get("model", ""), "thinking": thinking or chat.get("thinking", "off"),
+                       "wire_format": chat.get("wire_format") or "openai_chat", "auth": chat.get("auth", ""),
+                       "extra_headers": dict(chat.get("extra_headers") or {}),
+                       "extra_body": dict(chat.get("extra_body") or {}), "preset": chat.get("preset", ""),
+                       "source": "settings"})
+        elif opencode_cfg is not False:
+            fb_base, fb_key, fb_model = read_opencode_fallback(opencode_cfg or None)
+            if fb_base or fb_key:
+                ep.update({"base_url": base or fb_base, "api_key": key or fb_key, "model": model or fb_model,
+                           "source": "opencode"})
+    ep["thinking"] = ep["thinking"] if ep["thinking"] in THINKING_MODES else "off"
+    if not endpoint_usable(ep):
+        ep["source"] = "none"
+    return ep
+
+
+def public_endpoint(ep: Mapping[str, Any]) -> Dict[str, Any]:
+    return {"source": ep.get("source", "none"), "base_url": ep.get("base_url", ""), "model": ep.get("model", ""),
+            "wire_format": ep.get("wire_format", "openai_chat"), "api_key_set": bool(ep.get("api_key")),
+            "api_key_masked": mask_key(ep.get("api_key", "")), "usable": endpoint_usable(ep)}
+
+
+# ======================================================================== 一次性对话请求（测试连接 / 拟人承接共用）
+
+def _default_auth(wire: str) -> str:
+    return {"anthropic": "x-api-key", "gemini": "header:x-goog-api-key"}.get(wire, "bearer")
+
+
+def _thinking_off_fields(base_url: str) -> Dict[str, Any]:
+    # OpenAI 官方接口会拒绝不认识的参数；其余 OpenAI 兼容网关（百炼 / DeepSeek / Qwen…）用这两个字段关慢思考
+    host = (urllib.parse.urlsplit(base_url).hostname or "").lower()
+    if host == "api.openai.com":
+        return {}
+    return {"enable_thinking": False, "thinking": {"type": "disabled"}}
+
+
+def build_request(cfg: Mapping[str, Any], system: str, user: str, max_tokens: int,
+                  temperature: float = 0.6) -> Tuple[str, bytes, Dict[str, str]]:
+    """按 wire_format 组装 (url, body, headers)。"""
+    wire = str(cfg.get("wire_format") or "openai_chat")
+    base = str(cfg.get("base_url") or "").rstrip("/")
+    model = str(cfg.get("model") or "")
+    key = str(cfg.get("api_key") or "")
+    auth = str(cfg.get("auth") or "") or _default_auth(wire)
+    thinking_on = str(cfg.get("thinking") or "off") == "on"
+    headers: Dict[str, str] = {"Content-Type": "application/json", "Accept": "application/json"}
+    if wire == "anthropic":
+        url = base if base.endswith("/messages") else base + "/messages"
+        headers["anthropic-version"] = "2023-06-01"
+        body: Dict[str, Any] = {"model": model, "max_tokens": max_tokens, "temperature": temperature,
+                                "messages": [{"role": "user", "content": user}]}
+        if system:
+            body["system"] = system
+    elif wire == "gemini":
+        url = base if ":generateContent" in base else f"{base}/models/{urllib.parse.quote(model, safe='')}:generateContent"
+        body = {"contents": [{"role": "user", "parts": [{"text": user}]}],
+                "generationConfig": {"maxOutputTokens": max_tokens, "temperature": temperature}}
+        if not thinking_on:
+            body["generationConfig"]["thinkingConfig"] = {"thinkingBudget": 0}
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": system}]}
+    elif wire == "openai_responses":
+        url = base if base.endswith("/responses") else base + "/responses"
+        body = {"model": model, "input": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                "max_output_tokens": max(16, max_tokens)}
+    else:  # openai_chat / custom_http（custom_http 的 base_url 视为完整端点）
+        if wire == "custom_http":
+            url = base
+        else:
+            url = base if base.endswith("/chat/completions") else base + "/chat/completions"
+        msgs = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}]
+        body = {"model": model, "messages": msgs, "max_tokens": max_tokens, "temperature": temperature,
+                "stream": False}
+        if not thinking_on:
+            body.update(_thinking_off_fields(base))
+    extra_body = cfg.get("extra_body") or {}
+    if isinstance(extra_body, dict):
+        body.update(copy.deepcopy(extra_body))
+    if key:
+        a = auth.lower()
+        if a == "bearer":
+            headers["Authorization"] = f"Bearer {key}"
+        elif a == "x-api-key":
+            headers["x-api-key"] = key
+        elif a == "query":
+            url += ("&" if "?" in url else "?") + "key=" + urllib.parse.quote(key, safe="")
+        elif a.startswith("header:"):
+            headers[auth.split(":", 1)[1].strip()] = key
+    for hk, hv in (cfg.get("extra_headers") or {}).items():
+        headers[str(hk)] = str(hv)
+    return url, json.dumps(body, ensure_ascii=False).encode("utf-8"), headers
+
+
+def parse_reply(wire: str, data: Any) -> str:
+    """从各家非流式响应里取出文本。"""
+    if not isinstance(data, dict):
+        return ""
+    try:
+        if wire == "anthropic":
+            return "".join(b.get("text", "") for b in data.get("content") or [] if isinstance(b, dict))
+        if wire == "gemini":
+            parts = data["candidates"][0]["content"]["parts"]
+            return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
+        if wire == "openai_responses":
+            if isinstance(data.get("output_text"), str):
+                return data["output_text"]
+            out = []
+            for item in data.get("output") or []:
+                for c in (item.get("content") or []) if isinstance(item, dict) else []:
+                    if isinstance(c, dict) and c.get("type") in ("output_text", "text"):
+                        out.append(c.get("text", ""))
+            return "".join(out)
+        choices = data.get("choices")
+        if choices:
+            msg = choices[0].get("message") or {}
+            content = msg.get("content")
+            if isinstance(content, list):
+                return "".join(c.get("text", "") for c in content if isinstance(c, dict))
+            return str(content or choices[0].get("text") or "")
+        for k in ("text", "output", "reply", "content"):
+            v = data.get(k)
+            if isinstance(v, str):
+                return v
+            if isinstance(v, dict) and isinstance(v.get("text"), str):
+                return v["text"]
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return ""
+    return ""
+
+
+_TRANSPORT_LOCK = threading.Lock()
+_SHARED_TRANSPORT: Any = None
+
+
+def shared_transport() -> Any:
+    """进程内共享的 Keep-Alive 连接池（desktop.deepseek.KeepAliveTransport）；不可用时返回 None 走 urllib。"""
+    global _SHARED_TRANSPORT
+    with _TRANSPORT_LOCK:
+        if _SHARED_TRANSPORT is None:
+            try:
+                from desktop.deepseek import KeepAliveTransport
+                _SHARED_TRANSPORT = KeepAliveTransport(max_idle=2)
+            except Exception:
+                _SHARED_TRANSPORT = False
+        return _SHARED_TRANSPORT or None
+
+
+def post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, transport: Any = None) -> Any:
+    """POST 并解析 JSON。transport 需有 post(url, body, headers, timeout) → 带 read() 的响应（可注入 mock）。"""
+    t = transport if transport is not None else shared_transport()
+    proxied = bool(t is not None and callable(getattr(t, "proxied", None)) and t.proxied(url))
+    if t is not None and not proxied:
+        resp = t.post(url, body, headers, timeout)
+        try:
+            raw = resp.read()
+        finally:
+            fin = getattr(resp, "finish", None)
+            if callable(fin):
+                fin(drain=True)
+    else:
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
+            raw = r.read()
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8")
+    return json.loads(raw.decode("utf-8") or "{}")
+
+
+def describe_error(e: BaseException, secrets: Tuple[str, ...] = ()) -> str:
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            detail = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            detail = ""
+        msg = f"HTTP {e.code} {e.reason or ''}".strip() + (f"：{detail}" if detail else "")
+    elif isinstance(e, urllib.error.URLError):
+        msg = f"网络错误：{e.reason}"
+    elif isinstance(e, TimeoutError) or "timed out" in str(e).lower():
+        msg = "请求超时"
+    elif isinstance(e, ValueError):
+        msg = f"响应不是有效 JSON：{e}"
+    else:
+        msg = f"{type(e).__name__}: {e}"
+    return redact(msg, secrets)[:400]
+
+
+def chat_once(cfg: Mapping[str, Any], system: str, user: str, max_tokens: int = 24, timeout: float = 5.0,
+              temperature: float = 0.6, transport: Any = None) -> str:
+    url, body, headers = build_request(cfg, system, user, max_tokens, temperature)
+    data = post_json(url, body, headers, timeout, transport)
+    return parse_reply(str(cfg.get("wire_format") or "openai_chat"), data)
+
+
+def test_connection(cfg: Mapping[str, Any], transport: Any = None, timeout: float = 12.0) -> Dict[str, Any]:
+    """发一个极小请求（max_tokens=16，关闭慢思考）测连通与首响延迟。返回值与错误一律脱敏。"""
+    cfg = dict(cfg or {})
+    secrets = tuple(s for s in (str(cfg.get("api_key") or ""),) if s)
+    out: Dict[str, Any] = {"ok": False, "latency_ms": 0.0, "reply": "", "error": "",
+                           "model": str(cfg.get("model") or ""), "base_url": str(cfg.get("base_url") or "")}
+    if not cfg.get("base_url"):
+        out["error"] = "请先填写 Base URL"
+        return out
+    if not cfg.get("api_key") and str(cfg.get("auth") or "") != "none":
+        out["error"] = "请先填写 API Key（本地 Ollama 等无需密钥的服务请把鉴权设为 none）"
+        return out
+    if not cfg.get("model") and str(cfg.get("wire_format") or "") != "custom_http":
+        out["error"] = "请先填写模型名"
+        return out
+    cfg["thinking"] = "off"
+    t0 = time.perf_counter()
+    try:
+        reply = chat_once(cfg, "", "ping，只回复 ok", max_tokens=16, timeout=timeout, temperature=0.0,
+                          transport=transport)
+        out["ok"] = True
+        out["reply"] = redact(reply.strip(), secrets)[:120]
+    except Exception as e:  # noqa: BLE001 - 任何失败都转成脱敏后的提示
+        out["error"] = describe_error(e, secrets)
+    out["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    return out
+
+
+__all__ = ["PROVIDER_PRESETS", "SettingsError", "SettingsStore", "WIRE_FORMATS", "build_request", "chat_once",
+           "default_config_path", "default_settings", "endpoint_usable", "mask_key", "parse_reply",
+           "public_endpoint", "read_opencode_fallback", "redact", "resolve_chat_endpoint", "test_connection"]

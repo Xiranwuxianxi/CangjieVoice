@@ -28,8 +28,11 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 | `av duck [on\|off\|duck\|mute\|pause\|status]` | 开关或切换其他软件的音频避让 | 当前避让状态 |
 | `av chat` | 极速无思考流式直连（0.6s 级首字开口 + 0-LLM 秒开软件/打字/填表） | 实时语音通话 |
 | `av history --limit 30 [--agent <名字>]` | 取回最近的语音对话记录（不会启动语音服务） | Markdown 记录 + 本地 `.md` 文件路径 |
+| `av settings` | 在默认浏览器打开本地配置后台 `http://127.0.0.1:8765/settings` | 配置页地址 |
 
 - 对话中有人说话、按住说话或 Agent 播报时，默认把其他软件音量压到最高 12%，结束 1.2 秒后恢复。空闲时不触发。`av duck mute` 临时静音，`av duck pause` 临时暂停（Linux 和 Windows 暂停不可用时退回静音），`av duck off` 关闭。macOS 仅支持 Music 和 Spotify。AgentVoice 自身音量仍用 `av volume`。
+- **本地配置后台**：用户要配置/更换模型 Base URL、API Key、模型名、多套方案，或调 AI 实时承接、媒体避让、音量、记录保留天数时，运行 `av settings`（悬浮窗的「设置」按钮同效）让用户在页面里填写，保存即生效、无需重启。不要让用户把密钥念出来或贴进聊天；配置文件在用户配置目录（Windows `%APPDATA%\AgentVoice\config.json`），接口只返回脱敏后的密钥。
+- **AI 实时承接**：用户说完后你若超过约 0.85 秒还没开口，AgentVoice 会自动根据用户刚说的内容先回一句 4–12 字的短承接（如“好，帮你瞅瞅内存”）；你一调用 `say` / `reply` 它就立刻让位，不会抢话，也不写进对话记录。所以不必为了防冷场去说“我想一下”这类套话；要干活时照常先发一句具体的短应答。
 - `--agent` 填你自己的名字（pi、opencode、claude、codex…），悬浮窗据此显示谁在说话。
 - 服务没启动时 `av` 会自动拉起悬浮窗和服务（首次约 10 秒）。
 - 命令会一直阻塞到用户说完（`say --no-wait` 除外，它立即返回）。必须在前台运行，不要放到后台。

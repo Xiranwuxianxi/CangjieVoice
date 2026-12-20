@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import base64
 import copy
+import importlib
 import http.client
 import json
 import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -1307,6 +1309,44 @@ class DualModelPlanner:
         return st
 
 
+def settings_spec(store: Any = None, env: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
+    """从本地配置后台（settings_store，http://127.0.0.1:8765/settings）读取桌面操控模型，转成 CustomModelSpec 字典。
+
+    只在没有显式环境变量 / --provider 时由 desktop.cli 备选调用；desktop.reuse_chat=True 时复用对话模型配置。
+    没配好（缺 base_url / 密钥 / 模型）或 AV_DESKTOP_SETTINGS=0 时返回 None。"""
+    env = os.environ if env is None else env
+    if (env.get("AV_DESKTOP_SETTINGS") or "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    try:  # 仓库根目录的本项目纯标准库模块（可选依赖：独立使用 desktop 包时不存在也不影响）
+        ss = importlib.import_module("settings_store")
+    except ImportError:
+        return None
+    try:
+        st = store if store is not None else ss.SettingsStore.default(None if env is os.environ else env)
+        d = st.desktop_effective()
+    except Exception:
+        return None
+    wire = d.get("wire_format") or "openai_chat"
+    auth = d.get("auth") or {"anthropic": "x-api-key", "gemini": "header:x-goog-api-key"}.get(wire, "bearer")
+    if not (d.get("base_url") and d.get("model") and (d.get("api_key") or auth == "none")):
+        return None
+    if wire == "custom_http":  # custom_http 需要请求模板，配置页只填了地址时按 OpenAI 兼容处理
+        wire = "openai_chat"
+    headers = dict(d.get("extra_headers") or {})
+    if wire == "anthropic":
+        headers.setdefault("anthropic-version", "2023-06-01")
+    host = (urllib.parse.urlsplit(d["base_url"]).hostname or "").lower()
+    spec: Dict[str, Any] = {
+        "name": "settings:desktop", "wire_format": wire, "base_url": d["base_url"], "model": d["model"],
+        "auth": auth, "api_key": d.get("api_key", ""), "coord_space": d.get("coord_space") or "norm1000",
+        "action_protocol": d.get("action_protocol") or "streaming_dsl", "extra_headers": headers,
+        "extra_body": dict(d.get("extra_body") or {}), "description": "来自本地配置后台的桌面操控模型",
+    }
+    if wire == "openai_chat" and host != "api.openai.com":
+        spec["thinking"] = "disabled"
+    return spec
+
+
 def build_planner(ref, fast=None, strong=None, log=None, registry: Optional[ProviderRegistry] = None, **kw):
     """CLI / 程序入口：ref 为单模型；同时给 fast 和 strong 时返回 DualModelPlanner。"""
     reg = registry or REGISTRY
@@ -1322,4 +1362,4 @@ def build_planner(ref, fast=None, strong=None, log=None, registry: Optional[Prov
 __all__ = ["ACTION_PROTOCOLS", "ADAPTERS", "AUTH_MODES", "COORD_SPACES", "CustomModelSpec", "DslEmitter",
            "DualModelPlanner", "PRESETS", "ProviderPlanner", "ProviderRegistry", "REGISTRY", "WIRE_FORMATS",
            "action_to_dsl", "apply_auth", "build_planner", "fill_template", "get_path", "load_model_config",
-           "resolve_spec"]
+           "resolve_spec", "settings_spec"]

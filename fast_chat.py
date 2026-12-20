@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import settings_store  # noqa: E402
 from desktop.deepseek import KeepAliveTransport, iter_sse  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
 
@@ -90,6 +91,9 @@ class FastChatConfig:
     agent_name: str = "AgentVoice"
     desktop_enabled: bool = True
     desktop_mode: str = "drive"    # drive | dry-run | guide
+    source: str = ""               # env | settings | opencode | none（凭据来源，不含密钥）
+    extra_headers: Optional[Dict[str, str]] = None   # 来自配置后台的自定义请求头 / 请求体字段
+    extra_body: Optional[Dict[str, object]] = None
 
     @property
     def endpoint(self) -> str:
@@ -105,58 +109,35 @@ class FastChatConfig:
             "max_turns": self.max_turns,
             "desktop_enabled": self.desktop_enabled,
             "desktop_mode": self.desktop_mode,
+            "source": self.source,
         }
 
 
 def _read_opencode_fallback(path: Optional[Path] = None) -> Tuple[str, str, str]:
     """只读读取本机 ~/.config/opencode/opencode.json 中已配好的极速模型，绝不打印密钥。"""
-    p = path or (Path.home() / ".config" / "opencode" / "opencode.json")
-    if not p.is_file():
-        return "", "", ""
-    try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except Exception:
-        return "", "", ""
-    providers = data.get("provider") or {}
-    if not isinstance(providers, dict):
-        return "", "", ""
-    # 优先选带 flash 模型的 OpenAI 兼容提供商（如 bailian）
-    ordered = sorted(providers.items(), key=lambda kv: 0 if kv[0] == "bailian" else 1)
-    for _, prov in ordered:
-        if not isinstance(prov, dict):
-            continue
-        opts = prov.get("options") or {}
-        base = str(opts.get("baseURL") or opts.get("base_url") or "").strip()
-        key = str(opts.get("apiKey") or opts.get("api_key") or "").strip()
-        models = prov.get("models") or {}
-        if not (base and key and isinstance(models, dict) and models):
-            continue
-        model_ids = list(models.keys())
-        pick = next((m for m in model_ids if "flash" in m.lower() or "mini" in m.lower()), "")
-        if not pick:
-            pick = next((m for m in model_ids if not (isinstance(models[m], dict) and models[m].get("reasoning"))),
-                        model_ids[0])
-        return base, key, pick
-    return "", "", ""
+    return settings_store.read_opencode_fallback(path)
 
 
 def discover_config(
     env: Optional[Mapping[str, str]] = None,
     opencode_cfg: Optional[Path] = None,
+    store=None,
     **overrides,
 ) -> FastChatConfig:
+    """凭据优先级：环境变量（AV_CHAT_* > DEEPSEEK_* > OPENAI_*）→ 本地配置后台（settings_store）→ opencode.json 兜底。
+
+    store 不传时：使用真实进程环境（env=None）才读用户配置文件；显式传入 env 字典视为隔离调用，不读配置文件。
+    store=False 显式跳过配置后台。"""
+    if store is None and env is not None:
+        store = False
+    ep = settings_store.resolve_chat_endpoint(store=store, env=env, opencode_cfg=opencode_cfg)
     env = os.environ if env is None else env
-    base = (env.get("AV_CHAT_BASE_URL") or env.get("DEEPSEEK_BASE_URL") or env.get("OPENAI_BASE_URL") or "").strip()
-    key = (env.get("AV_CHAT_API_KEY") or env.get("DEEPSEEK_API_KEY") or env.get("OPENAI_API_KEY") or "").strip()
-    model = (env.get("AV_CHAT_MODEL") or env.get("AV_MODEL") or env.get("DEEPSEEK_MODEL") or "").strip()
-    if not (base and key):
-        fb_base, fb_key, fb_model = _read_opencode_fallback(opencode_cfg)
-        base = base or fb_base
-        key = key or fb_key
-        model = model or fb_model
-    model = model or "deepseek-v4.1-flash-1214"
-    thinking = (env.get("AV_CHAT_THINKING") or env.get("AV_THINKING") or "off").strip().lower()
-    cfg = FastChatConfig(base_url=base, api_key=key, model=model, thinking=thinking)
+    model = ep.get("model") or "deepseek-v4.1-flash-1214"
+    thinking = (env.get("AV_CHAT_THINKING") or env.get("AV_THINKING") or ep.get("thinking") or "off").strip().lower()
+    cfg = FastChatConfig(base_url=ep.get("base_url", ""), api_key=ep.get("api_key", ""), model=model,
+                         thinking=thinking, source=ep.get("source", ""),
+                         extra_headers=dict(ep.get("extra_headers") or {}) or None,
+                         extra_body=dict(ep.get("extra_body") or {}) or None)
     for k, v in overrides.items():
         if v is not None and hasattr(cfg, k):
             setattr(cfg, k, v)
@@ -313,6 +294,8 @@ class FastVoiceBrain:
         if str(c.thinking).lower() in ("off", "false", "0", "disabled", "none"):
             payload["enable_thinking"] = False
             payload["thinking"] = {"type": "disabled"}
+        if c.extra_body:
+            payload.update(c.extra_body)
         return payload
 
     def _run_desktop_instant(self, text: str) -> Optional[str]:
@@ -378,13 +361,16 @@ class FastVoiceBrain:
         """持久连接流式请求 LLM，仅产出可见正文增量（自动忽略 reasoning_content）。"""
         c = self.config
         if not (c.base_url and c.api_key):
-            raise RuntimeError("未配置模型 API（请设置 AV_CHAT_API_KEY/BASE_URL 或在 opencode.json 配置提供商）")
+            raise RuntimeError("未配置模型 API（请在 http://127.0.0.1:8765/settings 配置，"
+                               "或设置 AV_CHAT_API_KEY/BASE_URL，或在 opencode.json 配置提供商）")
         body = json.dumps(self.build_payload(user_text), ensure_ascii=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {c.api_key}",
             "Connection": "keep-alive",
         }
+        if c.extra_headers:
+            headers.update({str(k): str(v) for k, v in c.extra_headers.items()})
         if KeepAliveTransport.proxied(c.endpoint):
             req = urllib.request.Request(c.endpoint, data=body, headers=headers)
             stream = urllib.request.urlopen(req, timeout=c.timeout)

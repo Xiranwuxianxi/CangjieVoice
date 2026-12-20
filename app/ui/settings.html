@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentVoice 设置</title>
+<style>
+  :root {
+    --bg0: #0d0f13; --bg1: #13161c;
+    --glass: rgba(28, 31, 38, 0.72); --glass2: rgba(255, 255, 255, 0.045);
+    --line: rgba(255, 255, 255, 0.08); --line2: rgba(255, 255, 255, 0.14);
+    --text: #e9ebef; --dim: #9aa1ad; --dim2: #6f7682;
+    --ok: #34d399; --warn: #fbbf24; --acc: #60a5fa; --bad: #f87171;
+    --r: 14px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { color-scheme: dark; }
+  body { min-height: 100vh; color: var(--text); font: 14px/1.5 "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    background: radial-gradient(1100px 600px at 10% -10%, #1d2f4a55, transparent 60%),
+                radial-gradient(900px 520px at 100% 0%, #1b3b3355, transparent 60%),
+                linear-gradient(180deg, var(--bg1), var(--bg0)); background-attachment: fixed; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 22px 60px; }
+  header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 22px; }
+  .logo { width: 42px; height: 42px; border-radius: 50%; flex: none;
+    background: radial-gradient(circle at 35% 30%, #fff4, transparent 60%), var(--ok); box-shadow: 0 0 0 5px #34d39922; }
+  h1 { font-size: 20px; font-weight: 650; letter-spacing: .3px; }
+  .sub { color: var(--dim); font-size: 12.5px; }
+  .pills { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line2); background: var(--glass2); color: var(--dim); white-space: nowrap; }
+  .pill.ok { color: var(--ok); border-color: #34d39955; }
+  .pill.warn { color: var(--warn); border-color: #fbbf2455; }
+  .pill.bad { color: var(--bad); border-color: #f8717155; }
+  .grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 880px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--glass); border: 1px solid var(--line); border-radius: var(--r); padding: 18px 18px 16px;
+    backdrop-filter: blur(18px) saturate(1.2); -webkit-backdrop-filter: blur(18px) saturate(1.2);
+    box-shadow: 0 10px 30px rgba(0,0,0,.28); margin-bottom: 18px; }
+  .card h2 { font-size: 15px; font-weight: 650; display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .card h2 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--acc); }
+  .card .desc { color: var(--dim); font-size: 12.5px; margin-bottom: 14px; }
+  .presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; margin-bottom: 14px; }
+  .preset { text-align: left; border: 1px solid var(--line); background: var(--glass2); color: var(--text); border-radius: 11px;
+    padding: 9px 10px; cursor: pointer; font: inherit; transition: border-color .15s, background .15s, transform .08s; }
+  .preset:hover { border-color: var(--line2); background: #ffffff0d; }
+  .preset:active { transform: scale(.98); }
+  .preset.on { border-color: var(--acc); background: #60a5fa1a; box-shadow: 0 0 0 1px #60a5fa44 inset; }
+  .preset b { display: block; font-size: 13px; font-weight: 600; }
+  .preset span { display: block; color: var(--dim2); font-size: 11px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .field { margin-bottom: 12px; }
+  .field > label, .lbl { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--dim); margin-bottom: 5px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { min-width: 0; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  @media (max-width: 520px) { .two { grid-template-columns: 1fr; } }
+  input[type=text], input[type=password], input[type=number], input[type=url], select, textarea {
+    width: 100%; border: 1px solid var(--line); border-radius: 9px; background: rgba(0,0,0,.22); color: var(--text);
+    font: inherit; font-size: 13px; padding: 8px 10px; outline: none; transition: border-color .15s, background .15s; }
+  textarea { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; min-height: 62px; resize: vertical; }
+  input:focus, select:focus, textarea:focus { border-color: var(--acc); background: rgba(0,0,0,.32); }
+  input::placeholder, textarea::placeholder { color: var(--dim2); }
+  select option { background: #1b1e25; }
+  .badge { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line2); color: var(--dim); }
+  .badge.ok { color: var(--ok); border-color: #34d39955; }
+  .btn { border: 1px solid var(--line2); background: #ffffff0c; color: var(--text); border-radius: 9px; padding: 8px 14px;
+    font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; transition: background .15s, filter .15s, opacity .15s; }
+  .btn:hover { background: #ffffff18; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { background: var(--ok); color: #0b1512; border-color: transparent; font-weight: 650; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn.blue { background: #60a5fa22; border-color: #60a5fa66; color: #cfe3ff; }
+  .btn.danger { color: var(--bad); border-color: #f8717155; }
+  .btn.sm { padding: 5px 10px; font-size: 12px; }
+  .icon { width: 36px; padding: 0; display: grid; place-items: center; height: 36px; flex: none; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+  .result { font-size: 12.5px; color: var(--dim); margin-top: 10px; min-height: 18px; word-break: break-word; }
+  .result.ok { color: var(--ok); }
+  .result.bad { color: var(--bad); }
+  details { border: 1px dashed var(--line2); border-radius: 11px; padding: 8px 12px; margin: 6px 0 12px; }
+  details summary { cursor: pointer; color: var(--dim); font-size: 12.5px; user-select: none; }
+  details[open] summary { margin-bottom: 10px; }
+  /* 开关 */
+  .switch { position: relative; display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13px; color: var(--text); user-select: none; }
+  .switch input { position: absolute; opacity: 0; pointer-events: none; }
+  .switch .tr { width: 38px; height: 22px; border-radius: 999px; background: #ffffff1c; position: relative; transition: background .18s; flex: none; }
+  .switch .tr::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .18s; }
+  .switch input:checked + .tr { background: var(--ok); }
+  .switch input:checked + .tr::after { transform: translateX(16px); }
+  .switch input:focus-visible + .tr { box-shadow: 0 0 0 2px var(--acc); }
+  .toggles { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+  .hint { color: var(--dim2); font-size: 11.5px; margin-top: 4px; }
+  /* 分段选择 */
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: rgba(0,0,0,.2); flex-wrap: wrap; }
+  .seg button { border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 12.5px; padding: 7px 13px; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { background: #60a5fa26; color: var(--text); }
+  input[type=range] { width: 100%; -webkit-appearance: none; appearance: none; height: 4px; border-radius: 999px; background: rgba(255,255,255,.16); outline: none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 15px; height: 15px; border-radius: 50%; background: var(--acc); border: 2px solid #0e1417; cursor: pointer; }
+  input[type=range]::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; background: var(--acc); border: 2px solid #0e1417; cursor: pointer; }
+  .val { min-width: 52px; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+  .profiles { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; max-height: 210px; overflow: auto; }
+  .prof { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--glass2); }
+  .prof.on { border-color: #34d39966; background: #34d39912; }
+  .prof .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .prof .nm small { color: var(--dim2); margin-left: 6px; }
+  .empty { color: var(--dim2); font-size: 12.5px; padding: 4px 2px; }
+  .ack-out { margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: #34d39910; border: 1px solid #34d39933; display: none; }
+  .ack-out.show { display: block; animation: pop .2s ease; }
+  .ack-out .ph { font-size: 18px; font-weight: 600; }
+  .ack-out .meta { color: var(--dim); font-size: 12px; margin-top: 3px; }
+  @keyframes pop { from { opacity: 0; transform: translateY(3px) } to { opacity: 1; transform: none } }
+  .path { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--dim); word-break: break-all; background: rgba(0,0,0,.25);
+    border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; }
+  .toast { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(20px); opacity: 0; pointer-events: none;
+    background: rgba(20,22,27,.96); border: 1px solid var(--line2); color: var(--text); padding: 10px 16px; border-radius: 12px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.4); font-size: 13px; transition: opacity .2s, transform .2s; z-index: 10; max-width: 90vw; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.ok { border-color: #34d39966; } .toast.bad { border-color: #f8717188; }
+  .sticky { position: sticky; bottom: 12px; z-index: 5; display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+  .sticky .btn.primary { box-shadow: 0 8px 24px rgba(52,211,153,.25); padding: 10px 20px; font-size: 14px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo" aria-hidden="true"></div>
+    <div>
+      <h1>AgentVoice 设置</h1>
+      <div class="sub">本地配置后台 · 只在本机 127.0.0.1 访问 · 保存后立即生效，无需重启</div>
+    </div>
+    <div class="pills">
+      <span class="pill" id="pSvc">连接中…</span>
+      <span class="pill" id="pEp">模型：-</span>
+      <span class="pill" id="pAck">拟人承接：-</span>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div>
+      <!-- ================= 模型与 API ================= -->
+      <section class="card" id="secChat">
+        <h2><span class="dot"></span>模型与 API 接入</h2>
+        <div class="desc">选一个预设，填上你自己的 API Key 和模型名即可。用于 <b>av chat</b> 极速对话、AI 实时承接，以及（默认复用时）桌面操控。</div>
+        <div class="presets" id="presets"></div>
+        <div class="field">
+          <label for="cBase">Base URL</label>
+          <input id="cBase" type="url" placeholder="https://.../v1" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="cKey">API Key <span class="badge" id="cKeyBadge">未配置</span></label>
+          <div class="row">
+            <input id="cKey" type="password" placeholder="sk-...（留空则保持已保存的密钥不变）" autocomplete="new-password" spellcheck="false">
+            <button class="btn icon" id="cKeyEye" type="button" title="显示 / 隐藏">👁</button>
+            <button class="btn danger sm" id="cKeyClear" type="button" title="保存时清除已保存的密钥">清除</button>
+          </div>
+          <div class="hint" id="cKeyHint">密钥只保存在本机配置文件里，页面和接口只显示脱敏后的值。</div>
+        </div>
+        <div class="two">
+          <div class="field">
+            <label for="cModel">模型名</label>
+            <input id="cModel" type="text" placeholder="例如 deepseek-chat / qwen-flash" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="field">
+            <span class="lbl">慢思考</span>
+            <label class="switch"><input id="cThink" type="checkbox"><span class="tr"></span><span>开启（更慢，一般建议关闭）</span></label>
+          </div>
+        </div>
+        <details>
+          <summary>高级：自定义结构模型（wire_format / 鉴权 / 额外请求头与请求体）</summary>
+          <div class="two">
+            <div class="field">
+              <label for="cWire">接口格式 wire_format</label>
+              <select id="cWire"></select>
+            </div>
+            <div class="field">
+              <label for="cAuth">鉴权方式 auth</label>
+              <input id="cAuth" type="text" placeholder="留空自动；bearer / x-api-key / none / header:名字" spellcheck="false">
+            </div>
+          </div>
+          <div class="field">
+            <label for="cHeaders">extra_headers（JSON 对象）</label>
+            <textarea id="cHeaders" placeholder='{"X-Custom": "value"}' spellcheck="false"></textarea>
+          </div>
+          <div class="field">
+            <label for="cBody">extra_body（JSON 对象，合并进请求体）</label>
+            <textarea id="cBody" placeholder='{"top_p": 0.8}' spellcheck="false"></textarea>
+          </div>
+        </details>
+        <div class="actions">
+          <button class="btn blue" id="cTest" type="button">测试连接</button>
+          <button class="btn primary" id="cSave" type="button">保存并立即生效</button>
+        </div>
+        <div class="result" id="cResult"></div>
+      </section>
+
+      <!-- ================= 桌面操控模型 ================= -->
+      <section class="card" id="secDesk">
+        <h2><span class="dot" style="background:var(--warn)"></span>桌面操控模型</h2>
+        <div class="desc">python -m desktop / av desktop 在没设环境变量时读这里。默认直接复用上面的对话模型。</div>
+        <div class="toggles">
+          <label class="switch"><input id="dReuse" type="checkbox"><span class="tr"></span><span>复用对话模型配置</span></label>
+        </div>
+        <div id="dOwn">
+          <div class="two">
+            <div class="field">
+              <label for="dPreset">预设</label>
+              <select id="dPreset"></select>
+            </div>
+            <div class="field">
+              <label for="dWire">接口格式</label>
+              <select id="dWire"></select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="dBase">Base URL</label>
+            <input id="dBase" type="url" placeholder="https://.../v1" spellcheck="false" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="dKey">API Key <span class="badge" id="dKeyBadge">未配置</span></label>
+            <div class="row">
+              <input id="dKey" type="password" placeholder="留空则保持已保存的密钥不变" autocomplete="new-password" spellcheck="false">
+              <button class="btn icon" id="dKeyEye" type="button" title="显示 / 隐藏">👁</button>
+              <button class="btn danger sm" id="dKeyClear" type="button">清除</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="dModel">模型名（建议支持看图）</label>
+            <input id="dModel" type="text" placeholder="例如 qwen-vl-max" spellcheck="false" autocomplete="off">
+          </div>
+        </div>
+        <details>
+          <summary>坐标空间与动作协议</summary>
+          <div class="two">
+            <div class="field">
+              <label for="dCoord">coord_space</label>
+              <select id="dCoord">
+                <option value="norm1000">norm1000（0–1000 归一化）</option>
+                <option value="norm1">norm1（0–1）</option>
+                <option value="pixel">pixel（屏幕像素）</option>
+                <option value="image_pixel">image_pixel（截图像素）</option>
+                <option value="box_yx">box_yx（Gemini 框）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="dProto">action_protocol</label>
+              <select id="dProto">
+                <option value="streaming_dsl">streaming_dsl（逐行 DSL）</option>
+                <option value="json_actions">json_actions</option>
+                <option value="tool_call">tool_call（函数调用）</option>
+              </select>
+            </div>
+          </div>
+        </details>
+        <div class="actions">
+          <button class="btn blue" id="dTest" type="button">测试桌面模型连接</button>
+        </div>
+        <div class="result" id="dResult"></div>
+      </section>
+
+      <!-- ================= 多配置方案 ================= -->
+      <section class="card" id="secProf">
+        <h2><span class="dot" style="background:#a78bfa"></span>多配置方案</h2>
+        <div class="desc">把当前的对话 + 桌面模型配置存成命名方案，一键切换（例如“百炼极速”“本地 Ollama”）。</div>
+        <div class="profiles" id="profList"></div>
+        <div class="row">
+          <input id="profName" type="text" placeholder="方案名，例如：百炼极速" maxlength="40">
+          <button class="btn" id="profSave" type="button">保存为方案</button>
+        </div>
+        <div class="hint">保存方案会先把上面表单里的修改一并保存。</div>
+      </section>
+    </div>
+
+    <div>
+      <!-- ================= 拟人承接 ================= -->
+      <section class="card" id="secAck">
+        <h2><span class="dot" style="background:var(--ok)"></span>AI 实时拟人承接</h2>
+        <div class="desc">你说完话、主 Agent 还在思考时，先根据你刚说的内容回一句有人味儿的短话（“好，帮你瞅瞅内存”），不再复读“嗯，我看一下”。主 Agent 一开口立刻让位。</div>
+        <div class="toggles">
+          <label class="switch"><input id="aOn" type="checkbox"><span class="tr"></span><span>启用即时承接</span></label>
+          <label class="switch"><input id="aAi" type="checkbox"><span class="tr"></span><span>用 AI 实时生成（关闭则用按话题区分的本地短句）</span></label>
+        </div>
+        <div class="field">
+          <span class="lbl">触发延迟：主 Agent 超过这个时间还没开口才说</span>
+          <div class="row"><input id="aDelay" type="range" min="0.2" max="5" step="0.05"><span class="val" id="aDelayV">0.85s</span></div>
+        </div>
+        <div class="field">
+          <span class="lbl">AI 生成超时：超过就改用本地短句</span>
+          <div class="row"><input id="aTimeout" type="range" min="0.5" max="6" step="0.1"><span class="val" id="aTimeoutV">1.8s</span></div>
+        </div>
+        <div class="field">
+          <label for="aStyle">语气风格（可选）</label>
+          <input id="aStyle" type="text" maxlength="120" placeholder="例如：活泼一点、像老朋友；或：沉稳专业">
+        </div>
+        <div class="field">
+          <label for="aTry">试一句即时反应</label>
+          <div class="row">
+            <input id="aTry" type="text" maxlength="300" placeholder="输入一句你可能会说的话，例如：电脑内存怎么又满了" value="帮我看看电脑内存为什么占满了">
+            <button class="btn blue" id="aTryBtn" type="button">试一下</button>
+          </div>
+        </div>
+        <div class="ack-out" id="aOut"><div class="ph" id="aPhrase"></div><div class="meta" id="aMeta"></div></div>
+      </section>
+
+      <!-- ================= 语音与避让 ================= -->
+      <section class="card" id="secPref">
+        <h2><span class="dot" style="background:#f472b6"></span>语音与媒体避让</h2>
+        <div class="desc">只调 AgentVoice 自己的音量，不动电脑主音量；对话时自动压低 / 暂停其他软件的声音。</div>
+        <div class="field">
+          <span class="lbl">AgentVoice 独立音量</span>
+          <div class="row"><input id="pVol" type="range" min="0" max="150" step="5"><span class="val" id="pVolV">100%</span></div>
+        </div>
+        <div class="field">
+          <span class="lbl">其他软件声音避让</span>
+          <div class="seg" id="pDuck">
+            <button type="button" data-v="duck">压低</button>
+            <button type="button" data-v="mute">静音</button>
+            <button type="button" data-v="pause">暂停</button>
+            <button type="button" data-v="off">关闭</button>
+          </div>
+        </div>
+        <div class="field" id="pLevelRow">
+          <span class="lbl">压低到原音量的</span>
+          <div class="row"><input id="pLevel" type="range" min="0" max="80" step="1"><span class="val" id="pLevelV">12%</span></div>
+        </div>
+        <div class="field">
+          <label for="pKeep">对话记录保留天数（0 = 永久）</label>
+          <input id="pKeep" type="number" min="0" max="3650" step="1" placeholder="30">
+        </div>
+        <div class="field">
+          <span class="lbl">配置文件位置</span>
+          <div class="path" id="pPath">-</div>
+          <div class="hint" id="pPathHint"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="sticky">
+    <button class="btn" id="reload" type="button">重新载入</button>
+    <button class="btn primary" id="saveAll" type="button">保存全部并立即生效</button>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const API = location.protocol.startsWith("http") ? "" : "http://127.0.0.1:8765";
+const $ = (id) => document.getElementById(id);
+let data = null;            // GET /api/settings 的返回
+let chatPreset = "custom";
+let duckMode = "duck";
+const clearKey = { chat: false, desktop: false };
+let toastTimer = 0;
+
+function toast(msg, kind) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.className = "toast show " + (kind || "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = "toast"; }, 2600);
+}
+
+async function api(path, opts) {
+  const r = await fetch(API + path, Object.assign({ headers: { "Content-Type": "application/json" } }, opts || {}));
+  let j = {};
+  try { j = await r.json(); } catch (_) { j = { error: "响应不是 JSON" }; }
+  if (!r.ok && !j.error) j.error = `HTTP ${r.status}`;
+  return j;
+}
+
+function jsonText(v) {
+  return v && Object.keys(v).length ? JSON.stringify(v, null, 2) : "";
+}
+function parseJsonField(id, name) {
+  const s = $(id).value.trim();
+  if (!s) return {};
+  try {
+    const v = JSON.parse(s);
+    if (v && typeof v === "object" && !Array.isArray(v)) return v;
+  } catch (_) {}
+  throw new Error(`${name} 不是有效的 JSON 对象`);
+}
+
+function fillSelect(sel, items, cur) {
+  sel.innerHTML = "";
+  for (const [v, label] of items) {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = label;
+    sel.appendChild(o);
+  }
+  if (cur !== undefined) sel.value = cur;
+}
+
+function keyBadge(badgeId, hintId, sec, which) {
+  const b = $(badgeId);
+  if (clearKey[which]) { b.textContent = "保存时清除"; b.className = "badge"; return; }
+  if (sec.api_key_set) { b.textContent = "已配置 " + sec.api_key_masked; b.className = "badge ok"; }
+  else { b.textContent = "未配置"; b.className = "badge"; }
+}
+
+function renderPresets() {
+  const box = $("presets");
+  box.innerHTML = "";
+  for (const [id, p] of Object.entries(data.presets)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "preset" + (id === chatPreset ? " on" : "");
+    const t = document.createElement("b"); t.textContent = p.label;
+    const s = document.createElement("span"); s.textContent = p.model || p.note || "自定义";
+    s.title = p.note || "";
+    b.append(t, s);
+    b.onclick = () => applyPreset(id);
+    box.appendChild(b);
+  }
+}
+
+function applyPreset(id) {
+  const p = data.presets[id];
+  chatPreset = id;
+  if (id !== "custom") {
+    $("cBase").value = p.base_url || "";
+    $("cModel").value = p.model || "";
+  }
+  $("cWire").value = p.wire_format || "openai_chat";
+  $("cAuth").value = id === "ollama" ? "none" : "";
+  renderPresets();
+  $("cKey").focus();
+}
+
+function renderProfiles(s) {
+  const box = $("profList");
+  box.innerHTML = "";
+  const names = Object.keys(s.profiles || {});
+  if (!names.length) {
+    const e = document.createElement("div"); e.className = "empty"; e.textContent = "还没有保存的方案。";
+    box.appendChild(e); return;
+  }
+  for (const name of names) {
+    const p = s.profiles[name];
+    const row = document.createElement("div");
+    row.className = "prof" + (name === s.active_profile ? " on" : "");
+    const nm = document.createElement("div"); nm.className = "nm";
+    nm.textContent = p.label || name;
+    const sm = document.createElement("small");
+    sm.textContent = `${p.chat.model || "未填模型"}${p.chat.api_key_set ? "" : " · 无密钥"}${name === s.active_profile ? " · 当前" : ""}`;
+    nm.appendChild(sm);
+    const sw = document.createElement("button"); sw.className = "btn sm"; sw.type = "button"; sw.textContent = "切换";
+    sw.disabled = name === s.active_profile;
+    sw.onclick = () => profileAction("switch", name);
+    const del = document.createElement("button"); del.className = "btn sm danger"; del.type = "button"; del.textContent = "删除";
+    del.onclick = () => { if (confirm(`删除方案「${p.label || name}」？`)) deleteProfile(name); };
+    row.append(nm, sw, del);
+    box.appendChild(row);
+  }
+}
+
+function setDuck(v) {
+  duckMode = v;
+  document.querySelectorAll("#pDuck button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  $("pLevelRow").classList.toggle("hidden", v !== "duck");
+}
+
+function renderStatus() {
+  const st = data.status || {};
+  const svc = $("pSvc");
+  svc.textContent = `服务：${({ idle: "空闲", listening: "在听", speaking: "在说", muted: "已静音" })[st.state] || st.state || "在线"}`;
+  svc.className = "pill ok";
+  const ep = st.chat_endpoint || {};
+  const src = { env: "环境变量", settings: "本页配置", opencode: "opencode.json", none: "未配置" }[ep.source] || ep.source;
+  $("pEp").textContent = ep.usable ? `模型：${ep.model || "?"}（${src}）` : "模型：未配置";
+  $("pEp").className = "pill " + (ep.usable ? "ok" : "warn");
+  const ack = (data.settings || {}).smart_ack || {};
+  const ai = (st.smart_ack || {}).ai_available;
+  $("pAck").textContent = !ack.enabled ? "拟人承接：关闭" : (ai ? "拟人承接：AI 实时" : "拟人承接：本地短句");
+  $("pAck").className = "pill " + (!ack.enabled ? "" : (ai ? "ok" : "warn"));
+}
+
+function render() {
+  const s = data.settings;
+  const wires = (data.wire_formats || []).map((w) => [w, w]);
+  // chat
+  chatPreset = s.chat.preset || "custom";
+  renderPresets();
+  $("cBase").value = s.chat.base_url || "";
+  $("cKey").value = "";
+  $("cModel").value = s.chat.model || "";
+  $("cThink").checked = s.chat.thinking === "on";
+  fillSelect($("cWire"), wires, s.chat.wire_format || "openai_chat");
+  $("cAuth").value = s.chat.auth || "";
+  $("cHeaders").value = jsonText(s.chat.extra_headers);
+  $("cBody").value = jsonText(s.chat.extra_body);
+  clearKey.chat = false; keyBadge("cKeyBadge", "cKeyHint", s.chat, "chat");
+  // desktop
+  const d = s.desktop;
+  $("dReuse").checked = !!d.reuse_chat;
+  $("dOwn").classList.toggle("hidden", !!d.reuse_chat);
+  fillSelect($("dPreset"), Object.entries(data.presets).map(([k, p]) => [k, p.label]), d.preset || "custom");
+  fillSelect($("dWire"), wires, d.wire_format || "openai_chat");
+  $("dBase").value = d.base_url || "";
+  $("dKey").value = "";
+  $("dModel").value = d.model || "";
+  $("dCoord").value = d.coord_space || "norm1000";
+  $("dProto").value = d.action_protocol || "streaming_dsl";
+  clearKey.desktop = false; keyBadge("dKeyBadge", null, d, "desktop");
+  // smart ack
+  const a = s.smart_ack;
+  $("aOn").checked = !!a.enabled;
+  $("aAi").checked = !!a.ai_enabled;
+  $("aDelay").value = a.delay_s; $("aDelayV").textContent = Number(a.delay_s).toFixed(2) + "s";
+  $("aTimeout").value = a.timeout_s; $("aTimeoutV").textContent = Number(a.timeout_s).toFixed(1) + "s";
+  $("aStyle").value = a.style_hint || "";
+  // prefs
+  const p = s.preferences;
+  const vol = Math.round((p.volume == null ? 1 : p.volume) * 100);
+  $("pVol").value = vol; $("pVolV").textContent = vol + "%";
+  setDuck(p.media_duck_mode || "duck");
+  const lv = Math.round((p.media_duck_level == null ? 0.12 : p.media_duck_level) * 100);
+  $("pLevel").value = lv; $("pLevelV").textContent = lv + "%";
+  $("pKeep").value = p.history_keep_days == null ? "" : p.history_keep_days;
+  $("pPath").textContent = data.config_path || "（仅内存，未落盘）";
+  $("pPathHint").textContent = data.load_error || (data.persist ? "升级或重装程序不会丢失这里的配置。" : "当前为测试 / 隔离模式，配置不会写入磁盘。");
+  renderProfiles(s);
+  renderStatus();
+}
+
+function endpointPatch(prefix, which) {
+  const out = {};
+  const key = $(prefix + "Key").value.trim();
+  if (key) out.api_key = key;
+  if (clearKey[which]) out.clear_api_key = true;
+  out.base_url = $(prefix + "Base").value.trim();
+  out.model = $(prefix + "Model").value.trim();
+  out.wire_format = $(prefix + "Wire").value;
+  return out;
+}
+
+function collect() {
+  const chat = endpointPatch("c", "chat");
+  chat.preset = chatPreset;
+  chat.thinking = $("cThink").checked ? "on" : "off";
+  chat.auth = $("cAuth").value.trim();
+  chat.extra_headers = parseJsonField("cHeaders", "extra_headers");
+  chat.extra_body = parseJsonField("cBody", "extra_body");
+  const desktop = { reuse_chat: $("dReuse").checked, coord_space: $("dCoord").value, action_protocol: $("dProto").value };
+  if (!desktop.reuse_chat) Object.assign(desktop, endpointPatch("d", "desktop"), { preset: $("dPreset").value });
+  else if (clearKey.desktop) desktop.clear_api_key = true;
+  const keep = $("pKeep").value.trim();
+  return {
+    chat, desktop,
+    smart_ack: { enabled: $("aOn").checked, ai_enabled: $("aAi").checked, delay_s: Number($("aDelay").value),
+                 timeout_s: Number($("aTimeout").value), style_hint: $("aStyle").value.trim() },
+    preferences: { volume: Number($("pVol").value) / 100, media_duck_mode: duckMode,
+                   media_duck_level: Number($("pLevel").value) / 100, history_keep_days: keep === "" ? null : Number(keep) },
+  };
+}
+
+async function load() {
+  try {
+    const j = await api("/api/settings");
+    if (j.error) throw new Error(j.error);
+    data = j;
+    render();
+  } catch (e) {
+    $("pSvc").textContent = "服务未连接"; $("pSvc").className = "pill bad";
+    toast("连不上 AgentVoice 服务：" + e.message, "bad");
+  }
+}
+
+async function save(btn) {
+  let patch;
+  try { patch = collect(); } catch (e) { toast(e.message, "bad"); return null; }
+  if (btn) btn.disabled = true;
+  try {
+    const j = await api("/api/settings", { method: "POST", body: JSON.stringify(patch) });
+    if (j.error || j.ok === false) { toast("保存失败：" + (j.error || "未知错误"), "bad"); return null; }
+    data = j; render();
+    toast("已保存，立即生效 ✓", "ok");
+    return j;
+  } catch (e) {
+    toast("保存失败：" + e.message, "bad"); return null;
+  } finally { if (btn) btn.disabled = false; }
+}
+
+async function testConn(target) {
+  const out = $(target === "chat" ? "cResult" : "dResult");
+  const btn = $(target === "chat" ? "cTest" : "dTest");
+  let body;
+  try {
+    if (target === "chat") {
+      const c = collect().chat;
+      body = { target, base_url: c.base_url, model: c.model, wire_format: c.wire_format, auth: c.auth,
+               extra_headers: c.extra_headers, extra_body: c.extra_body, api_key: $("cKey").value.trim() };
+    } else if ($("dReuse").checked) {
+      body = { target };
+    } else {
+      body = { target, base_url: $("dBase").value.trim(), model: $("dModel").value.trim(), wire_format: $("dWire").value,
+               api_key: $("dKey").value.trim() };
+    }
+  } catch (e) { out.className = "result bad"; out.textContent = e.message; return; }
+  btn.disabled = true;
+  out.className = "result"; out.textContent = "测试中…";
+  try {
+    const r = await api("/api/settings/test", { method: "POST", body: JSON.stringify(body) });
+    if (r.ok) { out.className = "result ok"; out.textContent = `✓ 连通，首响 ${Math.round(r.latency_ms)} ms · 模型回复：${r.reply || "（空）"}`; }
+    else { out.className = "result bad"; out.textContent = `✗ ${r.error || "失败"}${r.latency_ms ? `（${Math.round(r.latency_ms)} ms）` : ""}`; }
+  } catch (e) { out.className = "result bad"; out.textContent = "✗ " + e.message; }
+  finally { btn.disabled = false; }
+}
+
+async function tryAck() {
+  const text = $("aTry").value.trim();
+  if (!text) { toast("先输入一句话", "bad"); return; }
+  const btn = $("aTryBtn");
+  btn.disabled = true;
+  btn.textContent = "生成中…";
+  try {
+    const r = await api("/api/settings/preview_ack", { method: "POST", body: JSON.stringify({ text, timeout_s: Number($("aTimeout").value) }) });
+    if (r.error && !r.phrase) throw new Error(r.error);
+    $("aPhrase").textContent = r.phrase;
+    const src = r.source === "ai" ? "AI 实时生成" : "本地话题短句";
+    $("aMeta").textContent = `${src} · ${Math.round(r.latency_ms)} ms${r.error ? " · " + r.error : ""}${!r.ai_available && r.source !== "ai" ? " · 未配置可用模型或已关闭 AI 生成" : ""}`;
+    $("aOut").classList.add("show");
+  } catch (e) { toast("试用失败：" + e.message, "bad"); }
+  finally { btn.disabled = false; btn.textContent = "试一下"; }
+}
+
+async function profileAction(action, name) {
+  const body = { action, name };
+  if (action === "save") {
+    try { Object.assign(body, collect()); } catch (e) { toast(e.message, "bad"); return; }
+    delete body.smart_ack; delete body.preferences;
+  }
+  const j = await api("/api/settings/profiles", { method: "POST", body: JSON.stringify(body) });
+  if (j.error || j.ok === false) { toast(j.error || "操作失败", "bad"); return; }
+  data = j; render();
+  toast(action === "switch" ? `已切换到「${name}」并立即生效` : `方案「${name}」已保存`, "ok");
+}
+
+async function deleteProfile(name) {
+  const j = await api("/api/settings/profiles", { method: "DELETE", body: JSON.stringify({ name }) });
+  if (j.error || j.ok === false) { toast(j.error || "删除失败", "bad"); return; }
+  data = j; render();
+  toast(`已删除「${name}」`, "ok");
+}
+
+function eye(inputId, btnId) {
+  $(btnId).onclick = () => { const i = $(inputId); i.type = i.type === "password" ? "text" : "password"; };
+}
+eye("cKey", "cKeyEye"); eye("dKey", "dKeyEye");
+$("cKeyClear").onclick = () => { clearKey.chat = !clearKey.chat; $("cKey").value = ""; keyBadge("cKeyBadge", null, data.settings.chat, "chat"); };
+$("dKeyClear").onclick = () => { clearKey.desktop = !clearKey.desktop; $("dKey").value = ""; keyBadge("dKeyBadge", null, data.settings.desktop, "desktop"); };
+$("cBase").addEventListener("input", () => { if (chatPreset !== "custom") { chatPreset = "custom"; renderPresets(); } });
+$("dReuse").onchange = () => $("dOwn").classList.toggle("hidden", $("dReuse").checked);
+$("dPreset").onchange = () => {
+  const p = data.presets[$("dPreset").value];
+  if (p && $("dPreset").value !== "custom") { $("dBase").value = p.base_url; $("dModel").value = p.model; $("dWire").value = p.wire_format; }
+};
+$("aDelay").oninput = () => { $("aDelayV").textContent = Number($("aDelay").value).toFixed(2) + "s"; };
+$("aTimeout").oninput = () => { $("aTimeoutV").textContent = Number($("aTimeout").value).toFixed(1) + "s"; };
+$("pVol").oninput = () => { $("pVolV").textContent = $("pVol").value + "%"; };
+$("pLevel").oninput = () => { $("pLevelV").textContent = $("pLevel").value + "%"; };
+document.querySelectorAll("#pDuck button").forEach((b) => { b.onclick = () => setDuck(b.dataset.v); });
+$("cTest").onclick = () => testConn("chat");
+$("dTest").onclick = () => testConn("desktop");
+$("cSave").onclick = (e) => save(e.currentTarget);
+$("saveAll").onclick = (e) => save(e.currentTarget);
+$("reload").onclick = load;
+$("aTryBtn").onclick = tryAck;
+$("aTry").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); tryAck(); } });
+$("profSave").onclick = () => {
+  const name = $("profName").value.trim();
+  if (!name) { toast("先起个方案名", "bad"); $("profName").focus(); return; }
+  profileAction("save", name).then(() => { $("profName").value = ""; });
+};
+load();
+</script>
+</body>
+</html>
