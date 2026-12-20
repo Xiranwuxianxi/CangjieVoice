@@ -526,6 +526,29 @@ if __name__ == "__main__":
     unittest.main()
 
 class DirectIsolationRegression(unittest.TestCase):
+    def test_direct_ack_suppressed_and_vad_ducks_and_interrupt_drains_queue(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            svc = make_svc(Path(directory))
+            svc.settings.update({"brain_mode": "direct"})
+            svc._brain_process = FakeProcess([])
+            with mock.patch.object(svc, "_ack_conf") as conf:
+                svc._arm_think_ack("agent", "a sufficiently long phrase")
+                conf.assert_not_called()
+            svc.a.out = ""
+            svc.vad = mock.Mock()
+            svc.vad.is_speech_detected.return_value = True
+            svc.vad.empty.return_value = True
+            svc.last_listen = 0
+            svc.ducker = mock.Mock()
+            svc.ducker.config.idle = False
+            svc.process_chunk(np.zeros(512, np.float32), now=1)
+            svc.ducker.touch.assert_called_with("user_vad", ttl_s=0.2)
+            svc.say_queue.put(("agent", "queued"))
+            svc.async_pending = 1
+            svc.trigger_interrupt()
+            self.assertTrue(svc.say_queue.empty())
+            self.assertEqual(svc.async_pending, 0)
+
     def test_competing_listeners_and_switch(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             svc = make_svc(Path(directory))

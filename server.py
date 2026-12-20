@@ -380,6 +380,7 @@ class VoiceService:
         self.say_lock = threading.Lock()  # 同一时间只有一个 agent 在说
         self.listeners: dict[str, int] = {}  # agent → 正在等待的 listen 数
         self.speaking_agent = ""
+        self.user_speaking = False
         self.muted = False
         self.mode = "vad"  # vad=自动断句；ptt=按住说话
         self.ptt_buf: list[np.ndarray] | None = None
@@ -698,14 +699,22 @@ class VoiceService:
         self.ring.write(chunk)
         self.vad.accept_waveform(chunk)
         speech = self.vad.is_speech_detected()
-        if speech and (self.listeners or time.time() - self.last_listen < ACTIVE_WINDOW or self.ducker.config.idle):
+        self.user_speaking = bool(speech)
+        if speech:
+            self._cancel_think_ack()
+            if not self.speaking_agent and self.player.busy(0):
+                self.player.stop()
+        if speech and (self.listeners or self._direct_brain_alive() or time.time() - self.last_listen < ACTIVE_WINDOW or self.ducker.config.idle):
             self.ducker.touch("user_vad", ttl_s=0.2)
         self.speech_run = self.speech_run + len(chunk) if speaking and speech else 0
         if (self.full_duplex and speaking and not self.interrupt.is_set() and self.speech_run > engine.SR * BARGE_WINDOW
-                and time.time() - self.say_start > BARGE_DELAY and now - self.last_check > BARGE_POLL):
+                and time.time() - self.say_start > BARGE_DELAY):
             # 开口 BARGE_DELAY 秒后就开始判；先识别这段声音，确认是“人说的新内容”或快词才打断
-            self.last_check = now
-            self.submit_probe(self.ring.last(min(self.speech_run, int(engine.SR * PROBE_MAX_S))))
+            if self.aec is not None and float(np.sqrt(np.mean(chunk ** 2))) >= 0.018:
+                self.trigger_interrupt("vad")
+            elif now - self.last_check > BARGE_POLL:
+                self.last_check = now
+                self.submit_probe(self.ring.last(min(self.speech_run, int(engine.SR * PROBE_MAX_S))))
         pre = int(engine.SR * PRE_ROLL_S)
         while not self.vad.empty():
             seg = np.asarray(self.vad.front.samples, np.float32)
@@ -784,6 +793,8 @@ class VoiceService:
 
     def _arm_think_ack(self, agent: str, text: str):
         """listen() 交付用户话的瞬间调用：立刻在后台并行生成承接，本函数零等待返回。"""
+        if self._direct_routing_active():
+            return
         conf = self._ack_conf()
         if conf is None:
             return
@@ -803,7 +814,7 @@ class VoiceService:
 
     def _ack_blocked(self, seq: int, ev: threading.Event) -> bool:
         return (ev.is_set() or seq != self._ack_seq or self.muted or bool(self.speaking_agent)
-                or self.interrupt.is_set() or self.voice is None or self.player is None)
+                or getattr(self, "user_speaking", False) or self.interrupt.is_set() or self.voice is None or self.player is None)
 
     def _think_ack_worker(self, seq: int, ev: threading.Event, agent: str, text: str, conf: dict):
         t0 = time.monotonic()
@@ -961,12 +972,23 @@ class VoiceService:
         return url
 
     # ---------- 打断 ----------
+    def _clear_say_queue(self):
+        while True:
+            try:
+                self.say_queue.get_nowait()
+            except queue.Empty:
+                break
+            with self.async_cv:
+                self.async_pending = max(0, self.async_pending - 1)
+                self.async_cv.notify_all()
+
     def trigger_interrupt(self, probe: str = "", grace: float = INTERRUPT_GRACE):
         """立即停播并开一个归属窗口：grace 秒内落地的用户整句都交给被打断的 agent。"""
         self._cancel_think_ack()
         agent = self.speaking_agent
         self.player.stop()
         self.interrupt.set()
+        self._clear_say_queue()
         with self.heard_lock:
             self.interrupt_epoch += 1
             if agent:
@@ -1306,6 +1328,11 @@ class VoiceService:
             agent, text = item[0], item[1]
             record = item[2] if len(item) > 2 else True
             try:
+                deadline = time.monotonic() + 0.35
+                while getattr(self, "user_speaking", False) and time.monotonic() < deadline:
+                    time.sleep(0.025)
+                if getattr(self, "user_speaking", False):
+                    continue
                 r = self.say(agent, text, record=record)
                 if r.get("heard"):  # 没人在等这次播报的结果：用户插的话交给下一次 listen
                     self.queue_utterance(r["heard"])

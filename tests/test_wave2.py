@@ -376,6 +376,15 @@ class TestQuickStop(unittest.TestCase):
 
 
 class TestInterrupt(TempDirCase):
+    def test_trigger_interrupt_clears_async_say_queue(self):
+        svc = self._svc()
+        for text in ("one", "two", "three"):
+            svc.say_queue.put(("agent", text))
+        svc.async_pending = 3
+        svc.trigger_interrupt("vad")
+        self.assertTrue(svc.say_queue.empty())
+        self.assertEqual(svc.async_pending, 0)
+
     def _say_in_thread(self, svc, text="这是一段很长的回答，我们慢慢说。"):
         out = {}
         t = threading.Thread(target=lambda: out.setdefault("r", svc.say("claude", text)), daemon=True)
@@ -504,6 +513,26 @@ class TestMicPipeline(TempDirCase):
         svc.say_start = time.time() - 1
         svc.start_asr_worker = lambda: None  # 只看投递，不起线程
         return svc
+
+    def test_user_speech_cancels_ack_and_stops_backchannel_and_aec_barge_in(self):
+        svc = self._svc()
+        svc.vad.speech = True
+        svc.speaking_agent = ""
+        pending = threading.Event()
+        svc._ack_cancel = pending
+        svc.process_chunk(np.full(512, 0.03, np.float32), now=1)
+        self.assertTrue(pending.is_set())
+        self.assertEqual(svc.player.stopped, 1)
+        self.assertTrue(svc.user_speaking)
+        svc.speaking_agent = "agent"
+        svc.player.playing = True
+        svc.aec = mock.Mock()
+        svc.aec.near.side_effect = lambda x: x
+        with mock.patch.object(svc, "submit_probe") as probe:
+            svc.process_chunk(np.full(4096, 0.03, np.float32), now=2)
+        self.assertTrue(svc.interrupt.is_set())
+        self.assertFalse(svc.player.playing)
+        probe.assert_not_called()
 
     def test_mic_thread_never_decodes_and_probes_once(self):
         svc = self._svc()
