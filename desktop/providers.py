@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 from . import model_adapter
+from . import prefs as _prefs
 from .deepseek import (KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
                        frame_image, iter_sse, new_nonce, redact)
 from .protocol import COORD_SPACES, CoordMapper, ExecutionMode, Platform, image_dims, parse_coord_space
@@ -541,35 +542,191 @@ def action_to_dsl(a: Any, space: str = "norm1000") -> List[str]:
     return []
 
 
+# ======================================================================== 弱模型 JSON 容错修复
+
+_FENCE_RE = re.compile(r"^\s*```[\w+-]*[ \t]*\n?(.*?)\n?[ \t]*```\s*$", re.S)
+_PY_LITERALS = {"True": "true", "False": "false", "None": "null"}
+
+
+def strip_code_fence(text: str) -> str:
+    """去掉整段 Markdown 代码块围栏（```json … ```，含单行写法）；没有围栏原样返回。"""
+    s = str(text or "")
+    m = _FENCE_RE.match(s)
+    if m:
+        return m.group(1).strip()
+    t = s.strip()
+    if t.startswith("```"):  # 只有开头围栏（流式截断 / 漏写结尾）
+        t = re.sub(r"^```[\w+-]*[ \t]*\n?", "", t)
+    if t.endswith("```"):
+        t = t[:-3]
+    return t.strip()
+
+
+def normalize_jsonish(text: str) -> str:
+    """把弱模型常见的“近似 JSON”规整成标准 JSON（单遍字符扫描，字符串内部原样保留）：
+    单引号键/值 → 双引号；尾逗号删除；裸键名 {action: …} 加引号；Python 的 True/False/None → true/false/null；
+    字符串里的裸换行转成 \\n。不做任何语义猜测。"""
+    s = str(text or "")
+    out: List[str] = []
+    i, n = 0, len(s)
+    while i < n:
+        c = s[i]
+        if c in "\"'":
+            q, i, buf = c, i + 1, []
+            while i < n:
+                ch = s[i]
+                if ch == "\\" and i + 1 < n:
+                    nxt = s[i + 1]
+                    buf.append("'" if (q == "'" and nxt == "'") else ch + nxt)
+                    i += 2
+                    continue
+                if ch == q:
+                    i += 1
+                    break
+                if q == "'" and ch == '"':
+                    buf.append('\\"')
+                elif ch == "\n":
+                    buf.append("\\n")
+                elif ch == "\r":
+                    buf.append("\\r")
+                elif ch == "\t":
+                    buf.append("\\t")
+                else:
+                    buf.append(ch)
+                i += 1
+            out.append('"' + "".join(buf) + '"')
+            continue
+        if c == ",":
+            j = i + 1
+            while j < n and s[j] in " \t\r\n":
+                j += 1
+            if j >= n or s[j] in "}]":  # 尾逗号
+                i += 1
+                continue
+            out.append(c)
+            i += 1
+            continue
+        if c.isalpha() or c == "_":
+            j = i
+            while j < n and (s[j].isalnum() or s[j] in "_-"):
+                j += 1
+            word = s[i:j]
+            k = j
+            while k < n and s[k] in " \t":
+                k += 1
+            prev = next((ch for tok in reversed(out) for ch in reversed(tok) if not ch.isspace()), "")
+            if k < n and s[k] == ":" and prev in ("{", ",", ""):
+                out.append(json.dumps(word, ensure_ascii=False))
+            else:
+                out.append(_PY_LITERALS.get(word, word))
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def json_depth(text: str) -> int:
+    """字符串外未闭合的 { / [ 层数（判断多行 JSON 是否已收齐）。"""
+    depth, q, esc = 0, "", False
+    for ch in str(text or ""):
+        if q:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == q:
+                q = ""
+            continue
+        if ch in "\"'":
+            q = ch
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+    return depth
+
+
+def lenient_json_loads(text: Any) -> Any:
+    """先按标准 JSON 解析；失败时依次尝试：去代码块围栏 → 去尾逗号/单引号/裸键名规整。全部失败抛 ValueError。"""
+    if not isinstance(text, str):
+        return text
+    s = text.strip()
+    try:
+        return json.loads(s)
+    except ValueError:
+        pass
+    s = strip_code_fence(s).strip().rstrip(",").strip()
+    try:
+        return json.loads(s)
+    except ValueError:
+        pass
+    return json.loads(normalize_jsonish(s))
+
+
 class DslEmitter:
     """把模型输出（文本增量 / 工具调用）流式转换成 DSL 文本。
 
     streaming_dsl：原样透传；json_actions：按行缓冲，每凑齐一行 JSON 就转成 DSL（非 JSON 行当作 DSL 透传）；
-    tool_call：工具调用参数完整后转换；整轮没有任何工具调用时，把文本当 json_actions 兜底解析。"""
+    tool_call：工具调用参数完整后转换；整轮没有任何工具调用时，把文本当 json_actions 兜底解析。
+    repair=True 时 JSON 走 lenient_json_loads（尾逗号、单引号、Markdown 围栏），跨多行的 JSON（美化缩进输出）
+    会缓冲到括号配平再解析。"""
+
+    MAX_PENDING = 20000
 
     def __init__(self, protocol: str, space: str, repair: bool = True):
         self.protocol, self.space = protocol, space
         self.repair = bool(repair)
         self._buf = ""
         self._text = ""
+        self._pending = ""
         self._think = model_adapter.ThinkTagFilter()
         self.tool_calls = 0
         self.bad = 0
+        self.repaired = 0
+
+    def _loads(self, s: str) -> Any:
+        try:
+            return json.loads(s.rstrip(","))
+        except ValueError:
+            if not self.repair:
+                raise
+        obj = lenient_json_loads(s)
+        self.repaired += 1
+        return obj
+
+    def _emit_obj(self, s: str) -> str:
+        try:
+            obj = self._loads(s)
+        except ValueError:
+            self.bad += 1
+            return ""
+        dsl = action_to_dsl(obj, self.space)
+        if not dsl:
+            self.bad += 1
+        return "".join(d + "\n" for d in dsl)
 
     def _line(self, line: str) -> str:
         s = line.strip()
+        if self._pending:
+            closing = s.startswith("```")
+            if not closing:
+                self._pending += "\n" + s
+            if closing or json_depth(self._pending) <= 0 or len(self._pending) > self.MAX_PENDING:
+                blob, self._pending = self._pending, ""
+                return self._emit_obj(blob)
+            return ""
+        if self.repair and s.startswith("```"):
+            s = re.sub(r"^```[\w+-]*", "", s).strip()   # 单行围栏 ```json {...} ```
+            if s.endswith("```"):
+                s = s[:-3].strip()
         if not s or s.startswith("```"):
             return ""
         if s.startswith(("{", "[")):
-            try:
-                obj = json.loads(s.rstrip(","))
-            except ValueError:
-                self.bad += 1
+            if self.repair and json_depth(s) > 0:  # 多行美化 JSON：缓冲到括号配平
+                self._pending = s
                 return ""
-            dsl = action_to_dsl(obj, self.space)
-            if not dsl:
-                self.bad += 1
-            return "".join(d + "\n" for d in dsl)
+            return self._emit_obj(s)
         if self.repair:
             s = model_adapter.repair_dsl_line(s)
             if not s:
@@ -605,7 +762,7 @@ class DslEmitter:
         self.tool_calls += 1
         if isinstance(args, str):
             try:
-                args = json.loads(args or "{}")
+                args = self._loads(args or "{}")
             except ValueError:
                 self.bad += 1
                 return ""
@@ -635,13 +792,22 @@ class DslEmitter:
             self.protocol, self._buf, self._text = "json_actions", self._text, ""
             return self.text("") + self.finish(truncated)
         rest, self._buf = self._buf + flushed, ""
+        if self._pending:
+            out = self._line(rest) if rest.strip() else ""
+            if self._pending:  # 收尾仍未配平：截断时计坏行，否则尽力解析
+                blob, self._pending = self._pending, ""
+                if truncated:
+                    self.bad += 1
+                    return out
+                out += self._emit_obj(blob)
+            return out
         if not rest.strip():
             return ""
         if truncated:
             self.bad += 1
             return ""
         s = rest.strip()
-        if s.startswith(("{", "[")):
+        if s.startswith(("{", "[", "```")):
             return self._line(s)
         if self.repair:
             s = model_adapter.repair_dsl_line(s)
@@ -1071,6 +1237,11 @@ class ProviderPlanner:
     @property
     def capability(self) -> model_adapter.ModelCapabilityProfile:
         ov = None if self.spec.assist_tier in ("", "auto") else self.spec.assist_tier
+        if self.spec.name == SETTINGS_SPEC_NAME:
+            # 来自配置后台的内置桌面模型：环境变量 AV_MODEL_ASSIST > 配置后台 desktop.assist_tier（热生效）> 规格值
+            live = _prefs.assist_tier_override(self.env)
+            if live != "auto":
+                ov = live
         if ov is None and self.env is not None:
             ov = self.env.get("AV_MODEL_ASSIST", "auto")
         return model_adapter.infer_capability(
@@ -1366,11 +1537,15 @@ class DualModelPlanner:
         return st
 
 
+SETTINGS_SPEC_NAME = "settings:desktop"
+
+
 def settings_spec(store: Any = None, env: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
     """从本地配置后台（settings_store，http://127.0.0.1:8765/settings）读取桌面操控模型，转成 CustomModelSpec 字典。
 
     只在没有显式环境变量 / --provider 时由 desktop.cli 备选调用；desktop.reuse_chat=True 时复用对话模型配置。
-    没配好（缺 base_url / 密钥 / 模型）或 AV_DESKTOP_SETTINGS=0 时返回 None。"""
+    没配好（缺 base_url / 密钥 / 模型）或 AV_DESKTOP_SETTINGS=0 时返回 None。
+    assist_tier：没有环境变量 AV_MODEL_ASSIST 覆盖时取配置后台 desktop.assist_tier（auto / strong / standard / assisted）。"""
     env = os.environ if env is None else env
     if (env.get("AV_DESKTOP_SETTINGS") or "1").strip().lower() in ("0", "false", "no", "off"):
         return None
@@ -1394,13 +1569,16 @@ def settings_spec(store: Any = None, env: Optional[Dict[str, str]] = None) -> Op
         headers.setdefault("anthropic-version", "2023-06-01")
     host = (urllib.parse.urlsplit(d["base_url"]).hostname or "").lower()
     spec: Dict[str, Any] = {
-        "name": "settings:desktop", "wire_format": wire, "base_url": d["base_url"], "model": d["model"],
+        "name": SETTINGS_SPEC_NAME, "wire_format": wire, "base_url": d["base_url"], "model": d["model"],
         "auth": auth, "api_key": d.get("api_key", ""), "coord_space": d.get("coord_space") or "norm1000",
         "action_protocol": d.get("action_protocol") or "streaming_dsl", "extra_headers": headers,
         "extra_body": dict(d.get("extra_body") or {}), "description": "来自本地配置后台的桌面操控模型",
     }
     if wire == "openai_chat" and host != "api.openai.com":
         spec["thinking"] = "disabled"
+    env_tier = (env.get("AV_MODEL_ASSIST") or "").strip().lower()
+    tier = str(d.get("assist_tier") or "auto").strip().lower()
+    spec["assist_tier"] = tier if (tier in _prefs.ASSIST_TIERS and not (env_tier and env_tier != "auto")) else "auto"
     return spec
 
 
@@ -1419,4 +1597,5 @@ def build_planner(ref, fast=None, strong=None, log=None, registry: Optional[Prov
 __all__ = ["ACTION_PROTOCOLS", "ADAPTERS", "AUTH_MODES", "COORD_SPACES", "CustomModelSpec", "DslEmitter",
            "DualModelPlanner", "PRESETS", "ProviderPlanner", "ProviderRegistry", "REGISTRY", "WIRE_FORMATS",
            "action_to_dsl", "apply_auth", "build_planner", "fill_template", "get_path", "load_model_config",
-           "resolve_spec", "settings_spec"]
+           "resolve_spec", "settings_spec", "SETTINGS_SPEC_NAME", "lenient_json_loads", "normalize_jsonish",
+           "strip_code_fence", "json_depth"]

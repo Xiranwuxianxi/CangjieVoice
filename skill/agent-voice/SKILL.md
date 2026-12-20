@@ -38,6 +38,22 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 - 命令会一直阻塞到用户说完（`say --no-wait` 除外，它立即返回）。必须在前台运行，不要放到后台。
 - 超时：`--timeout` 要比你的命令执行工具的超时短。工具默认 2 分钟就用 110；如果能把工具超时设到 10 分钟，就用 `--timeout 570`，静默时可以少调用几次。
 
+## 桌面操控（MCP `agentvoice-desktop`，免配独立模型）
+
+接好 `agentvoice-desktop` 就能直接操控电脑，**不需要另配桌面模型或 API Key**：你负责理解任务，工具负责精准定位、安全闸门和执行。所有工具默认 `mode="dry-run"` 只预演，真正操作传 `mode="drive"`。每次指针操作都会自动呈现自然人手节奏的虚拟光标（平滑滑行 + 柔和点击涟漪，不抢用户真实鼠标），节奏预设和主题在 `av settings` 里改，保存即热生效。
+
+| 场景 | 首选工具（1–2 次调用完成） |
+|---|---|
+| 按控件名点按钮 / 输入框，顺便打字回车 | `desktop_click_element(query="标题", type_text="今日穿搭", replace=true, enter=false, mode="drive")`；`action` 可选 click / double / right / focus |
+| 没点中 | 返回里的 `candidates` 列出前 5 个控件的 `#id / role / name`，挑一个用 `query="#3"` 重试，不要猜像素坐标 |
+| 网页点「上传」后弹出系统文件选择框 | `desktop_upload_files(paths=[...], mode="drive")`，或 `folder="open"`（当前已打开的文件夹）/ 目录路径，`kind` = images / videos / media / all，默认最多 9 个 |
+| 读取 / 打开文件夹素材 | `desktop_explorer(action="list_open" / "inspect" / "open")` |
+| 填表 / 向当前焦点打字 | `desktop_fill_form(fields={...})` / `desktop_type(text, replace, enter)` |
+| 其他 | `desktop_observe` 看元素表 → `desktop_act` 执行 DSL（`click #N` 优先于坐标）；`desktop_run` 需要内置模型，可不用 |
+
+- 发帖 / 发布 / 删除 / 支付 / 发送这类高危按钮，MCP 下会被安全闸门直接拦下（Fail-Closed）：**先用 `voice_reply` 语音请用户确认**，最终的发布、支付按钮建议留给用户自己点。
+- 上传前工具会逐个校验文件存在，不存在直接报错；前台不是文件选择弹窗时默认拒绝执行（先在网页上点「上传」）。
+
 ## 持续对话流程
 
 1. 进入：`av reply "好的，我们语音聊，你说。" --agent <名字>`
@@ -66,10 +82,10 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 - **零冷场先应答**：只要接下来需要跑工具、查文件、搜网页或操作桌面，**务必先立刻发一句 3–6 字短应答** `voice_say("好，马上看。", wait=false)` / `av say "马上帮你弄。" --no-wait`，不等念完立刻干活，杜绝思考十几秒没声音。
 - **礼貌必回准则（重要）**：用户向你道谢（如“谢谢 / 多谢 / 不用了谢谢 / 辛苦了 / thanks”）、打招呼（“你好 / 在吗”）或道别时，**必须简短、自然、礼貌地回应**（例如“不客气，随时叫我。”“好的，有需要喊我就行。”），绝不能冷场不理人。
 - **打开软件 / 文件夹 / 切窗口提速（毫秒级）**：用户要求打开或切换本机软件、网址或文件夹（如「帮我在浏览器打开小红书」「打开下载文件夹」「把 XX 放到最前面」）时，先立刻 `voice_say("好，马上打开。", wait=false)`，并**优先调用 `agentvoice-desktop` 的 `desktop_run(text, mode="drive")` 或 `desktop_explorer(action="open", path=...)`**（1–30ms 直达且自动把目标窗口置前），严禁写几十秒的 PowerShell 找窗口脚本。
-- **读取屏幕已打开文件夹 & 发布到小红书**：用户说“把我当前打开的文件夹里的内容/发布包发到小红书”时，**第 1 步**立刻调用 `desktop_explorer(action="list_open")`（<40ms 直接拿齐屏幕已开资源管理器路径、选中项和目录内所有图片/视频/文案预览）；**第 2 步**直接打开小红书创作者发布页 `https://creator.xiaohongshu.com/publish/publish`（**不要只开首页 `xiaohongshu.com` 刷推荐！**）；**第 3 步**用文件上传填入素材和标题正文，**点击最终「发布」按钮前务必语音请用户确认**。
+- **读取屏幕已打开文件夹 & 发布到小红书**：用户说“把我当前打开的文件夹里的内容/发布包发到小红书”时，**第 1 步**立刻调用 `desktop_explorer(action="list_open")`（<40ms 直接拿齐屏幕已开资源管理器路径、选中项和目录内所有图片/视频/文案预览）；**第 2 步**直接打开小红书创作者发布页 `https://creator.xiaohongshu.com/publish/publish`（**不要只开首页 `xiaohongshu.com` 刷推荐！**）；**第 3 步**在页面点「上传图片」弹出系统文件框后调用 `desktop_upload_files(folder="open", kind="images", mode="drive")` 一次填入素材，再用 `desktop_click_element(query="标题", type_text=..., mode="drive")` / `desktop_click_element(query="正文", type_text=...)` 填标题正文，**点击最终「发布」按钮前务必语音请用户确认**（或留给用户自己点）。
 - **让用户看见正在操作的窗口**：操控电脑或打开软件处理任务时，先把正在操作的窗口放到最前面，方便用户实时观察和口头指挥。
 - **语音打字与自动填表**：用户要求在当前输入框打字、替换、清空、切到下一项或填写表单时，优先走桌面快通道：`python -m desktop type "内容" --mode drive`（支持 `--replace`、`--enter`）或 `python -m desktop form -f 姓名=张三 -f 邮箱=a@b.com --mode drive`（自动跳过密码/验证码敏感框，MCP 下直接调 `desktop_type` / `desktop_fill_form`）。
-- **虚拟鼠标点击**：桌面操作默认开启独立虚拟 AI 光标浮层（平滑贝塞尔滑行 + 点击涟漪光环 + 截屏隐身）与点完自动归位用户物理鼠标（不抢鼠标）；可用 `python -m desktop cursor demo` 演示或 MCP `desktop_cursor` 切换主题/开关。
+- **虚拟鼠标点击**：桌面操作默认开启独立虚拟 AI 光标浮层（自然人手节奏：近距离轻快、远距离沉稳的贝塞尔滑行 + 点击涟漪光环 + 截屏隐身）与点完自动归位用户物理鼠标（不抢鼠标）；`desktop_click_element` / `desktop_upload_files` / `desktop_fill_form` / `desktop_act` / `desktop_run` 全部自动带光标。节奏预设（自然 / 舒缓 / 轻快 / 关闭）与主题色在 `av settings` 里改，保存即热生效；也可用 `python -m desktop cursor demo` 演示或 MCP `desktop_cursor` 临时切换。
 - **同窗口双通道**：用户既可以用语音说话，也可以在悬浮窗底部直接打字发送（同一条 `av listen` / `av reply` 会话流），按同一对话上下文自然回复即可。
 - 不要 Markdown、列表、表格、代码、链接、完整路径。代码和路径用一句话概括。
 - 英文术语可以保留，但避免成串英文。

@@ -5,7 +5,11 @@
   python -m desktop act "click 500 500" 'type "你好"' [--mode ...] [--fake]   每个参数一行 DSL
   python -m desktop observe [--fake]
   python -m desktop doctor [--fake]
-  python -m desktop mcp [--fake]                    MCP 工具：desktop_observe / desktop_run / desktop_act / desktop_status
+  python -m desktop click "搜索" [--action click|double|right|focus] [--type-text "你好" --replace --enter] [--mode ...]
+  python -m desktop upload [PATH ...] [--folder DIR|open] [--kind images|videos|media|all] [--limit 9] [--mode ...]
+  python -m desktop mcp [--fake]                    MCP 工具：desktop_observe / desktop_run / desktop_act / desktop_click_element /
+                                                    desktop_upload_files / desktop_type / desktop_fill_form / desktop_explorer /
+                                                    desktop_cursor / desktop_status
 
 --fake：离线假后端 + 确定性假规划器，不碰真实鼠标键盘、不联网。
 
@@ -35,7 +39,8 @@ from .backends import create_backend
 from .deepseek import DeepSeekConfig, DeepSeekFlashPlanner, FakePlanner, redact
 from .protocol import COORD_SPACES, ExecutionMode, px_to_norm1000
 from . import providers as prov
-from .runner import VOICE_URL, AgentVoiceBridge, DesktopRunner
+from .prefs import CURSOR_PRESETS
+from .runner import CLICK_ACTION_NAMES, VOICE_URL, AgentVoiceBridge, DesktopRunner
 
 MODES = [m.value for m in ExecutionMode]
 
@@ -149,10 +154,17 @@ def status_payload(runner: DesktopRunner) -> dict:
 # ---------------------------------------------------------------- MCP
 
 MCP_INSTRUCTIONS = (
-    "桌面 GUI 控制（Windows/macOS/Linux）。坐标一律是 norm1000（屏幕左上 0,0，右下 1000,1000）。"
+    "桌面 GUI 控制（Windows/macOS/Linux）。接好本 MCP 即可直接用，无需另配桌面模型：你（调用方 Agent）负责理解任务，"
+    "本工具负责精准定位、安全闸门与执行。坐标一律是 norm1000（屏幕左上 0,0，右下 1000,1000）。"
     "默认 mode=dry-run 只报告将会做什么；真正操作要显式传 mode=drive（真实鼠标键盘）或 background（不抢焦点）。"
-    "高危动作（关窗/删除/发送/支付等）需要用户确认，MCP 下没有确认通道会被直接拒绝（Fail-Closed）。"
-    "先 desktop_observe 看屏幕和元素表，再用 desktop_act 执行 DSL，或用 desktop_run 交给 DeepSeek Flash 规划。")
+    "推荐用法（1–2 次调用完成，不要盲猜像素）：按控件名点击/输入用 desktop_click_element（query=控件名或 #编号，"
+    "可带 type_text/replace/enter 一次完成点击+输入+回车；没找到时返回 candidates，改用 #编号重试）；"
+    "网页点“上传”弹出系统文件选择框后用 desktop_upload_files（paths=文件列表，或 folder=目录/\"open\"=当前已打开的文件夹）；"
+    "读取/打开文件夹素材用 desktop_explorer；表单用 desktop_fill_form；向当前焦点打字用 desktop_type；"
+    "其余用 desktop_observe 看元素表后 desktop_act 执行 DSL（click #N 优先于坐标）。desktop_run 需要配置内置模型，可不用。"
+    "每次指针操作都会自动呈现自然人手节奏的虚拟光标（平滑滑行 + 柔和点击涟漪，不抢用户真实鼠标）。"
+    "高危动作（关窗/删除/发送/发布/支付等）需要用户确认，MCP 下没有确认通道会被直接拒绝（Fail-Closed）："
+    "发帖/删除/支付前必须先用语音（agent-voice 的 voice_reply）请用户确认，最终的发布/支付按钮建议留给用户自己点。")
 _MODE = {"type": "string", "enum": MODES, "description": "执行模式，默认 dry-run"}
 MCP_TOOLS = [
     {"name": "desktop_observe", "description": "截屏并返回前台窗口、屏幕尺寸、光标和元素表（norm1000 坐标）；image=true 时附带截图。",
@@ -164,6 +176,28 @@ MCP_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"dsl": {"type": "string"}, "mode": _MODE,
                                                       "coordinate_space": {"type": "string", "enum": list(COORD_SPACES) + ["px"]}},
                      "required": ["dsl"]}},
+    {"name": "desktop_click_element", "description": "按控件名语义点击（弱模型也能 1 次点准）：读取前台窗口无障碍元素表，"
+     "选出最匹配的可用非敏感控件，虚拟光标自然滑过去执行 click/double/right/focus，经过安全闸门；可同时给 type_text 在同一次调用里"
+     "完成点击聚焦 +（replace 清空）+ 输入 +（enter 回车）。没找到时返回 candidates（前 5 个控件的 #id/role/name），用 query=\"#编号\" 重试。",
+     "inputSchema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "控件名（如“搜索”“发布笔记”“标题”“Submit”）或 #编号"},
+         "action": {"type": "string", "enum": list(CLICK_ACTION_NAMES), "description": "默认 click"},
+         "type_text": {"type": "string", "description": "点击后要输入的文字（可选）"},
+         "replace": {"type": "boolean", "description": "输入前先全选清空，默认 false"},
+         "enter": {"type": "boolean", "description": "最后按回车，默认 false"},
+         "mode": _MODE}, "required": ["query"]}},
+    {"name": "desktop_upload_files", "description": "把本地文件填进已打开的系统文件选择弹窗并确认（Windows 打开对话框 / macOS NSOpenPanel / "
+     "Linux 文件选择器）。先在网页点“上传”弹出对话框再调用。paths 给文件列表，或 folder 给目录（\"open\"=当前已打开的第一个文件夹），"
+     "kind 选 images/videos/media/all（默认 media，最多 limit 个，默认 9）。文件不存在会直接报错；dry-run 只预演。",
+     "inputSchema": {"type": "object", "properties": {
+         "paths": {"type": "array", "items": {"type": "string"}, "description": "本地文件路径列表（与 folder 二选一）"},
+         "folder": {"type": "string", "description": "目录路径/别名，或 \"open\" 表示当前已打开的文件夹"},
+         "kind": {"type": "string", "enum": ["images", "videos", "media", "all"], "description": "folder 模式的文件类型，默认 media"},
+         "limit": {"type": "integer", "description": "最多选几个文件（默认 9，上限 50）"},
+         "select_all": {"type": "boolean", "description": "macOS/Linux 多文件时允许全选整个目录，默认 false"},
+         "submit": {"type": "boolean", "description": "填完是否回车确认，默认 true"},
+         "force": {"type": "boolean", "description": "跳过“前台是文件弹窗”的识别检查，默认 false"},
+         "mode": _MODE}}},
     {"name": "desktop_type", "description": "零截屏极速打字：直接向当前焦点输入框输入中英文文本（可选 replace=true 先全选清空、enter=true 输完回车），经过安全闸门。",
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "要输入的文字"},
                                                       "replace": {"type": "boolean", "description": "是否先全选清空当前框，默认 false"},
@@ -182,6 +216,7 @@ MCP_TOOLS = [
          "action": {"type": "string", "enum": ["status", "enable", "disable", "config", "demo"],
                     "description": "操作类型，默认 status"},
          "theme": {"type": "string", "enum": ["cyan", "emerald", "amber", "violet"]},
+         "preset": {"type": "string", "enum": list(CURSOR_PRESETS), "description": "节奏预设：natural 220ms / gentle 290ms / fast 110ms / off 关闭"},
          "motion_ms": {"type": "number", "description": "滑行时长毫秒（0=瞬移，默认 110）"},
          "restore_cursor": {"type": "boolean", "description": "点击后是否自动把用户物理鼠标归位（默认 true）"},
      }}},
@@ -233,6 +268,25 @@ def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
                     return text_result("dsl 不能为空", True)
                 rep = runner.act(dsl, args.get("mode") or runner.mode, args.get("coordinate_space") or "norm1000")
                 return text_result(rep.to_dict(), bool(rep.errors))
+            if name == "desktop_click_element":
+                query = str(args.get("query") or "").strip()
+                if not query:
+                    return text_result("query 不能为空（控件名或 #编号）", True)
+                tt = args.get("type_text")
+                rep = runner.click_element(query, str(args.get("action") or "click"), args.get("mode") or runner.mode,
+                                           type_text=str(tt) if tt not in (None, "") else None,
+                                           replace=bool(args.get("replace")), enter=bool(args.get("enter")))
+                return text_result(rep.to_dict(), bool(rep.errors))
+            if name == "desktop_upload_files":
+                paths = args.get("paths")
+                if isinstance(paths, str):
+                    paths = [paths]
+                rep = runner.upload_files(paths=paths or None, folder=args.get("folder"),
+                                          kind=str(args.get("kind") or "media"), limit=args.get("limit") or 9,
+                                          mode=args.get("mode") or runner.mode,
+                                          select_all=bool(args.get("select_all")),
+                                          submit=bool(args.get("submit", True)), force=bool(args.get("force")))
+                return text_result(rep.to_dict(), bool(rep.errors))
             if name == "desktop_type":
                 text = str(args.get("text") or "")
                 if not text:
@@ -259,8 +313,14 @@ def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
                 from .cursor import CursorConfig, VirtualCursor
                 act = str(args.get("action") or "status").strip().lower()
                 if runner.cursor is None and act in ("enable", "config", "demo"):
-                    runner.cursor = VirtualCursor(CursorConfig.from_env(), native=getattr(runner.backend, "name", "") != "fake")
-                    runner._owns_cursor = True
+                    runner.attach_cursor(VirtualCursor(CursorConfig.from_env(),
+                                                       native=getattr(runner.backend, "name", "") != "fake"))
+                preset = str(args.get("preset") or "").strip().lower()
+                preset_kw = {}
+                if preset in CURSOR_PRESETS:
+                    preset_kw = {"preset": preset, "enabled": preset != "off"}
+                    if preset != "off":
+                        preset_kw["motion_ms"] = CURSOR_PRESETS[preset]
                 if "restore_cursor" in args and hasattr(runner.backend, "restore_cursor"):
                     runner.backend.restore_cursor = bool(args["restore_cursor"])
                 if act == "status":
@@ -273,7 +333,10 @@ def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
                     st = runner.cursor.configure(enabled=False) if runner.cursor else None
                     return text_result({"virtual_cursor": st, "restore_cursor": getattr(runner.backend, "restore_cursor", None)})
                 if act == "config":
-                    st = runner.cursor.configure(theme=args.get("theme"), motion_ms=args.get("motion_ms"))
+                    kw = {**preset_kw, "theme": args.get("theme")}
+                    if args.get("motion_ms") is not None:
+                        kw["motion_ms"] = args.get("motion_ms")
+                    st = runner.cursor.configure(**kw)
                     return text_result({"virtual_cursor": st, "restore_cursor": getattr(runner.backend, "restore_cursor", None)})
                 if act == "demo":
                     w, h = runner.backend.screen_size()
@@ -434,6 +497,24 @@ def cmd_form(args) -> int:
     return 0 if rep.ok else 1
 
 
+def cmd_click(args) -> int:
+    runner = make_runner(args, confirm=tty_confirm)
+    rep = runner.click_element(args.query, args.action, type_text=args.type_text, replace=args.replace,
+                               enter=args.enter)
+    _print_report(rep, args.json)
+    if not args.json and rep.extra.get("candidates") and rep.extra.get("matched") is None:
+        print("  候选控件：" + "  ".join(f"{c['ref']}[{c['role']}]{c['name']}" for c in rep.extra["candidates"]))
+    return 0 if rep.ok else 1
+
+
+def cmd_upload(args) -> int:
+    runner = make_runner(args, confirm=tty_confirm)
+    rep = runner.upload_files(paths=args.paths or None, folder=args.folder, kind=args.kind, limit=args.limit,
+                              select_all=args.select_all, submit=not args.no_submit, force=args.force)
+    _print_report(rep, args.json)
+    return 0 if rep.ok else 1
+
+
 def cmd_observe(args) -> int:
     runner = make_runner(args)
     data, _ = observe_payload(runner)
@@ -550,6 +631,26 @@ def build_parser() -> argparse.ArgumentParser:
     fm.add_argument("--no-clear", action="store_true", help="追加输入，不先清空原内容")
     fm.add_argument("--submit", action="store_true", help="填完后尝试点击提交按钮（需安全确认）")
     fm.set_defaults(func=cmd_form)
+
+    ck = sub.add_parser("click", help="按控件名语义点击（可同时输入文字），未命中时列出候选控件")
+    common(ck)
+    ck.add_argument("query", help="控件名或 #编号")
+    ck.add_argument("--action", default="click", choices=list(CLICK_ACTION_NAMES))
+    ck.add_argument("--type-text", default=None, help="点击后输入的文字")
+    ck.add_argument("--replace", action="store_true", help="输入前先全选清空")
+    ck.add_argument("--enter", action="store_true", help="最后按回车")
+    ck.set_defaults(func=cmd_click)
+
+    up = sub.add_parser("upload", help="把本地文件填进已打开的系统文件选择弹窗并确认")
+    common(up)
+    up.add_argument("paths", nargs="*", help="文件路径（与 --folder 二选一）")
+    up.add_argument("--folder", default=None, help="目录路径/别名，或 open 表示当前已打开的文件夹")
+    up.add_argument("--kind", default="media", choices=["images", "videos", "media", "all"])
+    up.add_argument("--limit", type=int, default=9)
+    up.add_argument("--select-all", action="store_true", help="macOS/Linux 多文件时允许全选整个目录")
+    up.add_argument("--no-submit", action="store_true", help="只填入不回车确认")
+    up.add_argument("--force", action="store_true", help="跳过“前台是文件弹窗”的识别检查")
+    up.set_defaults(func=cmd_upload)
 
     o = sub.add_parser("observe", help="截屏并打印前台窗口与元素表")
     common(o)

@@ -228,6 +228,16 @@
             <input id="dModel" type="text" placeholder="例如 qwen-vl-max" spellcheck="false" autocomplete="off">
           </div>
         </div>
+        <div class="field">
+          <label for="dTier">模型自适应补偿档位</label>
+          <select id="dTier">
+            <option value="auto">auto（按模型名和是否支持看图自动判断）</option>
+            <option value="strong">strong（强模型：少干预）</option>
+            <option value="standard">standard（标准：预选候选控件 + 卡住纠偏）</option>
+            <option value="assisted">assisted（弱模型：再加格式示范与输出修复）</option>
+          </select>
+          <div class="hint">只影响这里配置的内置桌面模型；外部 Agent 直接调用 MCP 工具时不需要模型。环境变量 AV_MODEL_ASSIST 优先。</div>
+        </div>
         <details>
           <summary>坐标空间与动作协议</summary>
           <div class="two">
@@ -323,6 +333,25 @@
           <div class="row"><input id="pLevel" type="range" min="0" max="80" step="1"><span class="val" id="pLevelV">12%</span></div>
         </div>
         <div class="field">
+          <span class="lbl">桌面虚拟光标节奏（保存即热生效，无需重启）</span>
+          <div class="seg" id="pCursor">
+            <button type="button" data-v="natural">自然人手 220ms</button>
+            <button type="button" data-v="gentle">舒缓 290ms</button>
+            <button type="button" data-v="fast">轻快 110ms</button>
+            <button type="button" data-v="off">关闭</button>
+          </div>
+          <div class="hint">距离越远越沉稳、短距轻快不瞬移，点击带柔和涟漪，不抢你的真实鼠标。</div>
+        </div>
+        <div class="field" id="pCurThemeRow">
+          <span class="lbl">虚拟光标颜色</span>
+          <div class="seg" id="pCurTheme">
+            <button type="button" data-v="cyan">青蓝</button>
+            <button type="button" data-v="emerald">翠绿</button>
+            <button type="button" data-v="amber">琥珀</button>
+            <button type="button" data-v="violet">紫罗兰</button>
+          </div>
+        </div>
+        <div class="field">
           <label for="pKeep">对话记录保留天数（0 = 永久）</label>
           <input id="pKeep" type="number" min="0" max="3650" step="1" placeholder="30">
         </div>
@@ -348,6 +377,8 @@ const $ = (id) => document.getElementById(id);
 let data = null;            // GET /api/settings 的返回
 let chatPreset = "custom";
 let duckMode = "duck";
+let cursorPreset = "natural";
+let cursorTheme = "cyan";
 const clearKey = { chat: false, desktop: false };
 let toastTimer = 0;
 
@@ -459,6 +490,17 @@ function setDuck(v) {
   $("pLevelRow").classList.toggle("hidden", v !== "duck");
 }
 
+function setCursorPreset(v) {
+  cursorPreset = v;
+  document.querySelectorAll("#pCursor button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  $("pCurThemeRow").classList.toggle("hidden", v === "off");
+}
+
+function setCursorTheme(v) {
+  cursorTheme = v;
+  document.querySelectorAll("#pCurTheme button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+}
+
 function renderStatus() {
   const st = data.status || {};
   const svc = $("pSvc");
@@ -500,6 +542,7 @@ function render() {
   $("dModel").value = d.model || "";
   $("dCoord").value = d.coord_space || "norm1000";
   $("dProto").value = d.action_protocol || "streaming_dsl";
+  $("dTier").value = d.assist_tier || "auto";
   clearKey.desktop = false; keyBadge("dKeyBadge", null, d, "desktop");
   // smart ack
   const a = s.smart_ack;
@@ -516,6 +559,8 @@ function render() {
   const lv = Math.round((p.media_duck_level == null ? 0.12 : p.media_duck_level) * 100);
   $("pLevel").value = lv; $("pLevelV").textContent = lv + "%";
   $("pKeep").value = p.history_keep_days == null ? "" : p.history_keep_days;
+  setCursorPreset(p.cursor_preset || "natural");
+  setCursorTheme(p.cursor_theme || "cyan");
   $("pPath").textContent = data.config_path || "（仅内存，未落盘）";
   $("pPathHint").textContent = data.load_error || (data.persist ? "升级或重装程序不会丢失这里的配置。" : "当前为测试 / 隔离模式，配置不会写入磁盘。");
   renderProfiles(s);
@@ -540,7 +585,8 @@ function collect() {
   chat.auth = $("cAuth").value.trim();
   chat.extra_headers = parseJsonField("cHeaders", "extra_headers");
   chat.extra_body = parseJsonField("cBody", "extra_body");
-  const desktop = { reuse_chat: $("dReuse").checked, coord_space: $("dCoord").value, action_protocol: $("dProto").value };
+  const desktop = { reuse_chat: $("dReuse").checked, coord_space: $("dCoord").value, action_protocol: $("dProto").value,
+                    assist_tier: $("dTier").value };
   if (!desktop.reuse_chat) Object.assign(desktop, endpointPatch("d", "desktop"), { preset: $("dPreset").value });
   else if (clearKey.desktop) desktop.clear_api_key = true;
   const keep = $("pKeep").value.trim();
@@ -549,7 +595,8 @@ function collect() {
     smart_ack: { enabled: $("aOn").checked, ai_enabled: $("aAi").checked, delay_s: Number($("aDelay").value),
                  timeout_s: Number($("aTimeout").value), style_hint: $("aStyle").value.trim() },
     preferences: { volume: Number($("pVol").value) / 100, media_duck_mode: duckMode,
-                   media_duck_level: Number($("pLevel").value) / 100, history_keep_days: keep === "" ? null : Number(keep) },
+                   media_duck_level: Number($("pLevel").value) / 100, history_keep_days: keep === "" ? null : Number(keep),
+                   cursor_preset: cursorPreset, cursor_theme: cursorTheme },
   };
 }
 
@@ -659,6 +706,8 @@ $("aTimeout").oninput = () => { $("aTimeoutV").textContent = Number($("aTimeout"
 $("pVol").oninput = () => { $("pVolV").textContent = $("pVol").value + "%"; };
 $("pLevel").oninput = () => { $("pLevelV").textContent = $("pLevel").value + "%"; };
 document.querySelectorAll("#pDuck button").forEach((b) => { b.onclick = () => setDuck(b.dataset.v); });
+document.querySelectorAll("#pCursor button").forEach((b) => { b.onclick = () => setCursorPreset(b.dataset.v); });
+document.querySelectorAll("#pCurTheme button").forEach((b) => { b.onclick = () => setCursorTheme(b.dataset.v); });
 $("cTest").onclick = () => testConn("chat");
 $("dTest").onclick = () => testConn("desktop");
 $("cSave").onclick = (e) => save(e.currentTarget);

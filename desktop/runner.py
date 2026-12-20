@@ -23,8 +23,10 @@ from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
 from . import forms
+from . import model_adapter
+from . import upload as _upload
 from .backends.base import DesktopBackend
-from .cursor import CursorConfig, VirtualCursor
+from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
 from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
 from .instant import InstantRouter
@@ -56,6 +58,7 @@ class RunReport:
     diverged: bool = False           # 流式分片前缀分叉，已中止
     rounds: int = 0
     timing: dict = field(default_factory=dict)
+    extra: dict = field(default_factory=dict)     # 各高阶工具的结构化附加结果（matched / candidates / upload …）
 
     @property
     def ok(self) -> bool:
@@ -96,7 +99,7 @@ class RunReport:
                 "done": self.done, "spoken": self.spoken, "results": [r.to_dict() for r in self.results],
                 "counts": self.counts(), "errors": self.errors, "parse_errors": self.parse_errors,
                 "dropped": self.dropped, "truncated": self.truncated, "stopped": self.stopped,
-                "diverged": self.diverged, "timing": self.timing, "summary": self.summary()}
+                "diverged": self.diverged, "timing": self.timing, "summary": self.summary(), **self.extra}
 
 
 def _norm_name(s: str) -> str:
@@ -133,6 +136,98 @@ def uia_match(task: str, elements: ElementTable):
     return best, best_el
 
 
+CLICK_ACTIONS = {
+    "click": "click", "left": "click", "single": "click", "点击": "click", "单击": "click",
+    "double": "double", "double_click": "double", "dblclick": "double", "双击": "double",
+    "right": "right", "right_click": "right", "context": "right", "右键": "right",
+    "focus": "focus", "聚焦": "focus",
+}
+CLICK_ACTION_NAMES = ("click", "double", "right", "focus")
+CLICK_ACTION_LABELS = {"click": "点击", "double": "双击", "right": "右键点击", "focus": "聚焦"}
+_ROLE_WORDS = (
+    (("输入框", "文本框", "编辑框", "搜索框", "输入栏", "textbox", "text box", "input", "edit", "field", "searchbox"),
+     ("edit", "textbox", "text", "searchbox", "search", "combobox", "textfield", "input")),
+    (("按钮", "button"), ("button", "splitbutton")),
+    (("复选框", "勾选框", "checkbox"), ("checkbox",)),
+    (("单选", "radio"), ("radio", "radiobutton")),
+    (("链接", "link"), ("link", "hyperlink")),
+    (("下拉框", "下拉", "combobox", "dropdown"), ("combobox",)),
+    (("标签页", "tab"), ("tab", "tabitem")),
+    (("菜单", "menu"), ("menuitem", "menu")),
+)
+
+
+def element_card(e: UIElement, score: Optional[float] = None, how: str = "") -> dict:
+    card = {"id": e.id, "ref": f"#{e.id}", "role": e.role, "name": e.name}
+    if score is not None:
+        card["score"] = round(float(score), 3)
+    if how:
+        card["match"] = how
+    return card
+
+
+def visible_candidates(elements: ElementTable, limit: int = 5) -> List[dict]:
+    """前 N 个可见、可用、非敏感控件（敏感控件已被 ElementTable 过滤）；具名控件优先。"""
+    usable = [e for e in elements if e.enabled]
+    named = [e for e in usable if (e.name or "").strip()]
+    rest = [e for e in usable if not (e.name or "").strip()]
+    return [element_card(e) for e in (named + rest)[:limit]]
+
+
+def match_element(query: str, elements: ElementTable, prefer_input: bool = False):
+    """控件名 → (元素或 None, 分数, 命中方式, 排序后的候选 [(分数, 元素)])。
+
+    顺序：#编号直达 → model_adapter.rank_candidate_elements 中英文相似度 → 宽松子串 → 角色词兜底（“输入框”“按钮”）。
+    只会返回可用、非敏感控件。prefer_input=True（随后要打字）时，候选里只要有输入框就优先输入框。"""
+    q = str(query or "").strip()
+    m = re.fullmatch(r"#\s*(\d+)", q)
+    if m:
+        e = elements.get(int(m.group(1)))
+        if e is not None and e.enabled and not e.sensitive:
+            return e, 1.0, "id", [(1.0, e)]
+        return None, 0.0, "id", []
+    ranked = model_adapter.rank_candidate_elements(q, elements, limit=5)
+    if ranked:
+        best_score, best = ranked[0]
+        if prefer_input and not best.is_input:  # 随后要打字：候选里有输入框就选它（往按钮里打字毫无意义）
+            alt = next(((sc, e) for sc, e in ranked if e.is_input), None)
+            if alt is not None:
+                best_score, best = alt
+        return best, best_score, "rank", ranked
+    qn = _norm_name(q)
+    loose = []
+    if len(qn) >= 2:  # 单个字太含糊，不做子串猜测
+        for e in elements:
+            n = _norm_name(e.name)
+            if not e.enabled or not n:
+                continue
+            if qn in n or (len(n) >= 2 and n in qn):
+                loose.append((round(min(len(qn), len(n)) / max(len(qn), len(n)), 3), e))
+    if loose:
+        loose.sort(key=lambda it: (-it[0], it[1].id))
+        if prefer_input:
+            loose.sort(key=lambda it: (not it[1].is_input, -it[0], it[1].id))
+        return loose[0][1], loose[0][0], "substring", loose[:5]
+    # 角色词兜底只认“几乎只说了角色”的查询（“输入框”“那个按钮”），绝不让“不存在的按钮xyz”随便点中某个按钮；
+    # 输入框取第一个，其余角色只有唯一一个同类控件时才选中，多个时交给调用方从 candidates 里挑
+    low = q.lower()
+    for words, roles in _ROLE_WORDS:
+        hit_words = [w for w in words if w in low]
+        if not hit_words:
+            continue
+        rest = low
+        for w in sorted(hit_words, key=len, reverse=True):
+            rest = rest.replace(w, " ")
+        rest = re.sub(r"[\W_]+|这个|那个|一个|的|the|an?\b", "", rest)
+        if rest:
+            continue
+        hits = [e for e in elements if e.enabled and e.role.lower() in roles]
+        if hits and (len(hits) == 1 or "edit" in roles):
+            return hits[0], 0.3, "role", [(0.3, e) for e in hits[:5]]
+        return None, 0.0, "role-ambiguous", [(0.3, e) for e in hits[:5]]
+    return None, 0.0, "none", []
+
+
 class _Stop(Exception):
     """急停：中止本次运行余下的全部动作。"""
 
@@ -143,7 +238,7 @@ class DesktopRunner:
                  instant: bool = True, max_rounds: Optional[int] = None, gate: Optional[ChangeGate] = None,
                  log: Optional[Callable[[str], None]] = None, max_history: int = DEFAULT_MAX_HISTORY,
                  text_first: str = "auto", text_first_threshold: float = TEXT_FIRST_THRESHOLD,
-                 cursor: Optional[VirtualCursor] = None):
+                 cursor: Optional[VirtualCursor] = None, prefs_store=None):
         self.backend = backend
         self.planner = planner
         self.mode = ExecutionMode.parse(mode)
@@ -172,6 +267,39 @@ class DesktopRunner:
         else:
             self.cursor = None
             self._owns_cursor = False
+        # 配置后台光标偏好热生效：runner 自己建的光标（或显式注入 prefs_store）每次操作前按配置文件签名同步
+        self._prefs_store = prefs_store
+        self._cursor_sig = self._cursor_signature() if (self._owns_cursor and prefs_store is None) else None
+
+    # ------------------------------------------------------------ 虚拟光标偏好热生效
+    def _cursor_signature(self):
+        try:
+            return tuple(sorted(settings_cursor_overrides(self._prefs_store).items()))
+        except Exception:
+            return None
+
+    def attach_cursor(self, cursor: VirtualCursor) -> None:
+        """换上一只由调用方（如 MCP desktop_cursor）新建的光标：视为已与当前配置同步，之后配置变化再热更新。"""
+        self.cursor = cursor
+        self._owns_cursor = True
+        self._cursor_sig = self._cursor_signature()
+
+    def sync_cursor_settings(self) -> bool:
+        """配置后台的虚拟光标节奏预设 / 主题有变化时热更新到当前光标；返回是否应用了变化。"""
+        cur = self.cursor
+        if cur is None or not (self._owns_cursor or self._prefs_store is not None):
+            return False
+        try:
+            ov = settings_cursor_overrides(self._prefs_store)
+        except Exception:
+            return False
+        sig = tuple(sorted(ov.items()))
+        if sig == self._cursor_sig:
+            return False
+        self._cursor_sig = sig
+        if ov:
+            cur.configure(**ov)
+        return bool(ov)
 
     def close(self) -> None:
         if self._owns_cursor and self.cursor is not None:
@@ -237,6 +365,7 @@ class DesktopRunner:
     # ------------------------------------------------------------ 入口
     def run(self, text: str, mode=None) -> RunReport:
         mode = ExecutionMode.parse(mode) if mode is not None else self.mode
+        self.sync_cursor_settings()
         rep = RunReport(text=text, mode=mode.value)
         t0 = time.perf_counter()
         m = None
@@ -330,6 +459,7 @@ class DesktopRunner:
     def type_text(self, text: str, mode=None, replace: bool = False, enter: bool = False) -> RunReport:
         """零截屏极速打字：直接向当前焦点输入框输入文本（可选先清空、输完回车），全程经过 SafetyGate。"""
         mode = ExecutionMode.parse(mode) if mode is not None else self.mode
+        self.sync_cursor_settings()
         plat = Platform.parse(getattr(self.backend, "platform", None) or Platform.current())
         mod = plat.primary_modifier
         lines: List[str] = []
@@ -359,6 +489,7 @@ class DesktopRunner:
                   fallback_to_planner: bool = False) -> RunReport:
         """结构化自动填表：读取当前窗口无障碍控件表，语义匹配各输入框并安全填写。"""
         mode = ExecutionMode.parse(mode) if mode is not None else self.mode
+        self.sync_cursor_settings()
         rep = RunReport(text="fill_form:" + ",".join(str(k) for k in fields), mode=mode.value, route="form", rounds=1)
         t0 = time.perf_counter()
         try:
@@ -374,6 +505,7 @@ class DesktopRunner:
     def act(self, dsl_text: str, mode=None, coordinate_space: str = "norm1000", source: str = "mcp") -> RunReport:
         """直接执行一段 DSL（MCP desktop_act）：同样经过 SafetyGate 与模式检查。"""
         mode = ExecutionMode.parse(mode) if mode is not None else self.mode
+        self.sync_cursor_settings()
         rep = RunReport(text=dsl_text, mode=mode.value, route="act", rounds=1)
         t0 = time.perf_counter()
         try:
@@ -389,6 +521,149 @@ class DesktopRunner:
         except _Stop:
             rep.stopped = True
         rep.parse_errors += [list(e) for e in parser.errors]
+        return ctx.finish()
+
+    # ------------------------------------------------------------ 高阶语义工具：按控件名点击
+    def click_element(self, query: str, action: str = "click", mode=None, type_text: Optional[str] = None,
+                      replace: bool = False, enter: bool = False) -> RunReport:
+        """按控件名（或 #编号）在当前前台窗口无障碍元素表里找最匹配的可用非敏感控件，虚拟光标平滑滑过去执行
+        click / double / right / focus；给了 type_text 时在同一次调用里聚焦 →（replace 清空）→ 输入 →（enter 回车）。
+        找不到时 errors 非空，并在 candidates 里给出前 5 个可见控件（#id / role / name），供调用方改用编号重试。"""
+        mode = ExecutionMode.parse(mode) if mode is not None else self.mode
+        self.sync_cursor_settings()
+        query = str(query or "").strip()
+        rep = RunReport(text=f"click_element:{query}", mode=mode.value, route="element", rounds=1)
+        verb = CLICK_ACTIONS.get(str(action or "click").strip().lower())
+        if verb is None:
+            rep.errors.append(f"action 只能是 {' / '.join(CLICK_ACTION_NAMES)}")
+            return rep
+        if not query:
+            rep.errors.append("query 不能为空（控件名，或 #编号）")
+            return rep
+        t0 = time.perf_counter()
+        try:
+            frame, elements = self.observe()
+        except Exception as e:
+            rep.errors.append(f"截屏失败：{type(e).__name__}: {e}")
+            return rep
+        rep.timing["capture_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        self.gate.check(frame)
+        el, score, how, ranked = match_element(query, elements, prefer_input=bool(type_text))
+        rep.extra["query"] = query
+        if el is None:
+            rep.extra["matched"] = None
+            rep.extra["candidates"] = visible_candidates(elements)
+            rep.errors.append(f"当前窗口没有与“{query}”匹配的可用控件" + (
+                "；请从 candidates 里挑一个，用 query=\"#编号\" 重试" if rep.extra["candidates"]
+                else "；该窗口没有可读的无障碍控件表，可改用 desktop_observe(image=true) 看图后 desktop_act"))
+            rep.timing["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+            return rep
+        rep.extra["matched"] = element_card(el, score, how)
+        rep.extra["candidates"] = [element_card(e, sc, "rank") for sc, e in ranked if e.id != el.id][:4]
+        warnings: List[str] = []
+        if type_text and not el.is_input:
+            warnings.append(f"#{el.id}“{el.name}”角色是 {el.role}，不一定能输入文字")
+        if warnings:
+            rep.extra["warnings"] = warnings
+        ctx = _Ctx(self, rep, mode, frame, elements, t0)
+        parser = LineParser(frame.width, frame.height, "norm1000", elements, source="mcp")
+        if verb == "right":
+            cx, cy = el.center
+            first = ActionCommand(verb="click", x=cx, y=cy, element_id=el.id, button="right",
+                                  raw=f"click #{el.id} right", source="mcp")
+        else:
+            first = parser.parse_line(f"{verb} #{el.id}")
+        lines: List[str] = []
+        if type_text:
+            if replace:
+                lines += [f"press {frame.platform.primary_modifier}+a", "press backspace"]
+            lines.append(f"type {json.dumps(str(type_text), ensure_ascii=False)}")
+        if enter:
+            lines.append("press enter")
+        try:
+            ctx.handle(first)
+            landed = bool(rep.results) and rep.results[-1].status in ("executed", "dry-run")
+            if lines and not landed:
+                rep.errors.append(f"点击 #{el.id} 没有执行（{rep.results[-1].detail if rep.results else '未知原因'}），"
+                                  "为避免输入到错误位置，已跳过后续输入")
+            elif lines:
+                for cmd in parser.parse_all("\n".join(lines) + "\n"):
+                    ctx.handle(cmd)
+        except _Stop:
+            rep.stopped = True
+        rep.parse_errors += [list(e) for e in parser.errors]
+        if not rep.errors and not rep.stopped:
+            rep.done = f"已{CLICK_ACTION_LABELS[verb]}“{el.name}”" + ("并输入文字" if type_text else "")
+        return ctx.finish()
+
+    # ------------------------------------------------------------ 高阶语义工具：系统文件弹窗上传
+    def upload_files(self, paths=None, folder: Optional[str] = None, kind: str = "media",
+                     limit: int = _upload.DEFAULT_LIMIT, mode=None, select_all: bool = False, submit: bool = True,
+                     force: bool = False, list_open: Optional[Callable[[], list]] = None) -> RunReport:
+        """把本地文件填进当前已打开的系统文件选择弹窗并确认（Windows #32770 / macOS NSOpenPanel / Linux GTK）。
+        文件先逐个校验存在；真实执行（drive/background）要求前台确实是文件弹窗（force=True 可跳过识别）；
+        dry-run 只预演，不碰键鼠。所有按键/输入逐行经过 SafetyGate，虚拟光标在文件名框与确认按钮处提示。"""
+        mode = ExecutionMode.parse(mode) if mode is not None else self.mode
+        self.sync_cursor_settings()
+        rep = RunReport(text="upload_files", mode=mode.value, route="upload", rounds=1)
+        t0 = time.perf_counter()
+        try:
+            files, meta = _upload.collect_files(paths, folder, kind, limit, list_open=list_open)
+        except _upload.UploadError as e:
+            rep.errors.append(str(e))
+            rep.extra["upload"] = {"ok": False, "error": str(e)}
+            return rep
+        try:
+            frame, elements = self.observe()
+        except Exception as e:
+            rep.errors.append(f"截屏失败：{type(e).__name__}: {e}")
+            return rep
+        rep.timing["capture_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        try:
+            plan = _upload.plan_upload(files, frame.platform, select_all=select_all, submit=submit)
+        except _upload.UploadError as e:
+            rep.errors.append(str(e))
+            rep.extra["upload"] = {"ok": False, "error": str(e), "files": [str(f) for f in files], **meta}
+            return rep
+        detected, why = _upload.detect_dialog(frame.window_title, elements)
+        info = {"ok": True, "files": plan.files, "count": len(plan.files), **meta, "dialog_detected": detected,
+                "dialog_reason": why, "plan": plan.to_dict()}
+        rep.extra["upload"] = info
+        if not detected:
+            if mode.executes and not force:
+                info["ok"] = False
+                rep.errors.append(f"{why}：请先在网页上点“上传”打开系统文件选择弹窗再调用（确认无误可传 force=true）")
+                rep.timing["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+                return rep
+            plan.warnings.append(why + ("（force=true 仍执行）" if mode.executes else "（dry-run 预演）"))
+        self.gate.check(frame)
+        ctx = _Ctx(self, rep, mode, frame, elements, t0)
+        parser = LineParser(frame.width, frame.height, "norm1000", ElementTable(), source="upload")
+        cmds = parser.parse_all("\n".join(plan.dsl) + "\n")
+        box = _upload.find_filename_box(elements)
+        btn = _upload.find_confirm_button(elements)
+        box_pt = box.center if box is not None else (frame.width // 2, frame.height // 2)
+        btn_pt = btn.center if btn is not None else box_pt
+        last_enter = max((i for i, c in enumerate(cmds) if c.verb == "press" and c.keys == ("enter",)), default=-1)
+        try:
+            for i, cmd in enumerate(cmds):
+                if cmd.verb == "type":
+                    ctx.cursor_hint(*box_pt)
+                elif submit and i == last_enter:
+                    ctx.cursor_hint(*btn_pt, pulse=True)
+                ctx.handle(cmd)
+                if rep.results and not rep.results[-1].ok:
+                    rep.errors.append(f"第 {i + 1} 步 {cmd.to_dsl()} 没有执行（{rep.results[-1].detail}），已中止上传")
+                    break
+        except _Stop:
+            rep.stopped = True
+        rep.parse_errors += [list(e) for e in parser.errors]
+        if not rep.errors and not rep.stopped:
+            verb = "已填入并确认" if submit else "已填入（未确认）"
+            rep.done = (f"演练：将在文件弹窗中选择 {len(plan.files)} 个文件" if mode is ExecutionMode.DRY_RUN
+                        else f"{verb} {len(plan.files)} 个文件")
+        else:
+            info["ok"] = False
         return ctx.finish()
 
     # ------------------------------------------------------------ 规划循环
@@ -564,6 +839,28 @@ class _Ctx:
             cur.move_to(cmd.x, cmd.y, start=start)
         elif cmd.verb in ("click", "double", "focus", "move", "scroll", "type"):
             cur.move_to(cmd.x, cmd.y, start=start)
+
+    def _cursor_visible(self) -> bool:
+        cur = self.r.cursor
+        if cur is None or not cur.enabled:
+            return False
+        return not (self.mode is ExecutionMode.DRY_RUN and not cur.config.preview_dry_run)
+
+    def cursor_hint(self, x: int, y: int, pulse: bool = False) -> None:
+        """纯键盘步骤（如文件弹窗里填路径）的视觉提示：虚拟光标按自然人手节奏滑到相关控件，可选柔和涟漪。
+        只动虚拟浮层，绝不移动用户真实鼠标。"""
+        if not self._cursor_visible():
+            return
+        cur = self.r.cursor
+        start = cur.position
+        if start is None:
+            try:
+                start = self.r.backend.cursor_position()
+            except Exception:
+                start = None
+        cur.move_to(int(x), int(y), start=start)
+        if pulse:
+            cur.pulse(int(x), int(y), button="left", count=1)
 
     def _cursor_after(self, cmd: ActionCommand) -> None:
         cur = self.r.cursor

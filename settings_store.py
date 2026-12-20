@@ -35,6 +35,9 @@ THINKING_MODES = ("off", "on")
 MEDIA_DUCK_MODES = ("duck", "mute", "pause", "off")
 COORD_SPACES = ("norm1000", "norm1", "pixel", "image_pixel", "box_yx")
 ACTION_PROTOCOLS = ("streaming_dsl", "json_actions", "tool_call")
+CURSOR_PRESETS = ("natural", "gentle", "fast", "off")   # 虚拟光标节奏：自然人手 220ms / 舒缓 290ms / 轻快 110ms / 关闭
+CURSOR_THEMES = ("cyan", "emerald", "amber", "violet")
+ASSIST_TIERS = ("auto", "strong", "standard", "assisted")  # 内置桌面模型的强弱自适应补偿档位
 DEFAULT_CHAT_MODEL = "deepseek-v4.1-flash-1214"
 MASK = "****"
 ENDPOINT_SECTIONS = ("chat", "desktop")  # 带模型接入信息（含密钥）的配置段
@@ -69,6 +72,7 @@ _CHAT_DEFAULT: Dict[str, Any] = {
 _DESKTOP_DEFAULT: Dict[str, Any] = {
     "reuse_chat": True, "preset": "custom", "base_url": "", "api_key": "", "model": "", "wire_format": "openai_chat",
     "coord_space": "norm1000", "action_protocol": "streaming_dsl", "extra_headers": {}, "extra_body": {},
+    "assist_tier": "auto",
 }
 _SMART_ACK_DEFAULT: Dict[str, Any] = {
     "enabled": True, "ai_enabled": True, "delay_s": 0.85, "timeout_s": 1.8, "style_hint": "",
@@ -76,6 +80,7 @@ _SMART_ACK_DEFAULT: Dict[str, Any] = {
 # None = 沿用服务当前值（prefs.json / 环境变量 / 内置默认）
 _PREFS_DEFAULT: Dict[str, Any] = {
     "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
+    "cursor_preset": None, "cursor_theme": None,
 }
 
 
@@ -285,6 +290,11 @@ def _merge_endpoint(cur: Dict[str, Any], patch: Dict[str, Any], name: str, deskt
             if v not in ACTION_PROTOCOLS:
                 raise SettingsError(f"{name}.action_protocol 只能是 {' / '.join(ACTION_PROTOCOLS)}")
             out[k] = v
+        elif k == "assist_tier":
+            v = _as_text(v, f"{name}.assist_tier", 20).lower() or "auto"
+            if v not in ASSIST_TIERS:
+                raise SettingsError(f"{name}.assist_tier 只能是 {' / '.join(ASSIST_TIERS)}")
+            out[k] = v
         elif k == "extra_headers":
             new = {str(hk): str(hv) for hk, hv in _as_dict(v, f"{name}.extra_headers").items()}
             old = cur.get("extra_headers") or {}
@@ -334,6 +344,16 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             out[k] = _as_float(v, "preferences.media_duck_level", 0.0, 0.8)
         elif k == "history_keep_days":
             out[k] = int(_as_float(v, "preferences.history_keep_days", 0, 3650))
+        elif k == "cursor_preset":
+            v = _as_text(v, "preferences.cursor_preset", 20).lower()
+            if v not in CURSOR_PRESETS:
+                raise SettingsError(f"preferences.cursor_preset 只能是 {' / '.join(CURSOR_PRESETS)}")
+            out[k] = v
+        elif k == "cursor_theme":
+            v = _as_text(v, "preferences.cursor_theme", 20).lower()
+            if v not in CURSOR_THEMES:
+                raise SettingsError(f"preferences.cursor_theme 只能是 {' / '.join(CURSOR_THEMES)}")
+            out[k] = v
     return out
 
 
@@ -851,6 +871,6 @@ def test_connection(cfg: Mapping[str, Any], transport: Any = None, timeout: floa
     return out
 
 
-__all__ = ["PROVIDER_PRESETS", "SettingsError", "SettingsStore", "WIRE_FORMATS", "build_request", "chat_once",
+__all__ = ["ASSIST_TIERS", "CURSOR_PRESETS", "CURSOR_THEMES", "PROVIDER_PRESETS", "SettingsError", "SettingsStore", "WIRE_FORMATS", "build_request", "chat_once",
            "default_config_path", "default_settings", "endpoint_usable", "mask_key", "parse_reply",
            "public_endpoint", "read_opencode_fallback", "redact", "resolve_chat_endpoint", "test_connection"]

@@ -78,9 +78,11 @@ class CursorConfig:
     idle_hide_s: float = 2.8       # 静止多久自动淡出隐藏
     fps: int = 60
     preview_dry_run: bool = False  # dry-run 预览模式下是否也展示虚拟光标
+    preset: str = ""               # 配置后台节奏预设 natural / gentle / fast / off（空 = 未设置，用默认 220ms）
 
     @classmethod
-    def from_env(cls, **overrides) -> "CursorConfig":
+    def from_env(cls, _store=None, **overrides) -> "CursorConfig":
+        """环境变量 > 配置后台（settings_store 软导入，见 desktop.prefs）> 内置默认；overrides 最后覆盖。"""
         theme = (os.environ.get("AV_VIRTUAL_CURSOR_THEME") or "cyan").strip().lower()
         if theme not in THEMES:
             theme = "cyan"
@@ -92,6 +94,8 @@ class CursorConfig:
             ripple_ms=_env_float("AV_VIRTUAL_CURSOR_RIPPLE_MS", 260.0, 0.0, 1500.0),
             idle_hide_s=_env_float("AV_VIRTUAL_CURSOR_HIDE_S", 2.8, 0.2, 60.0),
         )
+        for k, v in settings_cursor_overrides(_store).items():  # 只含未被环境变量覆盖的项
+            setattr(cfg, k, v)
         for k, v in overrides.items():
             if v is not None and hasattr(cfg, k):
                 setattr(cfg, k, v)
@@ -109,7 +113,20 @@ class CursorConfig:
             "idle_hide_s": self.idle_hide_s,
             "fps": self.fps,
             "preview_dry_run": self.preview_dry_run,
+            "preset": self.preset,
         }
+
+
+def settings_cursor_overrides(store=None) -> dict:
+    """配置后台里的光标节奏预设 / 主题（desktop.prefs 内部用 importlib 软导入 settings_store）；任何失败返回 {}。"""
+    try:
+        from . import prefs as _prefs
+    except ImportError:  # 以脚本方式单独运行本文件（macOS 浮层子进程）时没有包上下文
+        return {}
+    try:
+        return _prefs.cursor_overrides(store=store)
+    except Exception:
+        return {}
 
 
 # ---------------------------------------------------------------- 轨迹与矢量光栅化
@@ -1162,6 +1179,7 @@ class VirtualCursor:
         self._lock = threading.Lock()
         self.position: Optional[Tuple[int, int]] = None
         self.events: List[dict] = []
+        self._native = bool(native and overlay is None)  # 构造时关闭、之后热开启时按需懒创建原生浮层
         if overlay is not None:
             self._overlay = overlay
         elif native and self.config.enabled:
@@ -1180,14 +1198,17 @@ class VirtualCursor:
         motion_ms: Optional[float] = None,
         ripple_ms: Optional[float] = None,
         preview_dry_run: Optional[bool] = None,
+        preset: Optional[str] = None,
     ) -> dict:
         with self._lock:
             if enabled is not None:
                 self.config.enabled = bool(enabled)
                 if not self.config.enabled:
                     self._overlay.hide()
-                elif not self._overlay.native and IS_WINDOWS and isinstance(self._overlay, _OverlayBase):
-                    pass
+                elif self._native and not self._overlay.native and type(self._overlay) is _OverlayBase:
+                    self._overlay = create_native_overlay(self.config)
+            if preset is not None:
+                self.config.preset = str(preset)
             if theme is not None and str(theme).lower() in THEMES:
                 self.config.theme = str(theme).lower()
                 self._overlay.set_theme(self.config.theme)
