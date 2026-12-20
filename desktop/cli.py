@@ -20,7 +20,10 @@
   --model-config FILE.json                          自定义结构模型配置（可含 providers / default / fast / strong）
   --fast-model X --strong-model Y                   快慢双模型路由（DualModelPlanner）
   --text-first auto|always|off                      L1 无图 UIA 通道（默认 auto）
-不给以上参数时沿用旧行为：有 DEEPSEEK_API_KEY 就用 DeepSeek Flash，否则只有快通道。环境变量 AV_PROVIDER 等同 --provider。
+以上参数全部可选：作为 MCP 装给外部 Agent（OpenCode / Claude Code / Codex / Gemini CLI）时由宿主 Agent 直接驱动，
+免配任何 API Key，全部工具与快通道均可用；desktop_run 未命中快通道时返回当前窗口与候选控件交给宿主接手。
+只有脱离外部 Agent 独立做复杂看图规划时，才可选配置内置模型（配置后台 / --provider / 兼容旧的 DEEPSEEK_API_KEY 环境变量）。
+环境变量 AV_PROVIDER 等同 --provider。
 """
 from __future__ import annotations
 
@@ -130,6 +133,18 @@ def observe_payload(runner: DesktopRunner, include_image: bool = False):
     return data, png
 
 
+AGENT_NATIVE_NOTE = ("当前由宿主 Agent 直接驱动（免配 API Key）：全部 MCP 工具及快通道均可直接使用；"
+                     "仅脱离外部 Agent 独立运行 desktop_run 复杂规划时才可选配置内置模型。")
+
+
+def agent_native_planner_info() -> dict:
+    """未配置内置桌面规划模型时的规划器状态：宿主 Agent 即大脑，不需要任何 Key（不读取、不回显任何密钥）。"""
+    return {"mode": "agent_native", "configured": False, "key_required": False, "offline": True,
+            "note": AGENT_NATIVE_NOTE,
+            "recommended_tools": ["desktop_click_element", "desktop_upload_files", "desktop_explorer",
+                                  "desktop_fill_form", "desktop_type", "desktop_observe", "desktop_act"]}
+
+
 def status_payload(runner: DesktopRunner) -> dict:
     planner = runner.planner
     if isinstance(planner, DeepSeekFlashPlanner):
@@ -139,7 +154,7 @@ def status_payload(runner: DesktopRunner) -> dict:
     elif planner is not None:
         pinfo = {"model": getattr(planner, "model", type(planner).__name__), "offline": True}
     else:
-        pinfo = {**DeepSeekConfig.from_env().public(), "note": "未设置 DEEPSEEK_API_KEY，只有快通道可用"}
+        pinfo = agent_native_planner_info()
     try:
         backend = runner.backend.doctor()
     except Exception as e:  # doctor 只做诊断，失败也要给出其余信息
@@ -161,7 +176,10 @@ MCP_INSTRUCTIONS = (
     "可带 type_text/replace/enter 一次完成点击+输入+回车；没找到时返回 candidates，改用 #编号重试）；"
     "网页点“上传”弹出系统文件选择框后用 desktop_upload_files（paths=文件列表，或 folder=目录/\"open\"=当前已打开的文件夹）；"
     "读取/打开文件夹素材用 desktop_explorer；表单用 desktop_fill_form；向当前焦点打字用 desktop_type；"
-    "其余用 desktop_observe 看元素表后 desktop_act 执行 DSL（click #N 优先于坐标）。desktop_run 需要配置内置模型，可不用。"
+    "其余用 desktop_observe 看元素表后 desktop_act 执行 DSL（click #N 优先于坐标）。以上工具全部免配任何 API Key、自带虚拟光标。"
+    "desktop_run 的快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、自动填表）同样免 Key；"
+    "未命中快通道且未配内置模型时会返回 handoff（当前窗口 + 候选控件），由你用上面的工具接手。"
+    "desktop_status 里 planner.mode=agent_native 表示正由你驱动，属正常状态，不要让用户去配 Key。"
     "每次指针操作都会自动呈现自然人手节奏的虚拟光标（平滑滑行 + 柔和点击涟漪，不抢用户真实鼠标）。"
     "高危动作（关窗/删除/发送/发布/支付等）需要用户确认，MCP 下没有确认通道会被直接拒绝（Fail-Closed）："
     "发帖/删除/支付前必须先用语音（agent-voice 的 voice_reply）请用户确认，最终的发布/支付按钮建议留给用户自己点。")
@@ -169,7 +187,10 @@ _MODE = {"type": "string", "enum": MODES, "description": "执行模式，默认 
 MCP_TOOLS = [
     {"name": "desktop_observe", "description": "截屏并返回前台窗口、屏幕尺寸、光标和元素表（norm1000 坐标）；image=true 时附带截图。",
      "inputSchema": {"type": "object", "properties": {"image": {"type": "boolean", "description": "是否附带截图，默认 false"}}}},
-    {"name": "desktop_run", "description": "用自然语言下达桌面任务：先走零模型快通道，未命中交给 DeepSeek Flash 流式规划，逐行过安全闸门后执行。",
+    {"name": "desktop_run", "description": "用自然语言下达桌面任务，免配 API Key：先走零模型快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、"
+     "自动填表），逐行过安全闸门后执行。未命中快通道时：若本机可选配置了内置模型则由它规划；未配置（默认）则返回 handoff"
+     "（当前前台窗口 + 候选控件 + 建议），请你直接用 desktop_click_element / desktop_act / desktop_observe 接手。"
+     "MCP 下优先用 desktop_click_element / desktop_upload_files / desktop_explorer / desktop_fill_form / desktop_type / desktop_act。",
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "任务，如“向下滚动”“搜索 天气”"},
                                                       "mode": _MODE}, "required": ["text"]}},
     {"name": "desktop_act", "description": "直接执行 DSL（每行一条：click X Y / click #N / type \"文本\" / press ctrl+f / scroll down 5 / open \"网址\" …），同样经过安全闸门。",
@@ -225,7 +246,8 @@ MCP_TOOLS = [
          "action": {"type": "string", "enum": ["list_open", "inspect", "open"], "description": "默认 list_open"},
          "path": {"type": "string", "description": "目录路径或别名（inspect / open 时使用）"},
      }}},
-    {"name": "desktop_status", "description": "后端、规划器（不含密钥）、语音总线、虚拟光标与默认模式的诊断信息。",
+    {"name": "desktop_status", "description": "后端、规划器（不含密钥；planner.mode=agent_native 表示由宿主 Agent 驱动、无需任何 Key）、"
+     "语音总线、虚拟光标与默认模式的诊断信息。",
      "inputSchema": {"type": "object", "properties": {}}},
 ]
 
@@ -261,7 +283,8 @@ def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
                 if not text:
                     return text_result("text 不能为空", True)
                 rep = runner.run(text, args.get("mode") or runner.mode)
-                return text_result(rep.to_dict(), bool(rep.errors))
+                # 未配内置模型时的 handoff 是正常交接（附候选控件），不是工具故障
+                return text_result(rep.to_dict(), bool(rep.errors) and "handoff" not in rep.extra)
             if name == "desktop_act":
                 dsl = str(args.get("dsl") or "")
                 if not dsl.strip():
@@ -423,8 +446,14 @@ def _print_report(rep, as_json: bool) -> None:
         print(f"  解析失败：{line}  — {why}")
     for d in rep.dropped:
         print(f"  截断丢弃：{d!r}")
+    handoff = rep.extra.get("handoff")
     for e in rep.errors:
-        print("  错误：" + e)
+        print(("  交接：" if handoff else "  错误：") + e)
+    if handoff:
+        fg = handoff.get("foreground") or {}
+        print(f"  前台窗口：{fg.get('title') or ''}（{fg.get('process') or ''}）")
+        if handoff.get("candidates"):
+            print("  候选控件：" + "  ".join(f"{c['ref']}[{c['role']}]{c['name']}" for c in handoff["candidates"]))
     if rep.timing:
         keys = ("capture_ms", "route_ms", "ttft_ms", "first_action_ms", "total_ms")
         print("  计时：" + "  ".join(f"{k}={rep.timing[k]}" for k in keys if rep.timing.get(k) is not None))

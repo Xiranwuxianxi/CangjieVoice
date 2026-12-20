@@ -223,6 +223,8 @@ def main():
         install_skills()
     if not DRY and not REMOVE:
         print("完成。已打开的 agent 需要重启或重新加载 MCP 才能看到 agent-voice。")
+        print("无需配置任何 API Key：agent-voice + agentvoice-desktop 由宿主 Agent 直接驱动；"
+              "模型 Key 只用于可选增强（AI 实时承接 / 独立 av chat / 独立 desktop_run 规划），可在 av settings 里填。")
 
 
 if __name__ == "__main__":

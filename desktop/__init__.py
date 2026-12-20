@@ -1,6 +1,6 @@
 """AgentVoice 第二阶段：三端桌面 GUI 控制。
 
-  截屏 → 快通道（instant）或 DeepSeek Flash 流式规划（deepseek）→ StreamGuard + 逐行 DSL 解析（dsl）
+  截屏 → 快通道（instant），未命中时交给宿主 Agent（MCP 默认，免 Key）或可选的内置流式规划（deepseek / providers）→ StreamGuard + 逐行 DSL 解析（dsl）
   → 四级安全闸门（safety）→ 平台后端执行（backends）；runner 负责串联，并经 HTTP 接入 AgentVoice 语音总线。
   providers：通用模型接入（OpenAI Chat / Responses、Anthropic、Gemini、自定义结构模型 custom_http）与快慢双模型路由。
 

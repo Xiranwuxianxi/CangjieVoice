@@ -5,6 +5,8 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 
 # AgentVoice 语音对话
 
+> **装给 Agent 即用，免配任何 API Key**：`python install.py` 注册 `agent-voice` + `agentvoice-desktop` 两个 MCP 后，你（宿主 Agent）就是大脑，语音对话、语义点击、虚拟光标、文件夹读写、文件上传、自动填表全部直接可用，**不需要 `DEEPSEEK_API_KEY` 或任何额外模型 Key**，也不要让用户去配。`desktop_status` 里 `planner.mode = "agent_native"` 是正常状态。只有 AI 实时短承接（smart_ack）、独立运行 `av chat`、脱离外部 Agent 用 `desktop_run` 做复杂看图规划这三项可选增强，才需要用户在 `av settings` 里自填模型 URL + Key。
+
 本机常驻一个语音服务 AgentVoice（全机一份，所有 agent 共用）：麦克风一直在听、带回声消除，用户随时可以说话或打断你；你的回复由它念出来。桌面上的悬浮窗显示字幕和状态。你只需要调用命令 `av`。
 
 ## 两种接入方式（功能相同，任选其一）
@@ -49,7 +51,8 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 | 网页点「上传」后弹出系统文件选择框 | `desktop_upload_files(paths=[...], mode="drive")`，或 `folder="open"`（当前已打开的文件夹）/ 目录路径，`kind` = images / videos / media / all，默认最多 9 个 |
 | 读取 / 打开文件夹素材 | `desktop_explorer(action="list_open" / "inspect" / "open")` |
 | 填表 / 向当前焦点打字 | `desktop_fill_form(fields={...})` / `desktop_type(text, replace, enter)` |
-| 其他 | `desktop_observe` 看元素表 → `desktop_act` 执行 DSL（`click #N` 优先于坐标）；`desktop_run` 需要内置模型，可不用 |
+| 其他 | `desktop_observe` 看元素表 → `desktop_act` 执行 DSL（`click #N` 优先于坐标） |
+| 一句话口令 | `desktop_run(text, mode="drive")`：快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、自动填表）免 Key 毫秒直达；未命中时返回 `handoff`（当前窗口 + `candidates` + 建议），用上面的工具接手即可，不是故障、也不需要配 Key |
 
 - 发帖 / 发布 / 删除 / 支付 / 发送这类高危按钮，MCP 下会被安全闸门直接拦下（Fail-Closed）：**先用 `voice_reply` 语音请用户确认**，最终的发布、支付按钮建议留给用户自己点。
 - 上传前工具会逐个校验文件存在，不存在直接报错；前台不是文件选择弹窗时默认拒绝执行（先在网页上点「上传」）。

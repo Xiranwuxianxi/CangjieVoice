@@ -127,6 +127,7 @@
     <div>
       <h1>AgentVoice 设置</h1>
       <div class="sub">本地配置后台 · 只在本机 127.0.0.1 访问 · 保存后立即生效，无需重启</div>
+      <div class="sub" id="noKeyNote">外部 Agent（Claude Code / OpenCode / Codex / Gemini CLI）通过 MCP 使用语音与桌面控制时<b>无需在此配置任何 Key</b>，以下模型配置均为可选增强。</div>
     </div>
     <div class="pills">
       <span class="pill" id="pSvc">连接中…</span>
@@ -140,7 +141,7 @@
       <!-- ================= 模型与 API ================= -->
       <section class="card" id="secChat">
         <h2><span class="dot"></span>模型与 API 接入</h2>
-        <div class="desc">选一个预设，填上你自己的 API Key 和模型名即可。用于 <b>av chat</b> 极速对话、AI 实时承接，以及（默认复用时）桌面操控。</div>
+        <div class="desc">可选。选一个预设，填上你自己的 API Key 和模型名即可。仅用于 <b>av chat</b> 独立对话、AI 实时承接，以及（默认复用时）脱离外部 Agent 的桌面复杂规划；不填不影响 MCP 正常使用。</div>
         <div class="presets" id="presets"></div>
         <div class="field">
           <label for="cBase">Base URL</label>
@@ -196,7 +197,7 @@
       <!-- ================= 桌面操控模型 ================= -->
       <section class="card" id="secDesk">
         <h2><span class="dot" style="background:var(--warn)"></span>桌面操控模型</h2>
-        <div class="desc">python -m desktop / av desktop 在没设环境变量时读这里。默认直接复用上面的对话模型。</div>
+        <div class="desc">可选。仅在脱离外部 Agent、独立用 python -m desktop / desktop_run 做复杂看图规划时才读这里（没设环境变量时）；默认直接复用上面的对话模型。MCP 下由宿主 Agent 驱动，不需要配置。</div>
         <div class="toggles">
           <label class="switch"><input id="dReuse" type="checkbox"><span class="tr"></span><span>复用对话模型配置</span></label>
         </div>

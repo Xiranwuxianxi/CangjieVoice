@@ -16,6 +16,10 @@
 
 ## 接入 agent
 
+> **给外部 Agent 用（推荐，免配任何 Key）**：运行 `python install.py` 一键注册 `agent-voice` + `agentvoice-desktop` 两个 MCP 后，Claude Code / OpenCode / Codex / Gemini CLI 直接获得语音对话 + 语义点击 + 虚拟光标 + 文件夹读写 + 文件上传 + 自动填表，**完全不需要配置 `DEEPSEEK_API_KEY` 或任何额外模型 Key**——外部 Agent 自己就是大脑。`desktop_status` 显示 `planner.mode = "agent_native"`、`key_required = false` 即为正常。
+>
+> **哪些可选功能才用到模型 Key**：仅当你想开启「AI 实时短承接（`smart_ack`）」、「脱离外部 Agent 独立运行 `av chat`」或「脱离外部 Agent 用 `desktop_run` 做复杂看图规划」时，才需要在 `http://127.0.0.1:8765/settings`（或 `av settings`）可选填写你自己的任意模型 URL + Key。不填完全不影响 MCP 正常使用。
+
 ```powershell
 python E:\Opc\AgentVoice\install.py --dry-run   # 预览会改哪些配置
 python E:\Opc\AgentVoice\install.py             # 注册 MCP + 安装 skill（改前自动备份 *.bak-agentvoice）
@@ -76,13 +80,14 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 
 ## 第二阶段：桌面 GUI 控制（`desktop/`）
 
-说一句话就能操作电脑界面。和语音服务**完全解耦**：`server.py` 仍是纯语音总线，`desktop/` 只通过 `127.0.0.1:8765` 的 `/listen`、`/say` 消费它。只依赖标准库和 numpy。
+说一句话就能操作电脑界面。**作为 MCP 装给外部 Agent 时免配任何 API Key**：`desktop_click_element` / `desktop_upload_files` / `desktop_explorer` / `desktop_fill_form` / `desktop_type` / `desktop_act` 由宿主 Agent 直接驱动，`desktop_run` 的快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、自动填表）也免 Key；未命中快通道且未配内置模型时，`desktop_run` 返回 `handoff`（前台窗口 `title`/`process` + 前 5 个 `candidates` + 建议下一步）交给宿主 Agent 接手。下图里的流式规划器只在**脱离外部 Agent 独立运行**时才可选启用。和语音服务**完全解耦**：`server.py` 仍是纯语音总线，`desktop/` 只通过 `127.0.0.1:8765` 的 `/listen`、`/say` 消费它。只依赖标准库和 numpy。
 
 ```
  说话 ─▶ AgentVoice /listen ─▶ AgentVoiceBridge ─▶ DesktopRunner ─▶ 语音反馈 /say
                                                    │
    capture 截屏 + 元素表 ──▶ InstantRouter 快通道（命中：≈1 ms，零模型）
-                        └─▶ DeepSeekFlashPlanner（SSE 流式）─▶ StreamGuard ─▶ LineParser（逐行 DSL）
+                        ├─▶ 未配内置模型（MCP 默认）：返回 handoff（当前窗口 + 候选控件）给宿主 Agent
+                        └─▶ 可选内置规划器（SSE 流式）─▶ StreamGuard ─▶ LineParser（逐行 DSL）
                                                    │
                                      SafetyGate（L1 硬拒绝 / L2 必确认 / L3 快路径 / L4 高危词兜底）
                                                    │
@@ -95,14 +100,16 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 | `dsl.py` | 逐行 DSL 解析（`click X Y` / `click #N` / `type "…"` / `press ctrl+f` / `scroll down 5` / `open` / `say` / `done` …）；`StreamGuard` 按 offset 去重、补齐乱序分片、检测代理重试的前缀分叉 |
 | `instant.py` | 中英双语零模型快通道：滚动/翻页/缩放/撤销/按键/打开应用等单步口令；多步语句交给模型；后退/刷新/标签页等只在前台是浏览器时生效 |
 | `safety.py` | 四级安全闸门；guide 模式拒绝一切写操作；需要确认但没有确认通道时 Fail-Closed 拒绝 |
-| `deepseek.py` | DeepSeek-V4.1-Flash-1214 流式视觉规划器（`urllib.request`，零厂商 SDK）+ 确定性离线 `FakePlanner` |
+| `deepseek.py` | 可选：DeepSeek-V4.1-Flash-1214 流式视觉规划器（`urllib.request`，零厂商 SDK）+ 确定性离线 `FakePlanner` |
 | `runner.py` | `DesktopRunner`（串联全流程、焦点跟踪、多轮观察-规划、急停）与 `AgentVoiceBridge`（语音闭环、语音确认） |
 | `cli.py` / `__main__.py` | 命令行与 stdio MCP 服务器 |
 | `backends/` | `base.py` 统一接口与纯 numpy 的 PNG/BMP/PPM 编解码；`windows.py`（ctypes：GDI 截屏、SendInput、PostMessageW、Win32 子控件元素表）；`macos.py`（Quartz CGEvent、CGDisplayCreateImage / `screencapture`、osascript 读 AX 元素，自动换算 Retina 比例）；`linux.py`（X11：libX11 XGetImage / `import` / `scrot` + xdotool；Wayland：`grim` / `gnome-screenshot` + ydotool）；`fake.py` 离线假后端。`create_backend(platform=None, fake=False)` 按系统选择，所有后端在任何系统上都能安全导入 |
 
-### DeepSeek-V4.1-Flash-1214 适配要点
+### 可选内置规划器：DeepSeek-V4.1-Flash-1214 适配要点
 
-- 环境变量：`DEEPSEEK_API_KEY`（必需）、`DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com/v1`）、`DEEPSEEK_MODEL`（默认 `deepseek-flash`；百炼等网关设为 `deepseek-v4.1-flash-1214`，`DEEPSEEK_BASE_URL` 设为网关的 OpenAI 兼容地址）。没有 Key 时只有快通道可用。
+以下仅针对**脱离外部 Agent 独立运行** `python -m desktop run` / `desktop_run` 复杂看图规划的可选场景；MCP 接入外部 Agent 时都用不到。
+
+- 环境变量（均可选）：`DEEPSEEK_API_KEY`（启用该规划器时才需要）、`DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com/v1`）、`DEEPSEEK_MODEL`（默认 `deepseek-flash`；百炼等网关设为 `deepseek-v4.1-flash-1214`，`DEEPSEEK_BASE_URL` 设为网关的 OpenAI 兼容地址）。不配 Key 时全部 MCP 工具与快通道照常可用，未命中快通道时返回 handoff 交给宿主 Agent。
 - payload 默认显式带 `"thinking": {"type": "disabled"}`、`"stream": true`。
 - 坐标系 `coordinate_space = "norm1000"`：模型输出 0–1000 归一化坐标，与截图分辨率和 Retina 缩放无关；截图长边超过 1280 时等步长缩小后再上传。
 - SSE 的 `finish_reason == "length"` 写入 `timing.truncated`，最后一行不完整的命令被丢弃（`click 640 3` 不会被当成 `click 640 300` 执行）；连接中断（既无 `finish_reason` 也无 `[DONE]`）同样处理。
@@ -112,7 +119,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 ### 用法
 
 ```powershell
-python -m desktop doctor                                   # 诊断：后端、规划器（不显示密钥）、语音总线
+python -m desktop doctor                                   # 诊断：后端、规划器（不显示密钥；未配时为 agent_native 免 Key）、语音总线
 python -m desktop run --text "往下滚"                      # 默认 dry-run：只报告将会做什么
 python -m desktop run --text "搜索 天气" --mode drive       # 真实操作鼠标键盘
 python -m desktop run --voice --mode drive                 # 语音闭环：说指令 → 操作 → 念结果；说“结束桌面控制”退出
@@ -124,7 +131,7 @@ python -m desktop mcp                                      # stdio MCP：desktop
 - 模式：`dry-run`（默认，不碰鼠标键盘）· `background`（不抢焦点：Windows PostMessageW；Linux X11 仅 type/无修饰键 press；macOS 不支持）· `drive`（真实注入）· `guide`（只说不做）。
 - 确认：命令行在交互式终端里问 `[y/N]`；`--voice` 时用语音确认（说“确认”才执行）；MCP 没有确认通道，需要确认的动作一律拒绝。L1（下载执行、提权、格式化等）任何情况都不放行。
 - 急停：Windows / macOS / Linux X11 下 0.6 秒内连按两次 Esc。
-- 实测（本机 Windows，2520×1680，dry-run）：截屏 + PNG 编码约 210 ms，快通道路由约 1 ms。**未实测**：真实 DeepSeek 接口调用与首字延迟（需要 API Key）、drive/background 模式下的真实注入、macOS 与 Linux 后端（只做了跨平台导入和纯函数的离线测试）。
+- 实测（本机 Windows，2520×1680，dry-run）：截屏 + PNG 编码约 210 ms，快通道路由约 1 ms。**未实测**：可选内置规划器的真实接口调用与首字延迟（需要自备 API Key）、drive/background 模式下的真实注入、macOS 与 Linux 后端（只做了跨平台导入和纯函数的离线测试）。
 
 ## 从零搭建
 

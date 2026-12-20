@@ -228,6 +228,9 @@ def match_element(query: str, elements: ElementTable, prefer_input: bool = False
     return None, 0.0, "none", []
 
 
+HANDOFF_NEXT = "请直接使用 desktop_click_element / desktop_act / desktop_observe 完成操作，无需配置额外 API Key"
+
+
 class _Stop(Exception):
     """急停：中止本次运行余下的全部动作。"""
 
@@ -416,11 +419,36 @@ class DesktopRunner:
             return self._run_form(ctx, parsed_fields, clear_first=True, submit=submit_req, fallback_to_planner=True)
 
         if self.planner is None:
-            rep.route = "none"
-            rep.errors.append("快通道没有命中，且没有配置规划器（设置 DEEPSEEK_API_KEY 或使用 --fake）")
-            return ctx.finish()
+            return self._handoff(ctx, text)
         rep.route = "planner"
         return self._plan_loop(ctx, text)
+
+    def _handoff(self, ctx: "_Ctx", text: str) -> RunReport:
+        """未配内置模型且快通道/表单通道都没命中：不执行任何动作，把当前窗口与候选控件结构化交给宿主 Agent 接手。
+
+        这是 MCP 下的正常形态（宿主 Agent 即大脑，免配任何 API Key）。route 仍为 "none"、errors 里留一句非报错式说明，
+        保持“没有执行任何操作”的安全语义（rep.ok=False，调用方不会误以为任务已完成）。"""
+        rep = ctx.rep
+        rep.route = "none"
+        ranked = model_adapter.rank_candidate_elements(text, ctx.elements, limit=5)
+        candidates = [element_card(e, sc, "rank") for sc, e in ranked]
+        seen = {c["id"] for c in candidates}
+        for c in visible_candidates(ctx.elements, limit=5):
+            if len(candidates) >= 5:
+                break
+            if c["id"] not in seen:
+                candidates.append(c)
+                seen.add(c["id"])
+        rep.extra["handoff"] = {
+            "reason": "no_instant_match",
+            "key_required": False,
+            "foreground": {"title": ctx.frame.window_title, "process": ctx.frame.process_name},
+            "candidates": candidates,
+            "next": HANDOFF_NEXT,
+        }
+        rep.errors.append("快通道未命中，未执行任何操作：已返回 handoff（当前窗口 + 候选控件），"
+                          "请宿主 Agent 直接用 desktop_click_element / desktop_act / desktop_observe 接手（无需配置 API Key）")
+        return ctx.finish()
 
     def _run_form(self, ctx: "_Ctx", fields: dict, clear_first: bool = True, submit: bool = False,
                   fallback_to_planner: bool = False) -> RunReport:
