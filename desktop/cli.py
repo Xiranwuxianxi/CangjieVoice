@@ -161,6 +161,7 @@ def status_payload(runner: DesktopRunner) -> dict:
         backend = {"backend": runner.backend.name, "error": f"{type(e).__name__}: {e}"}
     return {"version": __version__, "mode_default": runner.mode.value, "modes": MODES, "backend": backend,
             "text_first": runner.text_first, "max_history": runner.max_history,
+            "input_guard_ms": getattr(runner, "input_guard_ms", 0),
             "virtual_cursor": runner.cursor.status() if runner.cursor is not None else None,
             "planner": pinfo, "voice_bus": {"url": VOICE_URL, "alive": AgentVoiceBridge().alive()},
             "python": sys.version.split()[0], "os": f"{_platform.system()} {_platform.release()}"}
@@ -169,20 +170,18 @@ def status_payload(runner: DesktopRunner) -> dict:
 # ---------------------------------------------------------------- MCP
 
 MCP_INSTRUCTIONS = (
-    "桌面 GUI 控制（Windows/macOS/Linux）。接好本 MCP 即可直接用，无需另配桌面模型：你（调用方 Agent）负责理解任务，"
-    "本工具负责精准定位、安全闸门与执行。坐标一律是 norm1000（屏幕左上 0,0，右下 1000,1000）。"
-    "默认 mode=dry-run 只报告将会做什么；真正操作要显式传 mode=drive（真实鼠标键盘）或 background（不抢焦点）。"
-    "推荐用法（1–2 次调用完成，不要盲猜像素）：按控件名点击/输入用 desktop_click_element（query=控件名或 #编号，"
-    "可带 type_text/replace/enter 一次完成点击+输入+回车；没找到时返回 candidates，改用 #编号重试）；"
-    "网页点“上传”弹出系统文件选择框后用 desktop_upload_files（paths=文件列表，或 folder=目录/\"open\"=当前已打开的文件夹）；"
-    "读取/打开文件夹素材用 desktop_explorer；表单用 desktop_fill_form；向当前焦点打字用 desktop_type；"
-    "其余用 desktop_observe 看元素表后 desktop_act 执行 DSL（click #N 优先于坐标）。以上工具全部免配任何 API Key、自带虚拟光标。"
-    "desktop_run 的快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、自动填表）同样免 Key；"
-    "未命中快通道且未配内置模型时会返回 handoff（当前窗口 + 候选控件），由你用上面的工具接手。"
-    "desktop_status 里 planner.mode=agent_native 表示正由你驱动，属正常状态，不要让用户去配 Key。"
-    "每次指针操作都会自动呈现自然人手节奏的虚拟光标（平滑滑行 + 柔和点击涟漪，不抢用户真实鼠标）。"
-    "高危动作（关窗/删除/发送/发布/支付等）需要用户确认，MCP 下没有确认通道会被直接拒绝（Fail-Closed）："
-    "发帖/删除/支付前必须先用语音（agent-voice 的 voice_reply）请用户确认，最终的发布/支付按钮建议留给用户自己点。")
+    "【后台助理铁律：键鼠独立、互不干扰】你是用户的后台助理，用户在看东西/工作时绝不抢用户的鼠标键盘、绝不主动弹窗盖住用户。"
+    "1) 所有网页任务（小红书发布/上传、网页填表、搜索、后台操作）一律优先用 desktop_web（独立后台 CDP 浏览器）："
+    "完全独立于用户的鼠标/键盘/主浏览器，upload 直接通过 DOM.setFileInputFiles 把 Arke/Explorer 文件夹里的素材塞进网页，"
+    "零系统弹窗、零抢键鼠、100% DOM 精准定位；登录态永久保存在独立 profile，仅首次扫码或用户要求查看时传 visible=true。"
+    "2) 盘点当前打开的文件夹（支持 Arke 与 Explorer）用 desktop_explorer(action='list_open'/'inspect')，纯后台零干扰。"
+    "3) 本机桌面软件优先用 desktop_click_element / desktop_type / desktop_fill_form / desktop_act 的 mode=background"
+    "（Windows UIA Pattern 后台直调 + PostMessage，不动物理鼠标、不抢焦点）；如遇系统文件弹窗可用 desktop_upload_files。"
+    "4) 严禁未经允许切 mode=drive 抢前台键鼠（drive 内置用户键鼠活跃保护，用户正在动键鼠时自动拦截）；"
+    "只有用户明确要求展示或无法后台操作且征得同意时才用 drive（前台指针操作会自动展示自然虚拟光标）。"
+    "全部工具免配任何 API Key、无需另配桌面模型（desktop_status 里 planner.mode=agent_native 为正常状态，不要让用户配 Key；"
+    "desktop_run 未命中快通道时返回 handoff 与候选控件交给宿主 Agent 接手）。"
+    "发帖/删除/支付等高危操作默认拦截，执行前必须先用 agent-voice 的 voice_reply 语音请用户确认。")
 _MODE = {"type": "string", "enum": MODES, "description": "执行模式，默认 dry-run"}
 MCP_TOOLS = [
     {"name": "desktop_observe", "description": "截屏并返回前台窗口、屏幕尺寸、光标和元素表（norm1000 坐标）；image=true 时附带截图。",
@@ -241,7 +240,29 @@ MCP_TOOLS = [
          "motion_ms": {"type": "number", "description": "滑行时长毫秒（0=瞬移，默认 110）"},
          "restore_cursor": {"type": "boolean", "description": "点击后是否自动把用户物理鼠标归位（默认 true）"},
      }}},
-    {"name": "desktop_explorer", "description": "毫秒级读取或打开文件管理器文件夹：list_open 获取当前屏幕上已打开的所有文件夹路径及选中项（并自动盘点首个文件夹的图片/视频/文案预览）；inspect 盘点指定目录内的素材；open 打开指定路径或中文别名文件夹（如 桌面/下载/文档/图片/XX文件夹）。",
+    {"name": "desktop_web", "description": "独立后台浏览器（纯 CDP，默认无头静默运行）：完全不碰用户鼠标键盘、不抢前台窗口焦点、"
+     "不干扰用户正在看的内容！支持打开网页（支持“小红书发布页”等别名）、读取精准 DOM 控件、按名称/选择器点击与输入（兼容 React/Vue/富文本）、"
+     "以及 upload 直接通过 CDP DOM.setFileInputFiles 把本地/Arke 文件夹（folder='open'）里的图片/视频零弹窗精准传进网页。"
+     "登录态保存在独立 ~/.agentvoice/bg-browser-profile，首次扫码登录可传 visible=true 临时显示窗口。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["open", "state", "click", "type", "upload", "scroll", "status", "show", "close"],
+                    "description": "操作类型：open 打开网址 / state 读当前页面和元素 / click 点控件 / type 输入 / upload 零弹窗直传文件 / scroll 滚屏 / show 显示窗口(扫码或检查) / status 状态 / close 关闭"},
+         "url": {"type": "string", "description": "open 时要打开的网址或站点别名（如“小红书发布页”）"},
+         "query": {"type": "string", "description": "click / type 的目标控件文本、placeholder、#编号或 CSS 选择器"},
+         "text": {"type": "string", "description": "type 要输入的文字"},
+         "replace": {"type": "boolean", "description": "type 前是否清空原有内容，默认 true"},
+         "enter": {"type": "boolean", "description": "type 完是否按回车，默认 false"},
+         "paths": {"type": "array", "items": {"type": "string"}, "description": "upload 本地文件路径列表"},
+         "folder": {"type": "string", "description": "upload 目录路径或 \"open\"（自动读取当前打开的 Arke/Explorer 文件夹）"},
+         "kind": {"type": "string", "enum": ["images", "videos", "media", "all"], "description": "upload 文件类型，默认 media"},
+         "limit": {"type": "integer", "description": "upload 最多传几个文件，默认 9"},
+         "selector": {"type": "string", "description": "upload 可选 CSS 选择器，默认自动匹配 input[type=file]"},
+         "direction": {"type": "string", "enum": ["up", "down", "left", "right"], "description": "scroll 方向，默认 down"},
+         "amount": {"type": "integer", "description": "scroll 像素，默认 500"},
+         "visible": {"type": "boolean", "description": "open 时是否显示可见窗口（默认 false 纯后台静默）"},
+         "allow_sensitive": {"type": "boolean", "description": "click 高危按钮（发布/支付/删除）需经用户明确确认后才可传 true，默认 false"},
+     }, "required": ["action"]}},
+    {"name": "desktop_explorer", "description": "毫秒级读取或打开文件管理器文件夹（原生支持 Arke 与 Windows Explorer）：list_open 纯后台获取当前已打开文件夹路径与标签并盘点首个目录素材；inspect 盘点指定目录；open 仅在用户明确要求打开查看时使用。",
      "inputSchema": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["list_open", "inspect", "open"], "description": "默认 list_open"},
          "path": {"type": "string", "description": "目录路径或别名（inspect / open 时使用）"},
@@ -365,6 +386,56 @@ def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
                     w, h = runner.backend.screen_size()
                     return text_result(runner.cursor.demo(w // 2, h // 2))
                 return text_result(f"未知 cursor 操作：{act}", True)
+            if name == "desktop_web":
+                from . import web_bg as _web
+                bg = getattr(runner, "_bg_browser", None) or _web.get_background_browser()
+                act = str(args.get("action") or "state").strip().lower()
+                if act == "status":
+                    return text_result(bg.status())
+                if act == "open":
+                    url = str(args.get("url") or "").strip()
+                    if not url:
+                        return text_result("url 不能为空", True)
+                    vis = args.get("visible")
+                    res = bg.open(url, visible=None if vis is None else bool(vis))
+                    return text_result(res, not res.get("ok"))
+                if act == "show":
+                    url = str(args.get("url") or "").strip()
+                    if url:
+                        res = bg.open(url, visible=True)
+                    else:
+                        bg._ensure_started(visible=True)
+                        res = bg.state()
+                    return text_result(res, not res.get("ok"))
+                if act == "state":
+                    res = bg.state(limit=int(args.get("limit") or 40))
+                    return text_result(res, not res.get("ok"))
+                if act == "click":
+                    q = str(args.get("query") or "").strip()
+                    if not q:
+                        return text_result("query 不能为空", True)
+                    res = bg.click(q, allow_sensitive=bool(args.get("allow_sensitive", False)))
+                    return text_result(res, not res.get("ok") and not res.get("blocked"))
+                if act == "type":
+                    q = str(args.get("query") or "").strip()
+                    if not q:
+                        return text_result("query 不能为空", True)
+                    res = bg.type_text(q, str(args.get("text") or ""),
+                                       replace=bool(args.get("replace", True)),
+                                       enter=bool(args.get("enter", False)))
+                    return text_result(res, not res.get("ok") and not res.get("blocked"))
+                if act == "upload":
+                    res = bg.upload(paths=args.get("paths"), folder=args.get("folder"),
+                                    kind=str(args.get("kind") or "media"),
+                                    limit=int(args.get("limit") or 9),
+                                    selector=args.get("selector") or None)
+                    return text_result(res, not res.get("ok"))
+                if act == "scroll":
+                    res = bg.scroll(str(args.get("direction") or "down"), int(args.get("amount") or 500))
+                    return text_result(res, not res.get("ok"))
+                if act == "close":
+                    return text_result(bg.close())
+                return text_result(f"未知 web 操作：{act}", True)
             if name == "desktop_explorer":
                 from . import explorer as _exp
                 act = str(args.get("action") or "list_open").strip().lower()

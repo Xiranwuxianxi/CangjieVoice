@@ -205,6 +205,10 @@ class GUITHREADINFO(ctypes.Structure):
                 ("hwndMoveSize", ctypes.c_void_p), ("hwndCaret", ctypes.c_void_p), ("rcCaret", RECT)]
 
 
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_ulong)]
+
+
 class _Win32:
     """延迟加载的 Win32 DLL 句柄与函数签名。"""
 
@@ -224,6 +228,7 @@ class _Win32:
             ("GetWindowThreadProcessId", ctypes.c_ulong, [vp, ctypes.POINTER(ctypes.c_ulong)]),
             ("GetSystemMetrics", ctypes.c_int, [ctypes.c_int]), ("GetDC", vp, [vp]),
             ("ReleaseDC", ctypes.c_int, [vp, vp]), ("GetCursorPos", ctypes.c_int, [ctypes.POINTER(POINT)]),
+            ("GetLastInputInfo", ctypes.c_int, [ctypes.POINTER(LASTINPUTINFO)]),
             ("SendInput", ctypes.c_uint, [ctypes.c_uint, ctypes.POINTER(INPUT), ctypes.c_int]),
             ("PostMessageW", ctypes.c_int, [vp, ctypes.c_uint, ULONG_PTR, ctypes.c_ssize_t]),
             ("WindowFromPoint", vp, [POINT]), ("ScreenToClient", ctypes.c_int, [vp, ctypes.POINTER(POINT)]),
@@ -386,6 +391,21 @@ class WindowsBackend(DesktopBackend):
     def cursor_position(self) -> Optional[Tuple[int, int]]:
         p = POINT()
         return (p.x, p.y) if self.w.user32.GetCursorPos(ctypes.byref(p)) else None
+
+    def user_idle_ms(self) -> Optional[int]:
+        """通过 Win32 GetLastInputInfo 检测用户最近一次真实鼠标/键盘输入距今毫秒数，用于免打扰防抢键鼠保护。"""
+        try:
+            lii = LASTINPUTINFO(cbSize=ctypes.sizeof(LASTINPUTINFO))
+            if not self.w.user32.GetLastInputInfo(ctypes.byref(lii)):
+                return None
+            get_tick = getattr(self.w.kernel32, "GetTickCount", None)
+            if get_tick is None:
+                return None
+            get_tick.restype = ctypes.c_ulong
+            now_tick = int(get_tick()) & 0xFFFFFFFF
+            return (now_tick - (int(lii.dwTime) & 0xFFFFFFFF)) & 0xFFFFFFFF
+        except Exception:
+            return None
 
     # -- 截屏
     def _ensure_gdi(self, width: int, height: int) -> dict:
@@ -867,7 +887,12 @@ class WindowsBackend(DesktopBackend):
         if v in ("click", "double", "focus"):
             if not cmd.has_point:
                 raise BackendUnavailable("background 模式不支持原地点击，需要坐标或元素")
-            hwnd, lp = self._hwnd_at(cmd.x, cmd.y)
+            px, py = self._precise_point(cmd)
+            if v in ("click", "focus") and cmd.button == "left" and self._uia is not None:
+                via = self._uia.invoke_at(px, py)
+                if via:
+                    return f"{via} {v} @ {px},{py}（纯后台零键鼠）"
+            hwnd, lp = self._hwnd_at(px, py)
             down, up, dbl, mk = WM_BUTTONS[cmd.button]
             self._post(hwnd, down, mk, lp)
             self._post(hwnd, up, 0, lp)
@@ -885,7 +910,12 @@ class WindowsBackend(DesktopBackend):
             return f"PostMessage scroll {cmd.direction} {cmd.amount}"
         if v == "type":
             if cmd.has_point:
-                hwnd, lp = self._hwnd_at(cmd.x, cmd.y)
+                px, py = self._precise_point(cmd)
+                if self._uia is not None:
+                    via = self._uia.set_value_at(px, py, cmd.text or "")
+                    if via:
+                        return f"{via} {len(cmd.text or '')} 字 @ {px},{py}（纯后台零键鼠）"
+                hwnd, lp = self._hwnd_at(px, py)
                 down, up, _, mk = WM_BUTTONS["left"]
                 self._post(hwnd, down, mk, lp)
                 self._post(hwnd, up, 0, lp)

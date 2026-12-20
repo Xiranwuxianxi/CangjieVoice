@@ -81,7 +81,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 
 ## 第二阶段：桌面 GUI 控制（`desktop/`）
 
-说一句话就能操作电脑界面。**作为 MCP 装给外部 Agent 时免配任何 API Key**：`desktop_click_element` / `desktop_upload_files` / `desktop_explorer` / `desktop_fill_form` / `desktop_type` / `desktop_act` 由宿主 Agent 直接驱动，`desktop_run` 的快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、自动填表）也免 Key；未命中快通道且未配内置模型时，`desktop_run` 返回 `handoff`（前台窗口 `title`/`process` + 前 5 个 `candidates` + 建议下一步）交给宿主 Agent 接手。下图里的流式规划器只在**脱离外部 Agent 独立运行**时才可选启用。和语音服务**完全解耦**：`server.py` 仍是纯语音总线，`desktop/` 只通过 `127.0.0.1:8765` 的 `/listen`、`/say` 消费它。只依赖标准库和 numpy。
+说一句话就能操作电脑界面。**核心定位：键鼠独立、互不干扰的后台助理**——网页任务（小红书发帖/上传、网页填表、搜索等）走纯标准库 CDP 独立后台浏览器 `desktop_web`（默认无头静默，零弹窗、零抢键鼠、`DOM.setFileInputFiles` 零弹窗直传 Arke/Explorer 文件夹素材）；本机软件优先走 `mode=background`（Windows UIA Pattern `Invoke/SetValue` 后台直调 + `PostMessageW`）；`drive` 模式内置 `GetLastInputInfo` 活跃保护（用户最近 1.5s 动过键鼠自动拦截，绝不抢鼠）。**作为 MCP 装给外部 Agent 时免配任何 API Key**：`desktop_web` / `desktop_click_element` / `desktop_upload_files` / `desktop_explorer` / `desktop_fill_form` / `desktop_type` / `desktop_act` 由宿主 Agent 直接驱动，`desktop_run` 的快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、自动填表）也免 Key；未命中快通道且未配内置模型时，`desktop_run` 返回 `handoff`（前台窗口 `title`/`process` + 前 5 个 `candidates` + 建议下一步）交给宿主 Agent 接手。下图里的流式规划器只在**脱离外部 Agent 独立运行**时才可选启用。和语音服务**完全解耦**：`server.py` 仍是纯语音总线，`desktop/` 只通过 `127.0.0.1:8765` 的 `/listen`、`/say` 消费它。只依赖标准库和 numpy。
 
 ```
  说话 ─▶ AgentVoice /listen ─▶ AgentVoiceBridge ─▶ DesktopRunner ─▶ 语音反馈 /say
@@ -102,7 +102,9 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 | `instant.py` | 中英双语零模型快通道：滚动/翻页/缩放/撤销/按键/打开应用等单步口令；多步语句交给模型；后退/刷新/标签页等只在前台是浏览器时生效 |
 | `safety.py` | 四级安全闸门；guide 模式拒绝一切写操作；需要确认但没有确认通道时 Fail-Closed 拒绝 |
 | `deepseek.py` | 可选：DeepSeek-V4.1-Flash-1214 流式视觉规划器（`urllib.request`，零厂商 SDK）+ 确定性离线 `FakePlanner` |
-| `runner.py` | `DesktopRunner`（串联全流程、焦点跟踪、多轮观察-规划、急停）与 `AgentVoiceBridge`（语音闭环、语音确认） |
+| `web_bg.py` | 独立后台浏览器引擎（纯标准库 RFC 6455 WebSocket + CDP，Win/macOS/Linux）：零弹窗、零抢键鼠、持久化独立登录态、`DOM.setFileInputFiles` 绕过系统文件框直传 Arke/Explorer 素材 |
+| `explorer.py` | 跨平台文件夹读取与盘点（原生支持 Arke 会话 + Windows Explorer + Finder），纯后台毫秒级拿到目录与素材清单 |
+| `runner.py` | `DesktopRunner`（串联全流程、用户键鼠活跃防抢保护、焦点跟踪、多轮观察-规划、急停）与 `AgentVoiceBridge`（语音闭环、语音确认） |
 | `cli.py` / `__main__.py` | 命令行与 stdio MCP 服务器 |
 | `backends/` | `base.py` 统一接口与纯 numpy 的 PNG/BMP/PPM 编解码；`windows.py`（ctypes：GDI 截屏、SendInput、PostMessageW、Win32 子控件元素表）；`macos.py`（Quartz CGEvent、CGDisplayCreateImage / `screencapture`、osascript 读 AX 元素，自动换算 Retina 比例）；`linux.py`（X11：libX11 XGetImage / `import` / `scrot` + xdotool；Wayland：`grim` / `gnome-screenshot` + ydotool）；`fake.py` 离线假后端。`create_backend(platform=None, fake=False)` 按系统选择，所有后端在任何系统上都能安全导入 |
 

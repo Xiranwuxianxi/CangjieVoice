@@ -282,6 +282,10 @@ class DesktopBackend(abc.ABC):
     def cursor_position(self) -> Optional[Tuple[int, int]]:
         return None
 
+    def user_idle_ms(self) -> Optional[int]:
+        """距离用户最近一次真实键鼠操作的毫秒数；不支持或离线假后端返回 None。"""
+        return None
+
     def emergency_stop(self) -> bool:
         """用户触发了急停（如双击 Esc）时返回 True。"""
         return False

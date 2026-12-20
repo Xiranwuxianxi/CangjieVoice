@@ -15,6 +15,7 @@ L1 无图 UIA 通道（text_first）：前台窗口已有 UIA / AX / AT-SPI 元�
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import urllib.error
@@ -37,6 +38,7 @@ from .safety import ConfirmFn, SafetyGate
 VOICE_URL = "http://127.0.0.1:8765"
 DEFAULT_MAX_HISTORY = 6
 HISTORY_ITEM_CHARS = 160
+DEFAULT_INPUT_GUARD_MS = 1500  # 用户最近 1.5s 内有真实键鼠活动时，禁止 drive 抢占物理键鼠（AV_INPUT_GUARD_MS=0 可关闭）
 TEXT_FIRST_MODES = ("auto", "always", "off")
 TEXT_FIRST_THRESHOLD = 0.75
 EXIT_PHRASES = re.compile(r"^(?:结束|退出|停止|关闭)(?:桌面)?(?:控制|操作|模式)?$|^(?:stop|exit|quit)(?: desktop)?$", re.I)
@@ -258,7 +260,8 @@ class DesktopRunner:
                  instant: bool = True, max_rounds: Optional[int] = None, gate: Optional[ChangeGate] = None,
                  log: Optional[Callable[[str], None]] = None, max_history: int = DEFAULT_MAX_HISTORY,
                  text_first: str = "auto", text_first_threshold: float = TEXT_FIRST_THRESHOLD,
-                 cursor: Optional[VirtualCursor] = None, prefs_store=None):
+                 cursor: Optional[VirtualCursor] = None, prefs_store=None,
+                 input_guard_ms: Optional[int] = None):
         self.backend = backend
         self.planner = planner
         self.mode = ExecutionMode.parse(mode)
@@ -269,6 +272,14 @@ class DesktopRunner:
         self.gate = gate or ChangeGate()
         self._log = log
         self.max_history = max(1, int(max_history))
+        if input_guard_ms is None:
+            try:
+                raw_guard = os.environ.get("AV_INPUT_GUARD_MS", "")
+                self.input_guard_ms = max(0, int(raw_guard)) if raw_guard.strip() else DEFAULT_INPUT_GUARD_MS
+            except ValueError:
+                self.input_guard_ms = DEFAULT_INPUT_GUARD_MS
+        else:
+            self.input_guard_ms = max(0, int(input_guard_ms))
         tf = str(text_first if text_first is not None else "auto").strip().lower()
         if tf in ("1", "true", "on", "yes"):
             tf = "always"
@@ -964,6 +975,18 @@ class _Ctx:
             if not d.allowed:
                 self._add(ActionResult(cmd, "denied" if d.verdict == "deny" else "blocked", d.reason, d.level))
                 return
+            if self.mode is ExecutionMode.DRIVE and cmd.is_write and cmd.verb != "open" and self.r.input_guard_ms > 0:
+                idle_fn = getattr(self.r.backend, "user_idle_ms", None)
+                idle = idle_fn() if callable(idle_fn) else None
+                if idle is not None and idle < self.r.input_guard_ms:
+                    self.rep.extra["user_active"] = {"idle_ms": int(idle), "guard_ms": int(self.r.input_guard_ms)}
+                    self._add(ActionResult(
+                        cmd, "blocked",
+                        f"用户正在使用键鼠（活跃于 {int(idle)}ms 前），按免打扰策略禁止抢占物理鼠标/键盘；"
+                        "请改用独立后台浏览器 desktop_web 或 background 模式",
+                        d.level,
+                    ))
+                    return
             self._cursor_before(cmd)
             res = self.r.backend.execute(cmd, self.mode)
             self._cursor_after(cmd)

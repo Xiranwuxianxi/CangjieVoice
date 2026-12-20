@@ -66,6 +66,16 @@ AutomationElementMode_None = 0
 CLSID_CUIAutomation = "FF48DBA4-60EF-4201-AA87-54103EEF594E"
 IID_IUIAutomation = "30CBE57D-D9D0-452A-AB13-7AC5AC4825EE"
 
+# UIA 后台免键鼠控制 Pattern（无需移动鼠标、无需抢焦点，直接通过 COM 调用目标控件）
+UIA_InvokePatternId = 10000
+UIA_ValuePatternId = 10002
+UIA_SelectionItemPatternId = 10010
+UIA_TogglePatternId = 10015
+IID_IUIAutomationInvokePattern = "FB377FBE-8EA6-46D5-9C73-6499642D3059"
+IID_IUIAutomationValuePattern = "A94CD8B1-0844-4CD6-9D2D-640537AB39E9"
+IID_IUIAutomationSelectionItemPattern = "A8EFA66A-0FDA-421A-9194-38021F3578EA"
+IID_IUIAutomationTogglePattern = "94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70"
+
 _SENSITIVE_NAME = re.compile(r"密码|口令|支付密码|验证码|password|passcode|passwd|\bpin\b|cvv|cvc|security code", re.I)
 
 
@@ -179,6 +189,10 @@ class _RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
 class UIAClient:
     """IUIAutomation 的最小封装。必须在同一个线程里创建和使用（该线程 CoInitializeEx MTA）。"""
 
@@ -192,6 +206,7 @@ class UIAClient:
                                               ctypes.POINTER(VP)]
         self.ole.CoCreateInstance.restype = HRESULT_T
         self.oleaut.SysFreeString.argtypes, self.oleaut.SysFreeString.restype = [VP], None
+        self.oleaut.SysAllocString.argtypes, self.oleaut.SysAllocString.restype = [ctypes.c_wchar_p], VP
         self.ole.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED；已初始化（S_FALSE / 模式不同）都可继续
         self.uia = VP()
         check(self.ole.CoCreateInstance(ctypes.byref(GUID.parse(CLSID_CUIAutomation)), None, 1,
@@ -331,6 +346,66 @@ class UIAClient:
             release(root)
         return out
 
+    def _element_from_point(self, x: int, y: int) -> VP:
+        el = VP()
+        hr = vcall(self.uia, 7, HRESULT_T, [_POINT, ctypes.POINTER(VP)], _POINT(int(x), int(y)), ctypes.byref(el))
+        if failed(hr) or not el.value:
+            return VP()
+        return el
+
+    def _get_pattern(self, el: VP, pattern_id: int, iid_str: str) -> VP:
+        pat = VP()
+        iid = GUID.parse(iid_str)
+        hr = vcall(el, 14, HRESULT_T, [ctypes.c_int, ctypes.POINTER(GUID), ctypes.POINTER(VP)],
+                   pattern_id, ctypes.byref(iid), ctypes.byref(pat))
+        if failed(hr) or not pat.value:
+            return VP()
+        return pat
+
+    def invoke_at(self, x: int, y: int) -> Optional[str]:
+        """纯后台无鼠标触发控件：依次尝试 Invoke / Toggle / SelectionItem Pattern，绝不移动物理鼠标、绝不抢焦点。"""
+        el = self._element_from_point(x, y)
+        if not el.value:
+            return None
+        try:
+            for pid, iid, label in (
+                (UIA_InvokePatternId, IID_IUIAutomationInvokePattern, "UIA.Invoke"),
+                (UIA_TogglePatternId, IID_IUIAutomationTogglePattern, "UIA.Toggle"),
+                (UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern, "UIA.Select"),
+            ):
+                pat = self._get_pattern(el, pid, iid)
+                if not pat.value:
+                    continue
+                try:
+                    hr = vcall(pat, 3, HRESULT_T, [])
+                    if not failed(hr):
+                        return label
+                finally:
+                    release(pat)
+            return None
+        finally:
+            release(el)
+
+    def set_value_at(self, x: int, y: int, text: str) -> Optional[str]:
+        """纯后台无键盘向控件写入文本（ValuePattern.SetValue），绝不抢焦点、不占剪贴板、不碰物理键盘。"""
+        el = self._element_from_point(x, y)
+        if not el.value:
+            return None
+        try:
+            pat = self._get_pattern(el, UIA_ValuePatternId, IID_IUIAutomationValuePattern)
+            if not pat.value:
+                return None
+            bstr = self.oleaut.SysAllocString(str(text))
+            try:
+                hr = vcall(pat, 3, HRESULT_T, [VP], bstr)
+                return "UIA.SetValue" if not failed(hr) else None
+            finally:
+                if bstr:
+                    self.oleaut.SysFreeString(bstr)
+                release(pat)
+        finally:
+            release(el)
+
 
 # ---------------------------------------------------------------- 限时后台查询
 
@@ -369,6 +444,7 @@ class UIAFinder:
 
     def _loop(self) -> None:
         fetch = self._fetch
+        client = None
         if fetch is None:
             try:
                 client = self._factory()
@@ -378,9 +454,23 @@ class UIAFinder:
                 self.last_error = f"{type(e).__name__}: {e}"
                 fetch = None
         while True:
-            hwnd, box = self._q.get()
-            if hwnd is None:
+            item = self._q.get()
+            if item[0] is None:
                 return
+            op = item[0]
+            if op == "pattern":
+                _, fn_name, args, box = item
+                try:
+                    if client is None or not hasattr(client, fn_name):
+                        box["result"] = None
+                    else:
+                        box["result"] = getattr(client, fn_name)(*args)
+                except Exception as e:
+                    box["error"] = f"{type(e).__name__}: {e}"
+                finally:
+                    box["done"].set()
+                continue
+            hwnd, box = item
             t0 = time.perf_counter()
             try:
                 if fetch is None:
@@ -425,6 +515,22 @@ class UIAFinder:
 
     def find(self, hwnd: int, timeout: Optional[float] = None) -> Optional[List[UIARecord]]:
         return self.wait(self.submit(hwnd), timeout)
+
+    def _run_pattern(self, fn_name: str, args: tuple, timeout: float = 0.4) -> Optional[str]:
+        if self.disabled or self._fetch is not None:
+            return None
+        self._ensure_thread()
+        box = {"done": threading.Event()}
+        self._q.put(("pattern", fn_name, args, box))
+        if not box["done"].wait(max(0.05, float(timeout))):
+            return None
+        return box.get("result") if "error" not in box else None
+
+    def invoke_at(self, x: int, y: int, timeout: float = 0.4) -> Optional[str]:
+        return self._run_pattern("invoke_at", (int(x), int(y)), timeout=timeout)
+
+    def set_value_at(self, x: int, y: int, text: str, timeout: float = 0.4) -> Optional[str]:
+        return self._run_pattern("set_value_at", (int(x), int(y), str(text)), timeout=timeout)
 
     def close(self) -> None:
         if self._thread is not None and self._thread.is_alive():
