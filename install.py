@@ -65,11 +65,33 @@ def edit_codex(p: Path):
     return ("将" if DRY else "已") + ("删除" if REMOVE else "写入")
 
 
+def claude_code():
+    """优先用官方命令（~/.claude.json 会被运行中的 Claude Code 频繁重写，直接改可能被覆盖）。"""
+    import subprocess
+    exe = shutil.which("claude")
+    if exe:
+        listed = subprocess.run([exe, "mcp", "get", NAME], capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", timeout=60)
+        exists = listed.returncode == 0
+        if REMOVE and not exists:
+            return "未注册，跳过"
+        if DRY:
+            return "将" + ("删除" if REMOVE else ("更新" if exists else "写入")) + "（claude mcp）"
+        if exists:
+            subprocess.run([exe, "mcp", "remove", NAME, "-s", "user"], capture_output=True, timeout=60)
+        if REMOVE:
+            return "已删除（claude mcp）"
+        r = subprocess.run([exe, "mcp", "add", "-s", "user", NAME, "--", AV_CMD, "mcp"], capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=60)
+        if r.returncode == 0:
+            return "已写入（claude mcp）"
+    return edit_json(HOME / ".claude.json", ["mcpServers", NAME],
+                     None if REMOVE else {"type": "stdio", "command": AV_CMD, "args": ["mcp"], "env": {}})
+
+
 # agent 名 → (是否已安装的判断目录, 注册函数)
 MCP = {
-    "Claude Code": (HOME / ".claude", lambda: edit_json(
-        HOME / ".claude.json", ["mcpServers", NAME],
-        None if REMOVE else {"type": "stdio", "command": AV_CMD, "args": ["mcp"], "env": {}})),
+    "Claude Code": (HOME / ".claude", claude_code),
     "opencode": (HOME / ".config" / "opencode", lambda: edit_json(
         HOME / ".config" / "opencode" / "opencode.json", ["mcp", "servers", NAME],
         None if REMOVE else {"type": "local", "command": [AV_CMD, "mcp"], "enabled": True})),
