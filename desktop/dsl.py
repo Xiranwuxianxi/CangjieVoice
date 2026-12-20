@@ -1,0 +1,286 @@
+"""逐行流式 DSL 解析 + StreamGuard。
+
+模型每输出一整行就解析出一条命令立即执行，不等整段回复结束。语法（每行一条）：
+
+  click X Y [left|right|middle]   click #N      click（原地）
+  double X Y                      double #N     double（原地）
+  move X Y                        drag X1 Y1 X2 Y2
+  scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]
+  type "文本"                     type #N "文本"（先聚焦 #N 再输入）
+  press ctrl+f                    press #N（按下元素，等同 click #N）
+  focus #N                        wait 秒
+  open "应用名或网址"             say "要对用户说的话"
+  done ["总结"]
+
+坐标默认按 norm1000（0–1000）解释并转成屏幕像素；coordinate_space="px" 时按像素原样使用。
+空行、``` 代码围栏、// 注释行忽略。字符串用 JSON 双引号语法（支持 \\n \\" 转义）。
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Dict, List, Optional, Tuple
+
+from .protocol import ActionCommand, ElementTable, norm1000_to_px, normalize_keys
+
+_STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
+_NUM = r"-?\d+(?:\.\d+)?"
+_DIRS = ("up", "down", "left", "right")
+MAX_WAIT_S = 10.0
+MAX_SCROLL = 50
+
+
+class DSLError(ValueError):
+    """DSL 行无法解析。"""
+
+
+def _unquote(s: str) -> str:
+    s = s.strip()
+    m = _STR.fullmatch(s)
+    if not m:
+        raise DSLError(f"需要用双引号括起的字符串：{s!r}")
+    try:
+        return json.loads('"' + m.group(1) + '"')
+    except ValueError as e:
+        raise DSLError(f"字符串转义无效：{s!r}") from e
+
+
+def _nums(tokens: List[str], n: int, line: str) -> List[float]:
+    if len(tokens) != n or not all(re.fullmatch(_NUM, t) for t in tokens):
+        raise DSLError(f"需要 {n} 个数字：{line!r}")
+    return [float(t) for t in tokens]
+
+
+def _elem_ref(tok: str) -> Optional[int]:
+    m = re.fullmatch(r"#(\d+)", tok)
+    return int(m.group(1)) if m else None
+
+
+class LineParser:
+    """把模型的流式文本逐行解析成 ActionCommand。
+
+    feed(chunk) 返回本次新凑齐的完整行解析出的命令；
+    finish(truncated) 处理最后一段没有换行的残余：truncated=True（命中 max_tokens）时直接丢弃，
+    防止 "click 640 300" 被截成 "click 640 3" 后误点。
+    解析失败的行记录在 errors 里，不会产出命令。
+    """
+
+    def __init__(self, width: int, height: int, coordinate_space: str = "norm1000",
+                 elements: Optional[ElementTable] = None, source: str = "model"):
+        if coordinate_space not in ("norm1000", "px"):
+            raise ValueError("coordinate_space 只能是 norm1000 或 px")
+        self.width, self.height = width, height
+        self.space = coordinate_space
+        self.elements = elements if elements is not None else ElementTable()
+        self.source = source
+        self._buf = ""
+        self.errors: List[Tuple[str, str]] = []
+        self.dropped: Optional[str] = None
+        self.lines_seen = 0
+
+    # -- 流式接口
+    def feed(self, chunk: str) -> List[ActionCommand]:
+        self._buf += chunk
+        out: List[ActionCommand] = []
+        while True:
+            i = self._buf.find("\n")
+            if i < 0:
+                break
+            line, self._buf = self._buf[:i], self._buf[i + 1:]
+            cmd = self._parse_safe(line)
+            if cmd is not None:
+                out.append(cmd)
+        return out
+
+    def finish(self, truncated: bool = False) -> List[ActionCommand]:
+        rest, self._buf = self._buf, ""
+        if not rest.strip():
+            return []
+        if truncated:
+            self.dropped = rest
+            return []
+        cmd = self._parse_safe(rest)
+        return [cmd] if cmd is not None else []
+
+    def parse_all(self, text: str, truncated: bool = False) -> List[ActionCommand]:
+        return self.feed(text) + self.finish(truncated)
+
+    # -- 单行
+    def _parse_safe(self, line: str) -> Optional[ActionCommand]:
+        s = line.strip().rstrip("\r").strip()
+        if not s or s.startswith("```") or s.startswith("//"):
+            return None
+        self.lines_seen += 1
+        try:
+            return self.parse_line(s)
+        except DSLError as e:
+            self.errors.append((s, str(e)))
+            return None
+
+    def _pt(self, x: float, y: float) -> Tuple[int, int]:
+        if self.space == "norm1000":
+            return norm1000_to_px(x, y, self.width, self.height)
+        return (int(max(0, min(self.width - 1, round(x)))), int(max(0, min(self.height - 1, round(y)))))
+
+    def _element_center(self, eid: int, line: str) -> Tuple[int, int]:
+        e = self.elements.get(eid)
+        if e is None:
+            raise DSLError(f"元素 #{eid} 不存在（或为敏感控件）：{line!r}")
+        return e.center
+
+    def parse_line(self, line: str) -> ActionCommand:
+        line = re.sub(r"^\s*(?:[-*]\s+|\d+[.)]\s+)", "", line)  # 容忍模型加的列表符号
+        verb, _, rest = line.partition(" ")
+        verb = verb.lower()
+        rest = rest.strip()
+        mk = lambda **kw: ActionCommand(raw=line, source=self.source, **kw)  # noqa: E731
+        toks = rest.split()
+
+        if verb in ("click", "double", "move"):
+            if not toks:
+                if verb == "move":
+                    raise DSLError("move 需要坐标")
+                return mk(verb=verb)
+            eid = _elem_ref(toks[0])
+            if eid is not None:
+                if len(toks) != 1:
+                    raise DSLError(f"多余参数：{line!r}")
+                x, y = self._element_center(eid, line)
+                return mk(verb=verb, x=x, y=y, element_id=eid)
+            button = "left"
+            if verb == "click" and len(toks) == 3 and toks[2].lower() in ("left", "right", "middle"):
+                button = toks.pop().lower()
+            x, y = self._pt(*_nums(toks, 2, line))
+            return mk(verb=verb, x=x, y=y, button=button)
+
+        if verb == "drag":
+            a = _nums(toks, 4, line)
+            x, y = self._pt(a[0], a[1])
+            x2, y2 = self._pt(a[2], a[3])
+            return mk(verb="drag", x=x, y=y, x2=x2, y2=y2)
+
+        if verb == "scroll":
+            pt = None
+            if len(toks) >= 3 and re.fullmatch(_NUM, toks[0]) and re.fullmatch(_NUM, toks[1]):
+                pt = self._pt(float(toks[0]), float(toks[1]))
+                toks = toks[2:]
+            if not toks or toks[0].lower() not in _DIRS:
+                raise DSLError(f"scroll 需要方向 up/down/left/right：{line!r}")
+            amount = 5
+            if len(toks) == 2:
+                if not toks[1].isdigit():
+                    raise DSLError(f"scroll 格数必须是正整数：{line!r}")
+                amount = int(toks[1])
+            elif len(toks) > 2:
+                raise DSLError(f"多余参数：{line!r}")
+            amount = max(1, min(MAX_SCROLL, amount))
+            return mk(verb="scroll", x=pt[0] if pt else None, y=pt[1] if pt else None,
+                      direction=toks[0].lower(), amount=amount)
+
+        if verb == "type":
+            eid = None
+            m = re.match(r"#(\d+)\s+", rest)
+            if m:
+                eid = int(m.group(1))
+                rest = rest[m.end():]
+            text = _unquote(rest)
+            if eid is not None:
+                x, y = self._element_center(eid, line)
+                return mk(verb="type", text=text, element_id=eid, x=x, y=y)
+            return mk(verb="type", text=text)
+
+        if verb == "press":
+            if not toks:
+                raise DSLError("press 需要按键或元素")
+            eid = _elem_ref(toks[0])
+            if eid is not None:
+                if len(toks) != 1:
+                    raise DSLError(f"多余参数：{line!r}")
+                x, y = self._element_center(eid, line)
+                return mk(verb="click", x=x, y=y, element_id=eid)
+            if len(toks) != 1:
+                raise DSLError(f"press 一次只能一个组合键：{line!r}")
+            try:
+                keys = normalize_keys(toks[0])
+            except ValueError as e:
+                raise DSLError(str(e)) from e
+            return mk(verb="press", keys=keys)
+
+        if verb == "focus":
+            eid = _elem_ref(rest)
+            if eid is None:
+                raise DSLError(f"focus 需要元素编号 #N：{line!r}")
+            x, y = self._element_center(eid, line)
+            return mk(verb="focus", x=x, y=y, element_id=eid)
+
+        if verb == "wait":
+            secs = _nums(toks, 1, line)[0]
+            if secs < 0:
+                raise DSLError("wait 不能为负")
+            return mk(verb="wait", seconds=min(MAX_WAIT_S, secs))
+
+        if verb == "open":
+            target = _unquote(rest) if rest.startswith('"') else rest
+            if not target:
+                raise DSLError("open 需要目标")
+            return mk(verb="open", text=target)
+
+        if verb == "say":
+            return mk(verb="say", text=_unquote(rest))
+
+        if verb == "done":
+            return mk(verb="done", text=_unquote(rest) if rest else "")
+
+        raise DSLError(f"未知命令：{line!r}")
+
+
+class StreamGuard:
+    """按字符 offset 拼接流式分片：重复分片去重、乱序分片缓存、代理重试的前缀分叉检测。
+
+    accept(offset, text) 返回可以交给解析器的“新增连续文本”。已经交出去的文本永远不会再交一次，
+    所以同一条命令不会因为代理重试而执行两次；重试内容与已交出的前缀不一致时 diverged=True，
+    之后一律返回空串，由调用方中止。
+    """
+
+    def __init__(self):
+        self.text = ""
+        self.diverged = False
+        self.duplicates = 0
+        self._pending: Dict[int, str] = {}
+
+    def accept(self, offset: int, chunk: str) -> str:
+        if self.diverged or not chunk:
+            return ""
+        if offset < 0:
+            raise ValueError("offset 不能为负")
+        if offset > len(self.text):
+            prev = self._pending.get(offset, "")
+            if len(chunk) > len(prev):
+                self._pending[offset] = chunk
+            return ""
+        out = self._merge(offset, chunk)
+        if self.diverged:
+            return ""
+        while True:
+            ready = [o for o in self._pending if o <= len(self.text)]
+            if not ready:
+                break
+            for o in sorted(ready):
+                piece = self._pending.pop(o)
+                out += self._merge(o, piece)
+                if self.diverged:
+                    return ""
+        return out
+
+    def _merge(self, offset: int, chunk: str) -> str:
+        known = self.text[offset:]
+        overlap = min(len(known), len(chunk))
+        if known[:overlap] != chunk[:overlap]:
+            self.diverged = True
+            self._pending.clear()
+            return ""
+        new = chunk[overlap:]
+        if not new:
+            self.duplicates += 1
+        self.text += new
+        return new

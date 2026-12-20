@@ -1,0 +1,515 @@
+"""macOS 后端：Quartz（CoreGraphics，经 ctypes）注入鼠标键盘 + screencapture / osascript。
+
+- 截屏：优先 CGDisplayCreateImage（ctypes 直接读 BGRA 像素），失败时退回 `screencapture -x -m -t bmp`
+  （再不行用 png）。Retina 屏截图是物理像素，Quartz 事件坐标是“点”，两者比例 scale 自动换算。
+- 前台窗口 / 元素表：osascript 调 System Events（需要“辅助功能”权限）；AXSecureTextField 标为敏感。
+- drive 模式：CGEventCreateMouseEvent / CGEventCreateKeyboardEvent / CGEventKeyboardSetUnicodeString /
+  CGEventCreateScrollWheelEvent2（非可变参数版本，ctypes 在 arm64 上调用可变参数函数不可靠）。
+- background 模式：macOS 没有不抢焦点、可靠投递输入到后台窗口的公开接口，显式报不支持（由基类给出说明）。
+- 急停：后台线程轮询 CGEventSourceKeyState(kVK_Escape)，0.6 秒内连按两次 Esc 即急停。
+
+模块在任何系统上都能安全导入：框架只在 macOS 上、首次使用时加载。
+"""
+from __future__ import annotations
+
+import contextlib
+import ctypes
+import ctypes.util
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, which
+
+IS_MACOS = sys.platform == "darwin"
+
+# ---------------------------------------------------------------- 常量
+# CGEventType
+EV_LEFT_DOWN, EV_LEFT_UP, EV_RIGHT_DOWN, EV_RIGHT_UP, EV_MOVED, EV_LEFT_DRAGGED = 1, 2, 3, 4, 5, 6
+EV_OTHER_DOWN, EV_OTHER_UP = 25, 26
+MOUSE_EVENTS = {"left": (EV_LEFT_DOWN, EV_LEFT_UP, 0), "right": (EV_RIGHT_DOWN, EV_RIGHT_UP, 1),
+                "middle": (EV_OTHER_DOWN, EV_OTHER_UP, 2)}
+K_CG_HID_EVENT_TAP = 0
+K_CG_MOUSE_EVENT_CLICK_STATE = 1
+K_CG_SCROLL_UNIT_LINE = 1
+K_CG_EVENT_SOURCE_COMBINED = 0
+FLAG_MASK = {"shift": 0x20000, "ctrl": 0x40000, "alt": 0x80000, "cmd": 0x100000, "win": 0x100000}
+MAX_UNICODE_PER_EVENT = 20
+
+# kVK_* 虚拟键码（与键盘布局无关的物理键位，按 ANSI 布局）
+KEYCODES: Dict[str, int] = {
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
+    "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
+    "=": 24, "+": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33,
+    "i": 34, "p": 35, "enter": 36, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43,
+    "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48, "space": 49, "`": 50, "backspace": 51, "esc": 53,
+    "cmd": 55, "win": 55, "shift": 56, "capslock": 57, "alt": 58, "ctrl": 59,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101,
+    "f10": 109, "f11": 103, "f12": 111, "home": 115, "pageup": 116, "delete": 117, "end": 119,
+    "pagedown": 121, "left": 123, "right": 124, "down": 125, "up": 126,
+}
+KVK_ESCAPE = 53
+
+
+def keycode_for(key: str) -> int:
+    k = key.lower()
+    if k not in KEYCODES:
+        raise ValueError(f"macOS 不认识的按键：{key}")
+    return KEYCODES[k]
+
+
+def key_plan(keys) -> Tuple[int, int]:
+    """组合键 → (主键 keycode, 修饰键 flags)。只有修饰键时主键就是最后一个修饰键本身。"""
+    keys = [k.lower() for k in keys]
+    flags = 0
+    for k in keys[:-1]:
+        if k not in FLAG_MASK:
+            raise ValueError(f"不是修饰键：{k}")
+        flags |= FLAG_MASK[k]
+    return keycode_for(keys[-1]), flags
+
+
+def utf16_chunks(text: str, size: int = MAX_UNICODE_PER_EVENT) -> List[List[int]]:
+    data = text.encode("utf-16-le")
+    units = [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+    out, i = [], 0
+    while i < len(units):
+        j = min(len(units), i + size)
+        if 0xD800 <= units[j - 1] <= 0xDBFF and j < len(units):  # 不把代理对拆到两个事件里
+            j -= 1
+        out.append(units[i:j])
+        i = j
+    return out
+
+
+def bgra_to_rgb(buf: bytes, width: int, height: int, bytes_per_row: int) -> np.ndarray:
+    rows = np.frombuffer(buf, dtype=np.uint8, count=bytes_per_row * height).reshape(height, bytes_per_row)
+    return np.ascontiguousarray(rows[:, :width * 4].reshape(height, width, 4)[..., 2::-1])
+
+
+# ---------------------------------------------------------------- 元素表（osascript）
+AX_SCRIPT = r'''
+set out to ""
+tell application "System Events"
+  set p to first application process whose frontmost is true
+  set out to "APP" & tab & (name of p) & linefeed
+  try
+    set w to front window of p
+    set wn to ""
+    try
+      set wn to (name of w) as text
+    end try
+    set sr to ""
+    try
+      set sr to (subrole of w) as text
+    end try
+    set out to out & "WIN" & tab & wn & tab & sr & linefeed
+    repeat with e in (UI elements of w)
+      try
+        set r to (role of e) as text
+        set n to ""
+        try
+          set n to (name of e) as text
+        end try
+        if n is "missing value" or n is "" then
+          try
+            set n to (description of e) as text
+          end try
+        end if
+        set en to true
+        try
+          set en to enabled of e
+        end try
+        set {x, y} to position of e
+        set {ww, hh} to size of e
+        set out to out & "EL" & tab & r & tab & n & tab & x & tab & y & tab & ww & tab & hh & tab & en & linefeed
+      end try
+    end repeat
+  end try
+end tell
+return out
+'''
+
+AX_ROLES = {"axtextfield": ("edit", False, False), "axsecuretextfield": ("edit", True, False),
+            "axtextarea": ("edit", False, True), "axsearchfield": ("searchbox", False, False),
+            "axcombobox": ("combobox", False, False), "axbutton": ("button", False, False),
+            "axcheckbox": ("checkbox", False, False), "axradiobutton": ("radio", False, False),
+            "axpopupbutton": ("button", False, False), "axmenubutton": ("button", False, False),
+            "axlink": ("link", False, False), "axtabgroup": ("list", False, False)}
+
+
+def parse_ax_lines(text: str, scale: float = 1.0) -> Tuple[str, str, List[UIElement]]:
+    """解析 AX_SCRIPT 输出 → (应用名, 窗口标题, 元素列表)。坐标从“点”换算成像素。纯函数，可离线测试。"""
+    app, title, popup, found = "", "", False, []
+    for line in (text or "").splitlines():
+        parts = line.split("\t")
+        if parts[0] == "APP" and len(parts) >= 2:
+            app = parts[1].strip()
+        elif parts[0] == "WIN" and len(parts) >= 2:
+            title = parts[1].strip()
+            sub = parts[2].strip().lower() if len(parts) > 2 else ""
+            popup = sub in ("axdialog", "axsystemdialog", "axfloatingwindow", "axsheet")
+        elif parts[0] == "EL" and len(parts) >= 7:
+            role_info = AX_ROLES.get(parts[1].strip().lower())
+            if role_info is None:
+                continue
+            role, sensitive, multiline = role_info
+            try:
+                x, y, w, h = (float(v) for v in parts[3:7])
+            except ValueError:
+                continue
+            if w <= 0 or h <= 0:
+                continue
+            name = parts[2].strip()
+            if name == "missing value":
+                name = ""
+            enabled = parts[7].strip().lower() != "false" if len(parts) > 7 else True
+            bounds = (int(round(x * scale)), int(round(y * scale)), int(round(w * scale)), int(round(h * scale)))
+            found.append(UIElement(len(found) + 1, role, name, bounds, sensitive=sensitive, popup=popup,
+                                   enabled=enabled, multiline=multiline))
+    return app, title, found
+
+
+# ---------------------------------------------------------------- Quartz（ctypes）
+class CGPoint(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+
+class CGSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+class CGRect(ctypes.Structure):
+    _fields_ = [("origin", CGPoint), ("size", CGSize)]
+
+
+class _Quartz:
+    def __init__(self):
+        if not IS_MACOS:
+            raise BackendUnavailable("macOS 后端只能在 macOS 上运行")
+        cg_path = ctypes.util.find_library("CoreGraphics") or \
+            "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+        cf_path = ctypes.util.find_library("CoreFoundation") or \
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+        self.cg = ctypes.cdll.LoadLibrary(cg_path)
+        self.cf = ctypes.cdll.LoadLibrary(cf_path)
+        vp, u32, i32, u16, u64 = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int32, ctypes.c_uint16, ctypes.c_uint64
+        sigs = [
+            ("CGMainDisplayID", u32, []), ("CGDisplayBounds", CGRect, [u32]),
+            ("CGDisplayPixelsWide", ctypes.c_size_t, [u32]), ("CGDisplayPixelsHigh", ctypes.c_size_t, [u32]),
+            ("CGEventCreateMouseEvent", vp, [vp, u32, CGPoint, u32]),
+            ("CGEventCreateKeyboardEvent", vp, [vp, u16, ctypes.c_bool]),
+            ("CGEventKeyboardSetUnicodeString", None, [vp, ctypes.c_ulong, ctypes.POINTER(u16)]),
+            ("CGEventSetFlags", None, [vp, u64]), ("CGEventPost", None, [u32, vp]),
+            ("CGEventSetIntegerValueField", None, [vp, u32, ctypes.c_int64]),
+            ("CGEventCreateScrollWheelEvent2", vp, [vp, u32, u32, i32, i32, i32]),
+            ("CGEventCreate", vp, [vp]), ("CGEventGetLocation", CGPoint, [vp]),
+            ("CGEventSourceKeyState", ctypes.c_bool, [u32, u16]),
+            ("CGDisplayCreateImage", vp, [u32]), ("CGImageGetWidth", ctypes.c_size_t, [vp]),
+            ("CGImageGetHeight", ctypes.c_size_t, [vp]), ("CGImageGetBytesPerRow", ctypes.c_size_t, [vp]),
+            ("CGImageGetBitsPerPixel", ctypes.c_size_t, [vp]), ("CGImageGetDataProvider", vp, [vp]),
+            ("CGDataProviderCopyData", vp, [vp]), ("CGImageRelease", None, [vp]),
+        ]
+        for name, res, args in sigs:
+            f = getattr(self.cg, name)
+            f.restype, f.argtypes = res, args
+        for name, res, args in [("CFRelease", None, [vp]), ("CFDataGetBytePtr", ctypes.POINTER(ctypes.c_ubyte), [vp]),
+                                ("CFDataGetLength", ctypes.c_long, [vp])]:
+            f = getattr(self.cf, name)
+            f.restype, f.argtypes = res, args
+
+    def post(self, event):
+        if not event:
+            raise OSError("CGEvent 创建失败（检查“辅助功能”权限）")
+        try:
+            self.cg.CGEventPost(K_CG_HID_EVENT_TAP, event)
+        finally:
+            self.cf.CFRelease(event)
+
+
+_QZ: Optional[_Quartz] = None
+
+
+def quartz() -> _Quartz:
+    global _QZ
+    if _QZ is None:
+        _QZ = _Quartz()
+    return _QZ
+
+
+# ---------------------------------------------------------------- 后端
+class MacOSBackend(DesktopBackend):
+    name = "macos"
+    platform = Platform.MACOS
+
+    def __init__(self, esc_window: float = 0.6, osascript_timeout: float = 4.0):
+        self._esc = DoubleTapDetector(esc_window)
+        self._watch: Optional[threading.Thread] = None
+        self._watch_stop = threading.Event()
+        self.osascript_timeout = osascript_timeout
+        self._scale = 1.0
+        self._last_ax: Optional[Tuple[float, Tuple[str, str, List[UIElement]]]] = None
+
+    def available(self) -> bool:
+        if not IS_MACOS:
+            return False
+        try:
+            quartz()
+            return True
+        except (OSError, AttributeError, BackendUnavailable):
+            return which("screencapture") is not None and which("osascript") is not None
+
+    @property
+    def q(self) -> _Quartz:
+        return quartz()
+
+    def _require(self):
+        if not IS_MACOS:
+            raise BackendUnavailable("macOS 后端只能在 macOS 上运行")
+
+    # -- 尺寸与坐标
+    def logical_size(self) -> Tuple[float, float]:
+        r = self.q.cg.CGDisplayBounds(self.q.cg.CGMainDisplayID())
+        return r.size.width, r.size.height
+
+    def _to_points(self, x: float, y: float) -> CGPoint:
+        s = self._scale or 1.0
+        return CGPoint(x / s, y / s)
+
+    # -- 截屏
+    def _grab_quartz(self) -> np.ndarray:
+        q = self.q
+        img = q.cg.CGDisplayCreateImage(q.cg.CGMainDisplayID())
+        if not img:
+            raise OSError("CGDisplayCreateImage 失败（检查“屏幕录制”权限）")
+        try:
+            w, h = q.cg.CGImageGetWidth(img), q.cg.CGImageGetHeight(img)
+            bpr, bpp = q.cg.CGImageGetBytesPerRow(img), q.cg.CGImageGetBitsPerPixel(img)
+            if bpp != 32:
+                raise OSError(f"不支持的像素格式：{bpp} bit")
+            data = q.cg.CGDataProviderCopyData(q.cg.CGImageGetDataProvider(img))
+            if not data:
+                raise OSError("CGDataProviderCopyData 失败")
+            try:
+                n = q.cf.CFDataGetLength(data)
+                buf = ctypes.string_at(q.cf.CFDataGetBytePtr(data), n)
+            finally:
+                q.cf.CFRelease(data)
+            return bgra_to_rgb(buf, w, h, bpr)
+        finally:
+            q.cg.CGImageRelease(img)
+
+    def _grab_screencapture(self) -> np.ndarray:
+        if which("screencapture") is None:
+            raise BackendUnavailable("找不到 screencapture")
+        fd, path = tempfile.mkstemp(prefix="desktop-cap-", suffix=".img")
+        os.close(fd)
+        try:
+            last = None
+            for fmt in ("bmp", "png"):
+                r = subprocess.run(["screencapture", "-x", "-m", "-t", fmt, path], capture_output=True, timeout=10)
+                if r.returncode != 0:
+                    last = OSError("screencapture 失败：" + r.stderr.decode("utf-8", "replace").strip())
+                    continue
+                with open(path, "rb") as f:
+                    data = f.read()
+                try:
+                    return decode_image(data)
+                except ValueError as e:
+                    last = e
+            raise OSError(f"截图解码失败：{last}")
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+    def grab(self) -> np.ndarray:
+        self._require()
+        try:
+            px = self._grab_quartz()
+        except (OSError, AttributeError, BackendUnavailable):
+            px = self._grab_screencapture()
+        try:
+            lw, _ = self.logical_size()
+            self._scale = px.shape[1] / lw if lw else 1.0
+        except (OSError, AttributeError, BackendUnavailable):
+            self._scale = 1.0
+        return px
+
+    def capture(self) -> ScreenFrame:
+        px = self.grab()
+        title, proc = self.foreground()
+        h, w = px.shape[:2]
+        return ScreenFrame(w, h, pixels=px, png=encode_png_rgb(px, level=1), platform=Platform.MACOS,
+                           window_title=title, process_name=proc)
+
+    # -- 前台窗口与元素
+    def _ax(self, max_age: float = 0.3) -> Tuple[str, str, List[UIElement]]:
+        now = time.monotonic()
+        if self._last_ax and now - self._last_ax[0] <= max_age:
+            return self._last_ax[1]
+        self._require()
+        try:
+            r = subprocess.run(["osascript", "-e", AX_SCRIPT], capture_output=True, timeout=self.osascript_timeout)
+            out = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+        except (OSError, subprocess.TimeoutExpired):
+            out = ""
+        parsed = parse_ax_lines(out, self._scale)
+        self._last_ax = (now, parsed)
+        return parsed
+
+    def foreground(self) -> Tuple[str, str]:
+        app, title, _ = self._ax()
+        return title, app
+
+    def elements(self, frame: Optional[ScreenFrame] = None) -> ElementTable:
+        if frame is not None and frame.width:
+            with contextlib.suppress(OSError, AttributeError, BackendUnavailable):
+                lw, _ = self.logical_size()
+                self._scale = frame.width / lw if lw else self._scale
+        return ElementTable(self._ax(max_age=0.0)[2])
+
+    def cursor_position(self) -> Optional[Tuple[int, int]]:
+        ev = self.q.cg.CGEventCreate(None)
+        if not ev:
+            return None
+        try:
+            p = self.q.cg.CGEventGetLocation(ev)
+        finally:
+            self.q.cf.CFRelease(ev)
+        return int(round(p.x * self._scale)), int(round(p.y * self._scale))
+
+    # -- 急停
+    def _ensure_watch(self):
+        if self._watch is not None and self._watch.is_alive():
+            return
+        self._watch_stop.clear()
+
+        def loop():
+            state = self.q.cg.CGEventSourceKeyState
+            while not self._watch_stop.is_set():
+                self._esc.feed(bool(state(K_CG_EVENT_SOURCE_COMBINED, KVK_ESCAPE)), time.monotonic())
+                time.sleep(0.015)
+
+        self._watch = threading.Thread(target=loop, name="desktop-esc-watch", daemon=True)
+        self._watch.start()
+
+    def emergency_stop(self) -> bool:
+        return self._esc.triggered
+
+    def close(self):
+        self._watch_stop.set()
+
+    # -- drive：Quartz 事件
+    def _mouse_event(self, etype: int, x: float, y: float, button: int = 0, clicks: int = 1):
+        ev = self.q.cg.CGEventCreateMouseEvent(None, etype, self._to_points(x, y), button)
+        if ev and clicks > 1:
+            self.q.cg.CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, clicks)
+        self.q.post(ev)
+
+    def _here(self) -> Tuple[int, int]:
+        return self.cursor_position() or (0, 0)
+
+    def _click(self, x, y, button="left", count=1):
+        down, up, btn = MOUSE_EVENTS[button]
+        self._mouse_event(EV_MOVED, x, y)
+        for i in range(1, count + 1):
+            self._mouse_event(down, x, y, btn, i)
+            self._mouse_event(up, x, y, btn, i)
+
+    def _key(self, keycode: int, down: bool, flags: int = 0):
+        ev = self.q.cg.CGEventCreateKeyboardEvent(None, keycode, down)
+        if ev and flags:
+            self.q.cg.CGEventSetFlags(ev, flags)
+        self.q.post(ev)
+
+    def _type_text(self, text: str):
+        for line_no, line in enumerate(text.replace("\r\n", "\n").split("\n")):
+            if line_no:
+                self._key(KEYCODES["enter"], True)
+                self._key(KEYCODES["enter"], False)
+            for chunk in utf16_chunks(line):
+                arr = (ctypes.c_uint16 * len(chunk))(*chunk)
+                for down in (True, False):
+                    ev = self.q.cg.CGEventCreateKeyboardEvent(None, 0, down)
+                    if ev:
+                        self.q.cg.CGEventKeyboardSetUnicodeString(ev, len(chunk), arr)
+                    self.q.post(ev)
+
+    def _drive(self, cmd: ActionCommand) -> str:
+        self._require()
+        self._ensure_watch()
+        v = cmd.verb
+        if v in ("click", "double", "focus"):
+            x, y = (cmd.x, cmd.y) if cmd.has_point else self._here()
+            self._click(x, y, cmd.button, 2 if v == "double" else 1)
+            return f"Quartz {v} @ {x},{y}"
+        if v == "move":
+            self._mouse_event(EV_MOVED, cmd.x, cmd.y)
+            return f"Quartz move {cmd.x},{cmd.y}"
+        if v == "drag":
+            self._mouse_event(EV_MOVED, cmd.x, cmd.y)
+            self._mouse_event(EV_LEFT_DOWN, cmd.x, cmd.y)
+            for t in (0.25, 0.5, 0.75, 1.0):
+                self._mouse_event(EV_LEFT_DRAGGED, cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t)
+                time.sleep(0.02)
+            self._mouse_event(EV_LEFT_UP, cmd.x2, cmd.y2)
+            return f"Quartz drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
+        if v == "scroll":
+            if cmd.has_point:
+                self._mouse_event(EV_MOVED, cmd.x, cmd.y)
+            dy = cmd.amount if cmd.direction == "up" else -cmd.amount if cmd.direction == "down" else 0
+            dx = cmd.amount if cmd.direction == "left" else -cmd.amount if cmd.direction == "right" else 0
+            self.q.post(self.q.cg.CGEventCreateScrollWheelEvent2(None, K_CG_SCROLL_UNIT_LINE, 2, dy, dx, 0))
+            return f"Quartz scroll {cmd.direction} {cmd.amount}"
+        if v == "type":
+            if cmd.has_point:
+                self._click(cmd.x, cmd.y)
+                time.sleep(0.05)
+            self._type_text(cmd.text or "")
+            return f"Quartz type {len(cmd.text or '')} 字"
+        if v == "press":
+            code, flags = key_plan(cmd.keys)
+            self._key(code, True, flags)
+            self._key(code, False, flags)
+            return "Quartz press " + "+".join(cmd.keys)
+        if v == "open":
+            return self._open(cmd.text or "")
+        raise BackendUnavailable(f"未知动作 {v}")
+
+    @staticmethod
+    def open_args(target: str) -> List[str]:
+        """URL / 路径用 `open 目标`，其他按应用名 `open -a 应用`。参数列表形式，不经过 shell。"""
+        t = target.strip()
+        if re.match(r"^[a-z][a-z0-9+.-]*:", t, re.I) or t.startswith(("/", "~", ".")):
+            return ["open", os.path.expanduser(t)]
+        return ["open", "-a", t]
+
+    def _open(self, target: str) -> str:
+        args = self.open_args(target)
+        r = subprocess.run(args, capture_output=True, timeout=15)
+        if r.returncode != 0:
+            raise OSError("open 失败：" + r.stderr.decode("utf-8", "replace").strip())
+        return " ".join(args)
+
+    def doctor(self):
+        d = super().doctor()
+        d["tools"] = {t: bool(which(t)) for t in ("screencapture", "osascript", "open")}
+        if self.available():
+            try:
+                lw, lh = self.logical_size()
+                d["screen_points"] = f"{int(lw)}x{int(lh)}"
+            except (OSError, AttributeError, BackendUnavailable) as e:
+                d["screen_points"] = f"未知（{type(e).__name__}）"
+        d["modes"] = ["dry-run", "drive(Quartz CGEvent)", "guide"]
+        d["background"] = "不支持：macOS 没有可靠的后台输入投递接口"
+        d["permissions"] = "需要在“系统设置 › 隐私与安全性”授予终端/Python“屏幕录制”和“辅助功能”权限"
+        d["emergency_stop"] = "0.6 秒内双击 Esc"
+        return d

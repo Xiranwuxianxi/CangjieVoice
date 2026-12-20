@@ -1,0 +1,539 @@
+"""Windows 后端：只用 ctypes 调 Win32 API。
+
+- 前台窗口：GetForegroundWindow / GetWindowTextW / 进程名（psutil，缺失时 QueryFullProcessImageNameW）
+- 截屏：GDI BitBlt + GetDIBits（32 bit BGRA）→ RGB → 纯标准库编码 PNG（进程开启 Per-Monitor DPI 感知，坐标为物理像素）
+- drive 模式：SendInput（鼠标绝对坐标、虚拟键、KEYEVENTF_UNICODE 输入任意文字）
+- background 模式：PostMessageW 投递到坐标下的窗口 / 前台窗口的焦点控件，不抢焦点；显式拒绝带修饰键的组合键
+  （PostMessage 无法可靠模拟修饰键状态），也不支持 move/drag
+- 急停：后台线程轮询 GetAsyncKeyState(VK_ESCAPE)，0.6 秒内连按两次 Esc 即急停
+- 元素表：枚举前台窗口的 Win32 子控件（Edit/Button/ComboBox…），ES_PASSWORD 标为敏感；
+  Chromium/UWP 等自绘界面没有子控件句柄，此时元素表为空，由视觉模型按坐标操作
+
+模块在任何系统上都能安全导入：Win32 句柄只在 Windows 上、首次使用时加载。
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import sys
+import threading
+import time
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, encode_png_rgb, has_modifier  # noqa: F401
+
+IS_WINDOWS = sys.platform == "win32"
+
+# ---------------------------------------------------------------- 常量
+INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
+KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE = 0x1, 0x2, 0x4
+MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE = 0x1, 0x8000
+MOUSE_BUTTONS = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}
+MOUSEEVENTF_WHEEL, MOUSEEVENTF_HWHEEL = 0x800, 0x1000
+WHEEL_DELTA = 120
+WM_KEYDOWN, WM_KEYUP, WM_CHAR = 0x100, 0x101, 0x102
+WM_MOUSEWHEEL, WM_MOUSEHWHEEL = 0x20A, 0x20E
+WM_BUTTONS = {"left": (0x201, 0x202, 0x203, 0x1), "right": (0x204, 0x205, 0x206, 0x2), "middle": (0x207, 0x208, 0x209, 0x10)}
+VK_ESCAPE = 0x1B
+SRCCOPY, CAPTUREBLT, DIB_RGB_COLORS = 0x00CC0020, 0x40000000, 0
+GWL_STYLE = -16
+ES_MULTILINE, ES_PASSWORD = 0x4, 0x20
+
+VK: Dict[str, int] = {
+    "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "cmd": 0x11,
+    "enter": 0x0D, "esc": 0x1B, "tab": 0x09, "space": 0x20, "backspace": 0x08, "delete": 0x2E, "insert": 0x2D,
+    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
+    "=": 0xBB, "+": 0xBB, "-": 0xBD, ",": 0xBC, ".": 0xBE, "/": 0xBF, ";": 0xBA, "`": 0xC0,
+    "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE, "capslock": 0x14, "printscreen": 0x2C,
+}
+EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B}
+APP_ALIASES = {"记事本": "notepad", "计算器": "calc", "画图": "mspaint", "资源管理器": "explorer",
+               "文件管理器": "explorer", "任务管理器": "taskmgr", "命令提示符": "cmd", "设置": "ms-settings:"}
+
+
+def vk_for(key: str) -> int:
+    k = key.lower()
+    if k in VK:
+        return VK[k]
+    if len(k) == 1 and (k.isascii() and k.isalnum()):
+        return ord(k.upper())
+    if k.startswith("f") and k[1:].isdigit() and 1 <= int(k[1:]) <= 24:
+        return 0x70 + int(k[1:]) - 1
+    raise ValueError(f"Windows 不认识的按键：{key}")
+
+
+def key_sequence(keys) -> List[Tuple[int, int]]:
+    """组合键 → [(vk, flags)]：依次按下，再逆序抬起。"""
+    vks = [vk_for(k) for k in keys]
+    down = [(v, KEYEVENTF_EXTENDEDKEY if v in EXTENDED else 0) for v in vks]
+    up = [(v, f | KEYEVENTF_KEYUP) for v, f in reversed(down)]
+    return down + up
+
+
+def utf16_units(text: str) -> List[int]:
+    data = text.encode("utf-16-le")
+    return [int.from_bytes(data[i:i + 2], "little") for i in range(0, len(data), 2)]
+
+
+def make_lparam(x: int, y: int) -> int:
+    return ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+
+
+def wheel_wparam(notches: int) -> int:
+    return ((notches * WHEEL_DELTA) & 0xFFFF) << 16
+
+
+def absolute_coords(x: int, y: int, width: int, height: int) -> Tuple[int, int]:
+    return (int(round(x * 65535 / max(1, width - 1))), int(round(y * 65535 / max(1, height - 1))))
+
+
+# ---------------------------------------------------------------- ctypes 结构
+ULONG_PTR = ctypes.c_size_t
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+
+class RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong),
+                ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ULONG_PTR)]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong),
+                ("time", ctypes.c_ulong), ("dwExtraInfo", ULONG_PTR)]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", ctypes.c_ulong), ("wParamL", ctypes.c_ushort), ("wParamH", ctypes.c_ushort)]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_ulong), ("u", _INPUTUNION)]
+
+
+class BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", ctypes.c_ulong), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                ("biPlanes", ctypes.c_ushort), ("biBitCount", ctypes.c_ushort), ("biCompression", ctypes.c_ulong),
+                ("biSizeImage", ctypes.c_ulong), ("biXPelsPerMeter", ctypes.c_long), ("biYPelsPerMeter", ctypes.c_long),
+                ("biClrUsed", ctypes.c_ulong), ("biClrImportant", ctypes.c_ulong)]
+
+
+class BITMAPINFO(ctypes.Structure):
+    _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", ctypes.c_ulong * 3)]
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong), ("flags", ctypes.c_ulong), ("hwndActive", ctypes.c_void_p),
+                ("hwndFocus", ctypes.c_void_p), ("hwndCapture", ctypes.c_void_p), ("hwndMenuOwner", ctypes.c_void_p),
+                ("hwndMoveSize", ctypes.c_void_p), ("hwndCaret", ctypes.c_void_p), ("rcCaret", RECT)]
+
+
+class _Win32:
+    """延迟加载的 Win32 DLL 句柄与函数签名。"""
+
+    def __init__(self):
+        if not IS_WINDOWS:
+            raise BackendUnavailable("Windows 后端只能在 Windows 上运行")
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        u, g, k = self.user32, self.gdi32, self.kernel32
+        vp = ctypes.c_void_p
+        for name, res, args in [
+            ("GetForegroundWindow", vp, []), ("GetWindowTextLengthW", ctypes.c_int, [vp]),
+            ("GetWindowTextW", ctypes.c_int, [vp, ctypes.c_wchar_p, ctypes.c_int]),
+            ("GetClassNameW", ctypes.c_int, [vp, ctypes.c_wchar_p, ctypes.c_int]),
+            ("GetWindowThreadProcessId", ctypes.c_ulong, [vp, ctypes.POINTER(ctypes.c_ulong)]),
+            ("GetSystemMetrics", ctypes.c_int, [ctypes.c_int]), ("GetDC", vp, [vp]),
+            ("ReleaseDC", ctypes.c_int, [vp, vp]), ("GetCursorPos", ctypes.c_int, [ctypes.POINTER(POINT)]),
+            ("SendInput", ctypes.c_uint, [ctypes.c_uint, ctypes.POINTER(INPUT), ctypes.c_int]),
+            ("PostMessageW", ctypes.c_int, [vp, ctypes.c_uint, ULONG_PTR, ctypes.c_ssize_t]),
+            ("WindowFromPoint", vp, [POINT]), ("ScreenToClient", ctypes.c_int, [vp, ctypes.POINTER(POINT)]),
+            ("GetAsyncKeyState", ctypes.c_short, [ctypes.c_int]),
+            ("GetGUIThreadInfo", ctypes.c_int, [ctypes.c_ulong, ctypes.POINTER(GUITHREADINFO)]),
+            ("GetWindowRect", ctypes.c_int, [vp, ctypes.POINTER(RECT)]), ("IsWindowVisible", ctypes.c_int, [vp]),
+            ("IsWindowEnabled", ctypes.c_int, [vp]), ("GetWindowLongW", ctypes.c_long, [vp, ctypes.c_int]),
+            ("MapVirtualKeyW", ctypes.c_uint, [ctypes.c_uint, ctypes.c_uint]),
+        ]:
+            f = getattr(u, name)
+            f.restype, f.argtypes = res, args
+        self.EnumProc = ctypes.WINFUNCTYPE(ctypes.c_int, vp, vp)
+        u.EnumChildWindows.argtypes = [vp, self.EnumProc, vp]
+        u.EnumChildWindows.restype = ctypes.c_int
+        for name, res, args in [
+            ("CreateCompatibleDC", vp, [vp]), ("CreateCompatibleBitmap", vp, [vp, ctypes.c_int, ctypes.c_int]),
+            ("SelectObject", vp, [vp, vp]), ("DeleteObject", ctypes.c_int, [vp]), ("DeleteDC", ctypes.c_int, [vp]),
+            ("BitBlt", ctypes.c_int, [vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, vp,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_ulong]),
+            ("GetDIBits", ctypes.c_int, [vp, vp, ctypes.c_uint, ctypes.c_uint, vp, ctypes.POINTER(BITMAPINFO), ctypes.c_uint]),
+        ]:
+            f = getattr(g, name)
+            f.restype, f.argtypes = res, args
+        k.OpenProcess.restype, k.OpenProcess.argtypes = vp, [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        k.CloseHandle.argtypes = [vp]
+        k.QueryFullProcessImageNameW.argtypes = [vp, ctypes.c_ulong, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_ulong)]
+        self._dpi_aware()
+
+    def _dpi_aware(self):
+        try:
+            ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)  # Per-Monitor
+        except (OSError, AttributeError):
+            try:
+                self.user32.SetProcessDPIAware()
+            except (OSError, AttributeError):
+                return
+
+
+_WIN: Optional[_Win32] = None
+
+
+def win32() -> _Win32:
+    global _WIN
+    if _WIN is None:
+        _WIN = _Win32()
+    return _WIN
+
+
+# ---------------------------------------------------------------- 后端
+class WindowsBackend(DesktopBackend):
+    name = "windows"
+    platform = Platform.WINDOWS
+
+    def __init__(self, esc_window: float = 0.6):
+        self._esc = DoubleTapDetector(esc_window)
+        self._watch: Optional[threading.Thread] = None
+        self._watch_stop = threading.Event()
+
+    def available(self) -> bool:
+        if not IS_WINDOWS:
+            return False
+        try:
+            win32()
+            return True
+        except (OSError, BackendUnavailable):
+            return False
+
+    # -- 基础信息
+    @property
+    def w(self) -> _Win32:
+        return win32()
+
+    def screen_size(self) -> Tuple[int, int]:
+        return self.w.user32.GetSystemMetrics(0), self.w.user32.GetSystemMetrics(1)
+
+    def _window_text(self, hwnd) -> str:
+        n = self.w.user32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(n + 1)
+        self.w.user32.GetWindowTextW(hwnd, buf, n + 1)
+        return buf.value
+
+    def _class_name(self, hwnd) -> str:
+        buf = ctypes.create_unicode_buffer(256)
+        self.w.user32.GetClassNameW(hwnd, buf, 256)
+        return buf.value
+
+    def _process_name(self, pid: int) -> str:
+        try:
+            import psutil
+            return psutil.Process(pid).name()
+        except Exception:
+            h = self.w.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return ""
+            try:
+                size = ctypes.c_ulong(1024)
+                buf = ctypes.create_unicode_buffer(1024)
+                if self.w.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                    return os.path.basename(buf.value)
+                return ""
+            finally:
+                self.w.kernel32.CloseHandle(h)
+
+    def foreground(self) -> Tuple[str, str]:
+        hwnd = self.w.user32.GetForegroundWindow()
+        if not hwnd:
+            return "", ""
+        pid = ctypes.c_ulong(0)
+        self.w.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return self._window_text(hwnd), self._process_name(pid.value)
+
+    def cursor_position(self) -> Optional[Tuple[int, int]]:
+        p = POINT()
+        return (p.x, p.y) if self.w.user32.GetCursorPos(ctypes.byref(p)) else None
+
+    # -- 截屏
+    def grab(self) -> np.ndarray:
+        u, g = self.w.user32, self.w.gdi32
+        width, height = self.screen_size()
+        hdc = u.GetDC(None)
+        mem = g.CreateCompatibleDC(hdc)
+        bmp = g.CreateCompatibleBitmap(hdc, width, height)
+        old = g.SelectObject(mem, bmp)
+        try:
+            if not g.BitBlt(mem, 0, 0, width, height, hdc, 0, 0, SRCCOPY | CAPTUREBLT):
+                raise OSError("BitBlt 失败（错误码 %d）" % ctypes.get_last_error())
+            bi = BITMAPINFO()
+            bi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+            bi.bmiHeader.biWidth, bi.bmiHeader.biHeight = width, -height  # 负高度 = 自上而下
+            bi.bmiHeader.biPlanes, bi.bmiHeader.biBitCount = 1, 32
+            buf = (ctypes.c_ubyte * (width * height * 4))()
+            if not g.GetDIBits(mem, bmp, 0, height, buf, ctypes.byref(bi), DIB_RGB_COLORS):
+                raise OSError("GetDIBits 失败")
+            bgra = np.frombuffer(buf, dtype=np.uint8).reshape(height, width, 4)
+            return np.ascontiguousarray(bgra[..., 2::-1])
+        finally:
+            g.SelectObject(mem, old)
+            g.DeleteObject(bmp)
+            g.DeleteDC(mem)
+            u.ReleaseDC(None, hdc)
+
+    def capture(self) -> ScreenFrame:
+        px = self.grab()
+        title, proc = self.foreground()
+        h, w = px.shape[:2]
+        return ScreenFrame(w, h, pixels=px, png=encode_png_rgb(px, level=1), platform=Platform.WINDOWS,
+                           window_title=title, process_name=proc)
+
+    # -- 元素表
+    def elements(self, frame: Optional[ScreenFrame] = None) -> ElementTable:
+        u = self.w.user32
+        root = u.GetForegroundWindow()
+        if not root:
+            return ElementTable()
+        popup = self._class_name(root) == "#32770"
+        found: List[UIElement] = []
+        state = {"label": ""}
+
+        def visit(hwnd, _lparam):
+            if not u.IsWindowVisible(hwnd):
+                return 1
+            cls = self._class_name(hwnd).lower()
+            r = RECT()
+            u.GetWindowRect(hwnd, ctypes.byref(r))
+            bounds = (r.left, r.top, max(0, r.right - r.left), max(0, r.bottom - r.top))
+            if bounds[2] == 0 or bounds[3] == 0:
+                return 1
+            if cls == "static":
+                state["label"] = self._window_text(hwnd).strip().rstrip(":：")
+                return 1
+            style = u.GetWindowLongW(hwnd, GWL_STYLE)
+            if cls == "edit" or cls.startswith("richedit"):
+                found.append(UIElement(len(found) + 1, "edit", state["label"], bounds,
+                                       sensitive=bool(style & ES_PASSWORD), popup=popup,
+                                       enabled=bool(u.IsWindowEnabled(hwnd)), multiline=bool(style & ES_MULTILINE)))
+                state["label"] = ""
+            elif cls in ("button", "combobox", "syslistview32", "systreeview32", "systabcontrol32"):
+                role = {"button": "button", "combobox": "combobox"}.get(cls, "list")
+                found.append(UIElement(len(found) + 1, role, self._window_text(hwnd), bounds, popup=popup,
+                                       enabled=bool(u.IsWindowEnabled(hwnd))))
+            return 1
+
+        u.EnumChildWindows(root, self.w.EnumProc(visit), None)
+        return ElementTable(found)
+
+    # -- 急停
+    def _ensure_watch(self):
+        if self._watch is not None and self._watch.is_alive():
+            return
+        self._watch_stop.clear()
+
+        def loop():
+            ks = self.w.user32.GetAsyncKeyState
+            while not self._watch_stop.is_set():
+                self._esc.feed(bool(ks(VK_ESCAPE) & 0x8000), time.monotonic())
+                time.sleep(0.015)
+
+        self._watch = threading.Thread(target=loop, name="desktop-esc-watch", daemon=True)
+        self._watch.start()
+
+    def emergency_stop(self) -> bool:
+        return self._esc.triggered
+
+    def close(self):
+        self._watch_stop.set()
+
+    # -- drive：SendInput
+    def _send(self, inputs: List[INPUT]):
+        arr = (INPUT * len(inputs))(*inputs)
+        sent = self.w.user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        if sent != len(inputs):
+            raise OSError(f"SendInput 只发出 {sent}/{len(inputs)} 个事件（可能被 UIPI 拦截，目标窗口权限更高）")
+
+    @staticmethod
+    def _mouse(flags, dx=0, dy=0, data=0) -> INPUT:
+        i = INPUT(type=INPUT_MOUSE)
+        i.u.mi = MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, 0)
+        return i
+
+    @staticmethod
+    def _key(vk=0, scan=0, flags=0) -> INPUT:
+        i = INPUT(type=INPUT_KEYBOARD)
+        i.u.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
+        return i
+
+    def _move_to(self, x, y):
+        w, h = self.screen_size()
+        ax, ay = absolute_coords(x, y, w, h)
+        self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)])
+
+    def _click(self, button="left", count=1):
+        down, up = MOUSE_BUTTONS[button]
+        self._send([self._mouse(f) for _ in range(count) for f in (down, up)])
+
+    def _type_text(self, text: str):
+        events = []
+        for ch in text.replace("\r\n", "\n"):
+            if ch == "\n":
+                events += [self._key(VK["enter"]), self._key(VK["enter"], 0, KEYEVENTF_KEYUP)]
+                continue
+            for unit in utf16_units(ch):
+                events += [self._key(0, unit, KEYEVENTF_UNICODE), self._key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]
+        if events:
+            self._send(events)
+
+    def _drive(self, cmd: ActionCommand) -> str:
+        self._ensure_watch()
+        v = cmd.verb
+        if v in ("click", "double", "focus"):
+            if cmd.has_point:
+                self._move_to(cmd.x, cmd.y)
+            self._click(cmd.button, 2 if v == "double" else 1)
+            return f"SendInput {v} @ {cmd.x},{cmd.y}" if cmd.has_point else f"SendInput {v}（原地）"
+        if v == "move":
+            self._move_to(cmd.x, cmd.y)
+            return f"SendInput move {cmd.x},{cmd.y}"
+        if v == "drag":
+            down, up = MOUSE_BUTTONS["left"]
+            self._move_to(cmd.x, cmd.y)
+            self._send([self._mouse(down)])
+            w, h = self.screen_size()
+            for t in (0.25, 0.5, 0.75, 1.0):
+                ax, ay = absolute_coords(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t, w, h)
+                self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)])
+                time.sleep(0.02)
+            self._send([self._mouse(up)])
+            return f"SendInput drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
+        if v == "scroll":
+            if cmd.has_point:
+                self._move_to(cmd.x, cmd.y)
+            vertical = cmd.direction in ("up", "down")
+            sign = 1 if cmd.direction in ("up", "right") else -1
+            self._send([self._mouse(MOUSEEVENTF_WHEEL if vertical else MOUSEEVENTF_HWHEEL, 0, 0, sign * WHEEL_DELTA)
+                        for _ in range(cmd.amount)])
+            return f"SendInput scroll {cmd.direction} {cmd.amount}"
+        if v == "type":
+            if cmd.has_point:
+                self._move_to(cmd.x, cmd.y)
+                self._click()
+                time.sleep(0.05)
+            self._type_text(cmd.text or "")
+            return f"SendInput type {len(cmd.text or '')} 字"
+        if v == "press":
+            self._send([self._key(vk, 0, fl) for vk, fl in key_sequence(cmd.keys)])
+            return "SendInput press " + "+".join(cmd.keys)
+        if v == "open":
+            return self._open(cmd.text or "")
+        raise BackendUnavailable(f"未知动作 {v}")
+
+    def _open(self, target: str) -> str:
+        t = APP_ALIASES.get(target.strip(), target.strip())
+        os.startfile(t)  # noqa: S606  目标已经过 SafetyGate
+        return f"ShellExecute {t}"
+
+    # -- background：PostMessageW
+    def _post(self, hwnd, msg, wparam, lparam):
+        if not self.w.user32.PostMessageW(hwnd, msg, wparam, lparam):
+            raise OSError("PostMessageW 失败（错误码 %d）" % ctypes.get_last_error())
+
+    def _hwnd_at(self, x, y):
+        hwnd = self.w.user32.WindowFromPoint(POINT(x, y))
+        if not hwnd:
+            raise OSError(f"坐标 {x},{y} 下没有窗口")
+        p = POINT(x, y)
+        self.w.user32.ScreenToClient(hwnd, ctypes.byref(p))
+        return hwnd, make_lparam(p.x, p.y)
+
+    def _focus_hwnd(self):
+        u = self.w.user32
+        fg = u.GetForegroundWindow()
+        tid = u.GetWindowThreadProcessId(fg, None)
+        info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+        if u.GetGUIThreadInfo(tid, ctypes.byref(info)) and info.hwndFocus:
+            return info.hwndFocus
+        if not fg:
+            raise OSError("没有前台窗口")
+        return fg
+
+    def _background(self, cmd: ActionCommand) -> str:
+        v = cmd.verb
+        if v == "press" and has_modifier(cmd):
+            raise BackendUnavailable("background 模式不支持带修饰键的组合键（" + "+".join(cmd.keys)
+                                     + "），PostMessage 无法可靠模拟修饰键，请改用 drive 模式")
+        if v in ("move", "drag"):
+            raise BackendUnavailable(f"background 模式不支持 {v}（需要真实光标）")
+        self._ensure_watch()
+        if v in ("click", "double", "focus"):
+            if not cmd.has_point:
+                raise BackendUnavailable("background 模式不支持原地点击，需要坐标或元素")
+            hwnd, lp = self._hwnd_at(cmd.x, cmd.y)
+            down, up, dbl, mk = WM_BUTTONS[cmd.button]
+            self._post(hwnd, down, mk, lp)
+            self._post(hwnd, up, 0, lp)
+            if v == "double":
+                self._post(hwnd, dbl, mk, lp)
+                self._post(hwnd, up, 0, lp)
+            return f"PostMessage {v} hwnd={hwnd:#x}"
+        if v == "scroll":
+            x, y = (cmd.x, cmd.y) if cmd.has_point else (self.cursor_position() or (0, 0))
+            hwnd = self.w.user32.WindowFromPoint(POINT(x, y))
+            sign = 1 if cmd.direction in ("up", "right") else -1
+            msg = WM_MOUSEWHEEL if cmd.direction in ("up", "down") else WM_MOUSEHWHEEL
+            for _ in range(cmd.amount):
+                self._post(hwnd, msg, wheel_wparam(sign), make_lparam(x, y))
+            return f"PostMessage scroll {cmd.direction} {cmd.amount}"
+        if v == "type":
+            if cmd.has_point:
+                hwnd, lp = self._hwnd_at(cmd.x, cmd.y)
+                down, up, _, mk = WM_BUTTONS["left"]
+                self._post(hwnd, down, mk, lp)
+                self._post(hwnd, up, 0, lp)
+            else:
+                hwnd = self._focus_hwnd()
+            for unit in utf16_units((cmd.text or "").replace("\r\n", "\n").replace("\n", "\r")):
+                self._post(hwnd, WM_CHAR, unit, 1)
+            return f"PostMessage type {len(cmd.text or '')} 字 hwnd={hwnd:#x}"
+        if v == "press":
+            hwnd = self._focus_hwnd()
+            vk = vk_for(cmd.keys[-1])
+            scan = self.w.user32.MapVirtualKeyW(vk, 0)
+            ext = (1 << 24) if vk in EXTENDED else 0
+            self._post(hwnd, WM_KEYDOWN, vk, 1 | (scan << 16) | ext)
+            self._post(hwnd, WM_KEYUP, vk, 1 | (scan << 16) | ext | (1 << 30) | (1 << 31))
+            return f"PostMessage press {cmd.keys[-1]} hwnd={hwnd:#x}"
+        if v == "open":
+            return self._open(cmd.text or "")
+        raise BackendUnavailable(f"未知动作 {v}")
+
+    def doctor(self):
+        d = super().doctor()
+        if self.available():
+            d["screen"] = "%dx%d" % self.screen_size()
+            title, proc = self.foreground()
+            d["foreground_process"] = proc
+        d["modes"] = ["dry-run", "background(PostMessageW)", "drive(SendInput)", "guide"]
+        d["emergency_stop"] = "0.6 秒内双击 Esc"
+        return d

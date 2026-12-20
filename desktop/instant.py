@@ -1,0 +1,186 @@
+"""中英双语零模型快通道：高频单步口令在 1ms 内直译成标准 DSL，不调用大模型。
+
+只处理“整句就是一个动作”的口令（整句正则 fullmatch），含“然后/并且/接着/and/then”等多步连接词、
+或带额外宾语的复杂语句一律返回 None 交给大模型。命中后产出的 DSL 仍由 runner 走同一条 SafetyGate 与模式检查。
+浏览器专属快捷键（查找/后退/前进/刷新/新建/切换/关闭标签）只在前台是浏览器时生效（浏览器守卫）。
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass
+from typing import Callable, List, Optional
+
+from .protocol import Platform
+
+REPEAT_WINDOW_S = 15.0
+MAX_LEN = 48
+
+_MULTI_STEP = re.compile(
+    r"然后|并且|接着|随后|之后|以后再|再然后|同时|而且|顺便|完了|最后|首先|先.+再|[，,；;。].*\S"
+    r"|\b(?:and|then|after|before|also|afterwards)\b", re.I)
+_PREFIX = re.compile(r"^(?:请|麻烦|帮我|给我|你|请你|帮忙|please|pls|can you|could you|hey)\s*", re.I)
+_SUFFIX = re.compile(r"(?:一下|一点|吧|呗|啊|呀|了|谢谢|please|thanks)?\s*[。.!！?？~]*$", re.I)
+
+_BROWSERS = ("chrome", "msedge", "edge", "firefox", "safari", "brave", "opera", "vivaldi", "arc", "chromium",
+             "360se", "qqbrowser", "sogouexplorer", "浏览器")
+
+_KEY_WORDS = {
+    "回车": "enter", "enter": "enter", "return": "enter", "确认键": "enter", "空格": "space", "space": "space",
+    "esc": "esc", "escape": "esc", "退出键": "esc", "tab": "tab", "退格": "backspace", "backspace": "backspace",
+    "删除键": "delete", "delete": "delete", "home": "home", "end": "end",
+    "上": "up", "下": "down", "左": "left", "右": "right", "上键": "up", "下键": "down", "左键": "left", "右键": "right",
+}
+
+
+@dataclass
+class InstantMatch:
+    label: str
+    dsl: List[str]
+    browser_only: bool = False
+    elapsed_ms: float = 0.0
+
+
+@dataclass
+class _State:
+    last_scroll: Optional[List[str]] = None
+    last_scroll_at: float = -1e9
+
+
+def _is_browser(process_name: str = "", window_title: str = "") -> bool:
+    blob = f"{process_name} {window_title}".lower()
+    return any(b in blob for b in _BROWSERS)
+
+
+def _q(s: str) -> str:
+    return json.dumps(s, ensure_ascii=False)
+
+
+class InstantRouter:
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        self.state = _State()
+
+    def route(self, text: str, platform: Platform = None, process_name: str = "",
+              window_title: str = "") -> Optional[InstantMatch]:
+        t0 = time.perf_counter()
+        m = self._route(text, Platform.parse(platform) if platform else Platform.current(), process_name, window_title)
+        if m is not None:
+            m.elapsed_ms = (time.perf_counter() - t0) * 1000
+            if m.label.startswith("scroll"):
+                self.state.last_scroll, self.state.last_scroll_at = list(m.dsl), self.clock()
+        return m
+
+    # ------------------------------------------------------------------
+    def _route(self, text, plat, proc, title) -> Optional[InstantMatch]:
+        if not text:
+            return None
+        raw = text.strip()
+        if not raw or len(raw) > MAX_LEN or "\n" in raw:
+            return None
+        s = _SUFFIX.sub("", _PREFIX.sub("", raw)).strip()
+        if not s or _MULTI_STEP.search(s):
+            return None
+        low = s.lower()
+        mod = plat.primary_modifier
+        mac = plat is Platform.MACOS
+        browser = _is_browser(proc, title)
+
+        # 重复上次滚动（15 秒内）
+        if re.fullmatch(r"(?:再来一次|再来|继续滚?|再滚(?:一下|一点)?|接着滚|还要多?|多一点|多|again|more|keep (?:going|scrolling)|once more)", low):
+            st = self.state
+            if st.last_scroll and self.clock() - st.last_scroll_at <= REPEAT_WINDOW_S:
+                return InstantMatch("scroll-repeat", list(st.last_scroll))
+            return None
+
+        # 滚动
+        m = re.fullmatch(r"(?:往|向)?(下|上|左|右)(?:滚动?|滑动?|翻|拉|划)(?:一?(?:点|下|些))?|scroll\s*(down|up|left|right)(?:\s*(?:a bit|a little))?", low)
+        if m:
+            d = {"下": "down", "上": "up", "左": "left", "右": "right"}.get(m.group(1) or "", m.group(2))
+            return InstantMatch("scroll-" + d, [f"scroll {d} 5"])
+        m = re.fullmatch(r"(?:往|向)?(下|上)(?:滚动?|滑动?)(?:很多|多一点|多|一大段)|scroll\s*(down|up)\s*(?:a lot|more)", low)
+        if m:
+            d = {"下": "down", "上": "up"}.get(m.group(1) or "", m.group(2))
+            return InstantMatch("scroll-" + d, [f"scroll {d} 15"])
+        if re.fullmatch(r"(?:滚|回|跳|翻)到(?:最)?(?:顶部|顶端|开头|最上面)|(?:scroll to |go to )?(?:the )?top", low):
+            return InstantMatch("scroll-top", [f"press {'cmd+up' if mac else 'ctrl+home'}"])
+        if re.fullmatch(r"(?:滚|回|跳|翻)到(?:最)?(?:底部|底端|结尾|最下面)|(?:scroll to |go to )?(?:the )?bottom", low):
+            return InstantMatch("scroll-bottom", [f"press {'cmd+down' if mac else 'ctrl+end'}"])
+
+        # 翻页
+        if re.fullmatch(r"(?:下一页|往下翻一?页|向下翻一?页|翻页|下翻一?页|page\s*down|next page)", low):
+            return InstantMatch("page-down", ["press pagedown"])
+        if re.fullmatch(r"(?:上一页|往上翻一?页|向上翻一?页|上翻一?页|page\s*up|previous page|prev page)", low):
+            return InstantMatch("page-up", ["press pageup"])
+
+        # 缩放
+        if re.fullmatch(r"(?:放大|放大页面|放大一点|字大一点|zoom\s*in)", low):
+            return InstantMatch("zoom-in", [f"press {mod}+="])
+        if re.fullmatch(r"(?:缩小|缩小页面|缩小一点|字小一点|zoom\s*out)", low):
+            return InstantMatch("zoom-out", [f"press {mod}+-"])
+        if re.fullmatch(r"(?:恢复缩放|还原缩放|恢复原始大小|实际大小|reset zoom|actual size)", low):
+            return InstantMatch("zoom-reset", [f"press {mod}+0"])
+
+        # 全局撤销 / 重做
+        if re.fullmatch(r"(?:撤销|撤回上一步|撤销上一步|undo)", low):
+            return InstantMatch("undo", [f"press {mod}+z"])
+        if re.fullmatch(r"(?:重做|恢复上一步|redo)", low):
+            return InstantMatch("redo", ["press cmd+shift+z" if mac else "press ctrl+y"])
+
+        # 浏览器守卫快捷键
+        bm = self._browser(low, s, mac, mod)
+        if bm is not None:
+            return bm if browser else None
+
+        # 原地点击
+        if re.fullmatch(r"(?:点击?|点一下|单击|按一下|click(?: here| it)?)", low):
+            return InstantMatch("click-here", ["click"])
+        if re.fullmatch(r"(?:双击|double[ -]?click(?: here| it)?)", low):
+            return InstantMatch("double-here", ["double"])
+
+        # 按组合键 / 单键
+        m = re.fullmatch(r"(?:按下?|敲|press|hit)\s*(.+?)(?:键)?", s, re.I)
+        if m:
+            spec = m.group(1).strip()
+            key = _KEY_WORDS.get(spec.lower())
+            if key:
+                return InstantMatch("press", [f"press {key}"])
+            if re.fullmatch(r"(?:(?:ctrl|control|shift|alt|option|cmd|command|win|super)\s*\+\s*)+[a-z0-9=\-]+|f\d{1,2}|[a-z0-9]",
+                            spec, re.I):
+                return InstantMatch("press", ["press " + re.sub(r"\s+", "", spec).lower()])
+            return None
+
+        # 打开应用或网址
+        m = re.fullmatch(r"(?:打开|启动|运行|开启|open|launch|start)\s*(.+)", s, re.I)
+        if m:
+            target = m.group(1).strip().strip("“”\"'「」")
+            if not target or len(target) > 40 or re.search(r"[，,；;。\s]{2,}|[|&<>`$]", target):
+                return None
+            if re.fullmatch(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?", target, re.I) and not target.startswith("http"):
+                target = "https://" + target
+            return InstantMatch("open", [f"open {_q(target)}"])
+        return None
+
+    def _browser(self, low: str, s: str, mac: bool, mod: str) -> Optional[InstantMatch]:
+        if re.fullmatch(r"(?:后退|返回上一页|返回|上一个页面|go back|back)", low):
+            return InstantMatch("back", ["press cmd+[" if mac else "press alt+left"], browser_only=True)
+        if re.fullmatch(r"(?:前进|下一个页面|go forward|forward)", low):
+            return InstantMatch("forward", ["press cmd+]" if mac else "press alt+right"], browser_only=True)
+        if re.fullmatch(r"(?:刷新|刷新页面|重新加载|reload|refresh)", low):
+            return InstantMatch("reload", ["press cmd+r" if mac else "press f5"], browser_only=True)
+        if re.fullmatch(r"(?:新建|新开|打开新的?|开一?个新的?)(?:一个)?标签页?|new tab|open (?:a )?new tab", low):
+            return InstantMatch("new-tab", [f"press {mod}+t"], browser_only=True)
+        if re.fullmatch(r"(?:下一个|切到下一个|切换到下一个|右边的?)标签页?|next tab", low):
+            return InstantMatch("next-tab", ["press ctrl+tab"], browser_only=True)
+        if re.fullmatch(r"(?:上一个|切到上一个|切换到上一个|左边的?)标签页?|previous tab|prev tab", low):
+            return InstantMatch("prev-tab", ["press ctrl+shift+tab"], browser_only=True)
+        if re.fullmatch(r"(?:关闭|关掉)(?:当前|这个)?标签页?|close (?:this |the )?tab", low):
+            return InstantMatch("close-tab", [f"press {mod}+w"], browser_only=True)
+        m = re.fullmatch(r"(?:查找|搜索页面|页面内查找|在页面(?:里|中)查找|find(?: in page)?)(?:\s+(.{1,30}))?", s, re.I)
+        if m:
+            lines = [f"press {mod}+f"]
+            if m.group(1):
+                lines.append(f"type {_q(m.group(1).strip())}")
+            return InstantMatch("find", lines, browser_only=True)
+        return None

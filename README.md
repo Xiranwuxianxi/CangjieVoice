@@ -74,6 +74,58 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 - Tauri identifier 为 `local.agentvoice.desktop`，图标含 `icon.ico` / `icon.icns` / `icon.png`。
 - **未实测**：macOS / Linux 上的编译和运行（Linux 编译 Tauri 需要 webkit2gtk 等系统库）；`sounddevice` 在这两个平台需要系统的 PortAudio。
 
+## 第二阶段：桌面 GUI 控制（`desktop/`）
+
+说一句话就能操作电脑界面。和语音服务**完全解耦**：`server.py` 仍是纯语音总线，`desktop/` 只通过 `127.0.0.1:8765` 的 `/listen`、`/say` 消费它。只依赖标准库和 numpy。
+
+```
+ 说话 ─▶ AgentVoice /listen ─▶ AgentVoiceBridge ─▶ DesktopRunner ─▶ 语音反馈 /say
+                                                   │
+   capture 截屏 + 元素表 ──▶ InstantRouter 快通道（命中：≈1 ms，零模型）
+                        └─▶ DeepSeekFlashPlanner（SSE 流式）─▶ StreamGuard ─▶ LineParser（逐行 DSL）
+                                                   │
+                                     SafetyGate（L1 硬拒绝 / L2 必确认 / L3 快路径 / L4 高危词兜底）
+                                                   │
+                                     DesktopBackend.execute（dry-run / background / drive / guide）
+```
+
+| 模块 | 作用 |
+|---|---|
+| `protocol.py` | 平台/模式枚举、屏幕帧、元素表（密码框不交给模型）、动作与结果、norm1000 ↔ 像素映射、ChangeGate（96×60 缩略图变化门控 + 心跳） |
+| `dsl.py` | 逐行 DSL 解析（`click X Y` / `click #N` / `type "…"` / `press ctrl+f` / `scroll down 5` / `open` / `say` / `done` …）；`StreamGuard` 按 offset 去重、补齐乱序分片、检测代理重试的前缀分叉 |
+| `instant.py` | 中英双语零模型快通道：滚动/翻页/缩放/撤销/按键/打开应用等单步口令；多步语句交给模型；后退/刷新/标签页等只在前台是浏览器时生效 |
+| `safety.py` | 四级安全闸门；guide 模式拒绝一切写操作；需要确认但没有确认通道时 Fail-Closed 拒绝 |
+| `deepseek.py` | DeepSeek-V4.1-Flash-1214 流式视觉规划器（`urllib.request`，零厂商 SDK）+ 确定性离线 `FakePlanner` |
+| `runner.py` | `DesktopRunner`（串联全流程、焦点跟踪、多轮观察-规划、急停）与 `AgentVoiceBridge`（语音闭环、语音确认） |
+| `cli.py` / `__main__.py` | 命令行与 stdio MCP 服务器 |
+| `backends/` | `base.py` 统一接口与纯 numpy 的 PNG/BMP/PPM 编解码；`windows.py`（ctypes：GDI 截屏、SendInput、PostMessageW、Win32 子控件元素表）；`macos.py`（Quartz CGEvent、CGDisplayCreateImage / `screencapture`、osascript 读 AX 元素，自动换算 Retina 比例）；`linux.py`（X11：libX11 XGetImage / `import` / `scrot` + xdotool；Wayland：`grim` / `gnome-screenshot` + ydotool）；`fake.py` 离线假后端。`create_backend(platform=None, fake=False)` 按系统选择，所有后端在任何系统上都能安全导入 |
+
+### DeepSeek-V4.1-Flash-1214 适配要点
+
+- 环境变量：`DEEPSEEK_API_KEY`（必需）、`DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com/v1`）、`DEEPSEEK_MODEL`（默认 `deepseek-flash`；百炼等网关设为 `deepseek-v4.1-flash-1214`，`DEEPSEEK_BASE_URL` 设为网关的 OpenAI 兼容地址）。没有 Key 时只有快通道可用。
+- payload 默认显式带 `"thinking": {"type": "disabled"}`、`"stream": true`。
+- 坐标系 `coordinate_space = "norm1000"`：模型输出 0–1000 归一化坐标，与截图分辨率和 Retina 缩放无关；截图长边超过 1280 时等步长缩小后再上传。
+- SSE 的 `finish_reason == "length"` 写入 `timing.truncated`，最后一行不完整的命令被丢弃（`click 640 3` 不会被当成 `click 640 300` 执行）；连接中断（既无 `finish_reason` 也无 `[DONE]`）同样处理。
+- 窗口标题、控件名、历史动作结果放进带随机 nonce 的 untrusted 围栏，内容里的 `<<<`、`>>>`、`UNTRUSTED` 字样和 nonce 都被中和，无法伪造闭合；错误信息与日志里的 API Key（原文、`Bearer …`、`sk-…`、`api_key=…`）一律脱敏。
+- 模型每吐出一整行就执行一条，不等整段回复结束；`done` 结束，否则在 drive/background 模式下重新截屏进入下一轮（最多 3 轮）。
+
+### 用法
+
+```powershell
+python -m desktop doctor                                   # 诊断：后端、规划器（不显示密钥）、语音总线
+python -m desktop run --text "往下滚"                      # 默认 dry-run：只报告将会做什么
+python -m desktop run --text "搜索 天气" --mode drive       # 真实操作鼠标键盘
+python -m desktop run --voice --mode drive                 # 语音闭环：说指令 → 操作 → 念结果；说“结束桌面控制”退出
+python -m desktop act "click #1" 'type "你好"' --mode drive # 直接执行 DSL（每个参数一行）
+python -m desktop run --fake --text "搜索 天气" --mode drive # 离线假后端 + 假规划器
+python -m desktop mcp                                      # stdio MCP：desktop_observe / desktop_run / desktop_act / desktop_status
+```
+
+- 模式：`dry-run`（默认，不碰鼠标键盘）· `background`（不抢焦点：Windows PostMessageW；Linux X11 仅 type/无修饰键 press；macOS 不支持）· `drive`（真实注入）· `guide`（只说不做）。
+- 确认：命令行在交互式终端里问 `[y/N]`；`--voice` 时用语音确认（说“确认”才执行）；MCP 没有确认通道，需要确认的动作一律拒绝。L1（下载执行、提权、格式化等）任何情况都不放行。
+- 急停：Windows / macOS / Linux X11 下 0.6 秒内连按两次 Esc。
+- 实测（本机 Windows，2520×1680，dry-run）：截屏 + PNG 编码约 210 ms，快通道路由约 1 ms。**未实测**：真实 DeepSeek 接口调用与首字延迟（需要 API Key）、drive/background 模式下的真实注入、macOS 与 Linux 后端（只做了跨平台导入和纯函数的离线测试）。
+
 ## 从零搭建
 
 ```powershell
@@ -93,7 +145,7 @@ sh scripts/download_models.sh
 cd app && npm install && CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback npx tauri build --no-bundle
 ```
 
-离线测试（不用麦克风、模型和外网）：`.venv\Scripts\python.exe -m unittest discover -s tests -v`（macOS / Linux 用 `.venv/bin/python`）。
+离线测试（不用麦克风、模型、外网和 API Key；桌面控制测试不碰真实鼠标键盘）：`.venv\Scripts\python.exe -m unittest discover -s tests -v`（macOS / Linux 用 `.venv/bin/python`）。
 
 ## 文件
 
@@ -107,6 +159,7 @@ cd app && npm install && CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback npx 
 | `history.py` | 对话记录：JSONL + Markdown 落盘、回载、过滤 |
 | `skill/agent-voice/SKILL.md` | skill 模板（安装时填入路径） |
 | `install.py` | 接入各 agent（MCP + skill），按系统选 `av.cmd` / `av` |
-| `tests/` | 离线测试：对话记录（`test_history.py`）、三端兼容（`test_cross_platform.py`） |
+| `tests/` | 离线测试：对话记录（`test_history.py`）、三端兼容（`test_cross_platform.py`）、桌面控制（`test_desktop.py`） |
+| `desktop/` | 第二阶段桌面 GUI 控制（见上文） |
 | `app/` | Tauri 悬浮窗 |
 | `bench.py`、`results/` | 实测脚本与数据 |
