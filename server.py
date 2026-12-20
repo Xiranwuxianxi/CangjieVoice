@@ -74,6 +74,7 @@ from settings_store import SettingsError, SettingsStore
 from smart_ack import SmartAckEngine
 from talk import Player, Voice, wav_source
 
+DIRECT_AGENT = "AgentVoice"
 MAX_PENDING = 5  # 最多缓存几句话
 ACTIVE_WINDOW = 60  # agent 最近一次来听之后多少秒内，算“对话进行中”，用户的话才排队
 MAX_AGE = 90  # 排队超过多少秒的话直接丢弃（长任务执行期间不轻易丢用户追问）
@@ -373,6 +374,7 @@ class VoiceService:
                                     on_change=self._history_changed)
         self.last_agent = ""  # 最近一个来听的 agent：排队的话记在它名下
         self.utter: queue.Queue = queue.Queue()
+        self._direct_utter: queue.Queue = queue.Queue()
         self.subs: list[queue.Queue] = []
         self.lock = threading.Lock()
         self.say_lock = threading.Lock()  # 同一时间只有一个 agent 在说
@@ -576,17 +578,27 @@ class VoiceService:
         if q in self.subs:
             self.subs.remove(q)
 
+    def _is_direct_mode(self) -> bool:
+        return self.settings.get("brain_mode") == "direct"
+
+    def _queue_for_active_mode(self):
+        return self._direct_utter if self._is_direct_mode() else self.utter
+
     def state(self) -> dict:
+        if self._is_direct_mode():
+            listening = [DIRECT_AGENT] if self.listeners.get(DIRECT_AGENT) else []
+        else:
+            listening = sorted(self.listeners)
         if self.muted:
             s = "muted"
         elif self.speaking_agent:
             s = "speaking"
-        elif self.listeners:
+        elif listening:
             s = "listening"
         else:
             s = "idle"
         return {"brain_mode": self.settings.get("brain_mode"), "state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
-                "listening": sorted(self.listeners), "pending": self.utter.qsize(), "full_duplex": self.full_duplex,
+                "listening": listening, "pending": self._queue_for_active_mode().qsize(), "full_duplex": self.full_duplex,
                 "aec": bool(self.aec), "session_id": self.history.session_id,
                 "media_duck": self.ducker.status(),
                 "tts": getattr(self.voice, "engine_name", getattr(self.a, "tts", "")),
@@ -616,6 +628,12 @@ class VoiceService:
                     proc.wait()
             self._brain_process = None
         self.settings.update({"brain_mode": value})
+        if value == "external":
+            while True:
+                try:
+                    self._direct_utter.get_nowait()
+                except queue.Empty:
+                    break
         self.emit_state()
 
     # ---------- 麦克风 ----------
@@ -982,12 +1000,12 @@ class VoiceService:
         if near_say and not quick and self.is_echo(text):
             self.emit("echo", text=text)  # 识别结果几乎都是 agent 自己刚说的话：残留回声，丢弃
             return
-        if owner:
+        if owner and (not self._is_direct_mode() or owner == DIRECT_AGENT):
             where = self.deliver_interrupt_text(text)  # 打断窗口内：交给被打断的 agent，绝不丢
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, interrupt=where)
-            self.history.add("user", text, agent=owner, interrupted=True, asr_ms=asr_ms)
+            self.history.add("user", text, agent=DIRECT_AGENT if self._is_direct_mode() else owner, interrupted=True, asr_ms=asr_ms)
             return
-        active = bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW
+        active = (DIRECT_AGENT in self.listeners if self._is_direct_mode() else bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW)
         if not active:
             vol_reply = self.apply_voice_volume(text)
             if vol_reply:
@@ -1008,11 +1026,12 @@ class VoiceService:
         self._cancel_think_ack()
         self.last_user_end = ended_at if ended_at is not None else t0 - waited  # 只对真正交给 agent 的话计算“说完→开口”
         listeners = sorted(self.listeners)
-        self.history.add("user", text, agent=listeners[0] if len(listeners) == 1 else (self.last_agent or "agent"),
+        self.history.add("user", text, agent=DIRECT_AGENT if self._is_direct_mode() else (listeners[0] if len(listeners) == 1 else (self.last_agent or "agent")),
                          asr_ms=asr_ms)
-        while self.utter.qsize() >= MAX_PENDING:
-            self.utter.get_nowait()
-        self.utter.put((time.time(), text))
+        q = self._queue_for_active_mode()
+        while q.qsize() >= MAX_PENDING:
+            q.get_nowait()
+        q.put((time.time(), text))
         self.emit_state()
 
     def maybe_courtesy_reply(self, text: str) -> str:
@@ -1037,12 +1056,12 @@ class VoiceService:
         if interrupt and self.speaking_agent:
             self.trigger_interrupt(text)
         owner = self.interrupt_owner()
-        if owner:
+        if owner and (not self._is_direct_mode() or owner == DIRECT_AGENT):
             where = self.deliver_interrupt_text(text)
             self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", interrupt=where)
-            self.history.add("user", text, agent=owner, interrupted=True, asr_ms=0, source="text")
+            self.history.add("user", text, agent=DIRECT_AGENT if self._is_direct_mode() else owner, interrupted=True, asr_ms=0, source="text")
             return {"ok": True, "queued": True, "interrupted": True, "where": where}
-        active = bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW
+        active = (DIRECT_AGENT in self.listeners if self._is_direct_mode() else bool(self.listeners) or time.time() - self.last_listen < ACTIVE_WINDOW)
         if not active:
             vol_reply = self.apply_voice_volume(text)
             if vol_reply:
@@ -1060,7 +1079,7 @@ class VoiceService:
         self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text")
         self.last_user_end = time.perf_counter()
         listeners = sorted(self.listeners)
-        agent_name = listeners[0] if len(listeners) == 1 else (self.last_agent or "agent")
+        agent_name = DIRECT_AGENT if self._is_direct_mode() else (listeners[0] if len(listeners) == 1 else (self.last_agent or "agent"))
         self.history.add("user", text, agent=agent_name, asr_ms=0, source="text")
         self.queue_utterance(text)
         return {"ok": True, "queued": True, "interrupted": False, "active": active}
@@ -1105,12 +1124,14 @@ class VoiceService:
     def listen(self, agent: str, timeout: float) -> str | None:
         with self.lock:
             self.listeners[agent] = self.listeners.get(agent, 0) + 1
-            self.last_agent = agent
+            if not self._is_direct_mode() or agent == DIRECT_AGENT:
+                self.last_agent = agent
         self.emit_state()
         try:
+            q = self._direct_utter if agent == DIRECT_AGENT and self._is_direct_mode() else self.utter
             deadline = time.time() + timeout
             while True:
-                ts, text = self.utter.get(timeout=max(0.01, deadline - time.time()))
+                ts, text = q.get(timeout=max(0.01, deadline - time.time()))
                 if time.time() - ts <= MAX_AGE:
                     break
             # 若用户在 agent 干活期间连说了两三小段，合并成一句完整语义交付，避免指令被切碎
@@ -1118,7 +1139,7 @@ class VoiceService:
             last_ts = ts
             while True:
                 try:
-                    ts2, text2 = self.utter.get_nowait()
+                    ts2, text2 = q.get_nowait()
                 except queue.Empty:
                     break
                 now = time.time()
@@ -1128,7 +1149,7 @@ class VoiceService:
                     parts.append(text2)
                     last_ts = ts2
                 else:
-                    self.utter.put((ts2, text2))
+                    q.put((ts2, text2))
                     break
             text = " ".join(parts)
             self.emit("delivered", agent=agent, text=text)
@@ -1279,9 +1300,10 @@ class VoiceService:
 
     def queue_utterance(self, text: str):
         self._cancel_think_ack()
-        while self.utter.qsize() >= MAX_PENDING:
-            self.utter.get_nowait()
-        self.utter.put((time.time(), text))
+        q = self._queue_for_active_mode()
+        while q.qsize() >= MAX_PENDING:
+            q.get_nowait()
+        q.put((time.time(), text))
         self.emit_state()
 
     def control(self, action: str, value=None) -> dict:

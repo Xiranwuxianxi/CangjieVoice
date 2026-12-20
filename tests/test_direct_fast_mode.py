@@ -449,3 +449,42 @@ class DirectBrainDesktopTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class DirectIsolationRegression(unittest.TestCase):
+    def test_competing_listeners_and_switch(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            svc = make_svc(Path(directory))
+            svc.settings.update({"brain_mode": "direct"})
+            result = {}
+            t = threading.Thread(target=lambda: result.setdefault("external", svc.listen("opencode", 0.4)))
+            t.start()
+            for i in range(3):
+                svc.submit_text(str(i), interrupt=False)
+                self.assertEqual(svc.listen("AgentVoice", 0.2), str(i))
+            t.join()
+            self.assertIsNone(result["external"])
+            svc.set_brain_mode("external")
+            svc.submit_text("外部", interrupt=False)
+            self.assertEqual(svc.listen("opencode", 0.2), "外部")
+
+    def test_intent_and_report(self):
+        self.assertTrue(fast_chat.is_desktop_task("向2月玲发个消息说你好吗？"))
+        report = type("Report", (), {"done": "好了，已执行 2 步（L3 快路径）第三级规划", "ok": True})()
+        self.assertEqual(fast_chat._report_text(report, "完成"), "好了")
+
+    def test_compound_bypasses_router(self):
+        runner = mock.Mock()
+        runner.router = object()
+        runner.run.return_value = type("Report", (), {"done": "完成", "ok": True})()
+        brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(), desktop_runner=runner)
+        text = "帮我打开企业微信，向药灵发个消息，你好"
+        brain.handle_turn(text, lambda *args: {})
+        runner.run.assert_called_once()
+        self.assertEqual(runner.run.call_args.args[0], text)
+
+    def test_runner_configuration(self):
+        brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig())
+        with mock.patch("desktop.backends.create_backend", return_value=FakeBackend()), mock.patch("desktop.runner.DesktopRunner") as factory:
+            brain._get_desktop_runner()
+        self.assertGreaterEqual(factory.call_args.kwargs["max_rounds"], 10)
+        self.assertEqual(factory.call_args.kwargs["input_guard_ms"], 0)

@@ -5,7 +5,6 @@ import json
 import re
 import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -52,6 +51,15 @@ class FloatingUiHooksTest(unittest.TestCase):
         for cls in ("rz rz-n", "rz rz-s", "rz rz-e", "rz rz-w", "rz rz-nw", "rz rz-ne", "rz rz-sw", "rz rz-se"):
             self.assertIn(cls, self.html)
 
+    def test_capsule_controls_and_size_version(self):
+        for fragment in ('id="morebtn"', 'class="ctrlbar"',
+                         'MIN_W = 236, MIN_H = 68', 'agentvoice.winSize.v2',
+                         'id="restore"', 'class="orbit orbit-a"', 'class="orbit orbit-b"'):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, self.html)
+        self.assertIn('ctrlOpen = !ctrlOpen', self.html)
+        self.assertIn('ctrlOpen ? H_CTRL : H_SMALL', self.html)
+
     def test_mode_names_without_parenthetical_annotation(self):
         self.assertIn("极速直连模式", self.html)
         self.assertIn("外部 Agent 模式", self.html)
@@ -66,8 +74,8 @@ class FloatingUiHooksTest(unittest.TestCase):
 
     def test_dimension_constants(self):
         for fragment in (
-            "const DEFAULT_W = 392", "H_SMALL = 124", "H_CHAT = 180", "H_BIG = 432",
-            "MINI_W = 240", "MINI_H = 74",
+            "const DEFAULT_W = 400", "H_SMALL = 96", "H_CHAT = 156", "H_BIG = 432",
+            "H_CTRL = 130", "MINI_W = 240", "MINI_H = 68",
         ):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, self.html)
@@ -111,8 +119,8 @@ class TypingToggleTest(unittest.TestCase):
     def test_mini_and_resize_linkage(self):
         self.assertIn("typingOpen = false;", self.script)
         self.assertIn("histOpen = false;", self.script)
-        self.assertIn("if (h > 230 && !histOpen)", self.script)
-        self.assertIn("h <= 145 && (histOpen || typingOpen)", self.script)
+        self.assertIn("if (h > 210 && !histOpen)", self.script)
+        self.assertIn("h <= 105 && (histOpen || typingOpen)", self.script)
         self.assertIn("typingOpen ? H_CHAT", self.script)
 
     def test_browser_preview_toggles_classes_without_tauri(self):
@@ -123,10 +131,9 @@ class TypingToggleTest(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("未安装 node，跳过 JS 语法检查")
-        with tempfile.TemporaryDirectory() as td:
-            js = Path(td) / "floating.js"
-            js.write_text(self.script, encoding="utf-8")
-            r = subprocess.run([node, "--check", str(js)], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(
+            [node, "--check", "-"], input=self.script, encoding="utf-8", capture_output=True, timeout=30,
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
@@ -142,7 +149,7 @@ class TauriConfTest(unittest.TestCase):
         self.assertTrue(self.win["transparent"])
         self.assertFalse(self.win["decorations"])
         self.assertTrue(self.win["alwaysOnTop"])
-        self.assertEqual((self.win["width"], self.win["height"]), (392, 124))
+        self.assertEqual((self.win["width"], self.win["height"]), (400, 96))
 
 
 if __name__ == "__main__":

@@ -41,7 +41,7 @@ DEFAULT_SYSTEM_PROMPT = (
     "你正在和用户实时通电话。像真人朋友一样自然干脆地回应：\n"
     "- 简单闲聊或确认只用 1 句（8–25 字），直接先给结论，不要铺垫和废话；\n"
     "- 复杂问题控制在 1–2 句核心要点，口语化，绝不用 Markdown、列表、代码块、链接或长路径；\n"
-    "- 用户道谢、打招呼或道别时简短自然地礼貌回应。"
+    "- 用户道谢、打招呼或道别时简短自然地礼貌回应。未实际执行操作不得声称消息已发送，也不得编造权限或鼠标连接故障。"
 )
 
 EXIT_RE = re.compile(r"^(?:结束语音|退出语音(?:模式)?|挂了吧|先挂了|关闭语音(?:对话)?)$")
@@ -59,22 +59,19 @@ _COURTESY_BYE = re.compile(r"^(?:拜拜|再见|回头聊|先这样(?:吧|了)?|b
 
 
 def _report_text(report, fallback: str) -> str:
-    """把 RunReport（summary 可能是方法）安全转成非空口语字符串。"""
     if report is None:
         return fallback
-    summary = getattr(report, "summary", None)
-    text = ""
-    if callable(summary):
-        try:
-            text = str(summary() or "")
-        except Exception:
-            text = ""
-    elif summary is not None:
-        text = str(summary)
-    if not text.strip():
-        text = str(getattr(report, "done", "") or "")
-    text = text.strip()
-    return text or fallback
+    if getattr(report, "stopped", False):
+        return "好的，已经停下来了。"
+    errors = getattr(report, "errors", None)
+    if not getattr(report, "ok", True) and errors:
+        return "操作没完成：" + str(errors[0])
+    text = str(getattr(report, "done", "") or "")
+    if not text:
+        summary = getattr(report, "summary", None)
+        text = str(summary() if callable(summary) else summary or "")
+    text = re.sub(r"[，,]?已执行\s*\d+\s*步|[（(]?L[0-4]\s*快路径[）)]?|(?:一|二|三|四|第[一二三四\d]+)级(?:反射|直连|规划|安全|闸门)?|等待确认窗口状态", "", text, flags=re.I)
+    return text.strip(" ，,；;（）()") or fallback
 
 
 def _friendly_error(exc: BaseException) -> str:
@@ -119,7 +116,7 @@ _DESKTOP_ACTION_RE = re.compile(
     r"(?:点击|点一下|点开|点右上|点右下|点左上|点左下|双击|右键|左键|选中|勾选|取消勾选|拖拽|拖动|滚动|滑动|悬停|"
     r"输入|打字|填入|填写|填表|清空|替换|粘贴|剪切|撤销|全选|"
     r"打开|启动|关闭|关掉|切到|切换到|切回|最小化|最大化|置顶|"
-    r"发送|发一条|发消息|回复|提交|上传|传上|下载|保存|删除|重命名|新建|创建|移动|解压|压缩|"
+    r"发个(?:消息|微信|短信|信息)?|发条(?:消息|微信|短信|信息)?|发一句|发给|给[^\s，。！？]{1,12}发|向[^\s，。！？]{1,12}发|告诉[^\s，。！？]{1,12}|私信|点发送|帮我发|帮我点|帮我找|看(?:一下|看)?屏幕|查一下屏幕|发送|发一条|发消息|回复|提交|上传|传上|下载|保存|删除|重命名|新建|创建|移动|解压|压缩|"
     r"截屏|截图|录屏|录制屏幕|搜索|搜一下|查找|操作一下|处理一下|弄一下|"
     r"\b(?:click|double\s*click|right\s*click|type|scroll|drag|open|launch|close|send|upload|download|search|screen)\b)",
     re.I,
@@ -352,10 +349,11 @@ class FastVoiceBrain:
         self._runner = None
         self._desktop_runner = desktop_runner
         self._instant_router = None
+        self._last_desktop_task = None
 
     def close(self) -> None:
         runner = getattr(self, "_desktop_runner", None)
-        if runner is not None and runner is not self._runner and hasattr(runner, "close"):
+        if runner is not None and hasattr(runner, "close"):
             try:
                 runner.close()
             except Exception:
@@ -377,6 +375,9 @@ class FastVoiceBrain:
     def _get_desktop_runner(self):
         if self._desktop_runner is not None:
             return self._desktop_runner
+        if self._runner is not None:
+            self._desktop_runner = self._runner
+            return self._desktop_runner
         planner = self.desktop_planner if self.desktop_planner is not None else self._build_desktop_planner()
         from desktop.backends import create_backend
         from desktop.runner import DesktopRunner
@@ -385,6 +386,7 @@ class FastVoiceBrain:
             planner=planner,
             mode=ExecutionMode.parse(self.config.desktop_mode),
             confirm=self.confirm_fn,
+            max_rounds=12, input_guard_ms=0,
         )
         return self._desktop_runner
 
@@ -411,6 +413,8 @@ class FastVoiceBrain:
     def _run_desktop_instant(self, text: str) -> Optional[str]:
         if not self.config.desktop_enabled:
             return None
+        if re.search(r"[，,；;]|然后|并且|再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", text):
+            return None
         if self.desktop_executor is not None:
             return self.desktop_executor(text)
         try:
@@ -427,9 +431,7 @@ class FastVoiceBrain:
         form_req = None if matched else parse_form_utterance(text)
         if matched is None and form_req is None:
             return None
-        if self._runner is None:
-            from desktop.backends import create_backend
-            self._runner = DesktopRunner(backend=create_backend(), planner=None)
+        self._runner = self._get_desktop_runner()
         if form_req is not None:
             res = self._runner.fill_form(form_req.values, mode=mode, use_profile=form_req.use_profile)
             return _report_text(res, "表单已填好。")
@@ -534,10 +536,13 @@ class FastVoiceBrain:
     ) -> dict:
         """处理一轮用户输入：秒通道 → 多步桌面流式规划 → 流式语音聊天。"""
         t0 = self.clock()
-        instant = self.try_instant(user_text)
+        follow = bool(self._last_desktop_task and self.clock() - self._last_desktop_task[1] <= 60 and re.search(r"你没发|还没发|发给|发个|点发送|再试一次|继续", user_text))
+        instant = None if follow else self.try_instant(user_text)
         if instant is not None:
             dt_ms = round((self.clock() - t0) * 1000.0, 1)
             say_fn(instant, False, True)
+            if is_desktop_task(user_text):
+                self._last_desktop_task = (user_text, self.clock())
             self._remember(user_text, instant)
             return {
                 "reply": instant,
@@ -548,7 +553,9 @@ class FastVoiceBrain:
                 "clauses": [instant],
             }
 
-        if self.config.desktop_enabled and is_desktop_task(user_text):
+        if self.config.desktop_enabled and (follow or is_desktop_task(user_text)):
+            target = user_text + ("（承接上一步：" + self._last_desktop_task[0] + "）" if follow else "")
+            self._last_desktop_task = (target, self.clock())
             ack = "好，马上处理。"
             emit = on_clause or self.on_clause
             if emit is not None:
@@ -559,7 +566,15 @@ class FastVoiceBrain:
             try:
                 runner = self._get_desktop_runner()
                 mode = ExecutionMode.parse(self.config.desktop_mode)
-                report = runner.run(user_text, mode=mode)
+                router = getattr(runner, "router", None)
+                compound = bool(re.search(r"[，,；;]|然后|并且|再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", target))
+                try:
+                    if compound and hasattr(runner, "router"):
+                        runner.router = None
+                    report = runner.run(target, mode=mode)
+                finally:
+                    if compound and hasattr(runner, "router"):
+                        runner.router = router
                 reply = _report_text(report, "好的，已经处理好了。")
             except Exception:
                 reply = "刚才没操作成功，你再说一遍。"

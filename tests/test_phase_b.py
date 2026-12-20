@@ -367,7 +367,7 @@ class TestSettingsPrefs(unittest.TestCase):
             self.assertFalse(CursorConfig.from_env().enabled)
             os.environ["AV_DESKTOP_SETTINGS"] = "0"
             cfg = CursorConfig.from_env()
-        self.assertEqual((cfg.enabled, cfg.motion_ms, cfg.theme), (True, 110.0, "cyan"))
+        self.assertEqual((cfg.enabled, cfg.motion_ms, cfg.theme), (True, 90.0, "cyan"))
 
     def test_runner_hot_applies_cursor_settings(self):
         store = ss.SettingsStore.memory()

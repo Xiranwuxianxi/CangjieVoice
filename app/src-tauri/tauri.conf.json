@@ -12,10 +12,10 @@
       {
         "label": "main",
         "title": "AgentVoice",
-        "width": 392,
-        "height": 124,
+        "width": 400,
+        "height": 96,
         "minWidth": 236,
-        "minHeight": 74,
+        "minHeight": 68,
         "maxWidth": 960,
         "maxHeight": 900,
         "resizable": true,

@@ -234,3 +234,15 @@ class TestVirtualCursor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WallClockRegression(unittest.TestCase):
+    def test_real_sleep_reaches_target_promptly(self):
+        import time
+        overlay = RecordingOverlay()
+        cur = cursor.VirtualCursor(cursor.CursorConfig(), overlay=overlay, native=False)
+        start = time.perf_counter()
+        cur.move_to(400, 300, start=(0, 0), duration_ms=80)
+        elapsed = time.perf_counter() - start
+        self.assertEqual(overlay.moves[-1], (400, 300))
+        self.assertLess(elapsed, 0.3)

@@ -72,7 +72,7 @@ def _env_float(name: str, default: float, lo: float, hi: float) -> float:
 class CursorConfig:
     enabled: bool = True
     theme: str = "cyan"
-    motion_ms: float = 110.0       # 基准滑行时长（毫秒）；0=瞬移
+    motion_ms: float = 90.0       # 基准滑行时长（毫秒）；0=瞬移
     adaptive_speed: bool = True    # 费茨定律距离自适应：近距离轻快、跨屏从容，如真人自然移动
     ripple_ms: float = 260.0       # 点击涟漪时长（毫秒，异步播放不阻塞点击）
     idle_hide_s: float = 2.8       # 静止多久自动淡出隐藏
@@ -89,7 +89,7 @@ class CursorConfig:
         cfg = cls(
             enabled=_env_bool("AV_VIRTUAL_CURSOR", True),
             theme=theme,
-            motion_ms=_env_float("AV_VIRTUAL_CURSOR_MS", 110.0, 0.0, 1200.0),
+            motion_ms=_env_float("AV_VIRTUAL_CURSOR_MS", 90.0, 0.0, 1200.0),
             adaptive_speed=_env_bool("AV_VIRTUAL_CURSOR_ADAPTIVE", True),
             ripple_ms=_env_float("AV_VIRTUAL_CURSOR_RIPPLE_MS", 260.0, 0.0, 1500.0),
             idle_hide_s=_env_float("AV_VIRTUAL_CURSOR_HIDE_S", 2.8, 0.2, 60.0),
@@ -139,7 +139,7 @@ def adaptive_motion_ms(start: Tuple[int, int], end: Tuple[int, int], base_ms: fl
     if dist < 2.0:
         return 0.0
     scale = 0.65 + 0.55 * min(1.6, math.log1p(dist / 90.0) / math.log1p(6.0))
-    return round(min(380.0, max(120.0, base_ms * scale)), 1)
+    return round(min(380.0, max(130.0 if base_ms >= 200 else (65.0 if base_ms <= 140 else 120.0), base_ms * scale)), 1)
 
 
 def bezier_glide(
@@ -1407,10 +1407,23 @@ class VirtualCursor:
                 ms = self.config.motion_ms
             pts = bezier_glide(origin, target, ms, fps=self.config.fps)
         step_s = (ms / 1000.0 / len(pts)) if (ms > 0 and len(pts) > 1) else 0.0
-        for idx, (px, py) in enumerate(pts):
-            self._overlay.move(px, py)
-            if step_s > 0 and idx < len(pts) - 1:
-                self._sleep(step_s)
+        if self._sleep is time.sleep and step_s > 0:
+            t0 = time.perf_counter()
+            duration = ms / 1000.0
+            while True:
+                elapsed = time.perf_counter() - t0
+                if elapsed >= duration:
+                    break
+                idx = min(len(pts) - 1, int(elapsed / duration * (len(pts) - 1)))
+                self._overlay.move(*pts[idx])
+                next_t = min(t0 + duration, t0 + (idx + 1) * duration / (len(pts) - 1))
+                time.sleep(min(0.012, max(0.001, next_t - time.perf_counter())))
+            self._overlay.move(*pts[-1])
+        else:
+            for idx, (px, py) in enumerate(pts):
+                self._overlay.move(px, py)
+                if step_s > 0 and idx < len(pts) - 1:
+                    self._sleep(step_s)
         with self._lock:
             self.position = target
             self._record("move", x=target[0], y=target[1], steps=len(pts))
