@@ -13,7 +13,18 @@ import sherpa_onnx
 ROOT = Path(__file__).resolve().parent
 M = ROOT / "models"
 SR = 16000  # ASR / VAD 采样率
-MIN_SILENCE = 0.4  # 说完后静音多久算一句结束（秒）
+
+
+def _min_silence(default: float = 0.32) -> float:
+    """说完后静音多久算一句结束（秒）。环境变量 AV_MIN_SILENCE 可覆盖（限制在 0.1–2.0）；默认 0.32（原 0.4），断句更快。"""
+    try:
+        v = float(os.environ.get("AV_MIN_SILENCE", "") or default)
+    except ValueError:
+        return default
+    return min(2.0, max(0.1, v))
+
+
+MIN_SILENCE = _min_silence()
 
 
 def _p(*parts) -> str:

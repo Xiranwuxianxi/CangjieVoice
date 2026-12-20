@@ -1,13 +1,17 @@
 """Windows 后端：只用 ctypes 调 Win32 API。
 
 - 前台窗口：GetForegroundWindow / GetWindowTextW / 进程名（psutil，缺失时 QueryFullProcessImageNameW）
-- 截屏：GDI BitBlt + GetDIBits（32 bit BGRA）→ RGB → 纯标准库编码 PNG（进程开启 Per-Monitor DPI 感知，坐标为物理像素）
-- drive 模式：SendInput（鼠标绝对坐标、虚拟键、KEYEVENTF_UNICODE 输入任意文字）
+- 截屏：GDI BitBlt 直接写进复用的 32 bit DIB Section（同尺寸不再每次 Create/Delete）→ RGB；
+  不再预先编码全分辨率 PNG（ScreenFrame.png 为空，需要时 ensure_png() 或由规划器对缩小图编码）。
+  进程开启 Per-Monitor DPI 感知，坐标为物理像素
+- drive 模式：SendInput（鼠标绝对坐标、虚拟键、KEYEVENTF_UNICODE 输入任意文字）；
+  click/double/focus 把“移动 + 按下/抬起”合成一次原子 SendInput；cursor_glide_ms>0 时先平滑微步滑动
 - background 模式：PostMessageW 投递到坐标下的窗口 / 前台窗口的焦点控件，不抢焦点；显式拒绝带修饰键的组合键
   （PostMessage 无法可靠模拟修饰键状态），也不支持 move/drag
 - 急停：后台线程轮询 GetAsyncKeyState(VK_ESCAPE)，0.6 秒内连按两次 Esc 即急停
 - 元素表：枚举前台窗口的 Win32 子控件（Edit/Button/ComboBox…），ES_PASSWORD 标为敏感；
-  Chromium/UWP 等自绘界面没有子控件句柄，此时元素表为空，由视觉模型按坐标操作
+  Chromium/Electron/UWP 等自绘界面没有子控件句柄时，改用 UI Automation（uia.py，后台线程限时 80ms，
+  截屏开始时就预取，与 BitBlt 并行）补齐；UIA 不可用或超时则静默回退空表
 
 模块在任何系统上都能安全导入：Win32 句柄只在 Windows 上、首次使用时加载。
 """
@@ -24,6 +28,7 @@ import numpy as np
 
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, encode_png_rgb, has_modifier  # noqa: F401
+from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -51,6 +56,7 @@ VK: Dict[str, int] = {
     "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE, "capslock": 0x14, "printscreen": 0x2C,
 }
 EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B}
+TYPE_FOCUS_DELAY = 0.015  # 点输入框后等焦点切过去再打字（原 0.05s）
 APP_ALIASES = {"记事本": "notepad", "计算器": "calc", "画图": "mspaint", "资源管理器": "explorer",
                "文件管理器": "explorer", "任务管理器": "taskmgr", "命令提示符": "cmd", "设置": "ms-settings:"}
 
@@ -89,6 +95,31 @@ def wheel_wparam(notches: int) -> int:
 
 def absolute_coords(x: int, y: int, width: int, height: int) -> Tuple[int, int]:
     return (int(round(x * 65535 / max(1, width - 1))), int(round(y * 65535 / max(1, height - 1))))
+
+
+GLIDE_STEP_MS = 4.0
+
+
+def glide_points(start: Tuple[int, int], end: Tuple[int, int], glide_ms: float,
+                 step_ms: float = GLIDE_STEP_MS) -> List[Tuple[int, int]]:
+    """平滑滑动的中间点（不含起点、含终点），ease-in-out；glide_ms<=0 或起终点相同时只返回终点。"""
+    if glide_ms <= 0 or tuple(start) == tuple(end):
+        return [tuple(end)]
+    n = max(1, int(round(glide_ms / max(step_ms, 1.0))))
+    pts = []
+    for i in range(1, n + 1):
+        t = i / n
+        e = t * t * (3 - 2 * t)
+        pts.append((int(round(start[0] + (end[0] - start[0]) * e)), int(round(start[1] + (end[1] - start[1]) * e))))
+    pts[-1] = tuple(end)
+    return pts
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
 
 
 # ---------------------------------------------------------------- ctypes 结构
@@ -180,6 +211,8 @@ class _Win32:
             ("BitBlt", ctypes.c_int, [vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, vp,
                                       ctypes.c_int, ctypes.c_int, ctypes.c_ulong]),
             ("GetDIBits", ctypes.c_int, [vp, vp, ctypes.c_uint, ctypes.c_uint, vp, ctypes.POINTER(BITMAPINFO), ctypes.c_uint]),
+            ("CreateDIBSection", vp, [vp, ctypes.POINTER(BITMAPINFO), ctypes.c_uint, ctypes.POINTER(vp), vp, ctypes.c_ulong]),
+            ("GdiFlush", ctypes.c_int, []),
         ]:
             f = getattr(g, name)
             f.restype, f.argtypes = res, args
@@ -213,10 +246,22 @@ class WindowsBackend(DesktopBackend):
     name = "windows"
     platform = Platform.WINDOWS
 
-    def __init__(self, esc_window: float = 0.6):
+    def __init__(self, esc_window: float = 0.6, cursor_glide_ms: Optional[float] = None, uia: Optional[bool] = None,
+                 uia_timeout: Optional[float] = None):
         self._esc = DoubleTapDetector(esc_window)
         self._watch: Optional[threading.Thread] = None
         self._watch_stop = threading.Event()
+        # 0 = 极速直达（默认）；>0 = 先按这么多毫秒平滑微步滑过去再点（演示/录屏更自然）
+        self.cursor_glide_ms = max(0.0, _env_float("AV_CURSOR_GLIDE_MS", 0.0) if cursor_glide_ms is None
+                                   else float(cursor_glide_ms))
+        use_uia = os.environ.get("AV_UIA", "1") != "0" if uia is None else bool(uia)
+        timeout = _env_float("AV_UIA_TIMEOUT_MS", UIA_TIMEOUT * 1000) / 1000 if uia_timeout is None else uia_timeout
+        self._uia: Optional[UIAFinder] = UIAFinder(timeout=min(max(timeout, 0.0), 0.5)) if use_uia else None
+        self._uia_pending: Optional[dict] = None
+        self._gdi: Optional[dict] = None
+        self._gdi_lock = threading.Lock()
+        self._proc_cache: Dict[int, Tuple[float, str]] = {}
+        self.last_elements_source = ""
 
     def available(self) -> bool:
         if not IS_WINDOWS:
@@ -247,6 +292,18 @@ class WindowsBackend(DesktopBackend):
         return buf.value
 
     def _process_name(self, pid: int) -> str:
+        """进程名带 10 秒缓存：instant 零截屏路由每次都要问前台进程，psutil 每次要 1ms 左右。"""
+        now = time.monotonic()
+        hit = self._proc_cache.get(pid)
+        if hit and now - hit[0] < 10.0:
+            return hit[1]
+        name = self._process_name_uncached(pid)
+        if len(self._proc_cache) > 64:
+            self._proc_cache.clear()
+        self._proc_cache[pid] = (now, name)
+        return name
+
+    def _process_name_uncached(self, pid: int) -> str:
         try:
             import psutil
             return psutil.Process(pid).name()
@@ -271,41 +328,76 @@ class WindowsBackend(DesktopBackend):
         self.w.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return self._window_text(hwnd), self._process_name(pid.value)
 
+    def foreground_info(self) -> Tuple[str, str]:
+        """零截屏快通道用：GetForegroundWindow + 标题 + 缓存的进程名，通常 < 0.2ms。"""
+        return self.foreground()
+
     def cursor_position(self) -> Optional[Tuple[int, int]]:
         p = POINT()
         return (p.x, p.y) if self.w.user32.GetCursorPos(ctypes.byref(p)) else None
 
     # -- 截屏
-    def grab(self) -> np.ndarray:
-        u, g = self.w.user32, self.w.gdi32
-        width, height = self.screen_size()
+    def _ensure_gdi(self, width: int, height: int) -> dict:
+        """复用 compatible DC + 32 bit 自上而下的 DIB Section；只有屏幕尺寸变化时才重建。"""
+        g = self._gdi
+        if g is not None and g["size"] == (width, height):
+            return g
+        self._free_gdi()
+        u, gd = self.w.user32, self.w.gdi32
         hdc = u.GetDC(None)
-        mem = g.CreateCompatibleDC(hdc)
-        bmp = g.CreateCompatibleBitmap(hdc, width, height)
-        old = g.SelectObject(mem, bmp)
         try:
-            if not g.BitBlt(mem, 0, 0, width, height, hdc, 0, 0, SRCCOPY | CAPTUREBLT):
-                raise OSError("BitBlt 失败（错误码 %d）" % ctypes.get_last_error())
+            mem = gd.CreateCompatibleDC(hdc)
             bi = BITMAPINFO()
             bi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
             bi.bmiHeader.biWidth, bi.bmiHeader.biHeight = width, -height  # 负高度 = 自上而下
             bi.bmiHeader.biPlanes, bi.bmiHeader.biBitCount = 1, 32
-            buf = (ctypes.c_ubyte * (width * height * 4))()
-            if not g.GetDIBits(mem, bmp, 0, height, buf, ctypes.byref(bi), DIB_RGB_COLORS):
-                raise OSError("GetDIBits 失败")
-            bgra = np.frombuffer(buf, dtype=np.uint8).reshape(height, width, 4)
-            return np.ascontiguousarray(bgra[..., 2::-1])
+            bits = ctypes.c_void_p()
+            bmp = gd.CreateDIBSection(hdc, ctypes.byref(bi), DIB_RGB_COLORS, ctypes.byref(bits), None, 0)
+            if not bmp or not bits.value:
+                gd.DeleteDC(mem)
+                raise OSError("CreateDIBSection 失败（错误码 %d）" % ctypes.get_last_error())
+            old = gd.SelectObject(mem, bmp)
         finally:
-            g.SelectObject(mem, old)
-            g.DeleteObject(bmp)
-            g.DeleteDC(mem)
             u.ReleaseDC(None, hdc)
+        view = np.ctypeslib.as_array((ctypes.c_ubyte * (width * height * 4)).from_address(bits.value))
+        self._gdi = {"size": (width, height), "mem": mem, "bmp": bmp, "old": old,
+                     "bgra": view.reshape(height, width, 4)}
+        return self._gdi
+
+    def _free_gdi(self) -> None:
+        g, self._gdi = self._gdi, None
+        if g is None or not IS_WINDOWS:
+            return
+        gd = self.w.gdi32
+        gd.SelectObject(g["mem"], g["old"])
+        gd.DeleteObject(g["bmp"])
+        gd.DeleteDC(g["mem"])
+
+    def grab(self) -> np.ndarray:
+        u, g = self.w.user32, self.w.gdi32
+        width, height = self.screen_size()
+        with self._gdi_lock:
+            st = self._ensure_gdi(width, height)
+            hdc = u.GetDC(None)
+            try:
+                if not g.BitBlt(st["mem"], 0, 0, width, height, hdc, 0, 0, SRCCOPY | CAPTUREBLT):
+                    raise OSError("BitBlt 失败（错误码 %d）" % ctypes.get_last_error())
+            finally:
+                u.ReleaseDC(None, hdc)
+            g.GdiFlush()
+            bgra = st["bgra"]
+            out = np.empty((height, width, 3), dtype=np.uint8)  # 必须拷出：DIB 下一次截屏会被覆盖
+            out[..., 0] = bgra[..., 2]
+            out[..., 1] = bgra[..., 1]
+            out[..., 2] = bgra[..., 0]
+            return out
 
     def capture(self) -> ScreenFrame:
+        self._prefetch_elements()  # UIA 查询与 BitBlt 并行
         px = self.grab()
         title, proc = self.foreground()
         h, w = px.shape[:2]
-        return ScreenFrame(w, h, pixels=px, png=encode_png_rgb(px, level=1), platform=Platform.WINDOWS,
+        return ScreenFrame(w, h, pixels=px, png=None, platform=Platform.WINDOWS,
                            window_title=title, process_name=proc)
 
     # -- 元素表
@@ -343,7 +435,44 @@ class WindowsBackend(DesktopBackend):
             return 1
 
         u.EnumChildWindows(root, self.w.EnumProc(visit), None)
-        return ElementTable(found)
+        if found:
+            self.last_elements_source = "win32"
+            self._uia_pending = None
+            return ElementTable(found)
+        self.last_elements_source = "none"
+        return ElementTable(self._uia_elements(root, popup))
+
+    def _prefetch_elements(self) -> None:
+        if self._uia is None or self._uia.disabled:
+            return
+        try:
+            hwnd = self.w.user32.GetForegroundWindow()
+            if hwnd:
+                box = self._uia.submit(hwnd)
+                if box is not None:
+                    self._uia_pending = box
+        except Exception:
+            self._uia_pending = None
+
+    def _uia_elements(self, root, popup: bool) -> List[UIElement]:
+        """Win32 子控件为空时用 UIA 补齐：优先用截屏时预取的结果，调用方最多再等 uia.timeout。任何失败返回 []。"""
+        finder = self._uia
+        if finder is None or finder.disabled:
+            return []
+        try:
+            box, self._uia_pending = self._uia_pending, None
+            if box is None or box.get("hwnd") != root:
+                box = finder.submit(root)
+            # 超时：后台查询继续跑完，结果丢弃（避免用过期界面）
+            records = finder.wait(box, finder.timeout) if box is not None else None
+            if not records:
+                return []
+            els = records_to_elements(records, UIA_MAX_ELEMENTS, popup=popup, screen=self.screen_size())
+            if els:
+                self.last_elements_source = "uia"
+            return els
+        except Exception:
+            return []
 
     # -- 急停
     def _ensure_watch(self):
@@ -365,6 +494,19 @@ class WindowsBackend(DesktopBackend):
 
     def close(self):
         self._watch_stop.set()
+        if self._uia is not None:
+            self._uia.close()
+        with self._gdi_lock:
+            try:
+                self._free_gdi()
+            except Exception:
+                pass
+
+    def __del__(self):
+        try:
+            self._free_gdi()
+        except Exception:
+            pass
 
     # -- drive：SendInput
     def _send(self, inputs: List[INPUT]):
@@ -385,14 +527,41 @@ class WindowsBackend(DesktopBackend):
         i.u.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
         return i
 
-    def _move_to(self, x, y):
-        w, h = self.screen_size()
+    def _move_input(self, x, y, size=None) -> INPUT:
+        w, h = size or self.screen_size()
         ax, ay = absolute_coords(x, y, w, h)
-        self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)])
+        return self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)
+
+    def _glide(self, x, y, size) -> None:
+        """cursor_glide_ms>0：从当前光标位置按 ease-in-out 微步滑到 (x,y) 的前一步，终点由原子点击那次 SendInput 落下。"""
+        start = self.cursor_position()
+        if not start:
+            return
+        pts = glide_points(start, (x, y), self.cursor_glide_ms)
+        step = self.cursor_glide_ms / 1000.0 / max(1, len(pts))
+        for px, py in pts[:-1]:
+            self._send([self._move_input(px, py, size)])
+            time.sleep(step)
+
+    def _move_to(self, x, y):
+        size = self.screen_size()
+        if self.cursor_glide_ms > 0:
+            self._glide(x, y, size)
+        self._send([self._move_input(x, y, size)])
+
+    def _click_inputs(self, button="left", count=1) -> List[INPUT]:
+        down, up = MOUSE_BUTTONS[button]
+        return [self._mouse(f) for _ in range(count) for f in (down, up)]
 
     def _click(self, button="left", count=1):
-        down, up = MOUSE_BUTTONS[button]
-        self._send([self._mouse(f) for _ in range(count) for f in (down, up)])
+        self._send(self._click_inputs(button, count))
+
+    def _click_at(self, x, y, button="left", count=1):
+        """移动 + 按下/抬起合成一次原子 SendInput：系统按顺序注入，中间不会插进别的输入，也没有 Python 往返间隔。"""
+        size = self.screen_size()
+        if self.cursor_glide_ms > 0:
+            self._glide(x, y, size)
+        self._send([self._move_input(x, y, size)] + self._click_inputs(button, count))
 
     def _type_text(self, text: str):
         events = []
@@ -409,10 +578,12 @@ class WindowsBackend(DesktopBackend):
         self._ensure_watch()
         v = cmd.verb
         if v in ("click", "double", "focus"):
+            count = 2 if v == "double" else 1
             if cmd.has_point:
-                self._move_to(cmd.x, cmd.y)
-            self._click(cmd.button, 2 if v == "double" else 1)
-            return f"SendInput {v} @ {cmd.x},{cmd.y}" if cmd.has_point else f"SendInput {v}（原地）"
+                self._click_at(cmd.x, cmd.y, cmd.button, count)
+                return f"SendInput {v} @ {cmd.x},{cmd.y}（原子）"
+            self._click(cmd.button, count)
+            return f"SendInput {v}（原地）"
         if v == "move":
             self._move_to(cmd.x, cmd.y)
             return f"SendInput move {cmd.x},{cmd.y}"
@@ -437,9 +608,8 @@ class WindowsBackend(DesktopBackend):
             return f"SendInput scroll {cmd.direction} {cmd.amount}"
         if v == "type":
             if cmd.has_point:
-                self._move_to(cmd.x, cmd.y)
-                self._click()
-                time.sleep(0.05)
+                self._click_at(cmd.x, cmd.y)
+                time.sleep(TYPE_FOCUS_DELAY)
             self._type_text(cmd.text or "")
             return f"SendInput type {len(cmd.text or '')} 字"
         if v == "press":
@@ -535,5 +705,9 @@ class WindowsBackend(DesktopBackend):
             title, proc = self.foreground()
             d["foreground_process"] = proc
         d["modes"] = ["dry-run", "background(PostMessageW)", "drive(SendInput)", "guide"]
+        d["cursor_glide_ms"] = self.cursor_glide_ms
+        d["uia"] = ("disabled" if self._uia is None else
+                    {"timeout_ms": round(self._uia.timeout * 1000), "disabled": self._uia.disabled,
+                     "last_error": self._uia.last_error, "stats": dict(self._uia.stats)})
         d["emergency_stop"] = "0.6 秒内双击 Esc"
         return d

@@ -1,0 +1,362 @@
+"""Windows UI Automation（IUIAutomation）元素发现：纯 ctypes 调 COM，不依赖 comtypes/pywinauto。
+
+用途：Chrome / Edge / Electron / WinUI 等自绘界面没有 Win32 子控件句柄，EnumChildWindows 返回空；
+此时用 UIA 一次 FindAllBuildCache（单次跨进程调用 + 属性缓存）取前台窗口里屏幕上可见的可交互控件，
+补齐元素表，让模型可以直接 click #N。
+
+- 只采 Button / CheckBox / ComboBox / Edit / Hyperlink / ListItem / MenuItem / TabItem，最多 60 个
+- IsPassword 或名称像密码的输入框标为 sensitive：不进模型可见的元素表，只保留区域给 SafetyGate 判定
+- 在专用后台线程（MTA）里查询，调用方最多等 timeout（默认 80ms）；超时、UIA 不可用、任何异常一律返回 None，
+  调用方静默回退空表，绝不阻塞或抛错
+- records_to_elements() 是纯函数，可在任何系统上离线测试
+
+vtable 下标按 Windows SDK 10.0.26100 的 UIAutomationClient.h 核对。
+"""
+from __future__ import annotations
+
+import ctypes
+import queue
+import re
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple
+
+from ..protocol import UIElement
+from .wincom import GUID, HRESULT_T, VP, check, failed, release, variant_bool, variant_i4, vcall
+
+IS_WINDOWS = sys.platform == "win32"
+DEFAULT_TIMEOUT = 0.08
+MAX_ELEMENTS = 60
+MAX_SCAN = 600          # FindAll 结果最多读这么多个（Chrome 大页面可能上千）
+MAX_SENSITIVE = 20
+
+CONTROL_ROLES = {
+    50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit",
+    50005: "link", 50007: "listitem", 50011: "menuitem", 50019: "tab",
+}
+UIA_BoundingRectanglePropertyId = 30001
+UIA_ControlTypePropertyId = 30003
+UIA_NamePropertyId = 30005
+UIA_IsEnabledPropertyId = 30010
+UIA_IsPasswordPropertyId = 30019
+UIA_IsOffscreenPropertyId = 30022
+TreeScope_Descendants = 4
+TreeScope_Subtree = 7
+AutomationElementMode_None = 0
+
+CLSID_CUIAutomation = "FF48DBA4-60EF-4201-AA87-54103EEF594E"
+IID_IUIAutomation = "30CBE57D-D9D0-452A-AB13-7AC5AC4825EE"
+
+_SENSITIVE_NAME = re.compile(r"密码|口令|支付密码|验证码|password|passcode|passwd|\bpin\b|cvv|cvc|security code", re.I)
+
+
+@dataclass
+class UIARecord:
+    control_type: int
+    name: str
+    rect: Tuple[int, int, int, int]   # left, top, right, bottom（物理像素）
+    enabled: bool = True
+    password: bool = False
+    offscreen: bool = False
+
+
+def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS, popup: bool = False,
+                        screen: Optional[Tuple[int, int]] = None) -> List[UIElement]:
+    """UIA 原始记录 → UIElement 列表（编号从 1 起）。
+
+    过滤：不认识的控件类型、屏幕外、零面积、完全落在屏幕外、重复（同角色同区域）。
+    超过 limit 时优先丢掉没有名称的非输入控件。敏感输入框单独保留（最多 MAX_SENSITIVE 个），不占 limit。
+    """
+    normal: List[Tuple[str, str, Tuple[int, int, int, int], bool]] = []
+    sensitive: List[Tuple[str, str, Tuple[int, int, int, int], bool]] = []
+    seen = set()
+    for r in records:
+        role = CONTROL_ROLES.get(int(r.control_type))
+        if role is None or r.offscreen:
+            continue
+        left, top, right, bottom = (int(v) for v in r.rect)
+        if screen is not None:
+            sw, sh = screen
+            if right <= 0 or bottom <= 0 or left >= sw or top >= sh:
+                continue
+            left, top, right, bottom = max(0, left), max(0, top), min(sw, right), min(sh, bottom)
+        w, h = right - left, bottom - top
+        if w <= 0 or h <= 0:
+            continue
+        key = (role, left, top, w, h)
+        if key in seen:
+            continue
+        seen.add(key)
+        name = re.sub(r"\s+", " ", str(r.name or "")).strip()[:80]
+        is_secret = bool(r.password) or (role in ("edit", "combobox") and bool(_SENSITIVE_NAME.search(name)))
+        item = (role, name, (left, top, w, h), bool(r.enabled))
+        if is_secret:
+            if len(sensitive) < MAX_SENSITIVE:
+                sensitive.append(item)
+        else:
+            normal.append(item)
+    if len(normal) > limit:
+        # 优先保留有名称的控件和输入框，其余按原顺序补足；最终仍按文档顺序编号
+        ranked = sorted(range(len(normal)),
+                        key=lambda i: (0 if (normal[i][1] or normal[i][0] in ("edit", "combobox")) else 1, i))
+        keep = sorted(ranked[:limit])
+        normal = [normal[i] for i in keep]
+    out: List[UIElement] = []
+    for role, name, bounds, enabled in normal[:limit]:
+        out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled))
+    for role, name, bounds, enabled in sensitive:
+        out.append(UIElement(len(out) + 1, role, name, bounds, sensitive=True, popup=popup, enabled=enabled))
+    return out
+
+
+# ---------------------------------------------------------------- 真实 UIA 客户端（只在后台线程里创建与使用）
+
+class _RECT(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class UIAClient:
+    """IUIAutomation 的最小封装。必须在同一个线程里创建和使用（该线程 CoInitializeEx MTA）。"""
+
+    def __init__(self):
+        if not IS_WINDOWS:
+            raise OSError("UIA 只在 Windows 上可用")
+        self.ole = ctypes.WinDLL("ole32")
+        self.oleaut = ctypes.WinDLL("oleaut32")
+        self.ole.CoInitializeEx.argtypes, self.ole.CoInitializeEx.restype = [VP, ctypes.c_ulong], HRESULT_T
+        self.ole.CoCreateInstance.argtypes = [ctypes.POINTER(GUID), VP, ctypes.c_ulong, ctypes.POINTER(GUID),
+                                              ctypes.POINTER(VP)]
+        self.ole.CoCreateInstance.restype = HRESULT_T
+        self.oleaut.SysFreeString.argtypes, self.oleaut.SysFreeString.restype = [VP], None
+        self.ole.CoInitializeEx(None, 0)  # COINIT_MULTITHREADED；已初始化（S_FALSE / 模式不同）都可继续
+        self.uia = VP()
+        check(self.ole.CoCreateInstance(ctypes.byref(GUID.parse(CLSID_CUIAutomation)), None, 1,
+                                        ctypes.byref(GUID.parse(IID_IUIAutomation)), ctypes.byref(self.uia)),
+              "CoCreateInstance(CUIAutomation)")
+        self._keep: List[VP] = []
+        self.condition = self._build_condition()
+        self.cache = self._build_cache()
+        try:
+            self.subtree_cache: Optional[VP] = self._build_cache(subtree=True)
+        except OSError:
+            self.subtree_cache = None
+
+    def _prop_condition(self, prop: int, value) -> VP:
+        out = VP()
+        from .wincom import VARIANT
+        check(vcall(self.uia, 23, HRESULT_T, [ctypes.c_int, VARIANT, ctypes.POINTER(VP)], prop, value,
+                    ctypes.byref(out)), "CreatePropertyCondition")
+        self._keep.append(out)
+        return out
+
+    def _build_condition(self) -> VP:
+        types = [self._prop_condition(UIA_ControlTypePropertyId, variant_i4(t)) for t in CONTROL_ROLES]
+        arr = (VP * len(types))(*[t.value for t in types])
+        any_type = VP()
+        check(vcall(self.uia, 30, HRESULT_T, [ctypes.POINTER(VP), ctypes.c_int, ctypes.POINTER(VP)],
+                    arr, len(types), ctypes.byref(any_type)), "CreateOrConditionFromNativeArray")
+        self._keep.append(any_type)
+        onscreen = self._prop_condition(UIA_IsOffscreenPropertyId, variant_bool(False))
+        both = VP()
+        check(vcall(self.uia, 25, HRESULT_T, [VP, VP, ctypes.POINTER(VP)], any_type, onscreen, ctypes.byref(both)),
+              "CreateAndCondition")
+        self._keep.append(both)
+        return both
+
+    def _build_cache(self, subtree: bool = False) -> VP:
+        req = VP()
+        check(vcall(self.uia, 20, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(req)), "CreateCacheRequest")
+        self._keep.append(req)
+        for prop in (UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId,
+                     UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_IsOffscreenPropertyId):
+            check(vcall(req, 3, HRESULT_T, [ctypes.c_int], prop), "CacheRequest.AddProperty")
+        if subtree:
+            # 整棵子树一次性缓存，TreeFilter 只保留目标控件：比 FindAll 少很多跨进程往返（实测快 30–50%）
+            check(vcall(req, 7, HRESULT_T, [ctypes.c_int], TreeScope_Subtree), "put_TreeScope")
+            check(vcall(req, 9, HRESULT_T, [VP], self.condition), "put_TreeFilter")
+        check(vcall(req, 11, HRESULT_T, [ctypes.c_int], AutomationElementMode_None), "put_AutomationElementMode")
+        return req
+
+    def _record(self, el) -> UIARecord:
+        r = _RECT()
+        vcall(el, 75, HRESULT_T, [ctypes.POINTER(_RECT)], ctypes.byref(r))
+        return UIARecord(self._cached_int(el, 53), self._cached_name(el), (r.left, r.top, r.right, r.bottom),
+                         enabled=bool(self._cached_int(el, 60)), password=bool(self._cached_int(el, 67)),
+                         offscreen=bool(self._cached_int(el, 70)))
+
+    def _walk_cached(self, el, out: List[UIARecord], max_scan: int, depth: int = 0) -> None:
+        if depth > 64 or len(out) >= max_scan:
+            return
+        arr = VP()
+        if failed(vcall(el, 19, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(arr))) or not arr.value:
+            return
+        try:
+            n = ctypes.c_int(0)
+            vcall(arr, 3, HRESULT_T, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(n))
+            for i in range(n.value):
+                if len(out) >= max_scan:
+                    return
+                ch = VP()
+                if failed(vcall(arr, 4, HRESULT_T, [ctypes.c_int, ctypes.POINTER(VP)], i, ctypes.byref(ch))):
+                    continue
+                try:
+                    out.append(self._record(ch))
+                    self._walk_cached(ch, out, max_scan, depth + 1)
+                finally:
+                    release(ch)
+        finally:
+            release(arr)
+
+    def _cached_int(self, el, index: int) -> int:
+        v = ctypes.c_int(0)
+        hr = vcall(el, index, HRESULT_T, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(v))
+        return 0 if (hr & 0xFFFFFFFF) >= 0x80000000 else v.value
+
+    def _cached_name(self, el) -> str:
+        b = VP()
+        hr = vcall(el, 55, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(b))
+        if (hr & 0xFFFFFFFF) >= 0x80000000 or not b.value:
+            return ""
+        try:
+            return ctypes.wstring_at(b.value)
+        finally:
+            self.oleaut.SysFreeString(b)
+
+    def fetch(self, hwnd: int, max_scan: int = MAX_SCAN) -> List[UIARecord]:
+        if self.subtree_cache is not None:
+            root = VP()
+            try:
+                hr = vcall(self.uia, 10, HRESULT_T, [VP, VP, ctypes.POINTER(VP)], hwnd, self.subtree_cache,
+                           ctypes.byref(root))
+                if not failed(hr) and root.value:
+                    out: List[UIARecord] = []
+                    self._walk_cached(root, out, max_scan)
+                    return out
+            finally:
+                release(root)
+        return self.fetch_findall(hwnd, max_scan)
+
+    def fetch_findall(self, hwnd: int, max_scan: int = MAX_SCAN) -> List[UIARecord]:
+        root, arr = VP(), VP()
+        out: List[UIARecord] = []
+        try:
+            check(vcall(self.uia, 6, HRESULT_T, [VP, ctypes.POINTER(VP)], hwnd, ctypes.byref(root)), "ElementFromHandle")
+            check(vcall(root, 8, HRESULT_T, [ctypes.c_int, VP, VP, ctypes.POINTER(VP)], TreeScope_Descendants,
+                        self.condition, self.cache, ctypes.byref(arr)), "FindAllBuildCache")
+            if not arr.value:
+                return out
+            n = ctypes.c_int(0)
+            check(vcall(arr, 3, HRESULT_T, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(n)), "ElementArray.Length")
+            for i in range(min(n.value, max_scan)):
+                el = VP()
+                if (vcall(arr, 4, HRESULT_T, [ctypes.c_int, ctypes.POINTER(VP)], i, ctypes.byref(el)) & 0xFFFFFFFF) >= 0x80000000:
+                    continue
+                try:
+                    out.append(self._record(el))
+                finally:
+                    release(el)
+        finally:
+            release(arr)
+            release(root)
+        return out
+
+
+# ---------------------------------------------------------------- 限时后台查询
+
+class UIAFinder:
+    """专用后台线程执行 UIA 查询；submit() 立即返回票据，wait() 让调用方最多再阻塞 timeout。
+
+    fetch：可注入的 callable(hwnd) → [UIARecord]（测试用）；None 时在后台线程里创建真实 UIAClient。
+    UIA 初始化失败会永久禁用（之后直接返回 None）；单次查询出错只影响这一次，连续出错 5 次后禁用。
+    同一时间只有一个查询在跑：上一个还没结束时 submit() 返回 None，调用方当作“没有”。
+    """
+
+    def __init__(self, fetch: Optional[Callable[[int], Sequence[UIARecord]]] = None,
+                 timeout: float = DEFAULT_TIMEOUT, client_factory: Optional[Callable[[], object]] = None):
+        self._fetch = fetch
+        self._factory = client_factory or UIAClient
+        self.timeout = timeout
+        self.disabled = False
+        self.last_error: Optional[str] = None
+        self.stats = {"submitted": 0, "ok": 0, "timeouts": 0, "errors": 0, "busy": 0, "last_ms": None}
+        self._q: "queue.Queue" = queue.Queue()
+        self._thread: Optional[threading.Thread] = None
+        self._busy = threading.Event()
+        self._lock = threading.Lock()
+        self._errors_in_row = 0
+
+    def warm(self) -> None:
+        """提前在后台创建 UIA 客户端（CoCreateInstance 较慢），不阻塞调用方。"""
+        if not self.disabled:
+            self._ensure_thread()
+
+    def _ensure_thread(self) -> None:
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._loop, name="desktop-uia", daemon=True)
+                self._thread.start()
+
+    def _loop(self) -> None:
+        fetch = self._fetch
+        if fetch is None:
+            try:
+                client = self._factory()
+                fetch = client.fetch
+            except Exception as e:  # UIA 不可用：永久禁用
+                self.disabled = True
+                self.last_error = f"{type(e).__name__}: {e}"
+                fetch = None
+        while True:
+            hwnd, box = self._q.get()
+            if hwnd is None:
+                return
+            t0 = time.perf_counter()
+            try:
+                if fetch is None:
+                    raise RuntimeError(self.last_error or "UIA 不可用")
+                box["records"] = list(fetch(hwnd))
+                self._errors_in_row = 0
+                self.stats["ok"] += 1
+            except Exception as e:
+                box["error"] = f"{type(e).__name__}: {e}"
+                self.last_error = box["error"]
+                self.stats["errors"] += 1
+                self._errors_in_row += 1
+                if self._errors_in_row >= 5:
+                    self.disabled = True
+            finally:
+                self.stats["last_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+                box["done"].set()
+                self._busy.clear()
+
+    def submit(self, hwnd: int) -> Optional[dict]:
+        if self.disabled or not hwnd:
+            return None
+        if self._busy.is_set():
+            self.stats["busy"] += 1
+            return None
+        self._ensure_thread()
+        self._busy.set()
+        box = {"hwnd": hwnd, "at": time.perf_counter(), "done": threading.Event()}
+        self.stats["submitted"] += 1
+        self._q.put((hwnd, box))
+        return box
+
+    def wait(self, box: Optional[dict], timeout: Optional[float] = None) -> Optional[List[UIARecord]]:
+        if box is None:
+            return None
+        # 调用方最多阻塞 timeout（从现在算）。截屏开始时预取的票据已经在后台跑了一段，相当于多出截屏那段时间的预算
+        limit = self.timeout if timeout is None else timeout
+        if not box["done"].wait(max(0.0, limit)):
+            self.stats["timeouts"] += 1
+            return None
+        return box.get("records") if "error" not in box else None
+
+    def find(self, hwnd: int, timeout: Optional[float] = None) -> Optional[List[UIARecord]]:
+        return self.wait(self.submit(hwnd), timeout)
+
+    def close(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            self._q.put((None, None))

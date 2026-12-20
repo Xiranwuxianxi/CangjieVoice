@@ -57,6 +57,9 @@ class FakeBackend(DesktopBackend):
     def foreground(self):
         return self.window_title, self.process_name
 
+    def screen_size(self):
+        return self.width, self.height
+
     def cursor_position(self):
         return self.cursor
 

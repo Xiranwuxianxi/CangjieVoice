@@ -27,7 +27,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, which
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_MACOS = sys.platform == "darwin"
 
@@ -347,7 +347,7 @@ class MacOSBackend(DesktopBackend):
         px = self.grab()
         title, proc = self.foreground()
         h, w = px.shape[:2]
-        return ScreenFrame(w, h, pixels=px, png=encode_png_rgb(px, level=1), platform=Platform.MACOS,
+        return ScreenFrame(w, h, pixels=px, png=None, platform=Platform.MACOS,
                            window_title=title, process_name=proc)
 
     # -- 前台窗口与元素

@@ -8,6 +8,10 @@
   GET  /state                         → 当前状态
   GET  /events                        → SSE 事件流（悬浮窗用）
   POST /say     {"text","agent"}      → 说完才返回 {"interrupted":bool,"heard":str|null}
+  POST /say     {"text","agent","wait":false}
+                                      → 校验后入后台播报队列立即返回 {"queued":true,"speaking":true,...}，
+                                        让 agent 边说“好的马上点”边开始干活；按入队顺序播报，
+                                        之后的同步 /say、/reply 会先等队列播完；播报被打断时插话转入待听队列
   POST /listen  {"agent","timeout"}   → 听到一句才返回 {"text":str|null}
   POST /reply   {"text","agent","timeout"} = say + listen
   POST /control {"action": mute|unmute|stop|ptt_down|ptt_up|mode|new_session|clear_history, "value":...}
@@ -39,6 +43,24 @@ from talk import Player, Voice, wav_source
 MAX_PENDING = 5  # 最多缓存几句话
 ACTIVE_WINDOW = 60  # agent 最近一次来听之后多少秒内，算“对话进行中”，用户的话才排队
 MAX_AGE = 30  # 排队超过多少秒的话直接丢弃
+MAX_ASYNC_SAY = 20  # wait=false 的后台播报最多排多少句
+ASYNC_DRAIN_TIMEOUT = 600  # 同步 say/reply 最多等后台播报队列多少秒
+
+
+def flag(value, default: bool = True) -> bool:
+    """宽松解析 JSON 里的布尔开关：false/0/"false"/"no"/"off" 为假，缺省取 default。"""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    v = str(value).strip().lower()
+    if v in ("0", "false", "no", "off"):
+        return False
+    if v in ("1", "true", "yes", "on"):
+        return True
+    return default
 
 
 class VoiceService:
@@ -76,6 +98,10 @@ class VoiceService:
         self.last_listen = 0.0
         self.say_text, self.say_end, self.say_start = "", 0.0, 0.0
         self.played_s = 0.0  # 累计播放秒数（回声消除收敛前放宽打断判定）
+        self.say_queue: queue.Queue = queue.Queue()  # wait=false 的后台播报（按入队顺序）
+        self.say_worker: threading.Thread | None = None
+        self.async_pending = 0
+        self.async_cv = threading.Condition()
 
     def _played(self, x: np.ndarray):
         """扬声器回调：把实际播出的声音降到 16k 交给回声消除。"""
@@ -304,6 +330,46 @@ class VoiceService:
                     time.sleep(0.05)
             return {"interrupted": self.interrupt.is_set(), "heard": self.heard_during_say}
 
+    # ---------- 非阻塞播报 ----------
+    def say_async(self, agent: str, text: str) -> dict:
+        """入后台队列立即返回；调用方已校验过文本非空。"""
+        with self.async_cv:
+            if self.async_pending >= MAX_ASYNC_SAY:
+                return {"error": f"后台播报队列已满（{MAX_ASYNC_SAY} 句）", "queued": False}
+            self.async_pending += 1
+            pending = self.async_pending
+        self.say_queue.put((agent, text))
+        with self.lock:
+            if self.say_worker is None or not self.say_worker.is_alive():
+                self.say_worker = threading.Thread(target=self._say_worker_loop, name="say-async", daemon=True)
+                self.say_worker.start()
+        return {"queued": True, "speaking": True, "interrupted": False, "heard": None, "pending": pending}
+
+    def _say_worker_loop(self):
+        while True:
+            agent, text = self.say_queue.get()
+            try:
+                r = self.say(agent, text)
+                if r.get("heard"):  # 没人在等这次播报的结果：用户插的话交给下一次 listen
+                    self.queue_utterance(r["heard"])
+            except Exception as e:  # 播报失败不能让后台线程退出
+                print(f"后台播报出错：{e!r}", flush=True)
+            finally:
+                with self.async_cv:
+                    self.async_pending -= 1
+                    self.async_cv.notify_all()
+
+    def wait_async_idle(self, timeout: float | None = ASYNC_DRAIN_TIMEOUT) -> bool:
+        """等后台播报队列说完（同步 say/reply 前调用，保证先说的先念）。"""
+        with self.async_cv:
+            return self.async_cv.wait_for(lambda: self.async_pending == 0, timeout)
+
+    def queue_utterance(self, text: str):
+        while self.utter.qsize() >= MAX_PENDING:
+            self.utter.get_nowait()
+        self.utter.put((time.time(), text))
+        self.emit_state()
+
     def control(self, action: str, value=None) -> dict:
         if action == "mute":
             self.muted = True
@@ -443,10 +509,18 @@ def make_handler(svc: VoiceService):
             agent = str(body.get("agent") or "agent")[:40]
             timeout = float(body.get("timeout") or 100)
             if path == "/say":
-                return self._json(svc.say(agent, str(body.get("text", ""))))
+                text = str(body.get("text", ""))
+                if not flag(body.get("wait"), True):
+                    if not svc.speakable(text):
+                        return self._json({"error": "text 不能为空"}, 400)
+                    r = svc.say_async(agent, text)
+                    return self._json(r, 200 if r.get("queued") else 429)
+                svc.wait_async_idle()
+                return self._json(svc.say(agent, text))
             if path == "/listen":
                 return self._json({"text": svc.listen(agent, timeout)})
             if path == "/reply":
+                svc.wait_async_idle()
                 r = svc.say(agent, str(body.get("text", "")))
                 if r["heard"]:
                     return self._json({"text": r["heard"], "interrupted": True})

@@ -28,7 +28,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 import numpy as np
 
 from ..protocol import ActionCommand, Platform, ScreenFrame
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, has_modifier, which
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, has_modifier, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_LINUX = sys.platform.startswith("linux")
 
@@ -275,7 +275,7 @@ class LinuxBackend(DesktopBackend):
         px = self.grab()
         title, proc = self.foreground()
         h, w = px.shape[:2]
-        return ScreenFrame(w, h, pixels=px, png=encode_png_rgb(px, level=1), platform=Platform.LINUX,
+        return ScreenFrame(w, h, pixels=px, png=None, platform=Platform.LINUX,
                            window_title=title, process_name=proc)
 
     # -- 前台窗口

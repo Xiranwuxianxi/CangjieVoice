@@ -1,4 +1,7 @@
 """DesktopRunner：截屏 → 快通道 / 流式规划 → StreamGuard + LineParser → SafetyGate → 后端执行。
+
+instant 零截屏快通道：run() 先只取前台窗口（标题/进程名，不截屏不编码）试 InstantRouter；
+命中的 DSL 全部不引用 #N 元素、不带坐标时直接执行，跳过 observe()（这类命令的安全判定本来就不依赖截图和元素表）。
 AgentVoiceBridge：经 HTTP 消费 AgentVoice 语音总线（/listen 听、/say 说），把“说话 → 识别 → 界面操作 → 语音反馈”串成闭环。
 
 语音服务 server.py 保持纯语音总线，不知道桌面控制的存在；两者只通过 127.0.0.1:8765 的 HTTP 接口解耦。
@@ -18,7 +21,7 @@ from .backends.base import DesktopBackend
 from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
 from .instant import InstantRouter
-from .protocol import ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, ScreenFrame, UIElement
+from .protocol import ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform, ScreenFrame, UIElement
 from .safety import ConfirmFn, SafetyGate
 
 VOICE_URL = "http://127.0.0.1:8765"
@@ -118,11 +121,74 @@ class DesktopRunner:
             elements = ElementTable()
         return frame, elements
 
+    # ------------------------------------------------------------ 零截屏快通道
+    def _foreground_fast(self):
+        """(标题, 进程名)；后端不支持或出错时返回 None（退回截屏后再路由）。"""
+        try:
+            info = self.backend.foreground_info()
+            title, proc = info[0], info[1]
+            return str(title or ""), str(proc or "")
+        except Exception as e:
+            self.log(f"前台窗口信息获取失败：{type(e).__name__}: {e}")
+            return None
+
+    @staticmethod
+    def zero_capture_commands(dsl: List[str]) -> Optional[List[ActionCommand]]:
+        """instant DSL 能否不截屏执行：全部能解析、都不引用 #N、都不带坐标时返回命令列表，否则 None。"""
+        parser = LineParser(1, 1, "norm1000", ElementTable(), source="instant")
+        cmds = parser.parse_all("\n".join(dsl) + "\n")
+        if parser.errors or not cmds:
+            return None
+        for c in cmds:
+            if c.element_id is not None or c.has_point or c.x2 is not None or c.y2 is not None:
+                return None
+        return cmds
+
+    def _run_instant(self, ctx: "_Ctx", m, elements: ElementTable, cmds: Optional[List[ActionCommand]] = None):
+        rep, frame = ctx.rep, ctx.frame
+        rep.route = "instant"
+        rep.rounds = 1
+        rep.timing["route_ms"] = round(m.elapsed_ms, 3)
+        rep.timing["instant"] = m.label
+        parser = None
+        try:
+            if cmds is None:
+                parser = LineParser(frame.width, frame.height, "norm1000", elements, source="instant")
+                cmds = parser.parse_all("\n".join(m.dsl) + "\n")
+            for cmd in cmds:
+                ctx.handle(cmd)
+        except _Stop:
+            rep.stopped = True
+        if parser is not None:
+            rep.parse_errors += [list(e) for e in parser.errors]
+        return ctx.finish()
+
     # ------------------------------------------------------------ 入口
     def run(self, text: str, mode=None) -> RunReport:
         mode = ExecutionMode.parse(mode) if mode is not None else self.mode
         rep = RunReport(text=text, mode=mode.value)
         t0 = time.perf_counter()
+        m = None
+        if self.router is not None:
+            fg = self._foreground_fast()
+            if fg is not None:
+                rep.timing["foreground_ms"] = round((time.perf_counter() - t0) * 1000, 3)
+                plat = getattr(self.backend, "platform", None) or Platform.current()
+                m = self.router.route(text, plat, fg[1], fg[0])
+                cmds = self.zero_capture_commands(m.dsl) if m is not None else None
+                if cmds is not None:
+                    size = None
+                    try:
+                        size = self.backend.screen_size()
+                    except Exception:
+                        size = None
+                    w, h = size if size else (1, 1)
+                    frame = ScreenFrame(w, h, platform=Platform.parse(plat),
+                                        window_title=fg[0], process_name=fg[1])
+                    rep.timing["capture_ms"] = 0.0
+                    rep.timing["zero_capture"] = True
+                    ctx = _Ctx(self, rep, mode, frame, ElementTable(), t0)
+                    return self._run_instant(ctx, m, ctx.elements, cmds)
         try:
             frame, elements = self.observe()
         except Exception as e:
@@ -134,20 +200,12 @@ class DesktopRunner:
         ctx = _Ctx(self, rep, mode, frame, elements, t0)
 
         if self.router is not None:
-            m = self.router.route(text, frame.platform, frame.process_name, frame.window_title)
+            # 前台信息拿到且已命中（但需要元素/坐标）时直接用那次结果，避免重复路由改动“再来一次”状态；
+            # 没命中时按截屏帧的前台信息再试一次（未命中不改状态，无副作用）
+            if m is None:
+                m = self.router.route(text, frame.platform, frame.process_name, frame.window_title)
             if m is not None:
-                rep.route = "instant"
-                rep.rounds = 1
-                rep.timing["route_ms"] = round(m.elapsed_ms, 3)
-                rep.timing["instant"] = m.label
-                parser = LineParser(frame.width, frame.height, "norm1000", elements, source="instant")
-                try:
-                    for cmd in parser.parse_all("\n".join(m.dsl) + "\n"):
-                        ctx.handle(cmd)
-                except _Stop:
-                    rep.stopped = True
-                rep.parse_errors += [list(e) for e in parser.errors]
-                return ctx.finish()
+                return self._run_instant(ctx, m, elements)
 
         if self.planner is None:
             rep.route = "none"
@@ -279,7 +337,11 @@ class _Ctx:
         if cmd.verb == "say":
             self.rep.spoken.append(cmd.text or "")
             if self.r.voice is not None and cmd.text:
-                self.r.voice.say(cmd.text)
+                # 边说边做：不等念完就继续执行后面的界面动作（语音总线不支持 wait 时退回阻塞）
+                try:
+                    self.r.voice.say(cmd.text, wait=False)
+                except TypeError:
+                    self.r.voice.say(cmd.text)
             self._add(ActionResult(cmd, "spoken", cmd.text or "", "L0"))
             return
         if cmd.verb == "done":
@@ -319,7 +381,8 @@ class _Ctx:
 # ---------------------------------------------------------------- 语音总线
 
 class AgentVoiceBridge:
-    """AgentVoice HTTP 客户端：POST /listen {agent, timeout} → {text}；POST /say {agent, text} → {interrupted, heard}。"""
+    """AgentVoice HTTP 客户端：POST /listen {agent, timeout} → {text}；POST /say {agent, text} → {interrupted, heard}。
+    say(text, wait=False) 发 {"wait": false}：语音服务入队后立即返回 {queued, speaking}，不等念完。"""
 
     def __init__(self, base_url: str = VOICE_URL, agent: str = "desktop", listen_timeout: float = 55.0,
                  urlopen: Callable = urllib.request.urlopen):
@@ -348,9 +411,12 @@ class AgentVoiceBridge:
         text = r.get("text")
         return text.strip() if isinstance(text, str) and text.strip() else None
 
-    def say(self, text: str) -> dict:
+    def say(self, text: str, wait: bool = True) -> dict:
         self.said.append(text)
-        return self._call("/say", {"agent": self.agent, "text": text}, timeout=900)
+        body = {"agent": self.agent, "text": text}
+        if not wait:
+            body["wait"] = False
+        return self._call("/say", body, timeout=900 if wait else 10)
 
     def confirm(self, cmd: ActionCommand, reason: str) -> bool:
         """语音确认：念出原因，等用户说“确认”。没听到或说别的都算拒绝（Fail-Closed）。"""

@@ -143,6 +143,14 @@ class ScreenFrame:
     process_name: str = ""
     timestamp: float = field(default_factory=time.time)
 
+    def ensure_png(self, level: int = 1) -> Optional[bytes]:
+        """延迟编码：后端截屏时不再预先编 PNG（全分辨率编码要上百毫秒），真正需要时才编并缓存。"""
+        if self.png or self.pixels is None:
+            return self.png
+        from .backends.base import encode_png_rgb
+        self.png = encode_png_rgb(self.pixels, level=level)
+        return self.png
+
     def to_norm(self, x: float, y: float) -> Tuple[int, int]:
         return px_to_norm1000(x, y, self.width, self.height)
 

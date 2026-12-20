@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import abc
+import importlib
+import io
 import shutil
 import struct
 import time
@@ -38,6 +40,50 @@ def encode_png_rgb(pixels, width: Optional[int] = None, height: Optional[int] = 
     rows = np.concatenate([np.zeros((height, 1), dtype=np.uint8), arr.reshape(height, width * 3)], axis=1)
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return PNG_SIG + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(rows.tobytes(), level)) + _chunk(b"IEND", b"")
+
+
+def jpeg_encoder_name() -> Optional[str]:
+    """当前可用的 JPEG 编码器："pillow" / "gdiplus" / None（只能用 PNG）。不引入新依赖：Pillow 有就用，
+    Windows 上用系统自带的 GDI+（ctypes），都没有时返回 None，调用方回退 PNG。"""
+    global _JPEG_ENCODER
+    if _JPEG_ENCODER is None:
+        name = ""
+        try:
+            importlib.import_module("PIL.Image")  # 可选：装了 Pillow 才用，不是依赖
+            name = "pillow"
+        except Exception:
+            import sys
+            if sys.platform == "win32":
+                try:
+                    from .wincom import gdiplus
+                    gdiplus()
+                    name = "gdiplus"
+                except Exception:
+                    name = ""
+        _JPEG_ENCODER = name
+    return _JPEG_ENCODER or None
+
+
+_JPEG_ENCODER: Optional[str] = None
+
+
+def encode_jpeg_rgb(pixels, quality: int = 80) -> Optional[bytes]:
+    """H×W×3 RGB → JPEG；没有可用编码器或编码失败时返回 None（调用方回退 PNG），绝不抛错。"""
+    enc = jpeg_encoder_name()
+    if not enc:
+        return None
+    arr = np.ascontiguousarray(np.asarray(pixels, dtype=np.uint8)[..., :3])
+    quality = int(min(100, max(1, quality)))
+    try:
+        if enc == "pillow":
+            image = importlib.import_module("PIL.Image")
+            buf = io.BytesIO()
+            image.fromarray(arr, "RGB").save(buf, "JPEG", quality=quality)
+            return buf.getvalue()
+        from .wincom import gdiplus
+        return gdiplus().encode_jpeg(arr, quality)
+    except Exception:
+        return None
 
 
 def _paeth_row(raw: np.ndarray, prev: np.ndarray, bpp: int) -> np.ndarray:
@@ -205,6 +251,15 @@ class DesktopBackend(abc.ABC):
     def foreground(self) -> Tuple[str, str]:
         """(窗口标题, 进程名)。"""
         return "", ""
+
+    def foreground_info(self) -> Tuple[str, str]:
+        """极轻量的前台窗口信息 (标题, 进程名)：不截屏、不编码，供 instant 快通道零截屏路由。
+        默认回退到 foreground()；子类可以覆盖成更快的实现（如带进程名缓存）。"""
+        return self.foreground()
+
+    def screen_size(self) -> Optional[Tuple[int, int]]:
+        """屏幕像素尺寸；未知时返回 None（零截屏路径只执行不含坐标的命令，尺寸只是占位）。"""
+        return None
 
     def cursor_position(self) -> Optional[Tuple[int, int]]:
         return None

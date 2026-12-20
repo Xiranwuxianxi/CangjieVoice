@@ -1,4 +1,4 @@
-"""DeepSeek-V4.1-Flash-1214 流式视觉规划器（零厂商 SDK，只用 urllib.request）。
+"""DeepSeek-V4.1-Flash-1214 流式视觉规划器（零厂商 SDK，只用标准库 http.client / urllib）。
 
 调用 OpenAI Chat Completions 兼容接口（SSE 流式），模型每吐出一整行 DSL，runner 就执行一条。
 
@@ -8,22 +8,31 @@
   3. 解析 SSE 的 finish_reason：== "length"（命中 max_tokens）写入 timing.truncated，
      runner 据此丢弃最后一行不完整的命令（"click 640 3" 不会被执行）；
   4. 窗口标题、控件名、历史动作结果都来自屏幕/外部，一律放进带随机 nonce 的 untrusted 围栏，
-     围栏标记在内容里被中和，无法伪造闭合；错误信息与日志里的 API Key 一律脱敏。
+     围栏标记在内容里被中和，无法伪造闭合；错误信息与日志里的 API Key 一律脱敏；
+  5. 低延迟：截图先缩到长边 ≤ max_image_side（默认 1024）再编码，优先 JPEG（Pillow 或 Windows GDI+，
+     都没有时回退 PNG）；请求走持久化 HTTP(S) Keep-Alive 连接池，省掉每轮 TCP+TLS 握手，连接失效自动重连。
 
 环境变量：DEEPSEEK_API_KEY（必需）、DEEPSEEK_BASE_URL（默认 https://api.deepseek.com/v1）、
-         DEEPSEEK_MODEL（默认 deepseek-flash；百炼等网关可设为 deepseek-v4.1-flash-1214）。
+         DEEPSEEK_MODEL（默认 deepseek-flash；百炼等网关可设为 deepseek-v4.1-flash-1214）、
+         DEEPSEEK_IMAGE_FORMAT（auto/jpeg/png，from_env 默认 auto）、DEEPSEEK_MAX_IMAGE_SIDE（默认 1024）、
+         DEEPSEEK_JPEG_QUALITY（默认 80）、DEEPSEEK_KEEP_ALIVE（默认 1）。
 FakePlanner 是确定性的离线规划器，接口相同，供测试和 --fake 使用。
 """
 from __future__ import annotations
 
 import base64
+import http.client
+import io
 import json
 import os
 import re
 import secrets
+import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
@@ -34,7 +43,9 @@ from .protocol import ElementTable, ExecutionMode, Platform, ScreenFrame
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-flash"
 COORDINATE_SPACE = "norm1000"
-MAX_IMAGE_SIDE = 1280
+MAX_IMAGE_SIDE = 1024
+JPEG_QUALITY = 80
+IMAGE_FORMATS = ("auto", "jpeg", "png")
 
 
 class PlannerError(RuntimeError):
@@ -177,25 +188,54 @@ SYSTEM_PROMPT = """你是桌面操作规划器。根据截图、元素表和用�
 
 
 def _downscale(px: np.ndarray, max_side: int = MAX_IMAGE_SIDE) -> np.ndarray:
+    """长边缩到 max_side：先按整数倍做块均值（抗锯齿，小字更清楚），再最近邻取到精确尺寸。纯 numpy。"""
+    px = np.asarray(px)
     h, w = px.shape[:2]
-    step = int(np.ceil(max(h, w) / max_side)) if max(h, w) > max_side else 1
-    return px[::step, ::step] if step > 1 else px
+    if max(h, w) <= max_side:
+        return px
+    scale = max_side / float(max(h, w))
+    th, tw = max(1, int(round(h * scale))), max(1, int(round(w * scale)))
+    f = int(max(h, w) // max_side)
+    if f >= 2:
+        hh, ww = (h // f) * f, (w // f) * f
+        blk = px[:hh, :ww].reshape(hh // f, f, ww // f, f, -1)
+        px = (blk.sum(axis=(1, 3), dtype=np.uint32) // (f * f)).astype(np.uint8)
+        h, w = px.shape[:2]
+    if (h, w) == (th, tw):
+        return px
+    ri = np.minimum((np.arange(th) * h / th).astype(np.intp), h - 1)
+    ci = np.minimum((np.arange(tw) * w / tw).astype(np.intp), w - 1)
+    return np.ascontiguousarray(px[ri][:, ci])
 
 
 def frame_png(frame: ScreenFrame, max_side: int = MAX_IMAGE_SIDE) -> Optional[bytes]:
-    """给模型的截图：长边超过 max_side 时等步长抽样缩小（norm1000 坐标不受影响）。"""
+    """给模型的截图（PNG）：长边超过 max_side 时先缩小（norm1000 坐标不受影响）。
+    后端不再预先编码全分辨率 PNG，这里只对缩小后的像素编码；小屏才复用/延迟编码原图。"""
     if frame.pixels is not None:
         from .backends.base import encode_png_rgb
         px = np.asarray(frame.pixels)
         if max(px.shape[:2]) > max_side:
-            return encode_png_rgb(_downscale(px, max_side), level=3)
-        if frame.png:
-            return frame.png
-        return encode_png_rgb(px, level=3)
+            return encode_png_rgb(_downscale(px, max_side), level=1)
+        return frame.ensure_png(level=1)
     return frame.png
 
 
-def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool = True) -> List[dict]:
+def frame_image(frame: ScreenFrame, max_side: int = MAX_IMAGE_SIDE, image_format: str = "auto",
+                quality: int = JPEG_QUALITY) -> Optional[Tuple[str, bytes]]:
+    """给模型的截图 → (mime, bytes)。image_format=auto/jpeg 时优先 JPEG（体积更小、上传更快），
+    没有可用编码器或编码失败时无缝回退 PNG；png 时与旧行为一致。"""
+    fmt = (image_format or "png").lower()
+    if fmt in ("auto", "jpeg", "jpg") and frame.pixels is not None:
+        from .backends.base import encode_jpeg_rgb
+        data = encode_jpeg_rgb(_downscale(np.asarray(frame.pixels), max_side), quality)
+        if data:
+            return "image/jpeg", data
+    png = frame_png(frame, max_side)
+    return ("image/png", png) if png else None
+
+
+def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool = True, image_format: str = "png",
+                   max_side: int = MAX_IMAGE_SIDE, quality: int = JPEG_QUALITY) -> List[dict]:
     nonce = nonce or new_nonce()
     f = req.frame
     plat = f.platform.value if isinstance(f.platform, Platform) else str(f.platform)
@@ -208,9 +248,10 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         ctx.append(fence_untrusted("历史动作与结果", "\n".join(req.history[-30:]), nonce))
     ctx.append("用户指令（可信，来自用户本人）：" + req.task.strip())
     text = "\n\n".join(ctx)
-    png = frame_png(f) if vision else None
-    if png:
-        url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    img = frame_image(f, max_side, image_format, quality) if vision else None
+    if img:
+        mime, data = img
+        url = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
         content: Union[str, List[dict]] = [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": url}}]
     else:
         content = text
@@ -229,13 +270,29 @@ class DeepSeekConfig:
     timeout: float = 60.0
     thinking: str = "disabled"
     vision: bool = True
+    image_format: str = "png"           # 直接构造保持旧行为；from_env 默认 auto（优先 JPEG）
+    max_image_side: int = MAX_IMAGE_SIDE
+    jpeg_quality: int = JPEG_QUALITY
+    keep_alive: bool = True             # 持久化 HTTP(S) 连接（只在使用默认传输时生效）
 
     @classmethod
     def from_env(cls, env: Optional[Dict[str, str]] = None, **overrides) -> "DeepSeekConfig":
         env = os.environ if env is None else env
+        fmt = (env.get("DEEPSEEK_IMAGE_FORMAT") or "auto").strip().lower()
+
+        def _int(name: str, default: int, lo: int, hi: int) -> int:
+            try:
+                return min(hi, max(lo, int(env.get(name) or default)))
+            except ValueError:
+                return default
+
         cfg = cls(api_key=(env.get("DEEPSEEK_API_KEY") or "").strip(),
                   base_url=(env.get("DEEPSEEK_BASE_URL") or DEFAULT_BASE_URL).strip(),
-                  model=(env.get("DEEPSEEK_MODEL") or DEFAULT_MODEL).strip())
+                  model=(env.get("DEEPSEEK_MODEL") or DEFAULT_MODEL).strip(),
+                  image_format=fmt if fmt in IMAGE_FORMATS else "auto",
+                  max_image_side=_int("DEEPSEEK_MAX_IMAGE_SIDE", MAX_IMAGE_SIDE, 256, 4096),
+                  jpeg_quality=_int("DEEPSEEK_JPEG_QUALITY", JPEG_QUALITY, 30, 95),
+                  keep_alive=(env.get("DEEPSEEK_KEEP_ALIVE") or "1").strip() not in ("0", "false", "no"))
         for k, v in overrides.items():
             if v is not None:
                 setattr(cfg, k, v)
@@ -250,7 +307,150 @@ class DeepSeekConfig:
         """可展示的配置（不含密钥）。"""
         return {"model": self.model, "base_url": self.base_url, "endpoint": self.endpoint, "api_key_set": bool(self.api_key),
                 "thinking": self.thinking, "coordinate_space": COORDINATE_SPACE, "max_tokens": self.max_tokens,
-                "vision": self.vision}
+                "vision": self.vision, "image_format": self.image_format, "max_image_side": self.max_image_side,
+                "keep_alive": self.keep_alive}
+
+
+# ---------------------------------------------------------------- Keep-Alive 传输
+
+_RETRYABLE = (http.client.RemoteDisconnected, http.client.CannotSendRequest, http.client.ResponseNotReady,
+              http.client.BadStatusLine, BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
+class KeepAliveTransport:
+    """持久化 HTTP(S) 连接池（标准库 http.client）：同一主机复用 TCP+TLS 连接，省掉每轮握手。
+
+    - acquire 时取空闲连接，没有就新建；响应完整读完（SSE 收到 [DONE] 后把剩余字节读掉）才放回池子，
+      提前中止的流直接关掉那条连接，绝不把读了一半的连接给下一次请求
+    - 复用的连接已被服务端关闭（RemoteDisconnected/BrokenPipe…）时，自动换新连接重发一次
+    - 配置了 HTTP(S)_PROXY 时不接管（返回 None），调用方回退 urllib，保持代理行为不变
+    """
+
+    def __init__(self, max_idle: int = 2, context: Optional[ssl.SSLContext] = None):
+        self.max_idle = max_idle
+        self._context = context
+        self._idle: Dict[Tuple[str, str, int], List[http.client.HTTPConnection]] = {}
+        self._lock = threading.Lock()
+        self.connects = 0      # 新建连接次数（复用时不增加）
+        self.requests = 0
+        self.reconnects = 0
+
+    @staticmethod
+    def proxied(url: str) -> bool:
+        parts = urlsplit(url)
+        proxies = urllib.request.getproxies()
+        if not proxies.get(parts.scheme):
+            return False
+        try:
+            return not urllib.request.proxy_bypass(parts.hostname or "")
+        except Exception:
+            return True
+
+    def _new(self, scheme: str, host: str, port: int, timeout: float) -> http.client.HTTPConnection:
+        self.connects += 1
+        if scheme == "https":
+            ctx = self._context or ssl.create_default_context()
+            return http.client.HTTPSConnection(host, port, timeout=timeout, context=ctx)
+        return http.client.HTTPConnection(host, port, timeout=timeout)
+
+    def _acquire(self, key, timeout: float) -> Tuple[http.client.HTTPConnection, bool]:
+        with self._lock:
+            pool = self._idle.get(key) or []
+            while pool:
+                conn = pool.pop()
+                if conn.sock is not None:
+                    conn.timeout = timeout
+                    try:
+                        conn.sock.settimeout(timeout)
+                    except OSError:
+                        conn.close()
+                        continue
+                    return conn, True
+                conn.close()
+        return self._new(key[0], key[1], key[2], timeout), False
+
+    def release(self, key, conn: http.client.HTTPConnection, reusable: bool) -> None:
+        if not reusable or conn.sock is None:
+            conn.close()
+            return
+        with self._lock:
+            pool = self._idle.setdefault(key, [])
+            if len(pool) >= self.max_idle:
+                conn.close()
+            else:
+                pool.append(conn)
+
+    def close(self) -> None:
+        with self._lock:
+            for pool in self._idle.values():
+                for c in pool:
+                    c.close()
+            self._idle.clear()
+
+    def post(self, url: str, body: bytes, headers: Dict[str, str], timeout: float) -> "_PooledResponse":
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        if scheme not in ("http", "https"):
+            raise urllib.error.URLError(f"不支持的协议 {scheme}")
+        key = (scheme, parts.hostname or "", parts.port or (443 if scheme == "https" else 80))
+        path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        hdrs = dict(headers)
+        hdrs.setdefault("Connection", "keep-alive")
+        for attempt in range(2):
+            conn, reused = self._acquire(key, timeout)
+            try:
+                conn.request("POST", path, body=body, headers=hdrs)
+                resp = conn.getresponse()
+            except _RETRYABLE:
+                conn.close()
+                if reused and attempt == 0:  # 池里的旧连接已被对端关闭：换新连接重发一次
+                    self.reconnects += 1
+                    continue
+                raise
+            except BaseException:
+                conn.close()
+                raise
+            self.requests += 1
+            if resp.status >= 400:
+                try:
+                    detail = resp.read(2000)
+                finally:
+                    conn.close()
+                raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, io.BytesIO(detail))
+            return _PooledResponse(self, key, conn, resp)
+        raise urllib.error.URLError("连接反复被对端关闭")
+
+
+class _PooledResponse:
+    """包一层 HTTPResponse：可按行迭代；finish(drain=True) 读完剩余字节后把连接放回池子。"""
+
+    def __init__(self, transport: KeepAliveTransport, key, conn, resp):
+        self._t, self._key, self._conn, self._resp = transport, key, conn, resp
+        self._done = False
+
+    def __iter__(self):
+        return iter(self._resp)
+
+    def read(self, *a):
+        return self._resp.read(*a)
+
+    def finish(self, drain: bool) -> None:
+        if self._done:
+            return
+        self._done = True
+        reusable = False
+        if drain and not self._resp.will_close:
+            try:
+                self._resp.read()  # SSE 在 [DONE] 后通常只剩 chunked 结束标记
+                reusable = self._resp.isclosed()
+            except (OSError, http.client.HTTPException, ValueError):
+                reusable = False
+        if not reusable:
+            self._resp.close()
+        self._t.release(self._key, self._conn, reusable)
+
+    def close(self) -> None:
+        self.finish(drain=False)
 
 
 # ---------------------------------------------------------------- 规划器
@@ -258,13 +458,21 @@ class DeepSeekConfig:
 class DeepSeekFlashPlanner:
     coordinate_space = COORDINATE_SPACE
 
-    def __init__(self, config: Optional[DeepSeekConfig] = None, urlopen: Callable = urllib.request.urlopen,
-                 log: Optional[Callable[[str], None]] = None, clock: Callable[[], float] = time.perf_counter):
+    def __init__(self, config: Optional[DeepSeekConfig] = None, urlopen: Optional[Callable] = None,
+                 log: Optional[Callable[[str], None]] = None, clock: Callable[[], float] = time.perf_counter,
+                 transport: Optional[KeepAliveTransport] = None):
         self.config = config or DeepSeekConfig.from_env()
-        self._urlopen = urlopen
+        # 显式注入 urlopen（测试/自定义）时完全沿用旧路径；否则走 Keep-Alive 连接池
+        self._urlopen = urlopen or urllib.request.urlopen
+        self._custom_urlopen = urlopen is not None
+        self.transport = transport or KeepAliveTransport()
         self._log = log
         self.clock = clock
         self.last_payload: Optional[dict] = None
+
+    def close(self) -> None:
+        """关闭连接池里的空闲连接。"""
+        self.transport.close()
 
     @property
     def model(self) -> str:
@@ -279,9 +487,11 @@ class DeepSeekFlashPlanner:
 
     def build_payload(self, req: PlanRequest, nonce: Optional[str] = None) -> dict:
         c = self.config
+        messages = build_messages(req, nonce, vision=c.vision, image_format=c.image_format,
+                                  max_side=int(c.max_image_side), quality=int(c.jpeg_quality))
         payload = {
             "model": c.model,
-            "messages": build_messages(req, nonce, vision=c.vision),
+            "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
             "max_tokens": int(c.max_tokens),
@@ -302,10 +512,12 @@ class DeepSeekFlashPlanner:
     def _open(self, payload: dict):
         c = self.config
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        request = urllib.request.Request(c.endpoint, data=body, method="POST", headers={
-            "Content-Type": "application/json", "Accept": "text/event-stream",
-            "Authorization": "Bearer " + c.api_key, "User-Agent": "agentvoice-desktop/1.0"})
+        headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
+                   "Authorization": "Bearer " + c.api_key, "User-Agent": "agentvoice-desktop/1.0"}
         try:
+            if c.keep_alive and not self._custom_urlopen and not KeepAliveTransport.proxied(c.endpoint):
+                return self.transport.post(c.endpoint, body, headers, c.timeout)
+            request = urllib.request.Request(c.endpoint, data=body, method="POST", headers=headers)
             return self._urlopen(request, timeout=c.timeout)
         except urllib.error.HTTPError as e:
             try:
@@ -315,7 +527,7 @@ class DeepSeekFlashPlanner:
             msg = redact(f"HTTP {e.code} {e.reason}: {detail}".strip(), [c.api_key])
             self.log("deepseek 请求失败：" + msg)
             raise PlannerError(msg) from None
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             msg = redact(f"连接 {c.endpoint} 失败：{getattr(e, 'reason', e)}", [c.api_key])
             self.log("deepseek " + msg)
             raise PlannerError(msg) from None
@@ -360,16 +572,20 @@ class DeepSeekFlashPlanner:
                     if fr:
                         timing.finish_reason = fr
                         timing.truncated = fr == "length"
-        except (OSError, ValueError) as e:  # 读流中途断开
+        except (OSError, ValueError, http.client.HTTPException) as e:  # 读流中途断开
             timing.incomplete = True
             self.log("deepseek 流中断：" + redact(str(e), [self.config.api_key]))
         finally:
             timing.total_ms = (self.clock() - t0) * 1000
             if not done and timing.finish_reason is None:
                 timing.incomplete = True
-            close = getattr(resp, "close", None)
-            if close:
-                close()
+            finish = getattr(resp, "finish", None)
+            if finish is not None:  # Keep-Alive：完整收到 [DONE] 才把连接放回池子，提前中止就关掉
+                finish(drain=done)
+            else:
+                close = getattr(resp, "close", None)
+                if close:
+                    close()
 
 
 class FakePlanner:

@@ -2,7 +2,9 @@
 """av — 让任何 agent 用语音和人对话（只用 Python 标准库，3.8+ 均可）。
 
   av reply "要说的话"     先说再听，打印用户的回答（语音对话的主命令）
-  av say "要说的话"       只说
+  av say "要说的话"       只说（说完才返回）
+  av say "要说的话" --no-wait
+                          入队后立即返回，不等念完：干活前的短应答（“好的，马上点”）用它，边说边做
   av listen               只听，打印用户说的话
   av status               服务状态
   av history [--limit N] [--agent 名字]
@@ -118,8 +120,13 @@ def out(s):
     sys.stdout.flush()
 
 
-def do_say(agent, text):
-    r = call("/say", {"agent": agent, "text": text}, timeout=900)
+def do_say(agent, text, wait=True):
+    body = {"agent": agent, "text": text}
+    if not wait:
+        body["wait"] = False
+    r = call("/say", body, timeout=900 if wait else 10)
+    if r.get("queued"):
+        return "[已排队播报，未等说完] 可以马上开始干活；用户若插话，下次 listen 会拿到"
     if r.get("heard"):
         return "[被用户打断] 用户说：" + r["heard"]
     return "[被用户打断]" if r.get("interrupted") else "[已说完]"
@@ -174,8 +181,13 @@ _T = {"type": "number", "description": "最多等用户开口多少秒（默认 
 MCP_TOOLS = [
     {"name": "voice_reply", "description": "语音对话主工具：把 text 念给用户听，然后等用户说下一句，返回识别出的文字。每一轮对话调用一次。",
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "要念出来的回复（口语、简短）"}, "timeout": _T}, "required": ["text"]}},
-    {"name": "voice_say", "description": "只说不听，例如做耗时任务前说“好，我去处理，稍等”。用户若插话，会返回他说的话。",
-     "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
+    {"name": "voice_say", "description": "只说不听，例如做耗时任务前说“好，我去处理，稍等”。默认说完才返回，用户若插话会返回他说的话；"
+     "wait=false 时入队后立即返回、不等念完，适合干活前的短应答（边说边做），插话会留给下一次 listen。",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string"},
+         "wait": {"type": "boolean", "default": True,
+                  "description": "是否等念完再返回（默认 true）；干活前的短应答用 false，立刻开始操作"}},
+         "required": ["text"]}},
     {"name": "voice_listen", "description": "只听：等用户说完一句话并返回文字。进入语音模式或 voice_reply 超时没听到时使用。",
      "inputSchema": {"type": "object", "properties": {"timeout": _T}}},
     {"name": "voice_status", "description": "查看语音服务状态（是否在运行、谁在说话、谁在听）。",
@@ -186,6 +198,19 @@ MCP_TOOLS = [
          "limit": {"type": "integer", "description": "最多返回多少条（默认 30，最多 300）"},
          "agent": {"type": "string", "description": "只看和某个 agent 的对话（如 opencode、claude）；不填则全部"}}}},
 ]
+def _bool(value, default=True):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    v = str(value).strip().lower()
+    if v in ("0", "false", "no", "off"):
+        return False
+    if v in ("1", "true", "yes", "on"):
+        return True
+    return default
+
+
 _FRIENDLY = {"claude-code": "claude", "codex-mcp-client": "codex", "gemini-cli-mcp-client": "gemini", "opencode": "opencode"}
 
 
@@ -208,7 +233,7 @@ def mcp_serve():
             return do_history(args.get("limit") or 30, args.get("agent") or None)
         ensure_server()
         if name == "voice_say":
-            return do_say(agent, str(args.get("text", "")))
+            return do_say(agent, str(args.get("text", "")), wait=_bool(args.get("wait"), True))
         if name == "voice_reply":
             return do_listen(agent, timeout, str(args.get("text", "")))
         if name == "voice_listen":
@@ -261,6 +286,7 @@ def main(argv):
     agent = os.environ.get("AV_AGENT", "agent")
     timeout = 100.0
     limit = 30
+    wait = True
     agent_filter = None
     words = []
     i = 0
@@ -269,6 +295,8 @@ def main(argv):
             agent, i = rest[i + 1], i + 2
         elif rest[i] == "--timeout" and i + 1 < len(rest):
             timeout, i = float(rest[i + 1]), i + 2
+        elif rest[i] == "--no-wait":
+            wait, i = False, i + 1
         elif rest[i] == "--limit" and i + 1 < len(rest):
             try:
                 limit = int(rest[i + 1])
@@ -304,7 +332,7 @@ def main(argv):
     if cmd in ("say", "reply") and not text.strip():
         sys.exit("缺少要说的文本")
     if cmd == "say":
-        out(do_say(agent, text))
+        out(do_say(agent, text, wait=wait))
     elif cmd in ("listen", "reply"):
         out(do_listen(agent, timeout, text if cmd == "reply" else None))
     else:
