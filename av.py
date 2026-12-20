@@ -59,16 +59,51 @@ def launch_detached(cmd):
                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=30)
 
 
+def app_candidates(root=ROOT, platform=None):
+    """悬浮窗可执行文件的候选路径（按优先级）。platform 取 sys.platform 的写法：win32 / darwin / linux。"""
+    platform = platform or sys.platform
+    release = Path(root) / "app" / "src-tauri" / "target" / "release"
+    if platform.startswith("win"):
+        return [release / "agentvoice.exe"]
+    if platform == "darwin":
+        return [release / "bundle" / "macos" / "AgentVoice.app" / "Contents" / "MacOS" / "agentvoice",
+                release / "agentvoice"]
+    return [release / "agentvoice"]
+
+
+def find_app(root=ROOT, platform=None):
+    """已编译的悬浮窗；没有编译过返回 None。"""
+    for p in app_candidates(root, platform):
+        if p.is_file():
+            return p
+    return None
+
+
+def python_candidates(root=ROOT, platform=None):
+    """虚拟环境 Python 的候选路径。Windows 优先 pythonw.exe（不弹控制台窗口）。"""
+    platform = platform or sys.platform
+    venv = Path(root) / ".venv"
+    win = [venv / "Scripts" / "pythonw.exe", venv / "Scripts" / "python.exe"]
+    unix = [venv / "bin" / "python3", venv / "bin" / "python"]
+    return win + unix if platform.startswith("win") else unix + win
+
+
+def find_venv_python(root=ROOT, platform=None):
+    """虚拟环境里的 Python；没有虚拟环境时退回当前解释器。"""
+    for p in python_candidates(root, platform):
+        if p.is_file():
+            return p
+    return Path(sys.executable)
+
+
 def ensure_server():
     if alive():
         return
-    app = ROOT / "app" / "src-tauri" / "target" / "release" / "agentvoice.exe"
-    if app.exists() and os.environ.get("AV_NO_WINDOW") != "1":
+    app = find_app()
+    if app and os.environ.get("AV_NO_WINDOW") != "1":
         cmd = [str(app)]  # 有悬浮窗就启动悬浮窗，由它拉起语音服务
     else:
-        py = ROOT / ".venv" / "Scripts" / "pythonw.exe"  # 无控制台窗口
-        if not py.exists():
-            py = ROOT / ".venv" / "bin" / "python"
+        py = find_venv_python()
         cmd = [str(py), "-X", "faulthandler", str(ROOT / "server.py"), "--log", str(ROOT / "server.log")]
     launch_detached(cmd)
     for _ in range(120):

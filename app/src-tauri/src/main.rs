@@ -1,16 +1,22 @@
 // AgentVoice 悬浮窗：置顶小窗 + 拉起本地语音服务（全机只跑一份）
+// Windows / macOS / Linux 通用：平台相关部分用 #[cfg(windows)] / #[cfg(unix)] 隔离。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::net::{SocketAddr, TcpStream};
-use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
 use tauri::{Manager, RunEvent};
 
 const PORT: u16 = 8765;
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static SPAWNED_PID: AtomicU32 = AtomicU32::new(0);
@@ -23,17 +29,70 @@ fn server_up() -> bool {
     TcpStream::connect_timeout(&addr(), Duration::from_millis(300)).is_ok()
 }
 
-/// AGENTVOICE_HOME，或从 exe 所在目录往上找 server.py
-fn find_root() -> Option<PathBuf> {
-    if let Ok(h) = std::env::var("AGENTVOICE_HOME") {
-        return Some(PathBuf::from(h));
-    }
-    let mut dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+/// 从 start 开始逐级向上找含 server.py 的目录
+fn search_up(start: &Path) -> Option<PathBuf> {
+    let mut dir = start.to_path_buf();
     loop {
-        if dir.join("server.py").exists() {
+        if dir.join("server.py").is_file() {
             return Some(dir);
         }
         dir = dir.parent()?.to_path_buf();
+    }
+}
+
+/// 项目根目录：
+/// 1. 环境变量 AGENTVOICE_HOME（目录里有 server.py 才采用）；
+/// 2. 从 exe 所在目录往上找 server.py。macOS 的 exe 在 `AgentVoice.app/Contents/MacOS/` 里，
+///    向上会依次经过 Contents、AgentVoice.app 以及 .app 所在目录，同样能找到仓库根目录；
+/// 3. 从当前工作目录往上找（exe 被复制到仓库外、又在仓库目录里启动时）。
+fn find_root() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("AGENTVOICE_HOME") {
+        let h = PathBuf::from(h);
+        if h.join("server.py").is_file() {
+            return Some(h);
+        }
+    }
+    if let Some(found) = exe_dir().as_deref().and_then(search_up) {
+        return Some(found);
+    }
+    std::env::current_dir().ok().and_then(|d| search_up(&d))
+}
+
+/// exe 所在目录。Unix 上先解析符号链接（如 /usr/local/bin 下的软链接）；
+/// Windows 保持原样，避免 canonicalize 产生 `\\?\` 前缀路径传给 Python。
+fn exe_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    #[cfg(unix)]
+    let exe = exe.canonicalize().unwrap_or(exe);
+    exe.parent().map(Path::to_path_buf)
+}
+
+/// 虚拟环境里的 Python 解释器
+#[cfg(windows)]
+fn find_python(root: &Path) -> PathBuf {
+    root.join(".venv").join("Scripts").join("python.exe")
+}
+
+/// 虚拟环境里的 Python 解释器；没有虚拟环境时用系统 python3
+#[cfg(unix)]
+fn find_python(root: &Path) -> PathBuf {
+    let bin = root.join(".venv").join("bin");
+    ["python3", "python"]
+        .iter()
+        .map(|n| bin.join(n))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("python3"))
+}
+
+/// 日志文件同时接 stdout 和 stderr；打不开或复制句柄失败就丢弃输出，不 panic
+fn log_stdio(root: &Path) -> (Stdio, Stdio) {
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(root.join("server.log"));
+    match log {
+        Ok(f) => match f.try_clone() {
+            Ok(f2) => (Stdio::from(f2), Stdio::from(f)),
+            Err(_) => (Stdio::null(), Stdio::from(f)),
+        },
+        Err(_) => (Stdio::null(), Stdio::null()),
     }
 }
 
@@ -42,35 +101,55 @@ fn spawn_server() {
         return;
     }
     let Some(root) = find_root() else { return };
-    let py = root.join(".venv").join("Scripts").join("python.exe");
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(root.join("server.log"));
-    let (out, err) = match log {
-        Ok(f) => (Stdio::from(f.try_clone().unwrap()), Stdio::from(f)),
-        Err(_) => (Stdio::null(), Stdio::null()),
-    };
-    if let Ok(child) = Command::new(py)
-        .args(["-X", "faulthandler"])
+    let (out, err) = log_stdio(&root);
+    let mut cmd = Command::new(find_python(&root));
+    cmd.args(["-X", "faulthandler"])
         .arg(root.join("server.py"))
         .current_dir(&root)
         .env("PYTHONIOENCODING", "utf-8")
         .stdin(Stdio::null())
         .stdout(out)
-        .stderr(err)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-    {
+        .stderr(err);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    // 独立进程组：退出时可以按组结束服务及其子进程，终端的 Ctrl+C 也不会直接打到它
+    #[cfg(unix)]
+    cmd.process_group(0);
+    if let Ok(child) = cmd.spawn() {
         SPAWNED_PID.store(child.id(), Ordering::SeqCst);
+    }
+}
+
+#[cfg(windows)]
+fn kill_server(pid: u32) {
+    // venv 的 python.exe 是启动器，真正的解释器是子进程，所以连进程树一起结束
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+#[cfg(unix)]
+fn kill_server(pid: u32) {
+    // spawn 时 process_group(0)，进程组号就是 pid：先按组结束，失败再只结束该进程
+    let group = Command::new("kill")
+        .args(["-TERM", &format!("-{pid}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !matches!(group, Ok(s) if s.success()) {
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 
 fn stop_spawned_server() {
     let pid = SPAWNED_PID.swap(0, Ordering::SeqCst);
     if pid != 0 {
-        // venv 的 python.exe 是启动器，真正的解释器是子进程，所以连进程树一起结束
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+        kill_server(pid);
     }
 }
 

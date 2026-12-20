@@ -6,17 +6,41 @@
   python install.py --mcp-only / --skill-only
 
 改配置前会备份为 <原文件>.bak-agentvoice。只处理本机已安装的 agent。
-语音引擎和模型只在本目录一份；各 agent 通过 `av.cmd mcp`（stdio MCP）或 `av` 命令接入。
+语音引擎和模型只在本目录一份；各 agent 通过 `av mcp`（stdio MCP）或 `av` 命令接入：
+Windows 用 av.cmd，macOS / Linux 用 av（POSIX shell 脚本，安装时自动加可执行权限）。
 """
 import json
+import os
 import re
 import shutil
+import stat
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
-AV_CMD = str(ROOT / "av.cmd")
+
+
+def launcher_path(root=ROOT, windows=None):
+    """各 agent 注册的启动命令：Windows → av.cmd，macOS / Linux → av。"""
+    windows = (os.name == "nt") if windows is None else windows
+    return Path(root) / ("av.cmd" if windows else "av")
+
+
+def ensure_executable(p: Path, windows=None):
+    """Unix 下给启动脚本补上可执行权限（git 检出或解压后可能丢失）。返回是否改动了权限。"""
+    windows = (os.name == "nt") if windows is None else windows
+    if windows or not p.exists():
+        return False
+    mode = p.stat().st_mode
+    want = mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+    if mode == want:
+        return False
+    p.chmod(want)
+    return True
+
+
+AV_CMD = str(launcher_path())
 NAME = "agent-voice"
 DRY = "--dry-run" in sys.argv
 REMOVE = "--remove" in sys.argv
@@ -142,6 +166,12 @@ def install_mcp():
 
 def main():
     print(("【预览】" if DRY else "") + ("卸载" if REMOVE else "安装") + " AgentVoice")
+    if not REMOVE and os.name != "nt":
+        av = ROOT / "av"
+        if DRY:
+            print(f"  启动器 {av}: 将确保可执行权限")
+        else:
+            print(f"  启动器 {av}: " + ("已加可执行权限" if ensure_executable(av) else "可执行权限正常"))
     if "--skill-only" not in sys.argv:
         install_mcp()
     if "--mcp-only" not in sys.argv:
