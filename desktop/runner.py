@@ -24,6 +24,7 @@ from typing import Callable, List, Optional
 
 from . import forms
 from .backends.base import DesktopBackend
+from .cursor import CursorConfig, VirtualCursor
 from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
 from .instant import InstantRouter
@@ -141,7 +142,8 @@ class DesktopRunner:
                  confirm: Optional[ConfirmFn] = None, voice: Optional["AgentVoiceBridge"] = None,
                  instant: bool = True, max_rounds: Optional[int] = None, gate: Optional[ChangeGate] = None,
                  log: Optional[Callable[[str], None]] = None, max_history: int = DEFAULT_MAX_HISTORY,
-                 text_first: str = "auto", text_first_threshold: float = TEXT_FIRST_THRESHOLD):
+                 text_first: str = "auto", text_first_threshold: float = TEXT_FIRST_THRESHOLD,
+                 cursor: Optional[VirtualCursor] = None):
         self.backend = backend
         self.planner = planner
         self.mode = ExecutionMode.parse(mode)
@@ -161,6 +163,20 @@ class DesktopRunner:
             raise ValueError(f"text_first 只能是 {'/'.join(TEXT_FIRST_MODES)}")
         self.text_first = tf
         self.text_first_threshold = float(text_first_threshold)
+        if cursor is not None:
+            self.cursor: Optional[VirtualCursor] = cursor
+            self._owns_cursor = False
+        elif getattr(backend, "name", "") != "fake":
+            self.cursor = VirtualCursor(CursorConfig.from_env(), native=True)
+            self._owns_cursor = True
+        else:
+            self.cursor = None
+            self._owns_cursor = False
+
+    def close(self) -> None:
+        if self._owns_cursor and self.cursor is not None:
+            self.cursor.close()
+            self.cursor = None
 
     def log(self, msg: str) -> None:
         if self._log:
@@ -526,6 +542,39 @@ class _Ctx:
         self.rep.results.append(res)
         self.r.log(f"[{res.status}] {res.command.to_dsl()} {res.level} {res.detail}")
 
+    def _cursor_before(self, cmd: ActionCommand) -> None:
+        cur = self.r.cursor
+        if cur is None or not cur.enabled:
+            return
+        if self.mode is ExecutionMode.DRY_RUN and not cur.config.preview_dry_run:
+            return
+        if not cmd.has_point:
+            return
+        start = cur.position
+        if start is None:
+            try:
+                start = self.r.backend.cursor_position()
+            except Exception:
+                start = None
+        if cmd.verb == "drag" and cmd.x2 is not None and cmd.y2 is not None:
+            cur.move_to(cmd.x, cmd.y, start=start)
+        elif cmd.verb in ("click", "double", "focus", "move", "scroll", "type"):
+            cur.move_to(cmd.x, cmd.y, start=start)
+
+    def _cursor_after(self, cmd: ActionCommand) -> None:
+        cur = self.r.cursor
+        if cur is None or not cur.enabled:
+            return
+        if self.mode is ExecutionMode.DRY_RUN and not cur.config.preview_dry_run:
+            return
+        if not cmd.has_point:
+            return
+        if cmd.verb in ("click", "double", "focus", "type"):
+            cur.pulse(cmd.x, cmd.y, button=cmd.button, count=2 if cmd.verb == "double" else 1)
+        elif cmd.verb == "drag" and cmd.x2 is not None and cmd.y2 is not None:
+            cur.pulse(cmd.x, cmd.y, button="left", count=1)
+            cur.move_to(cmd.x2, cmd.y2, start=(cmd.x, cmd.y))
+
     def handle(self, cmd: ActionCommand) -> None:
         if self.finished:
             return
@@ -555,7 +604,9 @@ class _Ctx:
             if d.verdict == "deny":
                 self._add(ActionResult(cmd, "denied", d.reason, d.level))
                 return
+            self._cursor_before(cmd)
             res = self.r.backend.execute(cmd, self.mode)
+            self._cursor_after(cmd)
             if d.verdict == "confirm":
                 res.detail += f"（实际执行时需确认：{d.reason}）"
             res.level = d.level
@@ -564,7 +615,9 @@ class _Ctx:
             if not d.allowed:
                 self._add(ActionResult(cmd, "denied" if d.verdict == "deny" else "blocked", d.reason, d.level))
                 return
+            self._cursor_before(cmd)
             res = self.r.backend.execute(cmd, self.mode)
+            self._cursor_after(cmd)
             res.level = d.level
             if d.fast_path:
                 res.detail += "（L3 快路径）"

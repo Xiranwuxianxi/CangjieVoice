@@ -249,13 +249,16 @@ class WindowsBackend(DesktopBackend):
     platform = Platform.WINDOWS
 
     def __init__(self, esc_window: float = 0.6, cursor_glide_ms: Optional[float] = None, uia: Optional[bool] = None,
-                 uia_timeout: Optional[float] = None):
+                 uia_timeout: Optional[float] = None, restore_cursor: Optional[bool] = None):
         self._esc = DoubleTapDetector(esc_window)
         self._watch: Optional[threading.Thread] = None
         self._watch_stop = threading.Event()
         # 0 = 极速直达（默认）；>0 = 先按这么多毫秒平滑微步滑过去再点（演示/录屏更自然）
         self.cursor_glide_ms = max(0.0, _env_float("AV_CURSOR_GLIDE_MS", 0.0) if cursor_glide_ms is None
                                    else float(cursor_glide_ms))
+        # 虚拟点击还原：原子 SendInput 点完瞬间把物理鼠标归位，不抢用户真实指针（AV_RESTORE_CURSOR=0 可关）
+        self.restore_cursor = (os.environ.get("AV_RESTORE_CURSOR", "1").strip().lower() not in ("0", "false", "no", "off")
+                               if restore_cursor is None else bool(restore_cursor))
         use_uia = os.environ.get("AV_UIA", "1") != "0" if uia is None else bool(uia)
         timeout = _env_float("AV_UIA_TIMEOUT_MS", UIA_TIMEOUT * 1000) / 1000 if uia_timeout is None else uia_timeout
         self._uia: Optional[UIAFinder] = UIAFinder(timeout=min(max(timeout, 0.0), 0.5)) if use_uia else None
@@ -559,11 +562,16 @@ class WindowsBackend(DesktopBackend):
         self._send(self._click_inputs(button, count))
 
     def _click_at(self, x, y, button="left", count=1):
-        """移动 + 按下/抬起合成一次原子 SendInput：系统按顺序注入，中间不会插进别的输入，也没有 Python 往返间隔。"""
+        """移动 + 按下/抬起（+ 可选归位）合成一次原子 SendInput：
+        系统按顺序注入，中间不会插进别的输入；开启 restore_cursor 时点完同微秒归位物理指针，配合虚拟光标不抢用户鼠标。"""
         size = self.screen_size()
+        orig = self.cursor_position() if (self.restore_cursor and self.cursor_glide_ms <= 0) else None
         if self.cursor_glide_ms > 0:
             self._glide(x, y, size)
-        self._send([self._move_input(x, y, size)] + self._click_inputs(button, count))
+        batch = [self._move_input(x, y, size)] + self._click_inputs(button, count)
+        if orig is not None and orig != (int(x), int(y)):
+            batch.append(self._move_input(orig[0], orig[1], size))
+        self._send(batch)
 
     def _type_text(self, text: str):
         events = []
@@ -763,6 +771,7 @@ class WindowsBackend(DesktopBackend):
             d["foreground_process"] = proc
         d["modes"] = ["dry-run", "background(PostMessageW)", "drive(SendInput)", "guide"]
         d["cursor_glide_ms"] = self.cursor_glide_ms
+        d["restore_cursor"] = self.restore_cursor
         d["uia"] = ("disabled" if self._uia is None else
                     {"timeout_ms": round(self._uia.timeout * 1000), "disabled": self._uia.disabled,
                      "last_error": self._uia.last_error, "stats": dict(self._uia.stats)})

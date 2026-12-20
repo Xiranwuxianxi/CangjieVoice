@@ -133,6 +133,7 @@ def status_payload(runner: DesktopRunner) -> dict:
         backend = {"backend": runner.backend.name, "error": f"{type(e).__name__}: {e}"}
     return {"version": __version__, "mode_default": runner.mode.value, "modes": MODES, "backend": backend,
             "text_first": runner.text_first, "max_history": runner.max_history,
+            "virtual_cursor": runner.cursor.status() if runner.cursor is not None else None,
             "planner": pinfo, "voice_bus": {"url": VOICE_URL, "alive": AgentVoiceBridge().alive()},
             "python": sys.version.split()[0], "os": f"{_platform.system()} {_platform.release()}"}
 
@@ -168,7 +169,15 @@ MCP_TOOLS = [
          "use_profile": {"type": "boolean", "description": "是否合并读取本机 ~/.agentvoice/profile.json 常用资料卡，默认 false"},
          "mode": _MODE,
      }}},
-    {"name": "desktop_status", "description": "后端、规划器（不含密钥）、语音总线与默认模式的诊断信息。",
+    {"name": "desktop_cursor", "description": "控制或演示独立虚拟 AI 鼠标光标浮层（平滑滑行、点击涟漪、截屏隐身）以及点击后是否自动还原用户真实鼠标位置。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["status", "enable", "disable", "config", "demo"],
+                    "description": "操作类型，默认 status"},
+         "theme": {"type": "string", "enum": ["cyan", "emerald", "amber", "violet"]},
+         "motion_ms": {"type": "number", "description": "滑行时长毫秒（0=瞬移，默认 110）"},
+         "restore_cursor": {"type": "boolean", "description": "点击后是否自动把用户物理鼠标归位（默认 true）"},
+     }}},
+    {"name": "desktop_status", "description": "后端、规划器（不含密钥）、语音总线、虚拟光标与默认模式的诊断信息。",
      "inputSchema": {"type": "object", "properties": {}}},
 ]
 
@@ -233,6 +242,30 @@ def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
                                        submit=bool(args.get("submit", False)),
                                        fallback_to_planner=True)
                 return text_result(rep.to_dict(), bool(rep.errors))
+            if name == "desktop_cursor":
+                from .cursor import CursorConfig, VirtualCursor
+                act = str(args.get("action") or "status").strip().lower()
+                if runner.cursor is None and act in ("enable", "config", "demo"):
+                    runner.cursor = VirtualCursor(CursorConfig.from_env(), native=getattr(runner.backend, "name", "") != "fake")
+                    runner._owns_cursor = True
+                if "restore_cursor" in args and hasattr(runner.backend, "restore_cursor"):
+                    runner.backend.restore_cursor = bool(args["restore_cursor"])
+                if act == "status":
+                    return text_result({"virtual_cursor": runner.cursor.status() if runner.cursor else None,
+                                        "restore_cursor": getattr(runner.backend, "restore_cursor", None)})
+                if act == "enable":
+                    st = runner.cursor.configure(enabled=True, theme=args.get("theme"), motion_ms=args.get("motion_ms"))
+                    return text_result({"virtual_cursor": st, "restore_cursor": getattr(runner.backend, "restore_cursor", None)})
+                if act == "disable":
+                    st = runner.cursor.configure(enabled=False) if runner.cursor else None
+                    return text_result({"virtual_cursor": st, "restore_cursor": getattr(runner.backend, "restore_cursor", None)})
+                if act == "config":
+                    st = runner.cursor.configure(theme=args.get("theme"), motion_ms=args.get("motion_ms"))
+                    return text_result({"virtual_cursor": st, "restore_cursor": getattr(runner.backend, "restore_cursor", None)})
+                if act == "demo":
+                    w, h = runner.backend.screen_size()
+                    return text_result(runner.cursor.demo(w // 2, h // 2))
+                return text_result(f"未知 cursor 操作：{act}", True)
         raise ValueError("未知工具 " + str(name))
 
     def handle(msg):
@@ -379,6 +412,25 @@ def cmd_doctor(args) -> int:
     return 0
 
 
+def cmd_cursor(args) -> int:
+    from .cursor import CursorConfig, VirtualCursor
+    backend = create_backend(fake=args.fake)
+    cur = VirtualCursor(
+        CursorConfig.from_env(theme=args.theme, motion_ms=args.ms),
+        native=(not args.fake),
+    )
+    try:
+        if args.action == "demo":
+            w, h = backend.screen_size() if backend.available() else (1280, 720)
+            res = cur.demo(w // 2, h // 2)
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+        else:
+            print(json.dumps(cur.status(), ensure_ascii=False, indent=1))
+        return 0
+    finally:
+        cur.close()
+
+
 def cmd_mcp(args) -> int:
     backend = create_backend(fake=args.fake)
     runner = DesktopRunner(backend, make_planner(args), mode=args.mode, confirm=None, **_runner_opts(args))
@@ -450,6 +502,13 @@ def build_parser() -> argparse.ArgumentParser:
     d = sub.add_parser("doctor", help="环境诊断")
     common(d)
     d.set_defaults(func=cmd_doctor)
+
+    cu = sub.add_parser("cursor", help="虚拟 AI 鼠标光标状态查看与视觉演示")
+    common(cu)
+    cu.add_argument("action", nargs="?", default="status", choices=["status", "demo"])
+    cu.add_argument("--theme", default=None, choices=["cyan", "emerald", "amber", "violet"])
+    cu.add_argument("--ms", type=float, default=None, help="虚拟光标滑行时长（毫秒）")
+    cu.set_defaults(func=cmd_cursor)
 
     m = sub.add_parser("mcp", help="作为 stdio MCP 服务器运行")
     common(m)
