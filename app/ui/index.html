@@ -5,25 +5,53 @@
 <title>AgentVoice</title>
 <style>
   :root {
-    --bg: rgba(22, 24, 29, 0.92);
-    --line: rgba(255, 255, 255, 0.08);
-    --text: #e9ebef;
-    --dim: #9aa1ad;
-    --idle: #6b7280;
+    --bg: rgba(14, 19, 30, 0.88);
+    --line: rgba(255, 255, 255, 0.09);
+    --text: #eef2f8;
+    --dim: #98a2b3;
+    --idle: #64748b;
     --listen: #34d399;
     --think: #fbbf24;
     --speak: #60a5fa;
     --mute: #f87171;
+    --glass-hi: rgba(255, 255, 255, 0.14);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { background: transparent; overflow: hidden; height: 100%;
     font: 13px/1.4 "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif; color: var(--text);
     user-select: none; -webkit-user-select: none; }
-  .card { position: absolute; inset: 6px; border-radius: 16px; background: var(--bg);
-    border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(0,0,0,.35);
-    display: flex; flex-direction: column; overflow: hidden; }
-  /* 默认顶部控制条：高度自适应窗口，拉小成迷你条时自动压缩不溢出 */
-  .bar { flex: none; min-height: 58px; height: 98px; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 12px; }
+
+  /* 深色液态玻璃浮窗卡片 */
+  .card { position: absolute; inset: 6px; border-radius: 18px; overflow: hidden;
+    background:
+      radial-gradient(120% 90% at 10% -10%, rgba(56, 189, 248, 0.16), transparent 48%),
+      radial-gradient(100% 100% at 100% -10%, rgba(52, 211, 153, 0.12), transparent 52%),
+      radial-gradient(90% 80% at 50% 120%, rgba(99, 102, 241, 0.13), transparent 60%),
+      linear-gradient(160deg, rgba(18, 25, 38, 0.92), rgba(7, 11, 19, 0.96));
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(255, 255, 255, 0.025),
+      0 10px 28px rgba(0, 0, 0, 0.46), 0 2px 8px rgba(0, 0, 0, 0.30);
+    backdrop-filter: blur(22px) saturate(150%);
+    -webkit-backdrop-filter: blur(22px) saturate(150%);
+    display: flex; flex-direction: column; }
+  /* 顶部 1.5px 状态氛围流光条 */
+  .card::before { content: ""; position: absolute; top: 0; left: 14px; right: 14px; height: 1.5px;
+    border-radius: 999px; pointer-events: none; z-index: 6; opacity: 0.85;
+    background: linear-gradient(90deg, transparent, var(--accent, #6b7280), transparent);
+    transition: background .35s ease, opacity .35s ease; }
+  .card[data-state=listening] { --accent: var(--listen); }
+  .card[data-state=thinking] { --accent: var(--think); }
+  .card[data-state=speaking] { --accent: var(--speak); }
+  .card[data-state=muted] { --accent: var(--mute); }
+  .card[data-state=offline] { --accent: #6b7280; }
+  .card[data-state=idle] { --accent: #64748b; }
+  .card[data-state=thinking]::before { animation: shimmer 1.1s ease-in-out infinite; }
+  @keyframes shimmer { 0%, 100% { opacity: .5; filter: brightness(1); } 50% { opacity: 1; filter: brightness(1.6); } }
+
+  /* 默认顶部控制条：状态栏独占一行，下方为声纹球 + 信息区 + 三键，正好贴合 H_SMALL=124 */
+  .bar { flex: none; height: 110px; max-height: 100%; display: flex; flex-direction: column; gap: 3px;
+    padding: 4px 8px 5px 10px; position: relative; z-index: 2; }
+  .stage { flex: 1; min-height: 0; display: flex; align-items: center; gap: 8px; }
   /* 8 方向无边框拖拽缩放热区（Win / macOS / Linux 通用）+ 右下角轻提示手柄 */
   .rz { position: fixed; z-index: 50; }
   .rz-n { top: 0; left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
@@ -36,176 +64,306 @@
   .rz-se { bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; }
   .grip { position: absolute; right: 5px; bottom: 5px; width: 10px; height: 10px; pointer-events: none; opacity: .42;
     background: linear-gradient(135deg, transparent 45%, #fff8 45%, #fff8 55%, transparent 55%, transparent 72%, #fff8 72%, #fff8 82%, transparent 82%); }
-  /* 手动拖小窗口或点击迷你模式时的紧凑响应式布局 */
-  @media (max-height: 92px) {
-    .bar { height: 100%; padding: 4px 8px 4px 10px; gap: 8px; }
-    .orb { width: 40px; height: 40px; }
-    .orb svg { width: 18px; height: 18px; }
+
+  /* 紧凑响应式布局 */
+  @media (max-height: 118px) {
+    .bar { height: 100%; padding: 3px 8px 3px 9px; gap: 2px; }
     .cap { display: none; }
+    .mid { gap: 2px; }
+  }
+  @media (max-height: 92px) {
+    .bar { height: 100%; padding: 2px 8px 2px 8px; gap: 2px; }
+    .top { height: 18px; }
+    .orb { width: 34px; height: 34px; }
+    .orb svg { width: 16px; height: 16px; }
+    .cap { display: none; }
+    .volrow { height: 14px; margin-top: 0; }
+    .moderow { margin-top: 0; }
     .btns { flex-direction: row; gap: 2px; }
-    .btn { width: 24px; height: 24px; }
+    .btn { width: 23px; height: 23px; border-radius: 7px; }
+    .modecap button { font-size: 9.5px; padding: 2px 6px; }
   }
   @media (max-width: 300px) {
-    .bar { gap: 7px; padding: 4px 7px 4px 9px; }
-    .orb { width: 38px; height: 38px; }
-    .orb svg { width: 17px; height: 17px; }
-    #badge, #chatbtn, #setbtn { display: none; }
-    .volpct { display: none; }
+    .bar { padding: 3px 6px 3px 7px; }
+    .stage { gap: 6px; }
+    .orb { width: 34px; height: 34px; }
+    .orb svg { width: 15px; height: 15px; }
+    #hist, #chatbtn, #setbtn, #badge, .volpct { display: none; }
+    .who { max-width: 48px; }
     .btns { flex-direction: row; gap: 1px; }
-    .btn { width: 23px; height: 23px; }
+    .btn { width: 22px; height: 22px; }
+    .modecap button { font-size: 0; padding: 3px 6px; }
+    #modeDirect::after { content: "直连"; font-size: 9.5px; }
+    #modeExternal::after { content: "Agent"; font-size: 9.5px; }
   }
-  /* 状态球：点住 = 按住说话 */
-  .orb { position: relative; flex: none; width: 56px; height: 56px; border-radius: 50%; cursor: pointer;
-    background: radial-gradient(circle at 35% 30%, #fff3, transparent 60%), var(--c, var(--idle));
-    transition: background-color .2s, transform .08s; transform: scale(var(--s, 1)); }
-  .orb::after { content: ""; position: absolute; inset: -6px; border-radius: 50%;
-    border: 2px solid var(--c, var(--idle)); opacity: 0; }
-  [data-state=listening] .orb { --c: var(--listen); }
-  [data-state=listening] .orb::after { animation: ring 1.6s ease-out infinite; }
-  [data-state=thinking] .orb { --c: var(--think); }
-  [data-state=thinking] .orb::after { opacity: .9; border-color: var(--think) transparent transparent transparent;
-    animation: spin .9s linear infinite; }
-  [data-state=speaking] .orb { --c: var(--speak); animation: talk .5s ease-in-out infinite alternate; }
-  [data-state=muted] .orb { --c: var(--mute); }
-  [data-state=offline] .orb { --c: #3f434b; }
-  .ptt .orb { --c: var(--listen) !important; box-shadow: 0 0 0 4px #34d39955; }
-  .orb svg { position: absolute; inset: 0; margin: auto; width: 24px; height: 24px; fill: #fff; opacity: .92; }
-  @keyframes ring { from { transform: scale(.9); opacity: .8 } to { transform: scale(1.35); opacity: 0 } }
-  @keyframes spin { to { transform: rotate(360deg) } }
-  @keyframes talk { from { transform: scale(.96) } to { transform: scale(1.06) } }
 
-  .mid { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
-  .top { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; white-space: nowrap; min-width: 0; }
-  #status { overflow: hidden; text-overflow: ellipsis; }
-  .who { color: var(--text); font-weight: 600; }
-  .badge { margin-left: auto; font-size: 11px; color: var(--dim); }
-  .cap { font-size: 13px; line-height: 1.3; max-height: 2.6em; overflow: hidden;
+  /* 3D 全息状态声纹球：点住 = 按住说话 */
+  .orb { --c: var(--idle); position: relative; flex: none; width: 50px; height: 50px; border-radius: 50%;
+    cursor: pointer; transform: scale(var(--s, 1));
+    background:
+      radial-gradient(circle at 32% 26%, rgba(255, 255, 255, 0.88) 0, rgba(255, 255, 255, 0.22) 17%, transparent 38%),
+      radial-gradient(circle at 68% 80%, rgba(255, 255, 255, 0.14), transparent 48%),
+      radial-gradient(circle at 50% 55%, rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.38) 100%),
+      var(--c, var(--idle));
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.38), inset 0 -6px 12px rgba(0, 0, 0, 0.35),
+      0 6px 18px rgba(0, 0, 0, 0.35), 0 0 16px var(--glow, transparent);
+    transition: transform .16s cubic-bezier(.34, 1.56, .64, 1), background-color .25s, box-shadow .25s, filter .25s;
+    will-change: transform; }
+  .orb::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; pointer-events: none;
+    border: 2px solid transparent; opacity: 0; }
+  .orb-ripple { position: absolute; inset: -5px; border-radius: 50%; pointer-events: none;
+    border: 1.5px solid transparent; opacity: 0; }
+  .orb-core { position: absolute; inset: 27%; border-radius: 50%; pointer-events: none; opacity: .55;
+    background: radial-gradient(circle, rgba(255, 255, 255, 0.85) 0, rgba(255, 255, 255, 0.18) 42%, transparent 72%); }
+  .orb:hover { transform: scale(calc(var(--s, 1) * 1.06)); filter: brightness(1.08); }
+  .orb:active { transform: scale(calc(var(--s, 1) * .96)); }
+  .orb svg { position: absolute; inset: 0; margin: auto; width: 22px; height: 22px; fill: #fff; opacity: .94;
+    z-index: 1; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35)); pointer-events: none; }
+
+  [data-state=listening] .orb { --c: var(--listen); --glow: rgba(52, 211, 153, 0.34); }
+  [data-state=listening] .orb::after { border-color: var(--listen); animation: ring 1.7s ease-out infinite; }
+  [data-state=listening] .orb-ripple { border-color: var(--listen); animation: ring 1.7s ease-out infinite; animation-delay: .85s; }
+  [data-state=listening] .orb-core { animation: corepulse 1.4s ease-in-out infinite; }
+
+  [data-state=thinking] .orb { --c: var(--think); --glow: rgba(251, 191, 36, 0.28); }
+  [data-state=thinking] .orb::after { opacity: .95; border: 2px solid transparent;
+    border-top-color: var(--think); border-right-color: rgba(251, 191, 36, 0.35);
+    animation: spin .9s linear infinite; }
+
+  [data-state=speaking] .orb { --c: var(--speak); --glow: rgba(96, 165, 250, 0.36);
+    animation: talk .55s ease-in-out infinite alternate; }
+  [data-state=speaking] .orb::after { border: 2px solid rgba(96, 165, 250, 0.55); opacity: .65;
+    animation: breathe 1.15s ease-in-out infinite; }
+
+  [data-state=muted] .orb { --c: var(--mute); --glow: rgba(248, 113, 113, 0.22); filter: saturate(.55) brightness(.82); }
+  [data-state=offline] .orb { --c: #3f434b; filter: saturate(.7) brightness(.9); }
+  .ptt .orb { --c: var(--listen) !important; box-shadow: 0 0 0 4px #34d39955, 0 6px 18px rgba(0, 0, 0, .35); }
+
+  @keyframes ring { from { transform: scale(.88); opacity: .78; } to { transform: scale(1.38); opacity: 0; } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes talk { from { transform: scale(calc(var(--s, 1) * .97)); } to { transform: scale(calc(var(--s, 1) * 1.06)); } }
+  @keyframes breathe { 0%, 100% { transform: scale(1); opacity: .35; } 50% { transform: scale(1.12); opacity: .75; } }
+  @keyframes corepulse { 0%, 100% { opacity: .45; } 50% { opacity: .8; } }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
+
+  .mid { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+  .top { flex: none; height: 20px; display: flex; align-items: center; gap: 5px; color: var(--dim);
+    font-size: 11.5px; white-space: nowrap; min-width: 0; }
+  /* 6px 实时状态光点 */
+  .sdot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #6b7280;
+    box-shadow: 0 0 0 2px rgba(107, 114, 128, 0.18); transition: background .25s, box-shadow .25s; }
+  [data-state=listening] .sdot { background: var(--listen); box-shadow: 0 0 8px var(--listen), 0 0 0 2px rgba(52, 211, 153, 0.18); animation: pulse 1.4s ease-in-out infinite; }
+  [data-state=thinking] .sdot { background: var(--think); box-shadow: 0 0 8px var(--think), 0 0 0 2px rgba(251, 191, 36, 0.16); animation: pulse .8s ease-in-out infinite; }
+  [data-state=speaking] .sdot { background: var(--speak); box-shadow: 0 0 8px var(--speak), 0 0 0 2px rgba(96, 165, 250, 0.18); }
+  [data-state=muted] .sdot { background: var(--mute); box-shadow: 0 0 8px rgba(248, 113, 113, 0.8), 0 0 0 2px rgba(248, 113, 113, 0.16); }
+  .who { color: var(--text); font-weight: 600; max-width: 82px; overflow: hidden; text-overflow: ellipsis; flex: none; }
+  #status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .badge { margin-left: auto; flex: none; font-size: 10.5px; color: var(--dim);
+    font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .badge:not(:empty) { padding: 1px 6px; border-radius: 999px; background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.07); }
+  .cap { font-size: 12.5px; line-height: 1.28; max-height: 2.56em; overflow: hidden;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .cap.user::before { content: "你："; color: var(--listen); }
   .cap.ignored { color: var(--dim); }
   .cap.ignored::before { content: "（没有 agent 在听）"; color: var(--dim); }
   .cap.agent::before { content: attr(data-who) "："; color: var(--speak); }
-  .volrow { display: flex; align-items: center; gap: 6px; margin-top: 2px; height: 18px; }
-  .volbtn { width: 18px; height: 18px; border: 0; border-radius: 4px; background: transparent; color: var(--dim);
-    cursor: pointer; display: grid; place-items: center; flex: none; padding: 0; }
-  .volbtn:hover { background: #ffffff14; color: var(--text); }
+
+  .volrow { display: flex; align-items: center; gap: 6px; margin-top: 1px; height: 16px; }
+  .volbtn { width: 18px; height: 18px; border: 0; border-radius: 5px; background: transparent; color: var(--dim);
+    cursor: pointer; display: grid; place-items: center; flex: none; padding: 0; transition: background .16s, color .16s; }
+  .volbtn:hover { background: rgba(255, 255, 255, 0.09); color: var(--text); }
   .volbtn.off { color: var(--mute); }
   .volbtn svg { width: 13px; height: 13px; fill: currentColor; }
-  .volslider { flex: 1; min-width: 60px; height: 4px; -webkit-appearance: none; appearance: none;
-    background: rgba(255,255,255,0.14); border-radius: 999px; outline: none; cursor: pointer; }
+  .volslider { --pct: 66.7%; flex: 1; min-width: 50px; height: 4px; -webkit-appearance: none; appearance: none;
+    background: linear-gradient(90deg, #22d3ee 0%, #60a5fa var(--pct), rgba(255, 255, 255, 0.14) var(--pct), rgba(255, 255, 255, 0.14) 100%);
+    border-radius: 999px; outline: none; cursor: pointer;
+    box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.35); }
   .volslider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 11px; height: 11px;
-    border-radius: 50%; background: var(--speak); border: 1.5px solid #0e1417; cursor: pointer; transition: transform .1s; }
-  .volslider::-webkit-slider-thumb:hover { transform: scale(1.2); }
+    border-radius: 50%; background: linear-gradient(180deg, #e0f7ff, #7dd3fc); border: 1.5px solid #0b1220;
+    cursor: pointer; transition: transform .12s, box-shadow .12s;
+    box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.22), 0 0 8px rgba(96, 165, 250, 0.45); }
+  .volslider::-webkit-slider-thumb:hover { transform: scale(1.18); box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.28), 0 0 10px rgba(96, 165, 250, 0.6); }
   .volpct { flex: none; min-width: 32px; text-align: right; font-size: 11px; color: var(--dim);
     font-variant-numeric: tabular-nums; }
-  .moderow { display: flex; align-items: center; margin-top: 2px; }
-  .modecap { display: inline-flex; padding: 2px; border-radius: 999px; border: 1px solid var(--line);
-    background: rgba(255,255,255,.045); backdrop-filter: blur(8px); }
+
+  .moderow { display: flex; align-items: center; gap: 6px; margin-top: 1px; min-width: 0; }
+  .modecap { display: inline-flex; padding: 2px; border-radius: 999px; flex: none;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(4, 8, 15, 0.42);
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 -1px 0 rgba(255, 255, 255, 0.04); }
   .modecap button { border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 10.5px;
-    line-height: 1; padding: 4px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap;
-    transition: color .16s, background .16s, box-shadow .16s; }
+    line-height: 1; padding: 4px 8px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+    transition: color .16s, background .18s, box-shadow .18s; }
   .modecap button:hover { color: var(--text); }
-  .modecap button.on { color: #0e1417; background: linear-gradient(135deg, #34d399, #60a5fa);
-    box-shadow: 0 2px 8px #34d39933; font-weight: 600; }
+  .modecap button.on { color: #ecfeff; font-weight: 600; }
+  .modecap button#modeDirect.on { background: linear-gradient(135deg, rgba(16, 185, 129, 0.85), rgba(6, 182, 212, 0.72));
+    box-shadow: 0 2px 10px rgba(52, 211, 153, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.25); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+  .modecap button#modeExternal.on { background: linear-gradient(135deg, rgba(59, 130, 246, 0.85), rgba(139, 92, 246, 0.72));
+    box-shadow: 0 2px 10px rgba(99, 102, 241, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.25); text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
 
-  .btns { flex: none; display: flex; flex-direction: column; gap: 4px; }
-  .btn { width: 28px; height: 28px; border-radius: 8px; border: 0; cursor: pointer; display: grid; place-items: center;
-    background: transparent; color: var(--dim); }
-  .btn:hover { background: #ffffff14; color: var(--text); }
-  .btn.on { color: var(--mute); }
-  .btn svg { width: 16px; height: 16px; fill: currentColor; }
+  /* 右侧三键：柔和玻璃微键 */
+  .btns { flex: none; display: flex; flex-direction: column; gap: 3px; }
+  .btn { width: 26px; height: 23px; border-radius: 7px; cursor: pointer; display: grid; place-items: center;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025));
+    color: var(--dim); transition: background .16s, color .16s, border-color .16s, box-shadow .16s, transform .1s; }
+  .btn:hover { background: linear-gradient(180deg, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.06));
+    color: var(--text); border-color: rgba(255, 255, 255, 0.16); }
+  .btn:active { transform: scale(.94); }
+  .btn.on { color: var(--mute); border-color: rgba(248, 113, 113, 0.42);
+    background: rgba(248, 113, 113, 0.14); box-shadow: 0 0 10px rgba(248, 113, 113, 0.24); }
+  #close:hover { color: #fecaca; border-color: rgba(248, 113, 113, 0.5);
+    background: rgba(248, 113, 113, 0.18); box-shadow: 0 0 12px rgba(248, 113, 113, 0.25); }
+  .btn svg { width: 15px; height: 15px; fill: currentColor; }
 
-  /* 历史记录抽屉 */
-  .hbtn { flex: none; border: 0; background: transparent; color: var(--dim); cursor: pointer; font: inherit;
-    font-size: 11px; padding: 1px 6px; border-radius: 6px; }
-  .hbtn:hover, .hbtn.on { background: #ffffff14; color: var(--text); }
-  .drawer { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+  /* 顶部微玻璃圆角胶囊工具键 */
+  .hbtn { flex: none; display: inline-flex; align-items: center; gap: 4px; border: 1px solid rgba(255, 255, 255, 0.09);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.085), rgba(255, 255, 255, 0.03));
+    color: #c3ccd9; cursor: pointer; font: inherit; font-size: 10px; line-height: 1;
+    padding: 3px 6px; border-radius: 999px; white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    transition: background .16s, color .16s, border-color .16s, box-shadow .16s, transform .1s; }
+  .hbtn:hover { color: #fff; border-color: rgba(255, 255, 255, 0.20);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.15), rgba(255, 255, 255, 0.06)); }
+  .hbtn:active { transform: translateY(1px); }
+  .hbtn.on { color: #ecfdf5; border-color: rgba(52, 211, 153, 0.48);
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.38), rgba(6, 182, 212, 0.26));
+    box-shadow: 0 0 10px rgba(52, 211, 153, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.20); }
+  #chatbtn::before { content: ""; width: 5px; height: 5px; border-radius: 50%; flex: none;
+    background: rgba(255, 255, 255, 0.32); transition: background .2s, box-shadow .2s; }
+  #chatbtn.on::before { background: #34d399; box-shadow: 0 0 6px #34d399, 0 0 12px rgba(52, 211, 153, 0.7); }
+
+  /* 历史记录抽屉 + 悬浮磨砂打字输入栏 */
+  .drawer { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .card:not(.open) .drawer { display: none; }
   .card.open .drawer { animation: fadein .18s ease; }
-  @keyframes fadein { from { opacity: 0; transform: translateY(-4px) } to { opacity: 1; transform: none } }
-  .dhead { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px 4px 12px; color: var(--dim); font-size: 11px; }
+  .card:not(.hist-open) .dhead, .card:not(.hist-open) .log { display: none; }
+  .card:not(.typing-open) .composer { display: none; }
+  @keyframes fadein { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+  @keyframes slideup { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .dhead { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px 5px 12px;
+    color: var(--dim); font-size: 11px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); }
   .dhead .sid { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dhead .act { margin-left: auto; display: flex; gap: 4px; }
-  .dbtn { border: 1px solid var(--line); background: #ffffff0a; color: var(--text); cursor: pointer; font: inherit;
-    font-size: 11px; padding: 2px 8px; border-radius: 6px; }
-  .dbtn:hover { background: #ffffff1c; }
-  .log { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 12px 10px; user-select: text; -webkit-user-select: text; }
-  .log::-webkit-scrollbar { width: 6px; }
-  .log::-webkit-scrollbar-thumb { background: #ffffff22; border-radius: 3px; }
-  .msg { padding: 4px 0; border-bottom: 1px dashed #ffffff0d; }
-  .msg .meta { font-size: 11px; color: var(--dim); }
-  .msg .meta b { font-weight: 600; margin-right: 6px; }
+  .dbtn { border: 1px solid rgba(255, 255, 255, 0.10); background: rgba(255, 255, 255, 0.055); color: var(--text);
+    cursor: pointer; font: inherit; font-size: 10.5px; padding: 2px 8px; border-radius: 999px;
+    transition: background .16s, border-color .16s; }
+  .dbtn:hover { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.2); }
+  .log { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 10px 8px; user-select: text; -webkit-user-select: text; }
+  .log::-webkit-scrollbar { width: 5px; }
+  .log::-webkit-scrollbar-track { background: transparent; }
+  .log::-webkit-scrollbar-thumb { background: linear-gradient(180deg, rgba(96, 165, 250, 0.45), rgba(52, 211, 153, 0.35)); border-radius: 999px; }
+  .msg { position: relative; margin: 4px 0; padding: 6px 9px 6px 11px; border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.06); background: rgba(255, 255, 255, 0.04); overflow: hidden; }
+  .msg::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2.5px;
+    border-radius: 2px; background: var(--listen); }
+  .msg.user { background: linear-gradient(90deg, rgba(52, 211, 153, 0.09), rgba(255, 255, 255, 0.03)); }
+  .msg.agent { background: linear-gradient(90deg, rgba(96, 165, 250, 0.09), rgba(255, 255, 255, 0.03)); }
+  .msg.agent::before { background: var(--speak); }
+  .msg .meta { font-size: 10.5px; color: var(--dim); display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+  .msg .meta b { font-weight: 600; }
   .msg.user .meta b { color: var(--listen); }
   .msg.agent .meta b { color: var(--speak); }
-  .msg .tag { color: var(--think); margin-left: 4px; }
-  .msg .src { color: var(--dim); margin-left: 4px; font-size: 10px; }
-  .msg .txt { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
-  .empty { color: var(--dim); font-size: 12px; padding: 10px 0; }
-  .composer { flex: none; display: flex; gap: 6px; padding: 6px 10px 8px; border-top: 1px solid var(--line); background: rgba(255,255,255,0.03); }
-  .composer input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: rgba(255,255,255,0.06);
-    color: var(--text); font: inherit; font-size: 12.5px; padding: 6px 9px; outline: none; user-select: text; -webkit-user-select: text; }
-  .composer input:focus { border-color: var(--listen); background: rgba(255,255,255,0.09); }
-  .composer input::placeholder { color: var(--dim); }
-  .composer button { flex: none; border: 0; border-radius: 8px; background: var(--listen); color: #0e1417; font: inherit;
-    font-size: 12px; font-weight: 600; padding: 0 12px; cursor: pointer; }
-  .composer button:hover { filter: brightness(1.08); }
-  .composer button:disabled { opacity: .45; cursor: default; }
+  .msg .tag, .msg .src { display: inline-block; padding: 0 5px; border-radius: 999px; font-size: 9.5px; line-height: 1.5; }
+  .msg .tag { color: var(--think); background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.22); }
+  .msg .src { color: #a5b4fc; background: rgba(129, 140, 248, 0.12); border: 1px solid rgba(129, 140, 248, 0.22); }
+  .msg .txt { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; margin-top: 2px; }
+  .empty { color: var(--dim); font-size: 12px; padding: 14px 0; text-align: center; }
+
+  .composer { flex: none; margin-top: auto; display: flex; align-items: center; gap: 6px; padding: 6px 10px 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.015), rgba(255, 255, 255, 0.05)); }
+  .card.typing-open .composer { animation: slideup .2s cubic-bezier(.22, 1, .36, 1); }
+  .composer input { flex: 1; min-width: 0; height: 30px; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 10px;
+    background: rgba(5, 9, 16, 0.55); color: var(--text); font: inherit; font-size: 12.5px; padding: 0 10px; outline: none;
+    user-select: text; -webkit-user-select: text;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.38);
+    transition: border-color .18s, box-shadow .18s, background .18s; }
+  .composer input:focus { border-color: rgba(52, 211, 153, 0.65); background: rgba(5, 9, 16, 0.72);
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.14), 0 0 14px rgba(52, 211, 153, 0.18), inset 0 1px 3px rgba(0, 0, 0, 0.38); }
+  .composer input::placeholder { color: rgba(152, 162, 179, 0.72); }
+  .composer #send { flex: none; height: 30px; border: 0; border-radius: 10px; padding: 0 12px; cursor: pointer;
+    background: linear-gradient(135deg, #34d399, #22d3ee); color: #04131a; font: inherit; font-size: 12px; font-weight: 700;
+    box-shadow: 0 2px 10px rgba(52, 211, 153, 0.26), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    transition: filter .16s, transform .1s; }
+  .composer #send:hover { filter: brightness(1.08); }
+  .composer #send:active { transform: scale(.96); }
+  .composer #send:disabled { opacity: .45; cursor: default; }
+  .composer #chatclose { flex: none; width: 26px; height: 26px; padding: 0; border-radius: 50%; cursor: pointer;
+    display: grid; place-items: center; font: inherit; font-size: 15px; line-height: 1;
+    color: var(--dim); border: 1px solid rgba(255, 255, 255, 0.10); background: rgba(255, 255, 255, 0.055);
+    transition: color .16s, background .16s, border-color .16s, box-shadow .16s; }
+  .composer #chatclose:hover { color: #fecaca; border-color: rgba(248, 113, 113, 0.45);
+    background: rgba(248, 113, 113, 0.16); box-shadow: 0 0 10px rgba(248, 113, 113, 0.2); }
+
+  /* 无障碍：减少动态效果 */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important;
+      transition-duration: .001ms !important; }
+  }
 </style>
 </head>
 <body>
 <div class="card" id="card" data-state="offline">
  <div class="bar" data-tauri-drag-region>
-  <div class="orb" id="orb" title="一直在听，可随时插话；点一下静音 / 取消静音">
-    <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+  <div class="top" data-tauri-drag-region>
+    <i class="sdot" aria-hidden="true"></i>
+    <span class="who" id="who">AgentVoice</span><span id="status">正在启动语音服务…</span>
+    <button class="hbtn" id="mini" type="button" title="一键缩小为迷你条 / 恢复（也可拖动任意边缘或角落自由缩放）">缩小</button>
+    <button class="hbtn" id="chatbtn" type="button" aria-pressed="false" title="展开窗口直接打字对话（与语音同一会话）">打字</button>
+    <button class="hbtn" id="hist" type="button" title="展开 / 收起本次会话的对话记录">记录 ▾</button>
+    <button class="hbtn" id="setbtn" type="button" title="打开本地配置后台：模型 URL / API Key / AI 实时承接 / 避让 / 音量">设置</button>
   </div>
-  <div class="mid" data-tauri-drag-region>
-    <div class="top" data-tauri-drag-region>
-      <span class="who" id="who">AgentVoice</span><span id="status">正在启动语音服务…</span>
-      <span class="badge" id="badge"></span>
-      <button class="hbtn" id="mini" title="一键缩小为迷你条 / 恢复（也可拖动任意边缘或角落自由缩放）">缩小</button>
-      <button class="hbtn" id="chatbtn" title="展开窗口直接打字对话（与语音同一会话）">打字</button>
-      <button class="hbtn" id="hist" title="展开 / 收起本次会话的对话记录">记录 ▾</button>
-      <button class="hbtn" id="setbtn" title="打开本地配置后台：模型 URL / API Key / AI 实时承接 / 避让 / 音量">设置</button>
+  <div class="stage">
+    <div class="orb" id="orb" title="一直在听，可随时插话；点一下静音 / 取消静音">
+      <span class="orb-ripple" aria-hidden="true"></span>
+      <span class="orb-core" aria-hidden="true"></span>
+      <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
     </div>
-    <div class="cap" id="cap" data-tauri-drag-region>agent 通过 MCP（或 av 命令）接入后，这里显示对话字幕。</div>
-    <div class="volrow" title="仅单独调节 AgentVoice 播报音量（不影响电脑其他软件声音）">
-      <button class="volbtn" id="volmute" type="button" title="单独静音 / 恢复 AgentVoice 播报声音">
-        <svg id="volico" viewBox="0 0 24 24"><path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/></svg>
-      </button>
-      <input class="volslider" id="vol" type="range" min="0" max="150" step="5" value="100" aria-label="AgentVoice 独立音量" />
-      <span class="volpct" id="volpct">100%</span>
-    </div>
-    <div class="moderow" data-tauri-drag-region>
-      <div class="modecap" id="modecap" role="group" aria-label="大脑模式切换">
-        <button type="button" data-v="direct" id="modeDirect">极速直连模式</button>
-        <button type="button" data-v="external" id="modeExternal">外部 Agent 模式</button>
+    <div class="mid" data-tauri-drag-region>
+      <div class="cap" id="cap" data-tauri-drag-region>agent 通过 MCP（或 av 命令）接入后，这里显示对话字幕。</div>
+      <div class="volrow" title="仅单独调节 AgentVoice 播报音量（不影响电脑其他软件声音）">
+        <button class="volbtn" id="volmute" type="button" title="单独静音 / 恢复 AgentVoice 播报声音">
+          <svg id="volico" viewBox="0 0 24 24"><path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/></svg>
+        </button>
+        <input class="volslider" id="vol" type="range" min="0" max="150" step="5" value="100" style="--pct:66.7%" aria-label="AgentVoice 独立音量" />
+        <span class="volpct" id="volpct">100%</span>
+      </div>
+      <div class="moderow" data-tauri-drag-region>
+        <div class="modecap" id="modecap" role="group" aria-label="大脑模式切换">
+          <button type="button" data-v="direct" id="modeDirect">极速直连模式</button>
+          <button type="button" data-v="external" id="modeExternal">外部 Agent 模式</button>
+        </div>
+        <span class="badge" id="badge"></span>
       </div>
     </div>
-  </div>
-  <div class="btns">
-    <button class="btn" id="mute" title="静音麦克风">
-      <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
-    </button>
-    <button class="btn" id="stop" title="让 agent 停止说话">
-      <svg viewBox="0 0 24 24"><path d="M7 7h10v10H7z"/></svg>
-    </button>
-    <button class="btn" id="close" title="关闭（同时关闭语音服务）">
-      <svg viewBox="0 0 24 24"><path d="M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>
-    </button>
+    <div class="btns">
+      <button class="btn" id="mute" type="button" title="静音麦克风">
+        <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+      </button>
+      <button class="btn" id="stop" type="button" title="让 agent 停止说话">
+        <svg viewBox="0 0 24 24"><path d="M7 7h10v10H7z"/></svg>
+      </button>
+      <button class="btn" id="close" type="button" title="关闭（同时关闭语音服务）">
+        <svg viewBox="0 0 24 24"><path d="M18.3 5.7 12 12l6.3 6.3-1.4 1.4L10.6 13.4 4.3 19.7 2.9 18.3 9.2 12 2.9 5.7 4.3 4.3l6.3 6.3 6.3-6.3z"/></svg>
+      </button>
+    </div>
   </div>
  </div>
  <div class="drawer" id="drawer">
   <div class="dhead">
     <span class="sid" id="sid" title="">当前会话</span>
     <span class="act">
-      <button class="dbtn" id="copy" title="把本次会话记录以 Markdown 复制到剪贴板">复制记录</button>
-      <button class="dbtn" id="newsess" title="开始新的会话（旧记录仍保存在 history 目录）">新会话</button>
+      <button class="dbtn" id="copy" type="button" title="把本次会话记录以 Markdown 复制到剪贴板">复制记录</button>
+      <button class="dbtn" id="newsess" type="button" title="开始新的会话（旧记录仍保存在 history 目录）">新会话</button>
     </span>
   </div>
   <div class="log" id="log"></div>
   <form class="composer" id="composer">
     <input id="txt" type="text" autocomplete="off" placeholder="打字对话，Enter 发送（与语音同一会话，静音也可用）…" />
     <button id="send" type="submit">发送</button>
+    <button id="chatclose" type="button" title="关闭打字输入 (Esc)" aria-label="关闭打字输入">×</button>
   </form>
  </div>
  <div class="grip" aria-hidden="true"></div>
@@ -220,7 +378,8 @@
 <div class="rz rz-se" data-dir="SouthEast"></div>
 <script>
 const API = "http://127.0.0.1:8765";
-const DEFAULT_W = 360, H_SMALL = 112, H_BIG = 420, MINI_W = 240, MINI_H = 74;
+const DEFAULT_W = 392, H_SMALL = 124, H_CHAT = 180, H_BIG = 432, MINI_W = 240, MINI_H = 74;
+const MIN_W = 236, MIN_H = 74;
 const SIZE_KEY = "agentvoice.winSize.v1";
 const $ = (id) => document.getElementById(id);
 const card = $("card"), orb = $("orb");
@@ -236,15 +395,20 @@ function loadSavedSizes() {
 function saveSizes(patch) {
   try { localStorage.setItem(SIZE_KEY, JSON.stringify({ ...loadSavedSizes(), ...patch })); } catch (_) {}
 }
-function curW() { return Math.max(220, Math.round(window.innerWidth || DEFAULT_W)); }
-function curH() { return Math.max(72, Math.round(window.innerHeight || H_SMALL)); }
+function curW() { return Math.max(MIN_W, Math.round(window.innerWidth || DEFAULT_W)); }
+function curH() { return Math.max(MIN_H, Math.round(window.innerHeight || H_SMALL)); }
 
 const VOL_SVG_ON = '<path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/>';
 const VOL_SVG_OFF = '<path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63Zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71ZM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3ZM12 4 9.91 6.09 12 8.18V4Z"/>';
 
+function volTrackPct(p) {
+  return Math.max(0, Math.min(100, (p / 150) * 100)).toFixed(1) + "%";
+}
+
 function renderVol(pct) {
   const p = Math.max(0, Math.min(150, Math.round(pct)));
   if (!draggingVol) $("vol").value = String(p);
+  $("vol").style.setProperty("--pct", volTrackPct(p));
   $("volpct").textContent = `${p}%`;
   $("volmute").classList.toggle("off", p === 0);
   $("volico").innerHTML = p === 0 ? VOL_SVG_OFF : VOL_SVG_ON;
@@ -283,9 +447,9 @@ function caption(kind, text, who) {
   c.textContent = text;
 }
 
-// ---------- 历史记录抽屉 ----------
+// ---------- 历史记录抽屉 + 独立打字开关 ----------
 let hist = { session_id: "", file_md: null, items: [] };
-let drawerOpen = false, resizing = 0;
+let typingOpen = false, histOpen = false, resizing = 0;
 
 function esc(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -294,7 +458,7 @@ function esc(s) {
 function renderHist() {
   $("sid").textContent = hist.session_id ? `会话 ${hist.session_id} · ${hist.items.length} 条` : "当前会话";
   $("sid").title = hist.file_md ? `完整记录：${hist.file_md}` : "未落盘（--no-history）";
-  if (!drawerOpen) return;
+  if (!histOpen) return;
   const log = $("log");
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
   log.innerHTML = hist.items.length ? hist.items.map((it) => {
@@ -305,6 +469,25 @@ function renderHist() {
       + `<div class="txt">${esc(it.text)}</div></div>`;
   }).join("") : '<div class="empty">本次会话还没有对话。</div>';
   if (atBottom || resizing) log.scrollTop = log.scrollHeight;
+}
+
+// 同步卡片显隐类名与按钮开关状态
+function applyOpenClasses() {
+  card.classList.toggle("typing-open", typingOpen);
+  card.classList.toggle("hist-open", histOpen);
+  card.classList.toggle("open", typingOpen || histOpen);
+  const cb = $("chatbtn");
+  cb.classList.toggle("on", typingOpen);
+  cb.setAttribute("aria-pressed", typingOpen ? "true" : "false");
+  cb.textContent = typingOpen ? "打字开" : "打字";
+  cb.title = typingOpen ? "关闭打字输入（再点一次或按 Esc）" : "展开窗口直接打字对话（与语音同一会话）";
+  const hb = $("hist");
+  hb.classList.toggle("on", histOpen);
+  hb.textContent = histOpen ? "记录 ▴" : "记录 ▾";
+}
+
+function focusInput() {
+  setTimeout(() => { try { $("txt").focus(); } catch (_) {} }, 40);
 }
 
 function tauriWin() {
@@ -349,36 +532,70 @@ async function toggleMini() {
     const th = (preMiniSize && preMiniSize.h) || saved.hSmall || H_SMALL;
     await animateSize(w, h, Math.max(300, tw), Math.max(H_SMALL, th));
   } else {
-    preMiniSize = { w, h: drawerOpen ? (saved.hSmall || H_SMALL) : h };
-    if (drawerOpen) {
-      drawerOpen = false;
-      $("card").classList.remove("open");
-      $("hist").classList.remove("on");
-      $("hist").textContent = "记录 ▾";
-    }
+    const wasOpen = typingOpen || histOpen;
+    preMiniSize = { w, h: wasOpen ? (saved.hSmall || H_SMALL) : h };
+    typingOpen = false;
+    histOpen = false;
+    applyOpenClasses();
     miniMode = true;
     await animateSize(w, h, MINI_W, MINI_H);
   }
   updateMiniBtn();
 }
 
+// 独立打字开关：关 → 开，开 → 再点关闭
+async function setTyping(open, focus = true) {
+  open = !!open;
+  if (typingOpen === open) {
+    if (open && focus) focusInput();
+    return;
+  }
+  const saved = loadSavedSizes();
+  const w = curW(), h = curH();
+  typingOpen = open;
+  applyOpenClasses();
+  if (!window.__TAURI__) {
+    if (open && focus) focusInput();
+    updateMiniBtn();
+    return;
+  }
+  if (open) {
+    miniMode = false;
+    if (!histOpen) {
+      const targetW = Math.max(w, 320);
+      await animateSize(w, h, targetW, H_CHAT);
+    }
+    if (focus) focusInput();
+  } else if (!histOpen) {
+    const targetH = Math.min(150, Math.max(MIN_H, saved.hSmall || H_SMALL));
+    await animateSize(w, h, w, targetH);
+  }
+  updateMiniBtn();
+}
+
+function toggleTyping() {
+  return setTyping(!typingOpen, true);
+}
+
 async function toggleHist() {
   const saved = loadSavedSizes();
   const w = curW(), h = curH();
-  drawerOpen = !drawerOpen;
-  $("hist").classList.toggle("on", drawerOpen);
-  $("hist").textContent = drawerOpen ? "记录 ▴" : "记录 ▾";
-  if (drawerOpen) {
+  histOpen = !histOpen;
+  applyOpenClasses();
+  if (!window.__TAURI__) {
+    if (histOpen) { renderHist(); $("log").scrollTop = $("log").scrollHeight; }
+    updateMiniBtn();
+    return;
+  }
+  if (histOpen) {
     miniMode = false;
     const targetW = Math.max(w, 320);
     const targetH = Math.max(260, saved.hBig || H_BIG);
     await animateSize(w, h, targetW, targetH);
-    $("card").classList.add("open");
     renderHist();
     $("log").scrollTop = $("log").scrollHeight;
   } else {
-    $("card").classList.remove("open");
-    const targetH = Math.min(150, Math.max(72, saved.hSmall || H_SMALL));
+    const targetH = typingOpen ? H_CHAT : Math.min(150, Math.max(MIN_H, saved.hSmall || H_SMALL));
     await animateSize(w, h, w, targetH);
   }
   updateMiniBtn();
@@ -437,11 +654,6 @@ function connect() {
 // 点状态球：静音 / 取消静音（默认一直在听）
 orb.onclick = () => post(st.muted ? "unmute" : "mute");
 
-async function openDrawer(focusInput) {
-  if (!drawerOpen) await toggleHist();
-  if (focusInput) setTimeout(() => $("txt").focus(), 40);
-}
-
 async function sendText(e) {
   if (e) e.preventDefault();
   const inp = $("txt");
@@ -469,7 +681,8 @@ $("volmute").onclick = () => post("volume_mute");
 $("vol").addEventListener("pointerdown", () => { draggingVol = true; });
 $("vol").addEventListener("pointerup", () => { draggingVol = false; });
 $("vol").addEventListener("input", (e) => {
-  const pct = Number(e.target.value);
+  const pct = Math.max(0, Math.min(150, Number(e.target.value)));
+  $("vol").style.setProperty("--pct", volTrackPct(pct));
   $("volpct").textContent = `${pct}%`;
   $("volmute").classList.toggle("off", pct === 0);
   $("volico").innerHTML = pct === 0 ? VOL_SVG_OFF : VOL_SVG_ON;
@@ -491,8 +704,9 @@ document.querySelectorAll("#modecap button").forEach((b) => {
   };
 });
 $("mini").onclick = toggleMini;
-$("chatbtn").onclick = () => openDrawer(true);
+$("chatbtn").onclick = toggleTyping;
 $("hist").onclick = toggleHist;
+$("chatclose").onclick = () => setTyping(false);
 // 设置：浏览器里直接新标签打开 /settings；Tauri 悬浮窗里让服务用系统默认浏览器打开
 function openSettings() {
   const local = /^https?:$/.test(location.protocol) && ["127.0.0.1", "localhost"].includes(location.hostname);
@@ -521,23 +735,22 @@ let saveTimer = 0;
 window.addEventListener("resize", () => {
   if (resizing) return;
   const w = curW(), h = curH();
-  if (h >= 190 && !drawerOpen) {
-    drawerOpen = true;
-    $("card").classList.add("open");
-    $("hist").classList.add("on");
-    $("hist").textContent = "记录 ▴";
+  if (h > 230 && !histOpen) {
+    histOpen = true;
+    applyOpenClasses();
     renderHist();
-  } else if (h <= 165 && drawerOpen) {
-    drawerOpen = false;
-    $("card").classList.remove("open");
-    $("hist").classList.remove("on");
-    $("hist").textContent = "记录 ▾";
+    $("log").scrollTop = $("log").scrollHeight;
+  } else if (h <= 145 && (histOpen || typingOpen)) {
+    histOpen = false;
+    typingOpen = false;
+    applyOpenClasses();
   }
   miniMode = (h <= 84 || w <= 265);
   updateMiniBtn();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    if (drawerOpen) saveSizes({ w, hBig: h });
+    if (histOpen) saveSizes({ w, hBig: h });
+    else if (typingOpen) saveSizes({ w, hChat: h });
     else if (!miniMode) saveSizes({ w, hSmall: h });
   }, 250);
 });
@@ -546,13 +759,20 @@ window.addEventListener("resize", () => {
 (() => {
   const tw = tauriWin();
   const saved = loadSavedSizes();
-  if (tw && saved.w && saved.hSmall && (saved.w !== DEFAULT_W || saved.hSmall !== H_SMALL)) {
-    tw.win.setSize(new tw.Size(Math.max(220, Math.min(960, saved.w)), Math.max(72, Math.min(200, saved.hSmall)))).catch(() => {});
+  const savedH = saved.hSmall ? Math.max(H_SMALL, Math.min(200, saved.hSmall)) : null;
+  if (tw && saved.w && savedH && (saved.w !== DEFAULT_W || savedH !== H_SMALL)) {
+    tw.win.setSize(new tw.Size(Math.max(MIN_W, Math.min(960, saved.w)), savedH)).catch(() => {});
   }
+  applyOpenClasses();
   updateMiniBtn();
 })();
 $("composer").onsubmit = sendText;
 $("txt").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    setTyping(false);
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     sendText();

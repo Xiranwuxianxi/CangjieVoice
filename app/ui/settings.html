@@ -266,6 +266,46 @@
   .result.ok { color: #6ee7b7; }
   .result.bad { color: #fca5a5; }
 
+  /* ============ 可用模型检测面板 ============ */
+  .model-panel { margin-top: 9px; padding: 11px 12px; border-radius: 14px; position: relative; overflow: hidden;
+    border: 1px solid rgba(125, 211, 252, .24);
+    background: linear-gradient(158deg, rgba(34, 48, 72, .56) 0%, rgba(14, 20, 34, .54) 46%, rgba(8, 12, 22, .62) 100%);
+    backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .13), inset 0 -1px 0 rgba(255, 255, 255, .03),
+      0 16px 34px -20px rgba(0, 0, 0, .85), 0 0 24px -14px rgba(56, 189, 248, .5);
+    animation: pop .32s cubic-bezier(.18, 1.35, .4, 1); }
+  .model-panel::before { content: ""; position: absolute; left: 14px; right: 14px; top: 0; height: 1px; pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .48), transparent); opacity: .6; }
+  .mp-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; line-height: 1.55; word-break: break-word; }
+  .mp-status.ok { color: #6ee7b7; }
+  .mp-status.warn { color: #fcd34d; padding: 8px 10px; border-radius: 11px;
+    background: linear-gradient(160deg, rgba(251, 191, 36, .13), rgba(248, 113, 113, .07));
+    border: 1px solid rgba(251, 191, 36, .36);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 6px 16px -10px rgba(251, 191, 36, .55); }
+  .mp-status.bad { color: #fca5a5; padding: 8px 10px; border-radius: 11px;
+    background: linear-gradient(160deg, rgba(248, 113, 113, .13), rgba(248, 113, 113, .05));
+    border: 1px solid rgba(248, 113, 113, .36);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 6px 16px -10px rgba(248, 113, 113, .5); }
+  .mp-status .mp-sub { flex-basis: 100%; color: var(--dim); font-size: 11.5px; }
+  .mp-search { margin-top: 9px; }
+  .mp-search input { padding: 7px 10px; font-size: 12px; border-radius: 10px; }
+  .model-chips { margin-top: 9px; display: flex; flex-wrap: wrap; gap: 6px; max-height: 190px; overflow: auto; padding: 2px 2px 5px; }
+  .model-chips::-webkit-scrollbar { width: 6px; height: 6px; }
+  .model-chips::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .14); border-radius: 999px; }
+  .model-chip { max-width: 100%; border: 1px solid var(--line2); border-radius: 999px; padding: 4px 11px;
+    font: inherit; font-size: 11.5px; cursor: pointer; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    background: linear-gradient(180deg, rgba(255, 255, 255, .085), rgba(255, 255, 255, .025));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .13), 0 4px 10px -6px rgba(0, 0, 0, .7);
+    transition: transform .2s cubic-bezier(.34, 1.56, .64, 1), color .18s, border-color .2s, background .2s, box-shadow .22s; }
+  .model-chip:hover { color: #f2fbff; transform: translateY(-2px); border-color: rgba(125, 211, 252, .55);
+    background: linear-gradient(180deg, rgba(125, 211, 252, .18), rgba(96, 165, 250, .08));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 0 8px 18px -8px rgba(0, 0, 0, .8), 0 0 16px -6px rgba(56, 189, 248, .6); }
+  .model-chip:active { transform: scale(.95); }
+  .model-chip.on { color: #04131c; font-weight: 650; border-color: transparent;
+    background: linear-gradient(135deg, #7dd3fc, #34d399 70%, #a7f3d0);
+    box-shadow: 0 5px 18px -3px rgba(52, 211, 153, .58), inset 0 1px 0 rgba(255, 255, 255, .62); }
+  .mp-empty { color: var(--dim2); font-size: 12px; padding: 4px 2px; }
+
   details { border: 1px solid var(--line); border-radius: 13px; padding: 9px 13px; margin: 6px 0 13px;
     background: rgba(255, 255, 255, .025); transition: border-color .2s, background .2s; }
   details:hover { border-color: var(--line2); }
@@ -563,15 +603,22 @@
           </div>
           <div class="hint" id="cKeyHint">密钥只保存在本机配置文件里，页面和接口只显示脱敏后的值。</div>
         </div>
-        <div class="two">
-          <div class="field">
-            <label for="cModel">模型名</label>
-            <input id="cModel" type="text" placeholder="例如 deepseek-chat / qwen-flash" autocomplete="off" spellcheck="false">
+        <div class="field">
+          <label for="cModel">模型名</label>
+          <div class="row">
+            <input id="cModel" type="text" list="cModelDatalist" placeholder="例如 deepseek-chat / qwen-flash" autocomplete="off" spellcheck="false">
+            <button class="btn blue sm" id="cFetchModels" type="button">检测模型列表</button>
           </div>
-          <div class="field">
-            <span class="lbl">慢思考</span>
-            <label class="switch"><input id="cThink" type="checkbox"><span class="tr"></span><span>开启（更慢，一般建议关闭）</span></label>
+          <datalist id="cModelDatalist"></datalist>
+          <div class="model-panel hidden" id="cModelPanel">
+            <div class="mp-status" data-role="status"></div>
+            <div class="mp-search hidden" data-role="searchwrap"><input type="text" data-role="search" placeholder="按关键词筛选模型…" autocomplete="off" spellcheck="false"></div>
+            <div class="model-chips" data-role="chips"></div>
           </div>
+        </div>
+        <div class="field">
+          <span class="lbl">慢思考</span>
+          <label class="switch"><input id="cThink" type="checkbox"><span class="tr"></span><span>开启（更慢，一般建议关闭）</span></label>
         </div>
         <details>
           <summary>高级：自定义结构模型（wire_format / 鉴权 / 额外请求头与请求体）</summary>
@@ -633,7 +680,16 @@
           </div>
           <div class="field">
             <label for="dModel">模型名（建议支持看图）</label>
-            <input id="dModel" type="text" placeholder="例如 qwen-vl-max" spellcheck="false" autocomplete="off">
+            <div class="row">
+              <input id="dModel" type="text" list="dModelDatalist" placeholder="例如 qwen-vl-max" spellcheck="false" autocomplete="off">
+              <button class="btn blue sm" id="dFetchModels" type="button">检测模型列表</button>
+            </div>
+            <datalist id="dModelDatalist"></datalist>
+            <div class="model-panel hidden" id="dModelPanel">
+              <div class="mp-status" data-role="status"></div>
+              <div class="mp-search hidden" data-role="searchwrap"><input type="text" data-role="search" placeholder="按关键词筛选模型…" autocomplete="off" spellcheck="false"></div>
+              <div class="model-chips" data-role="chips"></div>
+            </div>
           </div>
         </div>
         <div class="field">
@@ -779,6 +835,7 @@ function applyPreset(id) {
   }
   $("cWire").value = p.wire_format || "openai_chat";
   $("cAuth").value = id === "ollama" ? "none" : "";
+  invalidateModelCache("chat");
   renderPresets();
   $("cKey").focus();
 }
@@ -930,6 +987,11 @@ function render() {
   renderProfiles(s);
   renderStatus();
   syncAllRanges();
+  ["chat", "desktop"].forEach((which) => {
+    const c = modelCache[which];
+    if (c && c.key !== modelEndpointKey(which)) invalidateModelCache(which);
+    else renderModelPanel(which);
+  });
 }
 
 function endpointPatch(prefix, which) {
@@ -983,11 +1045,28 @@ async function load() {
 async function save(btn) {
   let patch;
   try { patch = collect(); } catch (e) { toast(e.message, "bad"); return null; }
+  for (const which of ["chat", "desktop"]) {
+    if (which === "desktop" && $("dReuse").checked) continue;
+    const mm = modelMismatch(which);
+    if (!mm) continue;
+    const cache = modelCache[which];
+    if (!cache.warned) {
+      cache.warned = true;
+      const p = modelPrefix(which);
+      const msg = `注意：模型 ${mm.cur} 不在刚检测到的可用列表中，可能报 404。如确认要用这个自定义模型，请再点一次保存。`;
+      const out = $(p + "Result");
+      if (out) { out.className = "result bad"; out.textContent = "⚠ " + msg; }
+      renderModelPanel(which);
+      toast(`注意：模型 ${mm.cur} 不在刚检测到的可用列表中，可能报 404`, "bad");
+      return null;
+    }
+  }
   if (btn) btn.disabled = true;
   try {
     const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify(patch) });
     if (j.error || j.ok === false) { toast("保存失败：" + (j.error || "未知错误"), "bad"); return null; }
     data = j; render();
+    Object.values(modelCache).forEach((c) => { if (c) c.warned = false; });
     if (patch.brain_mode) await api("/control", { method: "POST", body: JSON.stringify({ action: "brain_mode", value: patch.brain_mode }) });
     toast("已保存，立即生效 ✓", "ok");
     return j;
@@ -1020,6 +1099,220 @@ async function testConn(target) {
     else { out.className = "result bad"; out.textContent = `✗ ${r.error || "失败"}${r.latency_ms ? `（${Math.round(r.latency_ms)} ms）` : ""}`; }
   } catch (e) { out.className = "result bad"; out.textContent = "✗ " + e.message; }
   finally { btn.disabled = false; }
+}
+
+/* ================= 可用模型列表检测与校验 ================= */
+const modelCache = { chat: null, desktop: null };
+
+function modelPrefix(which) { return which === "chat" ? "c" : "d"; }
+
+function modelEndpointKey(which) {
+  const p = modelPrefix(which);
+  const authEl = $(p + "Auth");
+  return [$(p + "Base").value.trim(), $(p + "Wire").value, authEl ? authEl.value.trim() : ""].join("|");
+}
+
+function pickSuggestedModel(models) {
+  if (!models || !models.length) return "";
+  const hit = models.find((m) => /(flash|mini|chat)/i.test(m));
+  return hit || models[0];
+}
+
+function modelsRequestBody(which) {
+  if (which === "chat") {
+    const c = collect().chat;
+    return { target: "chat", base_url: c.base_url, model: c.model, wire_format: c.wire_format, auth: c.auth,
+             extra_headers: c.extra_headers, extra_body: c.extra_body, api_key: $("cKey").value.trim() };
+  }
+  if ($("dReuse").checked) return { target: "desktop" };
+  return { target: "desktop", base_url: $("dBase").value.trim(), model: $("dModel").value.trim(),
+           wire_format: $("dWire").value, api_key: $("dKey").value.trim() };
+}
+
+function fillModelDatalist(which, models) {
+  const dl = $(modelPrefix(which) + "ModelDatalist");
+  if (!dl) return;
+  dl.innerHTML = "";
+  for (const m of models || []) {
+    const o = document.createElement("option");
+    o.value = m;
+    dl.appendChild(o);
+  }
+}
+
+function invalidateModelCache(which) {
+  modelCache[which] = null;
+  fillModelDatalist(which, []);
+  const panel = $(modelPrefix(which) + "ModelPanel");
+  if (panel) panel.classList.add("hidden");
+}
+
+function renderModelChips(which) {
+  const p = modelPrefix(which);
+  const panel = $(p + "ModelPanel");
+  const cache = modelCache[which];
+  if (!panel || !cache) return;
+  const chipsBox = panel.querySelector('[data-role="chips"]');
+  const models = Array.isArray(cache.data && cache.data.models) ? cache.data.models : [];
+  const cur = $(p + "Model").value.trim();
+  const q = (cache.query || "").trim().toLowerCase();
+  const shown = q ? models.filter((m) => String(m).toLowerCase().includes(q)) : models;
+  chipsBox.innerHTML = "";
+  if (!shown.length) {
+    const e = document.createElement("div");
+    e.className = "mp-empty";
+    e.textContent = models.length ? "没有匹配的模型" : "该网关未返回模型列表";
+    chipsBox.appendChild(e);
+    return;
+  }
+  for (const m of shown) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "model-chip" + (cur && m === cur ? " on" : "");
+    b.textContent = m;
+    b.title = `点击填入模型 ${m}`;
+    b.onclick = () => chooseModel(which, m);
+    chipsBox.appendChild(b);
+  }
+}
+
+function renderModelPanel(which) {
+  const p = modelPrefix(which);
+  const panel = $(p + "ModelPanel");
+  const cache = modelCache[which];
+  if (!panel) return;
+  if (!cache || cache.key !== modelEndpointKey(which)) {
+    panel.classList.add("hidden");
+    return;
+  }
+  const r = cache.data || {};
+  const models = Array.isArray(r.models) ? r.models : [];
+  const cur = $(p + "Model").value.trim();
+  const ms = Math.max(0, Math.round(Number(r.latency_ms) || 0));
+  panel.classList.remove("hidden");
+  const st = panel.querySelector('[data-role="status"]');
+  const searchWrap = panel.querySelector('[data-role="searchwrap"]');
+  const search = panel.querySelector('[data-role="search"]');
+  st.innerHTML = "";
+  const line = (cls, text) => {
+    st.className = "mp-status " + cls;
+    const span = document.createElement("span");
+    span.textContent = text;
+    st.appendChild(span);
+    return span;
+  };
+  if (!r.ok) {
+    const fallbackNote = r.models_endpoint_supported === false ? "（/models 接口不可用，已回退单模型探活）" : "";
+    line("bad", `✗ ${r.error || "模型检测失败"}${fallbackNote}`);
+  } else if (r.models_endpoint_supported === false) {
+    if (r.verified) {
+      line("ok", `✓ 该网关不支持 /models 列表接口，但已实测当前模型可用（${ms} ms）`);
+      if (r.verify_reply) {
+        const sub = document.createElement("span");
+        sub.className = "mp-sub";
+        sub.textContent = `模型回复：${r.verify_reply}`;
+        st.appendChild(sub);
+      }
+    } else {
+      line("bad", `✗ 该网关不支持 /models 列表接口，单模型探活也未通过${r.error ? "：" + r.error : ""}`);
+    }
+  } else if (models.length) {
+    const inList = cur ? models.includes(cur) : null;
+    if (inList === true) {
+      line("ok", `✓ 当前模型在可用列表中（共 ${models.length} 个 · ${ms} ms）`);
+    } else if (inList === false) {
+      const suggested = pickSuggestedModel(models) || r.suggested_model || "";
+      const msg = (r.warning && cur === r.current_model)
+        ? r.warning
+        : `当前填入的模型「${cur}」不在该地址的可用列表中，直接调用可能报 404，建议从下方可用模型中选择`;
+      line("warn", "⚠ " + msg);
+      if (suggested && !models.includes(cur)) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn blue sm";
+        btn.textContent = `一键切换为推荐模型 ${suggested}`;
+        btn.onclick = () => chooseModel(which, suggested);
+        st.appendChild(btn);
+      }
+      if (r.verified === false) {
+        const sub = document.createElement("span");
+        sub.className = "mp-sub";
+        sub.textContent = "当前模型单模型探活也未通过" + (r.verify_reply ? `：${r.verify_reply}` : "");
+        st.appendChild(sub);
+      }
+    } else {
+      line("warn", `已检测到 ${models.length} 个可用模型（${ms} ms），当前未填写模型，可点击下方胶囊选择`);
+    }
+  } else {
+    line("warn", `已检测到 ${models.length} 个可用模型（${ms} ms），可点击下方胶囊选择`);
+  }
+  if (models.length > 6) {
+    searchWrap.classList.remove("hidden");
+    search.value = cache.query || "";
+  } else {
+    searchWrap.classList.add("hidden");
+  }
+  renderModelChips(which);
+}
+
+function chooseModel(which, m) {
+  const p = modelPrefix(which);
+  $(p + "Model").value = m;
+  const cache = modelCache[which];
+  if (cache) cache.warned = false;
+  renderModelPanel(which);
+  toast(`已填入模型 ${m}`, "ok");
+}
+
+function onModelInput(which) {
+  const cache = modelCache[which];
+  if (cache) cache.warned = false;
+  renderModelPanel(which);
+}
+
+async function fetchModels(which) {
+  const p = modelPrefix(which);
+  const btn = $(p + "FetchModels");
+  const panel = $(p + "ModelPanel");
+  const st = panel.querySelector('[data-role="status"]');
+  const chipsBox = panel.querySelector('[data-role="chips"]');
+  let body;
+  try { body = modelsRequestBody(which); } catch (e) {
+    panel.classList.remove("hidden");
+    st.className = "mp-status bad"; st.textContent = "✗ " + e.message;
+    chipsBox.innerHTML = "";
+    return;
+  }
+  btn.disabled = true; btn.textContent = "检测中…";
+  panel.classList.remove("hidden");
+  st.className = "mp-status"; st.textContent = "正在向网关请求可用模型列表…";
+  chipsBox.innerHTML = "";
+  panel.querySelector('[data-role="searchwrap"]').classList.add("hidden");
+  try {
+    const r = await api("/api/settings/models", { method: "POST", body: JSON.stringify(body) });
+    if (r.error && r.ok !== true && !Array.isArray(r.models)) throw new Error(r.error);
+    modelCache[which] = { key: modelEndpointKey(which), data: r, query: "", warned: false };
+    fillModelDatalist(which, r.models || []);
+    renderModelPanel(which);
+    if (r.ok) toast(`已检测到 ${r.count || (r.models || []).length} 个可用模型`, "ok");
+    else toast("模型检测未通过：" + (r.error || "未知错误"), "bad");
+  } catch (e) {
+    modelCache[which] = null;
+    panel.classList.remove("hidden");
+    st.className = "mp-status bad"; st.textContent = "✗ " + e.message;
+    chipsBox.innerHTML = "";
+  } finally { btn.disabled = false; btn.textContent = "检测模型列表"; }
+}
+
+function modelMismatch(which) {
+  const cache = modelCache[which];
+  if (!cache || cache.key !== modelEndpointKey(which)) return null;
+  const models = Array.isArray(cache.data && cache.data.models) ? cache.data.models : [];
+  if (!models.length) return null;
+  const p = modelPrefix(which);
+  const cur = $(p + "Model").value.trim();
+  if (!cur || models.includes(cur)) return null;
+  return { which, cur };
 }
 
 async function tryAck() {
@@ -1064,12 +1357,30 @@ function eye(inputId, btnId) {
 eye("cKey", "cKeyEye"); eye("dKey", "dKeyEye");
 $("cKeyClear").onclick = () => { clearKey.chat = !clearKey.chat; $("cKey").value = ""; keyBadge("cKeyBadge", null, data.settings.chat, "chat"); };
 $("dKeyClear").onclick = () => { clearKey.desktop = !clearKey.desktop; $("dKey").value = ""; keyBadge("dKeyBadge", null, data.settings.desktop, "desktop"); };
-$("cBase").addEventListener("input", () => { if (chatPreset !== "custom") { chatPreset = "custom"; renderPresets(); } });
-$("dReuse").onchange = () => $("dOwn").classList.toggle("hidden", $("dReuse").checked);
+$("cBase").addEventListener("input", () => { if (chatPreset !== "custom") { chatPreset = "custom"; renderPresets(); } invalidateModelCache("chat"); });
+$("cWire").addEventListener("change", () => invalidateModelCache("chat"));
+$("cAuth").addEventListener("input", () => invalidateModelCache("chat"));
+$("dBase").addEventListener("input", () => invalidateModelCache("desktop"));
+$("dWire").addEventListener("change", () => invalidateModelCache("desktop"));
+$("dReuse").onchange = () => { $("dOwn").classList.toggle("hidden", $("dReuse").checked); invalidateModelCache("desktop"); };
 $("dPreset").onchange = () => {
   const p = data.presets[$("dPreset").value];
   if (p && $("dPreset").value !== "custom") { $("dBase").value = p.base_url; $("dModel").value = p.model; $("dWire").value = p.wire_format; }
+  invalidateModelCache("desktop");
 };
+["chat", "desktop"].forEach((which) => {
+  const p = modelPrefix(which);
+  const panel = $(p + "ModelPanel");
+  const search = panel.querySelector('[data-role="search"]');
+  search.addEventListener("input", () => {
+    const cache = modelCache[which];
+    if (!cache) return;
+    cache.query = search.value;
+    renderModelChips(which);
+  });
+  $(p + "FetchModels").onclick = () => fetchModels(which);
+  $(p + "Model").addEventListener("input", () => onModelInput(which));
+});
 $("aDelay").oninput = () => { $("aDelayV").textContent = Number($("aDelay").value).toFixed(2) + "s"; syncRange($("aDelay")); };
 $("aTimeout").oninput = () => { $("aTimeoutV").textContent = Number($("aTimeout").value).toFixed(1) + "s"; syncRange($("aTimeout")); };
 $("pVol").oninput = () => { $("pVolV").textContent = $("pVol").value + "%"; syncRange($("pVol")); };

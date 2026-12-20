@@ -24,6 +24,7 @@
   GET  /api/settings                  → 脱敏配置 + 预设 + 配置文件路径 + 服务状态
   POST /api/settings                  → 校验并保存，热更新拟人承接 / 媒体避让 / 音量 / 清理策略
   POST /api/settings/test             → 测试 URL + Key + Model 连通与首响延迟
+  POST /api/settings/models           → 检测该地址可用模型列表并校验当前填入的模型
   POST /api/settings/preview_ack      → 试一句 AI 实时承接
   POST /api/settings/profiles {"action":"save|switch","name"} / DELETE /api/settings/profiles {"name"}
 
@@ -855,8 +856,8 @@ class VoiceService:
         self.emit("settings", **self.settings.public_dict())
         return self.settings_payload()
 
-    def test_settings_connection(self, body: dict) -> dict:
-        """POST /api/settings/test：表单里的值优先，空的 / 掩码的密钥沿用已保存的（结果一律脱敏）。"""
+    def _resolve_settings_cfg(self, body: dict):
+        """按表单优先 + 空的 / 掩码的密钥沿用已保存配置组装接入段（不含任何界面相关字样）。"""
         saved = self.settings.endpoint_for(str(body.get("target") or "chat"))
         cfg = dict(saved)
         for k in ("base_url", "model", "wire_format", "auth", "thinking"):
@@ -865,10 +866,7 @@ class VoiceService:
                 cfg[k] = v.strip().rstrip("/") if k == "base_url" else v.strip()
         for k in ("extra_headers", "extra_body"):
             if k in body:
-                try:
-                    cfg[k] = settings_store._as_dict(body[k], k)
-                except SettingsError as e:
-                    return {"ok": False, "latency_ms": 0.0, "reply": "", "error": str(e)}
+                cfg[k] = settings_store._as_dict(body[k], k)
         key = body.get("api_key")
         if isinstance(key, str) and key.strip() and settings_store.MASK not in key:
             cfg["api_key"] = key.strip()
@@ -876,9 +874,38 @@ class VoiceService:
             ep = self.smart_ack.endpoint()
             if ep:
                 cfg.update(ep)
+        return cfg, saved
+
+    def test_settings_connection(self, body: dict) -> dict:
+        """POST /api/settings/test：表单里的值优先，空的 / 掩码的密钥沿用已保存的（结果一律脱敏）。"""
+        try:
+            cfg, saved = self._resolve_settings_cfg(body)
+        except SettingsError as e:
+            return {"ok": False, "latency_ms": 0.0, "reply": "", "error": str(e)}
         r = settings_store.test_connection(cfg, transport=self.settings_transport)
         secrets = tuple(x for x in (str(cfg.get("api_key") or ""), str(saved.get("api_key") or "")) if x)
         return {k: (settings_store.redact(v, secrets) if isinstance(v, str) else v) for k, v in r.items()}
+
+    def list_settings_models(self, body: dict) -> dict:
+        """POST /api/settings/models：检测可用模型列表并按需校验当前模型（表单优先，结果一律脱敏）。"""
+        try:
+            cfg, saved = self._resolve_settings_cfg(body)
+        except SettingsError as e:
+            return {"ok": False, "error": str(e), "models": [], "count": 0, "current_model": "",
+                    "current_in_list": None, "suggested_model": "", "warning": "", "verified": None,
+                    "verify_reply": "", "latency_ms": 0.0, "base_url": "", "models_endpoint_supported": False}
+        r = settings_store.list_models(cfg, transport=self.settings_transport,
+                                       verify_current=bool(body.get("verify_current")))
+        secrets = tuple(x for x in (str(cfg.get("api_key") or ""), str(saved.get("api_key") or "")) if x)
+        out = {}
+        for k, v in r.items():
+            if isinstance(v, str):
+                out[k] = settings_store.redact(v, secrets)
+            elif isinstance(v, list):
+                out[k] = [settings_store.redact(x, secrets) if isinstance(x, str) else x for x in v]
+            else:
+                out[k] = v
+        return out
 
     def open_settings(self) -> str:
         url = f"http://127.0.0.1:{self.port}/settings"
@@ -1391,6 +1418,8 @@ def make_handler(svc: VoiceService):
                     return self._json({"ok": True, **svc.apply_settings(patch)})
                 if path == "/api/settings/test":
                     return self._json(svc.test_settings_connection(body))
+                if path == "/api/settings/models":
+                    return self._json(svc.list_settings_models(body))
                 if path == "/api/settings/preview_ack":
                     text = str(body.get("text") or "").strip()[:300]
                     if not text:

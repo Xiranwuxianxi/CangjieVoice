@@ -47,7 +47,7 @@ PROFILE_NAME_RE = re.compile(r"^[\w\u4e00-\u9fff .\-]{1,40}$")
 PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
     "bailian": {"label": "阿里云百炼", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
                 "model": "qwen-flash", "wire_format": "openai_chat", "auth": "bearer",
-                "note": "OpenAI 兼容模式；也可填百炼上的 DeepSeek 等模型名"},
+                "note": "OpenAI 兼容模式；也可填百炼上的 DeepSeek 等模型名。注意：Token Plan 地址可用模型与通用百炼不同，建议先点「检测模型列表」选可用模型"},
     "deepseek": {"label": "DeepSeek 官方", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat",
                  "wire_format": "openai_chat", "auth": "bearer", "note": "OpenAI 兼容"},
     "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "gpt-4.1-mini",
@@ -886,6 +886,190 @@ def chat_once(cfg: Mapping[str, Any], system: str, user: str, max_tokens: int = 
     return parse_reply(str(cfg.get("wire_format") or "openai_chat"), data)
 
 
+def build_models_request(cfg: Mapping[str, Any]) -> Tuple[str, Dict[str, str]]:
+    """按 wire_format 组装拉取可用模型列表的 GET (url, headers)。"""
+    wire = str(cfg.get("wire_format") or "openai_chat")
+    base = str(cfg.get("base_url") or "").rstrip("/")
+    key = str(cfg.get("api_key") or "")
+    auth = str(cfg.get("auth") or "") or _default_auth(wire)
+    headers: Dict[str, str] = {"Accept": "application/json"}
+    if wire == "anthropic":
+        if base.endswith("/messages"):
+            base = base[:-len("/messages")]
+        elif "/models/" in base:
+            base = base.split("/models/", 1)[0]
+        url = base if base.endswith("/models") else base + "/models"
+        headers["anthropic-version"] = "2023-06-01"
+    elif wire == "gemini":
+        if base.endswith(":generateContent"):
+            base = base[:-len(":generateContent")]
+        if "/models/" in base:
+            base = base.split("/models/", 1)[0]
+        url = base if base.endswith("/models") else base + "/models"
+    else:  # openai_chat / openai_responses / custom_http
+        for suffix in ("/chat/completions", "/responses"):
+            if base.endswith(suffix):
+                base = base[:-len(suffix)]
+                break
+        url = base if base.endswith("/models") else base + "/models"
+    if key:
+        a = auth.lower()
+        if a == "bearer":
+            headers["Authorization"] = f"Bearer {key}"
+        elif a == "x-api-key":
+            headers["x-api-key"] = key
+        elif a == "query":
+            url += ("&" if "?" in url else "?") + "key=" + urllib.parse.quote(key, safe="")
+        elif a.startswith("header:"):
+            headers[auth.split(":", 1)[1].strip()] = key
+    for hk, hv in (cfg.get("extra_headers") or {}).items():
+        headers[str(hk)] = str(hv)
+    return url, headers
+
+
+def get_json(url: str, headers: Dict[str, str], timeout: float, transport: Any = None) -> Any:
+    """GET 并解析 JSON。transport 可注入 mock：需有 get(url, headers, timeout) → 带 read() 的响应。"""
+    if transport is not None and callable(getattr(transport, "get", None)):
+        resp = transport.get(url, headers, timeout)
+        try:
+            raw = resp.read()
+        finally:
+            fin = getattr(resp, "finish", None)
+            if callable(fin):
+                fin(drain=True)
+    else:
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
+            raw = r.read()
+    if isinstance(raw, str):
+        raw = raw.encode("utf-8")
+    return json.loads(raw.decode("utf-8", "replace") or "{}")
+
+
+def parse_model_ids(data: Any) -> list:
+    """兼容 OpenAI / 百炼 / DeepSeek / Anthropic / Gemini / Ollama 的模型列表 JSON，去重保序。"""
+    entries: list = []
+    if isinstance(data, list):
+        entries = data
+    elif isinstance(data, dict):
+        if isinstance(data.get("data"), list):
+            entries = data["data"]
+        elif isinstance(data.get("models"), list):
+            entries = data["models"]
+        elif isinstance(data.get("data"), dict) and isinstance(data["data"].get("models"), list):
+            entries = data["data"]["models"]
+    out: list = []
+    seen = set()
+    for item in entries:
+        s = ""
+        if isinstance(item, str):
+            s = item.strip()
+        elif isinstance(item, dict):
+            for k in ("id", "name", "model"):
+                v = item.get(k)
+                if isinstance(v, str) and v.strip():
+                    s = v.strip()
+                    break
+        if s.startswith("models/"):
+            s = s[len("models/"):].strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _suggest_model(models: list) -> str:
+    for m in models:
+        low = str(m).lower()
+        if "flash" in low or "mini" in low or "chat" in low:
+            return str(m)
+    return str(models[0]) if models else ""
+
+
+def list_models(cfg: Mapping[str, Any], transport: Any = None, timeout: float = 10.0,
+                verify_current: bool = False) -> Dict[str, Any]:
+    """GET /models 检测该网关可用模型列表，并校验当前填入的模型是否在其中。
+
+    /models 返回 404 / 405 / 501 或空列表且有当前模型时，自动回退单模型探活（test_connection）。
+    返回值所有字符串一律脱敏。"""
+    cfg = dict(cfg or {})
+    api_key = str(cfg.get("api_key") or "")
+    secrets = tuple(s for s in (api_key,) if s)
+    base_url = str(cfg.get("base_url") or "").strip()
+    current_model = str(cfg.get("model") or "").strip()
+    out: Dict[str, Any] = {
+        "ok": False, "models": [], "count": 0, "current_model": current_model, "current_in_list": None,
+        "suggested_model": "", "warning": "", "verified": None, "verify_reply": "", "latency_ms": 0.0,
+        "error": "", "base_url": base_url, "models_endpoint_supported": True,
+    }
+    if not base_url:
+        out["error"] = "请先填写 Base URL"
+        return out
+    if not api_key and str(cfg.get("auth") or "") != "none":
+        out["error"] = "请先填写 API Key（本地 Ollama 等无需密钥的服务请把鉴权设为 none）"
+        return out
+    t0 = time.perf_counter()
+    models: list = []
+    list_error = ""
+    unsupported = False
+    try:
+        url, headers = build_models_request(cfg)
+        data = get_json(url, headers, timeout, transport)
+        models = parse_model_ids(data)
+    except Exception as e:  # noqa: BLE001 - 任何失败都转成脱敏后的提示
+        list_error = describe_error(e, secrets)
+        unsupported = isinstance(e, urllib.error.HTTPError) and e.code in (404, 405, 501)
+    if unsupported or not models:
+        if current_model and (unsupported or not list_error):
+            r = test_connection(cfg, transport=transport, timeout=timeout)
+            out["models_endpoint_supported"] = False
+            out["verified"] = bool(r.get("ok"))
+            out["verify_reply"] = redact(str(r.get("reply") or ""), secrets)[:120]
+            if r.get("ok"):
+                out["ok"] = True
+                out["warning"] = "该网关不支持 /models 列表接口，但已实测当前模型可用"
+                out["error"] = ""
+            else:
+                out["ok"] = False
+                out["error"] = redact(str(r.get("error") or "") or list_error or "模型探活失败", secrets)[:400]
+        else:
+            out["models_endpoint_supported"] = not unsupported
+            out["error"] = redact(list_error or "该地址未返回可用模型列表", secrets)[:400]
+        out["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        out["current_model"] = redact(current_model, secrets)
+        out["base_url"] = redact(base_url, secrets)
+        return out
+    models = [redact(m, secrets) for m in models]
+    out["ok"] = True
+    out["models"] = models
+    out["count"] = len(models)
+    cur = redact(current_model, secrets)
+    if cur:
+        in_list = cur in models
+        out["current_in_list"] = in_list
+        if not in_list:
+            suggested = _suggest_model(models)
+            out["suggested_model"] = suggested
+            out["warning"] = redact(
+                f"当前填入的模型「{current_model}」不在该地址的可用列表中，直接调用可能报 404，建议从下方可用模型中选择", secrets)
+            if suggested:
+                out["warning"] += f"（推荐：{suggested}）"
+    else:
+        out["suggested_model"] = _suggest_model(models)
+    if verify_current and current_model:
+        r = test_connection(cfg, transport=transport, timeout=timeout)
+        out["verified"] = bool(r.get("ok"))
+        out["verify_reply"] = redact(str(r.get("reply") or ""), secrets)[:120]
+        if not r.get("ok"):
+            err = redact(str(r.get("error") or ""), secrets)[:300]
+            note = "当前模型实测未通过" + (f"：{err}" if err else "")
+            out["warning"] = (out["warning"] + "；" + note) if out["warning"] else note
+    out["latency_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+    out["current_model"] = cur
+    out["base_url"] = redact(base_url, secrets)
+    return out
+
+
 def test_connection(cfg: Mapping[str, Any], transport: Any = None, timeout: float = 12.0) -> Dict[str, Any]:
     """发一个极小请求（max_tokens=16，关闭慢思考）测连通与首响延迟。返回值与错误一律脱敏。"""
     cfg = dict(cfg or {})
@@ -914,6 +1098,6 @@ def test_connection(cfg: Mapping[str, Any], transport: Any = None, timeout: floa
     return out
 
 
-__all__ = ["ASSIST_TIERS", "CURSOR_PRESETS", "CURSOR_THEMES", "PROVIDER_PRESETS", "SettingsError", "SettingsStore", "WIRE_FORMATS", "build_request", "chat_once",
-           "default_config_path", "default_settings", "endpoint_usable", "mask_key", "parse_reply",
+__all__ = ["ASSIST_TIERS", "CURSOR_PRESETS", "CURSOR_THEMES", "PROVIDER_PRESETS", "SettingsError", "SettingsStore", "WIRE_FORMATS", "build_models_request", "build_request", "chat_once",
+           "default_config_path", "default_settings", "endpoint_usable", "get_json", "list_models", "mask_key", "parse_model_ids", "parse_reply",
            "public_endpoint", "read_opencode_fallback", "redact", "resolve_chat_endpoint", "test_connection"]

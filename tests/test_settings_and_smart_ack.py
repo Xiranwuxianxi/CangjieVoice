@@ -66,6 +66,31 @@ class FakeTransport:
         return FakeResp({"choices": [{"message": {"role": "assistant", "content": self.reply}}]})
 
 
+class FakeModelTransport:
+    """模拟模型列表 GET + 单模型探活 POST，记录全部请求。"""
+
+    def __init__(self, models_payload=None, models_exc=None, reply="ok", post_exc=None):
+        self.models_payload = models_payload
+        self.models_exc = models_exc
+        self.reply = reply
+        self.post_exc = post_exc
+        self.get_calls: list[dict] = []
+        self.post_calls: list[dict] = []
+
+    def get(self, url, headers, timeout):
+        self.get_calls.append({"url": url, "headers": dict(headers), "timeout": timeout})
+        if self.models_exc is not None:
+            raise self.models_exc
+        return FakeResp(self.models_payload)
+
+    def post(self, url, body, headers, timeout):
+        self.post_calls.append({"url": url, "body": json.loads(body.decode("utf-8")), "headers": dict(headers),
+                                "timeout": timeout})
+        if self.post_exc is not None:
+            raise self.post_exc
+        return FakeResp({"choices": [{"message": {"role": "assistant", "content": self.reply}}]})
+
+
 class FakeVoice:
     sr = 16000
     engine_name = "fake"
@@ -305,6 +330,131 @@ class TestSettingsStore(unittest.TestCase):
         self.assertTrue(ta.calls[0]["url"].endswith("/messages"))
 
 
+class TestListModels(unittest.TestCase):
+    def cfg(self, **kw):
+        base = {"base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "api_key": FAKE_KEY, "model": "qwen-flash", "wire_format": "openai_chat"}
+        base.update(kw)
+        return base
+
+    def test_openai_list_warns_and_suggests(self):
+        t = FakeModelTransport({"data": [{"id": "deepseek-v4.1-flash-1214"}, {"id": "glm-5.4"}]})
+        r = ss.list_models(self.cfg(), transport=t)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["models"], ["deepseek-v4.1-flash-1214", "glm-5.4"])
+        self.assertEqual(r["count"], 2)
+        self.assertIs(r["current_in_list"], False)
+        self.assertEqual(r["suggested_model"], "deepseek-v4.1-flash-1214")
+        self.assertIn("qwen-flash", r["warning"])
+        self.assertIn("404", r["warning"])
+        self.assertTrue(r["models_endpoint_supported"])
+        self.assertEqual(t.get_calls[0]["url"],
+                         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/models")
+        self.assertEqual(t.get_calls[0]["headers"]["Authorization"], f"Bearer {FAKE_KEY}")
+        self.assertNotIn(FAKE_KEY, json.dumps(r))
+
+    def test_current_in_list_no_warning(self):
+        t = FakeModelTransport({"data": [{"id": "deepseek-v4.1-flash-1214"}, {"id": "glm-5.4"}]})
+        r = ss.list_models(self.cfg(model="glm-5.4"), transport=t)
+        self.assertTrue(r["ok"])
+        self.assertIs(r["current_in_list"], True)
+        self.assertEqual(r["warning"], "")
+        self.assertEqual(r["suggested_model"], "")
+
+    def test_gemini_models_prefix_stripped(self):
+        t = FakeModelTransport({"models": [{"name": "models/gemini-2.5-flash"},
+                                            {"name": "models/gemini-2.5-pro"}]})
+        cfg = {"base_url": "https://generativelanguage.googleapis.com/v1beta",
+               "api_key": FAKE_KEY, "model": "gemini-2.5-flash", "wire_format": "gemini",
+               "auth": "header:x-goog-api-key"}
+        r = ss.list_models(cfg, transport=t)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["models"], ["gemini-2.5-flash", "gemini-2.5-pro"])
+        self.assertIs(r["current_in_list"], True)
+        self.assertEqual(t.get_calls[0]["url"], "https://generativelanguage.googleapis.com/v1beta/models")
+        self.assertEqual(t.get_calls[0]["headers"]["x-goog-api-key"], FAKE_KEY)
+
+    def test_build_models_request_variants(self):
+        u, h = ss.build_models_request({"base_url": "https://x.test/v1/chat/completions", "api_key": "k",
+                                        "wire_format": "openai_chat"})
+        self.assertEqual(u, "https://x.test/v1/models")
+        self.assertEqual(h["Authorization"], "Bearer k")
+        u, _ = ss.build_models_request({"base_url": "https://x.test/v1/responses", "api_key": "k",
+                                        "wire_format": "openai_responses"})
+        self.assertEqual(u, "https://x.test/v1/models")
+        u, h = ss.build_models_request({"base_url": "https://api.anthropic.com/v1/messages", "api_key": "k",
+                                        "wire_format": "anthropic"})
+        self.assertEqual(u, "https://api.anthropic.com/v1/models")
+        self.assertEqual(h["x-api-key"], "k")
+        self.assertEqual(h["anthropic-version"], "2023-06-01")
+        u, h = ss.build_models_request({"base_url": "https://g.test/v1beta/models/gemini-2.5-flash:generateContent",
+                                        "api_key": "k", "wire_format": "gemini", "auth": "query"})
+        self.assertEqual(u, "https://g.test/v1beta/models?key=k")
+        u, _ = ss.build_models_request({"base_url": "https://x.test/v1/models", "api_key": "k",
+                                        "wire_format": "custom_http"})
+        self.assertEqual(u, "https://x.test/v1/models")
+
+    def test_404_falls_back_to_probe(self):
+        err = urllib.error.HTTPError("u", 404, "Not Found", None, __import__("io").BytesIO(b'{"error":"nope"}'))
+        t = FakeModelTransport(models_exc=err, reply="ok")
+        r = ss.list_models(self.cfg(), transport=t)
+        self.assertTrue(r["ok"])
+        self.assertFalse(r["models_endpoint_supported"])
+        self.assertIs(r["verified"], True)
+        self.assertIn("不支持 /models", r["warning"])
+        self.assertEqual(len(t.post_calls), 1)
+        self.assertEqual(t.post_calls[0]["body"]["max_tokens"], 16)
+        self.assertNotIn(FAKE_KEY, json.dumps(r))
+
+        # 探活也失败：给出脱敏后的真实报错
+        err2 = urllib.error.HTTPError("u", 404, "Model not exist", None,
+                                      __import__("io").BytesIO(b'{"error":"Model not exist"}'))
+        t2 = FakeModelTransport(models_exc=err, post_exc=err2)
+        r2 = ss.list_models(self.cfg(), transport=t2)
+        self.assertFalse(r2["ok"])
+        self.assertFalse(r2["models_endpoint_supported"])
+        self.assertIs(r2["verified"], False)
+        self.assertIn("404", r2["error"])
+        self.assertIn("Model not exist", r2["error"])
+
+        # 空列表同样回退探活
+        t3 = FakeModelTransport({"data": []}, reply="ok")
+        r3 = ss.list_models(self.cfg(), transport=t3)
+        self.assertTrue(r3["ok"])
+        self.assertFalse(r3["models_endpoint_supported"])
+        self.assertIs(r3["verified"], True)
+
+    def test_redacts_secrets_in_error_and_payload(self):
+        t = FakeModelTransport(models_exc=RuntimeError(f"boom {FAKE_KEY} and {FAKE_KEY2}"))
+        r = ss.list_models(self.cfg(), transport=t)
+        self.assertFalse(r["ok"])
+        self.assertNotIn(FAKE_KEY, json.dumps(r))
+        self.assertNotIn(FAKE_KEY2, json.dumps(r))
+        # 404 回退探活报错里带密钥
+        err = urllib.error.HTTPError("u", 404, "Not Found", None,
+                                     __import__("io").BytesIO(f'{{"error":"bad {FAKE_KEY} {FAKE_KEY2}"}}'.encode()))
+        t2 = FakeModelTransport(models_exc=err, post_exc=err)
+        r2 = ss.list_models(self.cfg(), transport=t2)
+        self.assertFalse(r2["ok"])
+        body = json.dumps(r2)
+        self.assertNotIn(FAKE_KEY, body)
+        self.assertNotIn(FAKE_KEY2, body)
+
+    def test_missing_base_or_key(self):
+        r = ss.list_models({"base_url": "", "api_key": FAKE_KEY, "model": "m"})
+        self.assertFalse(r["ok"])
+        self.assertIn("Base URL", r["error"])
+        r2 = ss.list_models({"base_url": "https://x.test/v1", "api_key": "", "model": "m"})
+        self.assertFalse(r2["ok"])
+        self.assertIn("API Key", r2["error"])
+        # auth=none 的本地服务不需要密钥
+        t = FakeModelTransport({"models": [{"model": "qwen2.5:7b"}]})
+        r3 = ss.list_models({"base_url": "http://127.0.0.1:11434/v1", "api_key": "", "model": "qwen2.5:7b",
+                             "auth": "none"}, transport=t)
+        self.assertTrue(r3["ok"])
+        self.assertEqual(r3["models"], ["qwen2.5:7b"])
+
+
 # ================================================================== SmartAckEngine
 
 class TestSmartAck(unittest.TestCase):
@@ -523,6 +673,9 @@ class TestSettingsHttp(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("AgentVoice 设置", html)
         self.assertIn("/api/settings", html)
+        self.assertIn("/api/settings/models", html)
+        self.assertIn("cFetchModels", html)
+        self.assertIn("dFetchModels", html)
         self.svc.settings.update({"chat": {"base_url": "https://x.test/v1", "api_key": FAKE_KEY, "model": "m"}})
         st, j = self.req("GET", "/api/settings")
         self.assertEqual(st, 200)
@@ -574,6 +727,38 @@ class TestSettingsHttp(unittest.TestCase):
         self.assertEqual(ok.calls[0]["body"]["max_tokens"], 16)
         st, j = self.req("POST", "/api/settings/test", {"target": "desktop"})  # reuse_chat 默认复用
         self.assertTrue(j["ok"], j)
+
+    def test_models_endpoint(self):
+        self.svc.settings.update({"chat": {"base_url": "https://x.test/v1", "api_key": FAKE_KEY,
+                                            "model": "qwen-flash"}})
+        t = FakeModelTransport({"data": [{"id": "deepseek-v4.1-flash-1214"}, {"id": "glm-5.4"}]})
+        self.svc.settings_transport = t
+        # 掩码密钥 → 沿用已保存的 FAKE_KEY
+        st, j = self.req("POST", "/api/settings/models", {"api_key": "sk-****...WXYZ", "model": "qwen-flash"})
+        self.assertEqual(st, 200, j)
+        self.assertTrue(j["ok"])
+        self.assertIs(j["current_in_list"], False)
+        self.assertEqual(j["suggested_model"], "deepseek-v4.1-flash-1214")
+        self.assertIn("qwen-flash", j["warning"])
+        self.assertEqual(t.get_calls[0]["url"], "https://x.test/v1/models")
+        self.assertEqual(t.get_calls[0]["headers"]["Authorization"], f"Bearer {FAKE_KEY}")
+        self.assertNotIn(FAKE_KEY, json.dumps(j))
+        # 表单优先：新 Base URL + 新密钥
+        t2 = FakeModelTransport({"data": [{"id": "m-new"}]})
+        self.svc.settings_transport = t2
+        st, j = self.req("POST", "/api/settings/models",
+                         {"base_url": "https://form.test/v1", "api_key": FAKE_KEY2, "model": "m-new"})
+        self.assertEqual(st, 200, j)
+        self.assertTrue(j["ok"])
+        self.assertIs(j["current_in_list"], True)
+        self.assertEqual(t2.get_calls[0]["url"], "https://form.test/v1/models")
+        self.assertEqual(t2.get_calls[0]["headers"]["Authorization"], f"Bearer {FAKE_KEY2}")
+        self.assertNotIn(FAKE_KEY2, json.dumps(j))
+        self.assertNotIn(FAKE_KEY, json.dumps(j))
+        # 跨源请求 403
+        st, _ = self.req("POST", "/api/settings/models", {"model": "x"},
+                         headers={"Origin": "https://evil.example"})
+        self.assertEqual(st, 403)
 
     def test_preview_ack(self):
         st, j = self.req("POST", "/api/settings/preview_ack", {"text": "电脑声音太小了"})
