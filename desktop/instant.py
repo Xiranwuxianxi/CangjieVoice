@@ -97,7 +97,7 @@ class InstantRouter:
 
         tm = re.match(
             r"^(?:请|麻烦|帮我|给我|你|please|can you)?\s*"
-            r"(?:输入|打字|打上|写上|写入|填入|帮我打|type|write)\s*[:：]?\s*(.+)$",
+            r"(?:输入|打字|打上|写上|写入|填入|帮我打(?!开|印|断|包|折|电话|车|算)|type|write)\s*[:：]?\s*(.+)$",
             raw, re.I,
         )
         if tm and len(raw) <= MAX_TYPE_LEN:
@@ -194,17 +194,21 @@ class InstantRouter:
                 return InstantMatch("press", ["press " + re.sub(r"\s+", "", spec).lower()])
             return None
 
-        # 打开或切换应用 / 网址
+        # 打开或切换应用 / 网址 / 文件夹（先剥离口语客套前缀，如“帮我在浏览器打开小红书”）
+        s_open = re.sub(
+            r"^(?:(?:请|麻烦|可以|能不能)?(?:帮我|给我|替我)?(?:在浏览器(?:里|中)?|在电脑(?:上|里)?|用浏览器)?\s*)+",
+            "", s, flags=re.I,
+        ).strip() or s
         m = re.fullmatch(
             r"(?:打开|启动|运行|开启|切到|切换到|回到|open|launch|start|switch\s+to|focus\s+)\s*(.+)"
             r"|把\s*(.+?)\s*(?:(?:放|提|调)到(?:最)?前面|置前)"
             r"|显示\s*(.+?)\s*窗口"
             r"|bring\s+(.+?)\s+to\s+(?:the\s+)?front",
-            s, re.I,
+            s_open, re.I,
         )
         if m:
             target = next(group for group in m.groups() if group is not None).strip().strip("“”\"'「」")
-            if not target or len(target) > 40 or re.search(r"[，,；;。\s]{2,}|[|&<>`$]", target):
+            if not target or len(target) > 60 or re.search(r"[，,；;。]{1,}|[|&<>`$]", target):
                 return None
             if re.fullmatch(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?", target, re.I) and not target.startswith("http"):
                 target = "https://" + target

@@ -74,7 +74,8 @@ from talk import Player, Voice, wav_source
 
 MAX_PENDING = 5  # 最多缓存几句话
 ACTIVE_WINDOW = 60  # agent 最近一次来听之后多少秒内，算“对话进行中”，用户的话才排队
-MAX_AGE = 30  # 排队超过多少秒的话直接丢弃
+MAX_AGE = 90  # 排队超过多少秒的话直接丢弃（长任务执行期间不轻易丢用户追问）
+COALESCE_GAP = 12.0  # 队列里连续多条短停顿切碎的用户话合并为一句完整指令（秒）
 MAX_ASYNC_SAY = 20  # wait=false 的后台播报最多排多少句
 ASYNC_DRAIN_TIMEOUT = 600  # 同步 say/reply 最多等后台播报队列多少秒
 SSE_MAX = 256  # 每个 SSE 订阅者最多积压多少条事件（满了丢最旧的）
@@ -107,6 +108,8 @@ QUICK_STOP_ZH = frozenset({"停", "停下", "停一下", "停停", "等", "等�
                            "换", "换一个", "住手", "取消", "打住", "暂停"})
 QUICK_STOP_EN = frozenset({"stop", "wait", "no", "cancel", "pause", "hold"})
 NOISE_EN = frozenset({"the", "a", "an", "i", "oh", "ah", "uh", "um", "hmm", "mm", "er", "en", "and", "to", "is", "it"})
+# 视频/环境低音量漏音常见英文单词：仅当实测 RMS 极低（0 < rms < 0.012）且整句只有这 1 个词时滤除
+LOW_RMS_BLEED_EN = frozenset({"yeah", "okay", "ok", "yes", "opt", "thank", "thanks", "right", "well", "so", "hey"})
 
 _COURTESY_THANKS = re.compile(
     r"^(?:(?:好的?|行|不用了?|没事了?|算了|不需要了?|可以了?)\s*[，,、。]?\s*)?"
@@ -917,6 +920,8 @@ class VoiceService:
             return
         asr_ms = round((time.perf_counter() - t0) * 1000)
         rms = round(float(np.sqrt(np.mean(seg ** 2))), 4)
+        if not (quick or owner) and 0.0 < rms < 0.012 and self.looks_like_low_rms_bleed(text):
+            return
         near_say = self.speaking_agent or time.time() - self.say_end < 1.5
         if near_say and not (quick or owner) and not self.meaningful(text):
             return  # agent 说话时冒出的单字/单词，多半是残留回声或杂音
@@ -1021,6 +1026,14 @@ class VoiceService:
         return not re.search(r"\d", text)  # 只有符号 / 孤立外文字符；纯数字（如报验证码“3 7 5”）保留
 
     @staticmethod
+    def looks_like_low_rms_bleed(text: str) -> bool:
+        """环境/视频低音量漏进麦克风的孤立英文口头禅（Yeah./Okay./Opt./Thank.），真实大声说时不会误滤。"""
+        if re.search(r"[\u4e00-\u9fff]", text):
+            return False
+        words = re.findall(r"[A-Za-z][A-Za-z']*", text)
+        return len(words) == 1 and words[0].lower() in LOW_RMS_BLEED_EN
+
+    @staticmethod
     def meaningful(text: str) -> bool:
         """至少 2 个汉字或 2 个英文单词才算“有人在说话”。"""
         return len(re.findall(r"[\u4e00-\u9fff]", text)) >= 2 or len(re.findall(r"[A-Za-z]{2,}", text)) >= 2
@@ -1046,6 +1059,24 @@ class VoiceService:
                 ts, text = self.utter.get(timeout=max(0.01, deadline - time.time()))
                 if time.time() - ts <= MAX_AGE:
                     break
+            # 若用户在 agent 干活期间连说了两三小段，合并成一句完整语义交付，避免指令被切碎
+            parts = [text]
+            last_ts = ts
+            while True:
+                try:
+                    ts2, text2 = self.utter.get_nowait()
+                except queue.Empty:
+                    break
+                now = time.time()
+                if now - ts2 > MAX_AGE:
+                    continue
+                if ts2 - last_ts <= COALESCE_GAP:
+                    parts.append(text2)
+                    last_ts = ts2
+                else:
+                    self.utter.put((ts2, text2))
+                    break
+            text = " ".join(parts)
             self.emit("delivered", agent=agent, text=text)
             self._arm_think_ack(agent, text)
             return text

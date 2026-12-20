@@ -1045,7 +1045,7 @@ class TestCLIAndMCP(unittest.TestCase):
         self.assertEqual(out[1]["result"]["serverInfo"]["name"], "agentvoice-desktop")
         names = {t["name"] for t in out[2]["result"]["tools"]}
         self.assertEqual(names, {"desktop_observe", "desktop_run", "desktop_act", "desktop_type", "desktop_fill_form",
-                                 "desktop_cursor", "desktop_status"})
+                                 "desktop_cursor", "desktop_explorer", "desktop_status"})
         obs = out[3]["result"]["content"]
         self.assertEqual(json.loads(obs[0]["text"])["coordinate_space"], "norm1000")
         self.assertEqual(obs[1]["mimeType"], "image/png")

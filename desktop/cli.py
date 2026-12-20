@@ -185,6 +185,11 @@ MCP_TOOLS = [
          "motion_ms": {"type": "number", "description": "滑行时长毫秒（0=瞬移，默认 110）"},
          "restore_cursor": {"type": "boolean", "description": "点击后是否自动把用户物理鼠标归位（默认 true）"},
      }}},
+    {"name": "desktop_explorer", "description": "毫秒级读取或打开文件管理器文件夹：list_open 获取当前屏幕上已打开的所有文件夹路径及选中项（并自动盘点首个文件夹的图片/视频/文案预览）；inspect 盘点指定目录内的素材；open 打开指定路径或中文别名文件夹（如 桌面/下载/文档/图片/XX文件夹）。",
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["list_open", "inspect", "open"], "description": "默认 list_open"},
+         "path": {"type": "string", "description": "目录路径或别名（inspect / open 时使用）"},
+     }}},
     {"name": "desktop_status", "description": "后端、规划器（不含密钥）、语音总线、虚拟光标与默认模式的诊断信息。",
      "inputSchema": {"type": "object", "properties": {}}},
 ]
@@ -274,6 +279,29 @@ def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
                     w, h = runner.backend.screen_size()
                     return text_result(runner.cursor.demo(w // 2, h // 2))
                 return text_result(f"未知 cursor 操作：{act}", True)
+            if name == "desktop_explorer":
+                from . import explorer as _exp
+                act = str(args.get("action") or "list_open").strip().lower()
+                if act == "list_open":
+                    wins = _exp.list_open_folders()
+                    first = _exp.inspect_folder(wins[0]["path"]) if wins else None
+                    return text_result({"open_folders": wins, "active_contents": first})
+                if act == "inspect":
+                    target = str(args.get("path") or "").strip()
+                    if not target:
+                        wins = _exp.list_open_folders()
+                        target = wins[0]["path"] if wins else ""
+                    if not target:
+                        return text_result({"ok": False, "error": "未指定目录且当前没有打开的文件夹"}, True)
+                    res = _exp.inspect_folder(target)
+                    return text_result(res, not res.get("ok"))
+                if act == "open":
+                    target = str(args.get("path") or "").strip()
+                    if not target:
+                        return text_result({"ok": False, "error": "path 不能为空"}, True)
+                    res = _exp.open_folder(target)
+                    return text_result(res, not res.get("ok"))
+                return text_result(f"未知 explorer 操作：{act}", True)
         raise ValueError("未知工具 " + str(name))
 
     def handle(msg):
@@ -439,6 +467,26 @@ def cmd_cursor(args) -> int:
         cur.close()
 
 
+def cmd_explorer(args) -> int:
+    from . import explorer as _exp
+    if args.action == "list":
+        wins = _exp.list_open_folders()
+        first = _exp.inspect_folder(wins[0]["path"]) if wins else None
+        print(json.dumps({"open_folders": wins, "active_contents": first}, ensure_ascii=False, indent=1))
+        return 0
+    if args.action == "inspect":
+        target = (args.path or "").strip()
+        if not target:
+            wins = _exp.list_open_folders()
+            target = wins[0]["path"] if wins else ""
+        res = _exp.inspect_folder(target) if target else {"ok": False, "error": "当前没有打开的文件夹"}
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0 if res.get("ok") else 1
+    res = _exp.open_folder(args.path or "")
+    print(json.dumps(res, ensure_ascii=False, indent=1))
+    return 0 if res.get("ok") else 1
+
+
 def cmd_mcp(args) -> int:
     backend = create_backend(fake=args.fake)
     runner = DesktopRunner(backend, make_planner(args), mode=args.mode, confirm=None, **_runner_opts(args))
@@ -517,6 +565,12 @@ def build_parser() -> argparse.ArgumentParser:
     cu.add_argument("--theme", default=None, choices=["cyan", "emerald", "amber", "violet"])
     cu.add_argument("--ms", type=float, default=None, help="虚拟光标滑行时长（毫秒）")
     cu.set_defaults(func=cmd_cursor)
+
+    ex = sub.add_parser("explorer", help="读取当前已打开文件夹 / 盘点素材 / 打开指定文件夹")
+    common(ex)
+    ex.add_argument("action", nargs="?", default="list", choices=["list", "inspect", "open"])
+    ex.add_argument("path", nargs="?", default="", help="目录路径或别名（inspect / open 时使用）")
+    ex.set_defaults(func=cmd_explorer)
 
     m = sub.add_parser("mcp", help="作为 stdio MCP 服务器运行")
     common(m)

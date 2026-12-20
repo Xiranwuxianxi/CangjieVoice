@@ -40,8 +40,16 @@ SITE_ALIASES: Dict[str, str] = {
     "github": "https://github.com",
     "youtube": "https://www.youtube.com", "油管": "https://www.youtube.com",
     "xiaohongshu": "https://www.xiaohongshu.com", "小红书": "https://www.xiaohongshu.com",
+    "小红书创作平台": "https://creator.xiaohongshu.com/publish/publish",
+    "小红书创作者": "https://creator.xiaohongshu.com/publish/publish",
+    "小红书发布": "https://creator.xiaohongshu.com/publish/publish",
+    "小红书发布页": "https://creator.xiaohongshu.com/publish/publish",
+    "小红书后台": "https://creator.xiaohongshu.com/publish/publish",
+    "发小红书": "https://creator.xiaohongshu.com/publish/publish",
+    "发布到小红书": "https://creator.xiaohongshu.com/publish/publish",
     "zhihu": "https://www.zhihu.com", "知乎": "https://www.zhihu.com",
     "chatgpt": "https://chatgpt.com",
+    "gemini": "https://gemini.google.com",
     "deepseek": "https://chat.deepseek.com",
 }
 
@@ -382,9 +390,14 @@ class AppIndex:
         key = norm_key(raw)
         if key in SITE_ALIASES:
             return ResolvedApp("url", SITE_ALIASES[key], raw)
-        # 显式存在的本地文件路径
+        # 显式存在的本地文件路径或常见用户文件夹别名（下载/桌面/文档/图片/XX文件夹）
         if os.path.exists(raw):
             return ResolvedApp("path", raw, raw)
+        from . import explorer as _exp
+        if key in _exp.FOLDER_ALIASES or raw.endswith(("文件夹", "目录")):
+            folder = _exp.resolve_folder_path(raw)
+            if folder is not None:
+                return ResolvedApp("path", str(folder), folder.name or raw)
 
         cands = candidate_names(raw, self.platform)
         for c in cands:
