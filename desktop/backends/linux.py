@@ -309,9 +309,12 @@ class LinuxBackend(DesktopBackend):
     platform = Platform.LINUX
     accessibility = "atspi"
 
-    def __init__(self, session: Optional[str] = None, esc_window: float = 0.6, tool_timeout: float = 10.0):
+    def __init__(self, session: Optional[str] = None, esc_window: float = 0.6, tool_timeout: float = 10.0,
+                 restore_cursor: Optional[bool] = None):
         self.session = session or detect_session()
         self.tool_timeout = tool_timeout
+        self.restore_cursor = (os.environ.get("AV_RESTORE_CURSOR", "1").strip().lower() not in ("0", "false", "no", "off")
+                               if restore_cursor is None else bool(restore_cursor))
         self._esc = DoubleTapDetector(esc_window)
         self._watch: Optional[threading.Thread] = None
         self._watch_stop = threading.Event()
@@ -507,13 +510,20 @@ class LinuxBackend(DesktopBackend):
             return self._drive_xdotool(cmd)
         raise BackendUnavailable("没有图形会话")
 
+    @staticmethod
+    def xdotool_click_args(cmd: ActionCommand, restore_cursor: bool = True) -> List[str]:
+        """构造单次原子 xdotool 点击参数；开启 restore_cursor 时在同一进程内 mousemove restore 归位用户指针。"""
+        args: List[str] = ["mousemove", str(cmd.x), str(cmd.y)] if cmd.has_point else []
+        args += ["click", "--repeat", str(2 if cmd.verb == "double" else 1), XDO_BUTTON[cmd.button]]
+        if cmd.has_point and restore_cursor:
+            args += ["mousemove", "restore"]
+        return args
+
     def _drive_xdotool(self, cmd: ActionCommand) -> str:
         v = cmd.verb
         x = lambda *a: self._run(["xdotool", *[str(s) for s in a]])  # noqa: E731
         if v in ("click", "double", "focus"):
-            args = ["mousemove", cmd.x, cmd.y] if cmd.has_point else []
-            args += ["click", "--repeat", 2 if v == "double" else 1, XDO_BUTTON[cmd.button]]
-            x(*args)
+            x(*self.xdotool_click_args(cmd, restore_cursor=self.restore_cursor))
             return f"xdotool {v}" + (f" @ {cmd.x},{cmd.y}" if cmd.has_point else "（原地）")
         if v == "move":
             x("mousemove", cmd.x, cmd.y)
@@ -528,11 +538,17 @@ class LinuxBackend(DesktopBackend):
         if v == "scroll":
             button, n = scroll_plan(cmd.direction, cmd.amount)
             args = ["mousemove", cmd.x, cmd.y] if cmd.has_point else []
-            x(*args, "click", "--repeat", n, button)
+            args += ["click", "--repeat", n, button]
+            if cmd.has_point and self.restore_cursor:
+                args += ["mousemove", "restore"]
+            x(*args)
             return f"xdotool scroll {cmd.direction} {cmd.amount}"
         if v == "type":
             if cmd.has_point:
-                x("mousemove", cmd.x, cmd.y, "click", "1")
+                args = ["mousemove", cmd.x, cmd.y, "click", "1"]
+                if self.restore_cursor:
+                    args += ["mousemove", "restore"]
+                x(*args)
                 time.sleep(0.05)
             text = (cmd.text or "").replace("\r\n", "\n")
             if text:
@@ -629,6 +645,7 @@ class LinuxBackend(DesktopBackend):
                 d["screen"] = "%dx%d" % xl.size()
         d["modes"] = (["dry-run", "background(xdotool --window)", "drive(xdotool)", "guide"] if self.session == "x11"
                       else ["dry-run", "drive(ydotool)", "guide"])
+        d["restore_cursor"] = self.restore_cursor if self.session == "x11" else False
         d["emergency_stop"] = "0.6 秒内双击 Esc" if self.session == "x11" else "Wayland 下不可用"
         if self.atspi_enabled():
             d["elements"] = "AT-SPI（系统 python3 + gi.repository.Atspi）"

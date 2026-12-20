@@ -238,6 +238,8 @@ class _Quartz:
             ("CGEventSetIntegerValueField", None, [vp, u32, ctypes.c_int64]),
             ("CGEventCreateScrollWheelEvent2", vp, [vp, u32, u32, i32, i32, i32]),
             ("CGEventCreate", vp, [vp]), ("CGEventGetLocation", CGPoint, [vp]),
+            ("CGWarpMouseCursorPosition", i32, [CGPoint]),
+            ("CGAssociateMouseAndMouseCursorPosition", i32, [ctypes.c_bool]),
             ("CGEventSourceKeyState", ctypes.c_bool, [u32, u16]),
             ("CGDisplayCreateImage", vp, [u32]), ("CGImageGetWidth", ctypes.c_size_t, [vp]),
             ("CGImageGetHeight", ctypes.c_size_t, [vp]), ("CGImageGetBytesPerRow", ctypes.c_size_t, [vp]),
@@ -277,11 +279,13 @@ class MacOSBackend(DesktopBackend):
     platform = Platform.MACOS
     accessibility = "ax"
 
-    def __init__(self, esc_window: float = 0.6, osascript_timeout: float = 4.0):
+    def __init__(self, esc_window: float = 0.6, osascript_timeout: float = 4.0, restore_cursor: Optional[bool] = None):
         self._esc = DoubleTapDetector(esc_window)
         self._watch: Optional[threading.Thread] = None
         self._watch_stop = threading.Event()
         self.osascript_timeout = osascript_timeout
+        self.restore_cursor = (os.environ.get("AV_RESTORE_CURSOR", "1").strip().lower() not in ("0", "false", "no", "off")
+                               if restore_cursor is None else bool(restore_cursor))
         self._scale = 1.0
         self._last_ax: Optional[Tuple[float, Tuple[str, str, List[UIElement]]]] = None
         self._last_fg: Optional[Tuple[float, Tuple[str, str]]] = None
@@ -491,12 +495,25 @@ class MacOSBackend(DesktopBackend):
     def _here(self) -> Tuple[int, int]:
         return self.cursor_position() or (0, 0)
 
-    def _click(self, x, y, button="left", count=1):
+    def _warp_to(self, x: float, y: float) -> None:
+        """点完后立刻把物理鼠标归位到原位置（避免触发 macOS 250ms 鼠标抑制暂停）。"""
+        pt = self._to_points(x, y)
+        try:
+            self.q.cg.CGWarpMouseCursorPosition(pt)
+            self.q.cg.CGAssociateMouseAndMouseCursorPosition(True)
+        except Exception:
+            self._mouse_event(EV_MOVED, x, y)
+
+    def _click(self, x, y, button="left", count=1, restore: Optional[bool] = None):
         down, up, btn = MOUSE_EVENTS[button]
+        use_restore = self.restore_cursor if restore is None else bool(restore)
+        orig = self.cursor_position() if use_restore else None
         self._mouse_event(EV_MOVED, x, y)
         for i in range(1, count + 1):
             self._mouse_event(down, x, y, btn, i)
             self._mouse_event(up, x, y, btn, i)
+        if orig is not None and orig != (int(round(x)), int(round(y))):
+            self._warp_to(orig[0], orig[1])
 
     def _key(self, keycode: int, down: bool, flags: int = 0):
         ev = self.q.cg.CGEventCreateKeyboardEvent(None, keycode, down)
@@ -584,6 +601,7 @@ class MacOSBackend(DesktopBackend):
             except (OSError, AttributeError, BackendUnavailable) as e:
                 d["screen_points"] = f"未知（{type(e).__name__}）"
         d["modes"] = ["dry-run", "drive(Quartz CGEvent)", "guide"]
+        d["restore_cursor"] = self.restore_cursor
         d["background"] = "不支持：macOS 没有可靠的后台输入投递接口"
         d["permissions"] = "需要在“系统设置 › 隐私与安全性”授予终端/Python“屏幕录制”和“辅助功能”权限"
         d["emergency_stop"] = "0.6 秒内双击 Esc"

@@ -23,8 +23,10 @@ sys.path.insert(0, str(ROOT))
 
 from desktop import cli, cursor  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
+from desktop.backends.linux import LinuxBackend  # noqa: E402
+from desktop.backends.macos import MacOSBackend  # noqa: E402
 from desktop.backends.windows import WindowsBackend  # noqa: E402
-from desktop.protocol import ExecutionMode  # noqa: E402
+from desktop.protocol import ActionCommand, ExecutionMode  # noqa: E402
 from desktop.runner import DesktopRunner  # noqa: E402
 
 
@@ -138,6 +140,88 @@ class TestVirtualCursor(unittest.TestCase):
         self.assertEqual(resps[1]["virtual_cursor"]["motion_ms"], 80.0)
         self.assertTrue(resps[2]["ok"])
         self.assertEqual(len(ov.pulses), 3)
+
+    def test_macos_and_linux_restore_cursor_and_native_overlays(self):
+        # 1) macOS Quartz 点击后归位真实鼠标
+        mb = MacOSBackend(restore_cursor=True)
+        events: list[tuple] = []
+        warps: list[tuple[float, float]] = []
+        with mock.patch.object(mb, "cursor_position", return_value=(120, 240)), \
+             mock.patch.object(mb, "_mouse_event", side_effect=lambda *a: events.append(a)), \
+             mock.patch.object(mb, "_warp_to", side_effect=lambda x, y: warps.append((x, y))):
+            mb._click(800, 600, "left", 1)
+        self.assertEqual(len(events), 3)  # move + down + up
+        self.assertEqual(warps, [(120, 240)])
+
+        warps.clear()
+        mb.restore_cursor = False
+        with mock.patch.object(mb, "cursor_position", return_value=(120, 240)), \
+             mock.patch.object(mb, "_mouse_event", side_effect=lambda *a: events.append(a)), \
+             mock.patch.object(mb, "_warp_to", side_effect=lambda x, y: warps.append((x, y))):
+            mb._click(800, 600, "left", 1)
+        self.assertEqual(warps, [])
+
+        # 2) Linux X11 xdotool 单次原子 mousemove restore
+        cmd_click = ActionCommand("click", x=640, y=360, button="left")
+        self.assertEqual(
+            LinuxBackend.xdotool_click_args(cmd_click, restore_cursor=True),
+            ["mousemove", "640", "360", "click", "--repeat", "1", "1", "mousemove", "restore"],
+        )
+        self.assertEqual(
+            LinuxBackend.xdotool_click_args(cmd_click, restore_cursor=False),
+            ["mousemove", "640", "360", "click", "--repeat", "1", "1"],
+        )
+        lb = LinuxBackend(session="x11", restore_cursor=True)
+        ran: list[list[str]] = []
+        with mock.patch.object(lb, "_run", side_effect=lambda a: ran.append(a) or b""):
+            lb._drive_xdotool(ActionCommand("type", x=100, y=200, text="hi"))
+        self.assertEqual(ran[0], ["xdotool", "mousemove", "100", "200", "click", "1", "mousemove", "restore"])
+
+        # 3) macOS 坐标系换算（Retina 2x：左上物理像素 -> 左下逻辑点）
+        ox, oy = cursor.macos_window_origin(1000, 400, screen_h_pt=900.0, scale=2.0)
+        self.assertEqual(ox, 500.0 - cursor.HOTSPOT_X)
+        self.assertEqual(oy, 900.0 - 200.0 - (cursor.CANVAS_H - cursor.HOTSPOT_Y))
+
+        # 4) MacOSCursorOverlay 子进程 IPC 协议验证
+        written: list[str] = []
+
+        class CaptureStdin:
+            def write(self, s: str) -> int:
+                written.append(s)
+                return len(s)
+
+            def flush(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        class FakeProc:
+            def __init__(self):
+                self.stdin = CaptureStdin()
+                self.stdout = io.StringIO("READY\n")
+                self.waited = False
+
+            def wait(self, timeout=None):
+                self.waited = True
+                return 0
+
+        fp = FakeProc()
+        ov = cursor.MacOSCursorOverlay(theme="emerald", idle_hide_s=2.0, spawn=lambda _: fp)
+        self.assertTrue(ov._ok)
+        ov.move(300, 400)
+        ov.pulse(300, 400, kind="double", ripple_ms=200)
+        ov.set_theme("amber")
+        ov.hide()
+        ov.close()
+        msgs = [json.loads(l) for l in "".join(written).splitlines() if l.strip()]
+        self.assertEqual([m["cmd"] for m in msgs], ["move", "pulse", "theme", "hide", "quit"])
+        self.assertEqual(msgs[1]["kind"], "double")
+        self.assertTrue(fp.waited)
+
+        # 5) create_native_overlay 无图形会话/禁用时优雅降级
+        self.assertFalse(cursor.create_native_overlay(cursor.CursorConfig(enabled=False), "linux").native)
+        self.assertFalse(cursor.create_native_overlay(cursor.CursorConfig(enabled=True), "linux", env={}).native)
 
 
 if __name__ == "__main__":

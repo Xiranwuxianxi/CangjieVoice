@@ -8,14 +8,19 @@
    - 永不抢焦点、100% 鼠标穿透、不进任务栏和 Alt+Tab；
    - 开启 WDA_EXCLUDEFROMCAPTURE（0x11），用户肉眼清晰可见，但截屏（BitBlt）给视觉大模型时完全隐身，绝不污染画面；
    - 空闲自动淡出隐藏（默认 2.5s）。
-4. macOS / Linux 及离线测试环境自动降级为无头记录器（保留轨迹与事件历史，随时可扩展原生浮层）。
+4. macOS 下通过独立子进程主线程运行纯 ctypes AppKit/CoreGraphics 透明穿透 NSWindow（setIgnoresMouseEvents:YES +
+   NSWindowSharingNone 截屏隐身）；Linux X11 下通过纯 ctypes libX11 + libXext XShape 实现 32-bit ARGB 鼠标穿透浮层；
+   Wayland 及无图形会话自动优雅降级为无头记录器。
 """
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
+import json
 import math
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +30,8 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
 
 THEMES: Dict[str, Tuple[Tuple[int, int, int], Tuple[int, int, int]]] = {
     # 名称 -> (主填充 RGB, 外光环 RGB)
@@ -558,6 +565,573 @@ class Win32CursorOverlay(_OverlayBase):
             u.DestroyWindow(hwnd)
 
 
+# ---------------------------------------------------------------- macOS 原生 AppKit 穿透浮层
+
+def macos_window_origin(px: float, py: float, screen_h_pt: float, scale: float = 1.0,
+                        canvas_h: int = CANVAS_H, hx: int = HOTSPOT_X, hy: int = HOTSPOT_Y) -> Tuple[float, float]:
+    """屏幕物理像素 (左上为原点) → macOS NSWindow 原点 (左下为原点、逻辑点坐标)。纯函数，可离线单测。"""
+    s = scale if scale and scale > 0 else 1.0
+    lx = float(px) / s
+    ly_top = float(py) / s
+    origin_x = lx - hx
+    origin_y = float(screen_h_pt) - ly_top - (canvas_h - hy)
+    return round(origin_x, 2), round(origin_y, 2)
+
+
+class MacOSCursorOverlay(_OverlayBase):
+    """macOS AppKit 透明穿透浮层（经独立子进程主线程托管 NSWindow，满足 AppKit 主线程要求）：
+    - NSWindowStyleMaskBorderless + setOpaque:NO + setIgnoresMouseEvents:YES（100% 穿透不抢焦点）
+    - setSharingType:0（NSWindowSharingNone：用户可见、截屏隐身）
+    - 任何初始化失败（如无 WindowServer 的 SSH 环境）自动静默降级，绝不抛错。"""
+
+    native = True
+
+    def __init__(self, theme: str = "cyan", idle_hide_s: float = 2.5,
+                 spawn: Optional[Callable] = None):
+        self.theme = theme
+        self.idle_hide_s = idle_hide_s
+        self._closed = False
+        self._ok = False
+        self._proc = None
+        self._lock = threading.Lock()
+        if not IS_MACOS and spawn is None:
+            return
+        cmd = [sys.executable, "-m", "desktop.cursor", "--macos-overlay",
+               "--theme", str(theme), "--idle-hide", str(idle_hide_s)]
+        try:
+            launcher = spawn or (lambda c: subprocess.Popen(
+                c, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, bufsize=1,
+            ))
+            self._proc = launcher(cmd)
+            ready = self._proc.stdout.readline().strip() if self._proc and self._proc.stdout else ""
+            self._ok = (ready == "READY")
+            if not self._ok:
+                self.close()
+        except Exception:
+            self._ok = False
+            self.close()
+
+    def _send(self, obj: dict) -> None:
+        if self._closed or not self._ok or self._proc is None or self._proc.stdin is None:
+            return
+        with self._lock:
+            try:
+                self._proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
+                self._proc.stdin.flush()
+            except OSError:
+                self._ok = False
+
+    def move(self, x: int, y: int) -> None:
+        self._send({"cmd": "move", "x": int(x), "y": int(y)})
+
+    def pulse(self, x: int, y: int, kind: str = "left", ripple_ms: float = 240.0) -> None:
+        self._send({"cmd": "pulse", "x": int(x), "y": int(y), "kind": str(kind), "ripple_ms": float(ripple_ms)})
+
+    def set_theme(self, theme: str) -> None:
+        self.theme = theme
+        self._send({"cmd": "theme", "theme": str(theme)})
+
+    def hide(self) -> None:
+        self._send({"cmd": "hide"})
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        p, self._proc = self._proc, None
+        if p is not None:
+            try:
+                if p.stdin:
+                    p.stdin.write('{"cmd":"quit"}\n')
+                    p.stdin.flush()
+                    p.stdin.close()
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=0.8)
+            except Exception:
+                try:
+                    p.terminate()
+                except OSError:
+                    pass
+
+
+def _run_macos_overlay_main(theme: str = "cyan", idle_hide_s: float = 2.5) -> int:
+    """macOS 独立子进程入口：在主线程运行 AppKit NSWindow 透明穿透虚拟光标（纯 ctypes + ObjC Runtime）。"""
+    if not IS_MACOS:
+        return 1
+    try:
+        objc_lib = ctypes.cdll.LoadLibrary(ctypes.util.find_library("objc") or "/usr/lib/libobjc.A.dylib")
+        ctypes.cdll.LoadLibrary("/System/Library/Frameworks/AppKit.framework/AppKit")
+        cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    except OSError:
+        return 1
+
+    vp = ctypes.c_void_p
+
+    class _NSPoint(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+    class _NSSize(ctypes.Structure):
+        _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+    class _NSRect(ctypes.Structure):
+        _fields_ = [("origin", _NSPoint), ("size", _NSSize)]
+
+    objc_lib.objc_getClass.argtypes, objc_lib.objc_getClass.restype = [ctypes.c_char_p], vp
+    objc_lib.sel_registerName.argtypes, objc_lib.sel_registerName.restype = [ctypes.c_char_p], vp
+    msg_raw = objc_lib.objc_msgSend
+
+    def sel(name: bytes):
+        return objc_lib.sel_registerName(name)
+
+    def cls(name: bytes):
+        return objc_lib.objc_getClass(name)
+
+    def call(restype, argtypes, obj, sname: bytes, *args):
+        fn = ctypes.CFUNCTYPE(restype, vp, vp, *argtypes)(ctypes.cast(msg_raw, vp).value)
+        return fn(obj, sel(sname), *args)
+
+    # CoreGraphics / CoreFoundation 签名：BGRA 预乘数组 -> CGImage
+    cg.CGColorSpaceCreateDeviceRGB.restype = vp
+    cg.CGColorSpaceRelease.argtypes = [vp]
+    cg.CGDataProviderCreateWithData.argtypes = [vp, vp, ctypes.c_size_t, vp]
+    cg.CGDataProviderCreateWithData.restype = vp
+    cg.CGDataProviderRelease.argtypes = [vp]
+    cg.CGImageCreate.argtypes = [
+        ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+        vp, ctypes.c_uint32, vp, vp, ctypes.c_bool, ctypes.c_int,
+    ]
+    cg.CGImageCreate.restype = vp
+    cg.CGImageRelease.argtypes = [vp]
+    cf.CFRelease.argtypes = [vp]
+
+    try:
+        pool = call(vp, [], call(vp, [], cls(b"NSAutoreleasePool"), b"alloc"), b"init")
+        app = call(vp, [], cls(b"NSApplication"), b"sharedApplication")
+        call(ctypes.c_bool, [ctypes.c_long], app, b"setActivationPolicy:", 2)  # Accessory: 无 Dock 图标
+
+        screen = call(vp, [], cls(b"NSScreen"), b"mainScreen")
+        if not screen:
+            return 1
+        # 主屏逻辑尺寸与 Retina 比例
+        frame_fn = ctypes.CFUNCTYPE(_NSRect, vp, vp)(ctypes.cast(msg_raw, vp).value)
+        scr_rect = frame_fn(screen, sel(b"frame"))
+        screen_h_pt = float(scr_rect.size.height) or 900.0
+        scale = float(call(ctypes.c_double, [], screen, b"backingScaleFactor")) or 1.0
+
+        rect = _NSRect(_NSPoint(-CANVAS_W * 2.0, -CANVAS_H * 2.0), _NSSize(float(CANVAS_W), float(CANVAS_H)))
+        win = call(vp, [], cls(b"NSWindow"), b"alloc")
+        win = call(vp, [_NSRect, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_bool],
+                   win, b"initWithContentRect:styleMask:backing:defer:", rect, 0, 2, False)
+        if not win:
+            return 1
+        clear = call(vp, [], cls(b"NSColor"), b"clearColor")
+        call(None, [ctypes.c_bool], win, b"setOpaque:", False)
+        call(None, [vp], win, b"setBackgroundColor:", clear)
+        call(None, [ctypes.c_bool], win, b"setHasShadow:", False)
+        call(None, [ctypes.c_bool], win, b"setIgnoresMouseEvents:", True)   # 100% 鼠标穿透
+        call(None, [ctypes.c_long], win, b"setLevel:", 1000)                # 置于所有窗口之上
+        call(None, [ctypes.c_ulong], win, b"setSharingType:", 0)            # NSWindowSharingNone：截屏隐身
+        call(None, [ctypes.c_ulong], win, b"setCollectionBehavior:", (1 << 0) | (1 << 8))
+
+        view = call(vp, [], cls(b"NSImageView"), b"alloc")
+        view = call(vp, [_NSRect], view, b"initWithFrame:", _NSRect(_NSPoint(0.0, 0.0), _NSSize(float(CANVAS_W), float(CANVAS_H))))
+        call(None, [vp], win, b"setContentView:", view)
+
+        cs = cg.CGColorSpaceCreateDeviceRGB()
+        # kCGBitmapByteOrder32Little (2<<12) | kCGImageAlphaPremultipliedFirst (2) == 预乘 BGRA
+        bitmap_info = (2 << 12) | 2
+        ev_q: "queue.Queue[dict]" = queue.Queue()
+
+        def reader():
+            for line in sys.stdin:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    ev_q.put(json.loads(s))
+                except ValueError:
+                    continue
+            ev_q.put({"cmd": "quit"})
+
+        threading.Thread(target=reader, daemon=True).start()
+        sys.stdout.write("READY\n")
+        sys.stdout.flush()
+
+        visible = False
+        cx, cy = 0, 0
+        cur_theme = theme
+        ripple_start = 0.0
+        ripple_dur = 0.0
+        ripple_kind = "left"
+        last_active = 0.0
+        # 持有当前渲染缓冲引用防止 CGDataProvider 悬空
+        live_buf = [None]
+
+        def paint(px: int, py: int, r_prog: float = 0.0, alpha: float = 1.0):
+            nonlocal visible
+            bgra = render_cursor_bgra(theme=cur_theme, ripple_progress=r_prog, ripple_kind=ripple_kind, alpha=alpha)
+            live_buf[0] = bgra
+            prov = cg.CGDataProviderCreateWithData(None, bgra.ctypes.data, bgra.nbytes, None)
+            cgimg = cg.CGImageCreate(CANVAS_W, CANVAS_H, 8, 32, CANVAS_W * 4, cs, bitmap_info, prov, None, True, 0)
+            cg.CGDataProviderRelease(prov)
+            if cgimg:
+                nsimg = call(vp, [], cls(b"NSImage"), b"alloc")
+                nsimg = call(vp, [vp, _NSSize], nsimg, b"initWithCGImage:size:", cgimg, _NSSize(float(CANVAS_W), float(CANVAS_H)))
+                call(None, [vp], view, b"setImage:", nsimg)
+                call(None, [], nsimg, b"release")
+                cg.CGImageRelease(cgimg)
+            ox, oy = macos_window_origin(px, py, screen_h_pt, scale)
+            call(None, [_NSPoint], win, b"setFrameOrigin:", _NSPoint(ox, oy))
+            if not visible:
+                call(None, [vp], win, b"orderFrontRegardless:", None)
+                visible = True
+
+        def do_hide():
+            nonlocal visible
+            if visible:
+                call(None, [vp], win, b"orderOut:", None)
+                visible = False
+
+        date_cls = cls(b"NSDate")
+        mode_str = call(vp, [ctypes.c_char_p], cls(b"NSString"), b"stringWithUTF8String:", b"kCFRunLoopDefaultMode")
+        while True:
+            ev = None
+            try:
+                ev = ev_q.get(timeout=0.016)
+                while ev and ev.get("cmd") == "move":
+                    try:
+                        nxt = ev_q.get_nowait()
+                        if nxt.get("cmd") == "move":
+                            ev = nxt
+                        else:
+                            ev_q.put(nxt)
+                            break
+                    except queue.Empty:
+                        break
+            except queue.Empty:
+                pass
+            if ev is not None:
+                c = ev.get("cmd")
+                if c == "quit":
+                    break
+                if c == "move":
+                    cx, cy = int(ev["x"]), int(ev["y"])
+                    last_active = time.monotonic()
+                    prog = ((last_active - ripple_start) / ripple_dur) if (ripple_dur > 0 and last_active - ripple_start < ripple_dur) else 0.0
+                    paint(cx, cy, r_prog=prog, alpha=1.0)
+                elif c == "pulse":
+                    cx, cy = int(ev["x"]), int(ev["y"])
+                    ripple_kind = str(ev.get("kind") or "left")
+                    ripple_dur = max(0.0, float(ev.get("ripple_ms") or 0.0) / 1000.0)
+                    ripple_start = time.monotonic()
+                    last_active = ripple_start
+                    paint(cx, cy, r_prog=0.05 if ripple_dur > 0 else 0.0, alpha=1.0)
+                elif c == "theme":
+                    cur_theme = str(ev.get("theme") or cur_theme)
+                    if visible:
+                        paint(cx, cy, r_prog=0.0, alpha=1.0)
+                elif c == "hide":
+                    ripple_dur = 0.0
+                    do_hide()
+            else:
+                now = time.monotonic()
+                if ripple_dur > 0.0:
+                    prog = (now - ripple_start) / ripple_dur
+                    if prog < 1.0:
+                        paint(cx, cy, r_prog=prog, alpha=1.0)
+                    else:
+                        ripple_dur = 0.0
+                        paint(cx, cy, r_prog=0.0, alpha=1.0)
+                elif visible and last_active > 0.0:
+                    idle = now - last_active
+                    if idle >= idle_hide_s + 0.25:
+                        do_hide()
+                    elif idle >= idle_hide_s:
+                        paint(cx, cy, r_prog=0.0, alpha=max(0.0, 1.0 - (idle - idle_hide_s) / 0.25))
+            # 轻量泵一次 AppKit 事件循环保证重绘立即送屏
+            until = call(vp, [ctypes.c_double], date_cls, b"dateWithTimeIntervalSinceNow:", 0.001)
+            nse = call(vp, [ctypes.c_ulonglong, vp, vp, ctypes.c_bool],
+                       app, b"nextEventMatchingMask:untilDate:inMode:dequeue:", 0xFFFFFFFFFFFFFFFF, until, mode_str, True)
+            if nse:
+                call(None, [vp], app, b"sendEvent:", nse)
+        do_hide()
+        cg.CGColorSpaceRelease(cs)
+        call(None, [], pool, b"drain")
+        return 0
+    except Exception:
+        return 1
+
+
+# ---------------------------------------------------------------- Linux X11 原生透明穿透浮层
+
+class _XVisualInfo(ctypes.Structure):
+    _fields_ = [
+        ("visual", ctypes.c_void_p), ("visualid", ctypes.c_ulong), ("screen", ctypes.c_int),
+        ("depth", ctypes.c_int), ("c_class", ctypes.c_int),
+        ("red_mask", ctypes.c_ulong), ("green_mask", ctypes.c_ulong), ("blue_mask", ctypes.c_ulong),
+        ("colormap_size", ctypes.c_int), ("bits_per_rgb", ctypes.c_int),
+    ]
+
+
+class _XSetWindowAttributes(ctypes.Structure):
+    _fields_ = [
+        ("background_pixmap", ctypes.c_ulong), ("background_pixel", ctypes.c_ulong),
+        ("border_pixmap", ctypes.c_ulong), ("border_pixel", ctypes.c_ulong),
+        ("bit_gravity", ctypes.c_int), ("win_gravity", ctypes.c_int),
+        ("backing_store", ctypes.c_int), ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong), ("save_under", ctypes.c_int),
+        ("event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int), ("colormap", ctypes.c_ulong), ("cursor", ctypes.c_ulong),
+    ]
+
+
+class LinuxX11CursorOverlay(_OverlayBase):
+    """Linux X11 原生透明穿透浮层（纯 ctypes libX11 + libXext XShape）：
+    - override_redirect=True + 32-bit ARGB TrueColor 视觉（平滑抗锯齿透明叠加）
+    - XShapeCombineRectangles(ShapeInput, 空矩形) 实现 100% 鼠标穿透、永不抢焦点
+    - Wayland 或无 $DISPLAY 环境自动静默降级为无浮层，绝不抛错。"""
+
+    native = True
+
+    def __init__(self, theme: str = "cyan", idle_hide_s: float = 2.5):
+        self.theme = theme
+        self.idle_hide_s = idle_hide_s
+        self._q: "queue.Queue[tuple]" = queue.Queue()
+        self._ready = threading.Event()
+        self._closed = False
+        self._ok = False
+        if not (IS_LINUX and os.environ.get("DISPLAY")):
+            self._ready.set()
+            return
+        self._thread = threading.Thread(target=self._run, name="av-virtual-cursor-x11", daemon=True)
+        self._thread.start()
+        self._ready.wait(timeout=1.5)
+
+    def move(self, x: int, y: int) -> None:
+        if not self._closed and self._ok:
+            self._q.put(("move", int(x), int(y)))
+
+    def pulse(self, x: int, y: int, kind: str = "left", ripple_ms: float = 240.0) -> None:
+        if not self._closed and self._ok:
+            self._q.put(("pulse", int(x), int(y), str(kind), float(ripple_ms)))
+
+    def set_theme(self, theme: str) -> None:
+        self.theme = theme
+        if not self._closed and self._ok:
+            self._q.put(("theme", str(theme)))
+
+    def hide(self) -> None:
+        if not self._closed and self._ok:
+            self._q.put(("hide",))
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._q.put(("quit",))
+        if hasattr(self, "_thread") and self._thread.is_alive():
+            self._thread.join(timeout=1.0)
+
+    def _run(self) -> None:
+        try:
+            x11_path = ctypes.util.find_library("X11") or "libX11.so.6"
+            xext_path = ctypes.util.find_library("Xext") or "libXext.so.6"
+            x11 = ctypes.cdll.LoadLibrary(x11_path)
+            try:
+                xext = ctypes.cdll.LoadLibrary(xext_path)
+            except OSError:
+                xext = None
+        except OSError:
+            self._ready.set()
+            return
+
+        vp, ul = ctypes.c_void_p, ctypes.c_ulong
+        x11.XOpenDisplay.argtypes, x11.XOpenDisplay.restype = [ctypes.c_char_p], vp
+        x11.XCloseDisplay.argtypes = [vp]
+        x11.XDefaultScreen.argtypes, x11.XDefaultScreen.restype = [vp], ctypes.c_int
+        x11.XRootWindow.argtypes, x11.XRootWindow.restype = [vp, ctypes.c_int], ul
+        x11.XMatchVisualInfo.argtypes = [vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(_XVisualInfo)]
+        x11.XMatchVisualInfo.restype = ctypes.c_int
+        x11.XCreateColormap.argtypes, x11.XCreateColormap.restype = [vp, ul, vp, ctypes.c_int], ul
+        x11.XCreateWindow.argtypes = [
+            vp, ul, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint,
+            ctypes.c_int, ctypes.c_uint, vp, ul, ctypes.POINTER(_XSetWindowAttributes),
+        ]
+        x11.XCreateWindow.restype = ul
+        x11.XCreateGC.argtypes, x11.XCreateGC.restype = [vp, ul, ul, vp], vp
+        x11.XFreeGC.argtypes = [vp, vp]
+        x11.XCreateImage.argtypes = [
+            vp, vp, ctypes.c_uint, ctypes.c_int, ctypes.c_int, ctypes.c_char_p,
+            ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int,
+        ]
+        x11.XCreateImage.restype = vp
+        x11.XPutImage.argtypes = [vp, ul, vp, vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
+        x11.XMoveWindow.argtypes = [vp, ul, ctypes.c_int, ctypes.c_int]
+        x11.XMapRaised.argtypes = [vp, ul]
+        x11.XUnmapWindow.argtypes = [vp, ul]
+        x11.XDestroyWindow.argtypes = [vp, ul]
+        x11.XFreeColormap.argtypes = [vp, ul]
+        x11.XFree.argtypes = [vp]
+        x11.XFlush.argtypes = [vp]
+
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            self._ready.set()
+            return
+        scr = x11.XDefaultScreen(dpy)
+        root = x11.XRootWindow(dpy, scr)
+        vinfo = _XVisualInfo()
+        # 优先 32-bit ARGB TrueColor（合成器下完全平滑透明）；退回 24-bit TrueColor
+        has_argb = bool(x11.XMatchVisualInfo(dpy, scr, 32, 4, ctypes.byref(vinfo)))
+        if not has_argb and not x11.XMatchVisualInfo(dpy, scr, 24, 4, ctypes.byref(vinfo)):
+            x11.XCloseDisplay(dpy)
+            self._ready.set()
+            return
+        cmap = x11.XCreateColormap(dpy, root, vinfo.visual, 0)
+        attrs = _XSetWindowAttributes()
+        attrs.colormap = cmap
+        attrs.background_pixel = 0
+        attrs.border_pixel = 0
+        attrs.override_redirect = 1
+        # CWBackPixel (1<<1) | CWBorderPixel (1<<3) | CWOverrideRedirect (1<<9) | CWColormap (1<<13)
+        mask = (1 << 1) | (1 << 3) | (1 << 9) | (1 << 13)
+        win = x11.XCreateWindow(dpy, root, -CANVAS_W, -CANVAS_H, CANVAS_W, CANVAS_H, 0,
+                                vinfo.depth, 1, vinfo.visual, mask, ctypes.byref(attrs))
+        if not win:
+            x11.XFreeColormap(dpy, cmap)
+            x11.XCloseDisplay(dpy)
+            self._ready.set()
+            return
+        # ShapeInput(2) 设为空区域 → 100% 鼠标事件穿透到下层窗口
+        if xext is not None:
+            try:
+                xext.XShapeCombineRectangles.argtypes = [
+                    vp, ul, ctypes.c_int, ctypes.c_int, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ]
+                xext.XShapeCombineRectangles(dpy, win, 2, 0, 0, None, 0, 0, 0)
+            except AttributeError:
+                pass
+        gc = x11.XCreateGC(dpy, win, 0, None)
+        self._ok = True
+        self._ready.set()
+
+        visible = False
+        cx, cy = 0, 0
+        theme = self.theme
+        ripple_start = 0.0
+        ripple_dur = 0.0
+        ripple_kind = "left"
+        last_active = 0.0
+
+        def paint(px: int, py: int, r_prog: float = 0.0, alpha: float = 1.0):
+            nonlocal visible
+            bgra = render_cursor_bgra(theme=theme, ripple_progress=r_prog, ripple_kind=ripple_kind, alpha=alpha)
+            raw = bgra.tobytes()
+            x11.XMoveWindow(dpy, win, int(px - HOTSPOT_X), int(py - HOTSPOT_Y))
+            if not visible:
+                x11.XMapRaised(dpy, win)
+                visible = True
+            ximg = x11.XCreateImage(dpy, vinfo.visual, vinfo.depth, 2, 0, raw, CANVAS_W, CANVAS_H, 32, 0)
+            if ximg:
+                x11.XPutImage(dpy, win, gc, ximg, 0, 0, 0, 0, CANVAS_W, CANVAS_H)
+                x11.XFree(ximg)  # 只释放 XImage 结构体本身，不 double-free Python bytes 内存
+            x11.XFlush(dpy)
+
+        def do_hide():
+            nonlocal visible
+            if visible:
+                x11.XUnmapWindow(dpy, win)
+                x11.XFlush(dpy)
+                visible = False
+
+        try:
+            while True:
+                now = time.monotonic()
+                animating = (ripple_dur > 0.0 and (now - ripple_start) < ripple_dur)
+                fading = (visible and last_active > 0.0 and (now - last_active) >= self.idle_hide_s)
+                timeout = 0.016 if (animating or fading) else (0.15 if visible else 0.5)
+                ev = None
+                try:
+                    ev = self._q.get(timeout=timeout)
+                    while ev and ev[0] == "move":
+                        try:
+                            nxt = self._q.get_nowait()
+                            if nxt[0] == "move":
+                                ev = nxt
+                            else:
+                                self._q.put(nxt)
+                                break
+                        except queue.Empty:
+                            break
+                except queue.Empty:
+                    pass
+                if ev is not None:
+                    kind = ev[0]
+                    if kind == "quit":
+                        break
+                    if kind == "move":
+                        cx, cy = ev[1], ev[2]
+                        last_active = time.monotonic()
+                        prog = ((last_active - ripple_start) / ripple_dur) if (ripple_dur > 0 and last_active - ripple_start < ripple_dur) else 0.0
+                        paint(cx, cy, r_prog=prog, alpha=1.0)
+                    elif kind == "pulse":
+                        cx, cy, ripple_kind, ripple_dur = ev[1], ev[2], ev[3], max(0.0, ev[4] / 1000.0)
+                        ripple_start = time.monotonic()
+                        last_active = ripple_start
+                        paint(cx, cy, r_prog=0.05 if ripple_dur > 0 else 0.0, alpha=1.0)
+                    elif kind == "theme":
+                        theme = ev[1]
+                        if visible:
+                            paint(cx, cy, r_prog=0.0, alpha=1.0)
+                    elif kind == "hide":
+                        ripple_dur = 0.0
+                        do_hide()
+                    continue
+                now = time.monotonic()
+                if ripple_dur > 0.0:
+                    prog = (now - ripple_start) / ripple_dur
+                    if prog < 1.0:
+                        paint(cx, cy, r_prog=prog, alpha=1.0)
+                    else:
+                        ripple_dur = 0.0
+                        paint(cx, cy, r_prog=0.0, alpha=1.0)
+                elif visible and last_active > 0.0:
+                    idle = now - last_active
+                    if idle >= self.idle_hide_s + 0.25:
+                        do_hide()
+                    elif idle >= self.idle_hide_s:
+                        paint(cx, cy, r_prog=0.0, alpha=max(0.0, 1.0 - (idle - self.idle_hide_s) / 0.25))
+        finally:
+            do_hide()
+            x11.XFreeGC(dpy, gc)
+            x11.XDestroyWindow(dpy, win)
+            x11.XFreeColormap(dpy, cmap)
+            x11.XCloseDisplay(dpy)
+
+
+def create_native_overlay(config: CursorConfig, platform_name: Optional[str] = None,
+                          env: Optional[Dict[str, str]] = None) -> _OverlayBase:
+    """按平台选择对应的原生虚拟光标浮层（Windows Win32 / macOS AppKit / Linux X11）。"""
+    if not config.enabled:
+        return _OverlayBase()
+    plat = (platform_name or sys.platform).lower()
+    if plat.startswith("win"):
+        return Win32CursorOverlay(theme=config.theme, idle_hide_s=config.idle_hide_s)
+    if plat == "darwin":
+        ov = MacOSCursorOverlay(theme=config.theme, idle_hide_s=config.idle_hide_s)
+        return ov if ov._ok else _OverlayBase()
+    if plat.startswith("linux"):
+        e = os.environ if env is None else env
+        if e.get("DISPLAY"):
+            ov = LinuxX11CursorOverlay(theme=config.theme, idle_hide_s=config.idle_hide_s)
+            return ov if ov._ok else _OverlayBase()
+    return _OverlayBase()
+
+
 class VirtualCursor:
     """跨平台虚拟光标控制器：负责平滑轨迹、点击涟漪、状态查询与原生浮层生命周期。"""
 
@@ -575,8 +1149,8 @@ class VirtualCursor:
         self.events: List[dict] = []
         if overlay is not None:
             self._overlay = overlay
-        elif native and IS_WINDOWS and self.config.enabled:
-            self._overlay = Win32CursorOverlay(theme=self.config.theme, idle_hide_s=self.config.idle_hide_s)
+        elif native and self.config.enabled:
+            self._overlay = create_native_overlay(self.config)
         else:
             self._overlay = _OverlayBase()
 
@@ -675,6 +1249,18 @@ class VirtualCursor:
         return {
             **self.config.to_dict(),
             "native_overlay": bool(self._overlay.native),
+            "overlay_backend": type(self._overlay).__name__,
             "position": list(self.position) if self.position else None,
             "events": len(self.events),
         }
+
+
+if __name__ == "__main__":
+    import argparse as _ap
+    _p = _ap.ArgumentParser()
+    _p.add_argument("--macos-overlay", action="store_true")
+    _p.add_argument("--theme", default="cyan")
+    _p.add_argument("--idle-hide", type=float, default=2.5)
+    _a = _p.parse_args()
+    if _a.macos_overlay:
+        sys.exit(_run_macos_overlay_main(theme=_a.theme, idle_hide_s=_a.idle_hide))
