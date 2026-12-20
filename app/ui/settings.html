@@ -435,7 +435,7 @@
   }
 </style>
 </head>
-<body data-brain="external">
+<body data-brain="direct">
 <div class="scene" id="scene" aria-hidden="true">
   <div class="scene-par">
     <div class="aurora a1"></div>
@@ -759,7 +759,7 @@ let chatPreset = "custom";
 let duckMode = "duck";
 let cursorPreset = "natural";
 let cursorTheme = "cyan";
-let brainMode = "external";
+let brainMode = "direct";
 const clearKey = { chat: false, desktop: false };
 let toastTimer = 0;
 const reduceMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
@@ -962,7 +962,7 @@ function render() {
   $("dTier").value = d.assist_tier || "auto";
   clearKey.desktop = false; keyBadge("dKeyBadge", null, d, "desktop");
   // brain mode + hotwords
-  setBrainMode(s.brain_mode || "external");
+  setBrainMode(s.brain_mode === "external" ? "external" : "direct");
   $("bHot").value = hotwordsText(s.hotwords || {});
   // smart ack
   const a = s.smart_ack;

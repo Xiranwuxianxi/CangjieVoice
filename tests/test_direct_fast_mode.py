@@ -29,6 +29,29 @@ from desktop.protocol import ExecutionMode  # noqa: E402
 from settings_store import SettingsError, SettingsStore, apply_hotwords  # noqa: E402
 
 
+class TestRequestedFastFixes(unittest.TestCase):
+    def test_default_and_spoken_domains(self):
+        from settings_store import default_settings
+        from desktop.apps import AppIndex
+        self.assertEqual(default_settings()["brain_mode"], "direct")
+        index = AppIndex()
+        for name, url in [("X", "https://x.com"), ("推特", "https://x.com"),
+                          ("X点com", "https://x.com"), ("X点 co", "https://x.com"),
+                          ("github点com", "https://github.com")]:
+            with self.subTest(name=name):
+                result = index.resolve(name)
+                self.assertEqual((result.kind, result.target), ("url", url))
+
+    def test_failed_instant_falls_back(self):
+        brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig())
+        brain._instant_router = mock.Mock()
+        brain._instant_router.route.return_value = object()
+        brain._runner = mock.Mock()
+        brain._runner.run.return_value.ok = False
+        self.assertIsNone(brain._run_desktop_instant("打开X"))
+        brain.close()
+
+
 class TestTruthfulDirectMode(unittest.TestCase):
     def test_defaults_and_report(self):
         from types import SimpleNamespace as NS
@@ -149,7 +172,7 @@ class HotwordTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             path = Path(directory) / "settings.json"
             store = SettingsStore(path)
-            self.assertEqual(store.get("brain_mode"), "external")
+            self.assertEqual(store.get("brain_mode"), "direct")
             store.update({"brain_mode": "direct"})
             self.assertEqual(SettingsStore(path).get("brain_mode"), "direct")
             with self.assertRaises(SettingsError):
@@ -167,7 +190,7 @@ class HotwordTests(unittest.TestCase):
             seg = np.full(4000, 0.2, np.float32)
             with mock.patch.object(server.engine, "transcribe", return_value="廖云，帮我看看"):
                 svc.got_speech(seg, 0.2)
-            self.assertEqual(svc.utter.get_nowait()[1], "药灵，帮我看看")
+            self.assertEqual(svc._direct_utter.get_nowait()[1], "药灵，帮我看看")
 
     def test_av_hotword_cli_add_list_remove(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
@@ -194,7 +217,7 @@ class BrainModeServerTests(unittest.TestCase):
             td = Path(directory)
             cfg = td / "settings.json"
             svc = make_svc(td, settings_path=cfg)
-            self.assertEqual(svc.state()["brain_mode"], "external")
+            self.assertEqual(svc.state()["brain_mode"], "direct")
 
             FakeProcess.created = []
             FakeProcess.wait_timeout = False
@@ -476,6 +499,7 @@ class DirectIsolationRegression(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             svc = make_svc(Path(directory))
             svc.settings.update({"brain_mode": "direct"})
+            svc._brain_process = FakeProcess([])
             result = {}
             t = threading.Thread(target=lambda: result.setdefault("external", svc.listen("opencode", 0.4)))
             t.start()
@@ -561,7 +585,7 @@ class DirectIsolationRegression(unittest.TestCase):
         for text in ("今天周几", "解释一下快速排序", "今天天气怎么样", "讲个笑话", "什么是量子力学"):
             self.assertFalse(fast_chat.is_desktop_task(text), text)
         cfg = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig())._build_desktop_planner().config
-        self.assertEqual((cfg.image_format, cfg.max_image_side), ("auto", 1024))
+        self.assertEqual((cfg.image_format, cfg.max_image_side), ("auto", 1280))
 
     def test_alive_direct_brain_accepts_input(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:

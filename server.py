@@ -585,9 +585,12 @@ class VoiceService:
         proc = getattr(self, "_brain_process", None)
         return proc is not None and proc.poll() is None
 
+    def _direct_routing_active(self) -> bool:
+        return self._is_direct_mode() and (DIRECT_AGENT in self.listeners or self._direct_brain_alive())
+
     def _active_listener(self) -> bool:
         recent = time.time() - self.last_listen < ACTIVE_WINDOW
-        if not self._is_direct_mode():
+        if not self._is_direct_mode() or (not self._direct_routing_active() and getattr(self, "_brain_process", None) is None):
             return bool(self.listeners) or recent
         active = DIRECT_AGENT in self.listeners or self._direct_brain_alive() or recent
         proc = getattr(self, "_brain_process", None)
@@ -600,10 +603,10 @@ class VoiceService:
         return active
 
     def _queue_for_active_mode(self):
-        return self._direct_utter if self._is_direct_mode() else self.utter
+        return self._direct_utter if self._direct_routing_active() else self.utter
 
     def state(self) -> dict:
-        if self._is_direct_mode():
+        if self._direct_routing_active():
             listening = [DIRECT_AGENT] if self.listeners.get(DIRECT_AGENT) else []
         else:
             listening = sorted(self.listeners)
@@ -1020,10 +1023,10 @@ class VoiceService:
         if near_say and not quick and self.is_echo(text):
             self.emit("echo", text=text)  # 识别结果几乎都是 agent 自己刚说的话：残留回声，丢弃
             return
-        if owner and (not self._is_direct_mode() or owner == DIRECT_AGENT):
+        if owner and (not self._direct_routing_active() or owner == DIRECT_AGENT):
             where = self.deliver_interrupt_text(text)  # 打断窗口内：交给被打断的 agent，绝不丢
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, interrupt=where)
-            self.history.add("user", text, agent=DIRECT_AGENT if self._is_direct_mode() else owner, interrupted=True, asr_ms=asr_ms)
+            self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else owner, interrupted=True, asr_ms=asr_ms)
             return
         active = self._active_listener()
         if not active:
@@ -1046,7 +1049,7 @@ class VoiceService:
         self._cancel_think_ack()
         self.last_user_end = ended_at if ended_at is not None else t0 - waited  # 只对真正交给 agent 的话计算“说完→开口”
         listeners = sorted(self.listeners)
-        self.history.add("user", text, agent=DIRECT_AGENT if self._is_direct_mode() else (listeners[0] if len(listeners) == 1 else (self.last_agent or "agent")),
+        self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (listeners[0] if len(listeners) == 1 else (self.last_agent or "agent")),
                          asr_ms=asr_ms)
         q = self._queue_for_active_mode()
         while q.qsize() >= MAX_PENDING:
@@ -1076,10 +1079,10 @@ class VoiceService:
         if interrupt and self.speaking_agent:
             self.trigger_interrupt(text)
         owner = self.interrupt_owner()
-        if owner and (not self._is_direct_mode() or owner == DIRECT_AGENT):
+        if owner and (not self._direct_routing_active() or owner == DIRECT_AGENT):
             where = self.deliver_interrupt_text(text)
             self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", interrupt=where)
-            self.history.add("user", text, agent=DIRECT_AGENT if self._is_direct_mode() else owner, interrupted=True, asr_ms=0, source="text")
+            self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else owner, interrupted=True, asr_ms=0, source="text")
             return {"ok": True, "queued": True, "interrupted": True, "where": where}
         active = self._active_listener()
         if not active:
@@ -1099,7 +1102,7 @@ class VoiceService:
         self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text")
         self.last_user_end = time.perf_counter()
         listeners = sorted(self.listeners)
-        agent_name = DIRECT_AGENT if self._is_direct_mode() else (listeners[0] if len(listeners) == 1 else (self.last_agent or "agent"))
+        agent_name = DIRECT_AGENT if self._direct_routing_active() else (listeners[0] if len(listeners) == 1 else (self.last_agent or "agent"))
         self.history.add("user", text, agent=agent_name, asr_ms=0, source="text")
         self.queue_utterance(text)
         return {"ok": True, "queued": True, "interrupted": False, "active": active}
@@ -1144,11 +1147,11 @@ class VoiceService:
     def listen(self, agent: str, timeout: float) -> str | None:
         with self.lock:
             self.listeners[agent] = self.listeners.get(agent, 0) + 1
-            if not self._is_direct_mode() or agent == DIRECT_AGENT:
+            if not self._direct_routing_active() or agent == DIRECT_AGENT:
                 self.last_agent = agent
         self.emit_state()
         try:
-            q = self._direct_utter if agent == DIRECT_AGENT and self._is_direct_mode() else self.utter
+            q = self._direct_utter if agent == DIRECT_AGENT and self._direct_routing_active() else self.utter
             deadline = time.time() + timeout
             while True:
                 ts, text = q.get(timeout=max(0.01, deadline - time.time()))

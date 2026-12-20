@@ -389,7 +389,7 @@ class FastVoiceBrain:
             model=c.model or "deepseek-v4.1-flash-1214",
             thinking="disabled",
             vision=True,
-            image_format="auto", max_image_side=1024,
+            image_format="auto", max_image_side=1280,
         )
         return DeepSeekFlashPlanner(dcfg, transport=self.transport)
 
@@ -458,6 +458,8 @@ class FastVoiceBrain:
             res = self._runner.fill_form(form_req.values, mode=mode, use_profile=form_req.use_profile)
             return _report_text(res, "表单已填好。")
         res = self._runner.run(text, mode=mode)
+        if not getattr(res, "ok", True):
+            return None
         return _report_text(res, "好的，已经帮你弄好了。")
 
     def _try_volume(self, text: str) -> Optional[str]:

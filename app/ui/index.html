@@ -352,7 +352,7 @@ const MIN_W = 236, MIN_H = 68;
 const SIZE_KEY = "agentvoice.winSize.v2";
 const $ = (id) => document.getElementById(id);
 const card = $("card"), orb = $("orb");
-let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false, volume: 1.0, volume_pct: 100, brain_mode: "external" };
+let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false, volume: 1.0, volume_pct: 100, brain_mode: "direct" };
 let thinkingAgent = "";   // 已把话交给 agent，还没开口
 let lastAgent = "";
 let draggingVol = false, volTimer = 0;
@@ -405,7 +405,7 @@ function render() {
 }
 
 function renderBrainMode() {
-  const mode = st.brain_mode === "direct" ? "direct" : "external";
+  const mode = st.brain_mode === "external" ? "external" : "direct";
   document.querySelectorAll("#modecap button").forEach((b) => b.classList.toggle("on", b.dataset.v === mode));
 }
 

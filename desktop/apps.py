@@ -26,6 +26,15 @@ _URL_RE = re.compile(r"^(?:https?://|ms-settings:|shell:)", re.I)
 _DOMAIN_RE = re.compile(r"^(?:[\w-]+\.)+(?:com|cn|org|net|io|ai|dev|app|edu|gov|co|me|tv|cc|gg|xyz|top)(?:/\S*)?$", re.I)
 
 
+def _normalize_spoken_domain(raw: str) -> str:
+    match = re.fullmatch(r"([a-z0-9-]+)\s*点\s*(com|cn|org|net|io|ai|dev|app|co|me|tv|cc|gg|xyz|top)", raw.strip(), re.I)
+    if not match:
+        return raw
+    host, suffix = match.groups()
+    domain = f"{host.lower()}.{suffix.lower()}"
+    return "x.com" if domain == "x.co" else domain
+
+
 def norm_key(text: str) -> str:
     """规范化应用名：小写、去掉空白与常见连接符，便于中英模糊匹配。"""
     s = (text or "").strip().lower()
@@ -34,6 +43,12 @@ def norm_key(text: str) -> str:
 
 # 常用网站直达：说“打开 B站 / GitHub / 知乎”毫秒级直开
 SITE_ALIASES: Dict[str, str] = {
+    "x": "https://x.com", "twitter": "https://x.com", "推特": "https://x.com", "xcom": "https://x.com", "xco": "https://x.com",
+    "weibo": "https://weibo.com", "微博": "https://weibo.com",
+    "douyin": "https://www.douyin.com", "抖音": "https://www.douyin.com",
+    "taobao": "https://www.taobao.com", "淘宝": "https://www.taobao.com",
+    "jd": "https://www.jd.com", "京东": "https://www.jd.com",
+    "reddit": "https://www.reddit.com", "youtube首页": "https://www.youtube.com",
     "bilibili": "https://www.bilibili.com", "b站": "https://www.bilibili.com", "哔哩哔哩": "https://www.bilibili.com",
     "baidu": "https://www.baidu.com", "百度": "https://www.baidu.com",
     "google": "https://www.google.com", "谷歌搜索": "https://www.google.com",
@@ -390,8 +405,11 @@ class AppIndex:
             return ResolvedApp("raw", "")
         if _URL_RE.match(raw):
             return ResolvedApp("url", raw, raw)
-        if _DOMAIN_RE.match(raw):
-            return ResolvedApp("url", "https://" + raw, raw)
+        domain = _normalize_spoken_domain(raw)
+        if domain.lower() == "x.co":
+            domain = "x.com"
+        if _DOMAIN_RE.match(domain):
+            return ResolvedApp("url", "https://" + domain, raw)
         key = norm_key(raw)
         if key in SITE_ALIASES:
             return ResolvedApp("url", SITE_ALIASES[key], raw)

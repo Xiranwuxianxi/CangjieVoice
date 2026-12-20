@@ -88,7 +88,7 @@ def default_settings() -> Dict[str, Any]:
     return {
         "version": SCHEMA_VERSION,
         "hotwords": {},
-        "brain_mode": "external",
+        "brain_mode": "direct",
         "active_profile": "",
         "profiles": {},
         "chat": copy.deepcopy(_CHAT_DEFAULT),
