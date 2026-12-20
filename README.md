@@ -31,6 +31,7 @@ macOS / Linux：`python3 /path/to/AgentVoice/install.py`，各 agent 注册的�
 - MCP 注册到：Claude Code（`~/.claude.json`）、opencode（`~/.config/opencode/opencode.json`）、Gemini CLI（`~/.gemini/settings.json`）、Codex（`~/.codex/config.toml`）。
 - skill `agent-voice` 装到各 agent 的 skills 目录（含 pi）。
 - 用法：对 agent 说“进入语音模式”。第一次调用语音工具时会自动弹出悬浮窗、启动服务（约 10 秒）。
+- 一句话启动：对 Agent 说「启动 AgentVoice」即可一步拉起悬浮窗、语音服务并直接进入对话监听，不需要先启动再另说“开始语音”。
 
 MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · `voice_listen()` 只听 · `voice_status()` · `voice_history(limit, agent)` 取回对话记录。
 命令行等价：`av reply "…"` · `av say "…"` · `av listen` · `av status` · `av start` · `av history [--limit N] [--agent 名字]`。

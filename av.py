@@ -223,6 +223,9 @@ def do_history(limit=30, agent=None):
 # ---------------- MCP（stdio）----------------
 MCP_INSTRUCTIONS = (
     "本机语音对话服务 AgentVoice：麦克风一直在听，带回声消除，用户可随时插话；你的话由它念出来。"
+    "【一步到位启动】用户说“启动 AgentVoice / 打开 AgentVoice / 开语音 / 开始语音 / 语音模式”时，"
+    "禁止只调 voice_say 或 voice_status 后停下来反问用户！直接调用 voice_reply(text=\"AgentVoice 已启动，直接说就行。\")——"
+    "这一步会自动拉起悬浮窗和服务、念出提示、并立刻进入持续语音对话循环（除非用户明确说“只启动后台服务，先用文字聊”）。"
     "【极速真人感准则】收到用户语音后尽量零思考直出，闲聊/确认直接 1 句（8–25 字）调用 voice_reply，先说结论不铺垫；"
     "需要查文件、跑命令或操控电脑前，务必先立刻调用 voice_say(text='好，马上看。', wait=false) 再干活，绝不冷场超过 1 秒。"
     "语音模式下每一轮都调用一次 voice_reply（先说出你的回答，再返回用户的下一句话），不要停下来等文字输入。"
@@ -234,10 +237,12 @@ MCP_INSTRUCTIONS = (
 )
 _T = {"type": "number", "description": "最多等用户开口多少秒（默认 55，留在 MCP 客户端的调用超时之内）"}
 MCP_TOOLS = [
-    {"name": "voice_reply", "description": "语音对话主工具：把 text 念给用户听，然后等用户说下一句，返回识别出的文字。每一轮对话调用一次。",
+    {"name": "voice_reply", "description": "语音对话主工具：把 text 念给用户听，然后等用户说下一句，返回识别出的文字。每一轮对话调用一次。"
+     "未启动时会自动拉起悬浮窗和语音服务，适合一步到位启动并开始语音对话（用户说“启动 AgentVoice”时直接调用它）。",
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "要念出来的回复（口语、简短）"}, "timeout": _T}, "required": ["text"]}},
     {"name": "voice_say", "description": "只说不听，例如做耗时任务前说“好，我去处理，稍等”。默认说完才返回，用户若插话会返回他说的话；"
-     "wait=false 时入队后立即返回、不等念完，适合干活前的短应答（边说边做），插话会留给下一次 listen。",
+     "wait=false 时入队后立即返回、不等念完，适合干活前的短应答（边说边做），插话会留给下一次 listen。"
+     "不要只用它来“启动 AgentVoice”然后停下来等文字指令，启动请直接用 voice_reply。",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string"},
          "wait": {"type": "boolean", "default": True,

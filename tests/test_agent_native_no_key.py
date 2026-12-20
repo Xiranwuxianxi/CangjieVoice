@@ -160,5 +160,43 @@ class TestDocsDeclareNoKey(unittest.TestCase):
             self.assertNotIn("设置 DEEPSEEK_API_KEY 或使用 --fake", src, rel)
 
 
+
+class TestOneStepStart(unittest.TestCase):
+    """“启动 AgentVoice”一步到位：直接 voice_reply 拉起服务并进入语音循环，不再只 voice_say 后文字反问。"""
+
+    def test_av_mcp_instructions(self):
+        import av
+        ins = av.MCP_INSTRUCTIONS
+        self.assertIn("一步到位启动", ins)
+        for word in ("启动 AgentVoice", "打开 AgentVoice", "开语音", "开始语音", "语音模式"):
+            self.assertIn(word, ins)
+        self.assertIn("禁止只调 voice_say 或 voice_status", ins)
+        self.assertIn('voice_reply(text="AgentVoice 已启动，直接说就行。")', ins)
+        self.assertIn("持续语音对话循环", ins)
+
+    def test_av_tool_descriptions(self):
+        import av
+        tools = {t["name"]: t for t in av.MCP_TOOLS}
+        reply = tools["voice_reply"]["description"]
+        self.assertIn("自动拉起悬浮窗和语音服务", reply)
+        self.assertIn("一步到位启动", reply)
+        say = tools["voice_say"]["description"]
+        self.assertIn("启动请直接用 voice_reply", say)
+
+    def test_skill_md_one_step(self):
+        s = (ROOT / "skill" / "agent-voice" / "SKILL.md").read_text(encoding="utf-8")
+        front = s.split("---", 2)[1]
+        for word in ("启动 AgentVoice", "打开 AgentVoice", "开启语音", "开语音", "打开语音"):
+            self.assertIn(word, front)
+        self.assertIn("一步到位启动", s)
+        self.assertIn('voice_reply("AgentVoice 已启动，你说吧。")', s)
+        self.assertIn("禁止只启动服务然后文字反问用户", s)
+
+    def test_readme_one_step(self):
+        s = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("启动 AgentVoice", s)
+        self.assertIn("不需要先启动再另说“开始语音”", s)
+
+
 if __name__ == "__main__":
     unittest.main()
