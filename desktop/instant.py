@@ -195,9 +195,15 @@ class InstantRouter:
             return None
 
         # 打开或切换应用 / 网址
-        m = re.fullmatch(r"(?:打开|启动|运行|开启|切到|切换到|回到|open|launch|start|switch\s+to)\s*(.+)", s, re.I)
+        m = re.fullmatch(
+            r"(?:打开|启动|运行|开启|切到|切换到|回到|open|launch|start|switch\s+to|focus\s+)\s*(.+)"
+            r"|把\s*(.+?)\s*(?:(?:放|提|调)到(?:最)?前面|置前)"
+            r"|显示\s*(.+?)\s*窗口"
+            r"|bring\s+(.+?)\s+to\s+(?:the\s+)?front",
+            s, re.I,
+        )
         if m:
-            target = m.group(1).strip().strip("“”\"'「」")
+            target = next(group for group in m.groups() if group is not None).strip().strip("“”\"'「」")
             if not target or len(target) > 40 or re.search(r"[，,；;。\s]{2,}|[|&<>`$]", target):
                 return None
             if re.fullmatch(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?", target, re.I) and not target.startswith("http"):

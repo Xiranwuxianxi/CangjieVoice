@@ -20,6 +20,7 @@ import ctypes
 import ctypes.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -206,6 +207,10 @@ def xdo_key(keys) -> str:
     return "+".join(out)
 
 
+def xdotool_activate_args(wid: str) -> List[str]:
+    return ["xdotool", "windowactivate", "--sync", wid, "windowraise", wid]
+
+
 def ydo_key_args(keys) -> List[str]:
     """组合键 → ydotool key 参数：依次按下（code:1），再逆序抬起（code:0）。"""
     codes = []
@@ -310,11 +315,12 @@ class LinuxBackend(DesktopBackend):
     accessibility = "atspi"
 
     def __init__(self, session: Optional[str] = None, esc_window: float = 0.6, tool_timeout: float = 10.0,
-                 restore_cursor: Optional[bool] = None):
+                 restore_cursor: Optional[bool] = None, auto_front: Optional[bool] = None):
         self.session = session or detect_session()
         self.tool_timeout = tool_timeout
         self.restore_cursor = (os.environ.get("AV_RESTORE_CURSOR", "1").strip().lower() not in ("0", "false", "no", "off")
                                if restore_cursor is None else bool(restore_cursor))
+        self.auto_front = os.environ.get("AV_AUTO_FRONT", "1") != "0" if auto_front is None else bool(auto_front)
         self._esc = DoubleTapDetector(esc_window)
         self._watch: Optional[threading.Thread] = None
         self._watch_stop = threading.Event()
@@ -618,7 +624,38 @@ class LinuxBackend(DesktopBackend):
         self._run(["xdotool", "key", "--window", wid, xdo_key(cmd.keys)])
         return f"xdotool(XSendEvent) key {xdo_key(cmd.keys)} window={wid}"
 
+    def _focus_running_window(self, target: str) -> Optional[str]:
+        target = target.strip()
+        if self.session != "x11" or not target or os.path.exists(target):
+            return None
+        if apps._URL_RE.match(target) or apps._DOMAIN_RE.match(target) or apps.norm_key(target) in apps.SITE_ALIASES:
+            return None
+        names = apps.candidate_names(target, "linux")
+        if not names:
+            return None
+        pattern = "|".join(re.escape(name) for name in names)
+        for field in ("--name", "--class"):
+            try:
+                output = self._run(["xdotool", "search", "--onlyvisible", field, pattern])
+            except BackendUnavailable:
+                return None
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            for wid in output.split():
+                if not wid.isdigit():
+                    continue
+                try:
+                    self._run(xdotool_activate_args(wid.decode("ascii")))
+                except (OSError, BackendUnavailable, subprocess.TimeoutExpired) as exc:
+                    return f"已找到窗口 {target}，置前失败：{exc}"
+                return f"FocusWindow {target}"
+        return None
+
     def _open(self, target: str) -> str:
+        if self.auto_front:
+            focused = self._focus_running_window(target)
+            if focused:
+                return focused
         resolved = apps.default_index().resolve(target)
         t = (resolved.target or target).strip()
         if resolved.kind == "desktop_id" and which("gtk-launch"):
@@ -646,6 +683,7 @@ class LinuxBackend(DesktopBackend):
         d["modes"] = (["dry-run", "background(xdotool --window)", "drive(xdotool)", "guide"] if self.session == "x11"
                       else ["dry-run", "drive(ydotool)", "guide"])
         d["restore_cursor"] = self.restore_cursor if self.session == "x11" else False
+        d["auto_front"] = self.auto_front
         d["emergency_stop"] = "0.6 秒内双击 Esc" if self.session == "x11" else "Wayland 下不可用"
         if self.atspi_enabled():
             d["elements"] = "AT-SPI（系统 python3 + gi.repository.Atspi）"

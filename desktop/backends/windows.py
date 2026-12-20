@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import ctypes
+import ntpath
 import os
 import sys
 import threading
@@ -47,6 +48,10 @@ VK_ESCAPE = 0x1B
 SRCCOPY, CAPTUREBLT, DIB_RGB_COLORS = 0x00CC0020, 0x40000000, 0
 GWL_STYLE = -16
 ES_MULTILINE, ES_PASSWORD = 0x4, 0x20
+GA_ROOT, SW_RESTORE, ASFW_ANY = 2, 9, 0xFFFFFFFF
+SHELL_CLASSES = {"progman", "workerw", "shell_traywnd", "shell_secondarytraywnd"}
+APP_TARGET_EXTENSIONS = {".exe", ".lnk", ".cmd", ".bat"}
+OPEN_FOCUS_TIMEOUT, OPEN_FOCUS_INTERVAL = 1.2, 0.08
 
 VK: Dict[str, int] = {
     "ctrl": 0x11, "shift": 0x10, "alt": 0x12, "win": 0x5B, "cmd": 0x11,
@@ -185,6 +190,7 @@ class _Win32:
         self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         u, g, k = self.user32, self.gdi32, self.kernel32
         vp = ctypes.c_void_p
+        self.EnumProc = ctypes.WINFUNCTYPE(ctypes.c_int, vp, ctypes.c_ssize_t)
         for name, res, args in [
             ("GetForegroundWindow", vp, []), ("GetWindowTextLengthW", ctypes.c_int, [vp]),
             ("GetWindowTextW", ctypes.c_int, [vp, ctypes.c_wchar_p, ctypes.c_int]),
@@ -200,12 +206,20 @@ class _Win32:
             ("GetWindowRect", ctypes.c_int, [vp, ctypes.POINTER(RECT)]), ("IsWindowVisible", ctypes.c_int, [vp]),
             ("IsWindowEnabled", ctypes.c_int, [vp]), ("GetWindowLongW", ctypes.c_long, [vp, ctypes.c_int]),
             ("MapVirtualKeyW", ctypes.c_uint, [ctypes.c_uint, ctypes.c_uint]),
+            ("EnumWindows", ctypes.c_int, [self.EnumProc, ctypes.c_ssize_t]),
+            ("EnumChildWindows", ctypes.c_int, [vp, self.EnumProc, ctypes.c_ssize_t]),
+            ("IsIconic", ctypes.c_int, [vp]), ("ShowWindow", ctypes.c_int, [vp, ctypes.c_int]),
+            ("SetForegroundWindow", ctypes.c_int, [vp]), ("BringWindowToTop", ctypes.c_int, [vp]),
+            ("SetActiveWindow", vp, [vp]), ("GetAncestor", vp, [vp, ctypes.c_uint]),
+            ("AttachThreadInput", ctypes.c_int, [ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int]),
+            ("AllowSetForegroundWindow", ctypes.c_int, [ctypes.c_ulong]),
         ]:
             f = getattr(u, name)
             f.restype, f.argtypes = res, args
-        self.EnumProc = ctypes.WINFUNCTYPE(ctypes.c_int, vp, vp)
-        u.EnumChildWindows.argtypes = [vp, self.EnumProc, vp]
-        u.EnumChildWindows.restype = ctypes.c_int
+        switch = getattr(u, "SwitchToThisWindow", None)
+        if switch is not None:
+            switch.restype, switch.argtypes = None, [vp, ctypes.c_int]
+        k.GetCurrentThreadId.restype, k.GetCurrentThreadId.argtypes = ctypes.c_ulong, []
         for name, res, args in [
             ("CreateCompatibleDC", vp, [vp]), ("CreateCompatibleBitmap", vp, [vp, ctypes.c_int, ctypes.c_int]),
             ("SelectObject", vp, [vp, vp]), ("DeleteObject", ctypes.c_int, [vp]), ("DeleteDC", ctypes.c_int, [vp]),
@@ -249,7 +263,8 @@ class WindowsBackend(DesktopBackend):
     platform = Platform.WINDOWS
 
     def __init__(self, esc_window: float = 0.6, cursor_glide_ms: Optional[float] = None, uia: Optional[bool] = None,
-                 uia_timeout: Optional[float] = None, restore_cursor: Optional[bool] = None):
+                 uia_timeout: Optional[float] = None, restore_cursor: Optional[bool] = None,
+                 auto_front: Optional[bool] = None):
         self._esc = DoubleTapDetector(esc_window)
         self._watch: Optional[threading.Thread] = None
         self._watch_stop = threading.Event()
@@ -259,6 +274,7 @@ class WindowsBackend(DesktopBackend):
         # 虚拟点击还原：原子 SendInput 点完瞬间把物理鼠标归位，不抢用户真实指针（AV_RESTORE_CURSOR=0 可关）
         self.restore_cursor = (os.environ.get("AV_RESTORE_CURSOR", "1").strip().lower() not in ("0", "false", "no", "off")
                                if restore_cursor is None else bool(restore_cursor))
+        self.auto_front = os.environ.get("AV_AUTO_FRONT", "1") != "0" if auto_front is None else bool(auto_front)
         use_uia = os.environ.get("AV_UIA", "1") != "0" if uia is None else bool(uia)
         timeout = _env_float("AV_UIA_TIMEOUT_MS", UIA_TIMEOUT * 1000) / 1000 if uia_timeout is None else uia_timeout
         self._uia: Optional[UIAFinder] = UIAFinder(timeout=min(max(timeout, 0.0), 0.5)) if use_uia else None
@@ -439,7 +455,7 @@ class WindowsBackend(DesktopBackend):
                                        enabled=bool(u.IsWindowEnabled(hwnd))))
             return 1
 
-        u.EnumChildWindows(root, self.w.EnumProc(visit), None)
+        u.EnumChildWindows(root, self.w.EnumProc(visit), 0)
         if found:
             self.last_elements_source = "win32"
             self._uia_pending = None
@@ -587,6 +603,10 @@ class WindowsBackend(DesktopBackend):
     def _drive(self, cmd: ActionCommand) -> str:
         self._ensure_watch()
         v = cmd.verb
+        if self.auto_front and cmd.has_point and v in ("click", "double", "focus", "type", "scroll", "drag"):
+            hwnd = self.w.user32.WindowFromPoint(POINT(cmd.x, cmd.y))
+            if hwnd:
+                self._bring_to_front(hwnd)
         if v in ("click", "double", "focus"):
             count = 2 if v == "double" else 1
             if cmd.has_point:
@@ -629,53 +649,95 @@ class WindowsBackend(DesktopBackend):
             return self._open(cmd.text or "")
         raise BackendUnavailable(f"未知动作 {v}")
 
+    def _is_work_window(self, hwnd, title: str) -> bool:
+        return title.casefold() != "agentvoice" and self._class_name(hwnd).casefold() not in SHELL_CLASSES
+
+    def _bring_to_front(self, hwnd) -> bool:
+        u = self.w.user32
+        root = u.GetAncestor(hwnd, GA_ROOT) if hwnd else None
+        if not root or not self._is_work_window(root, self._window_text(root).strip()):
+            return False
+        if u.IsIconic(root):
+            u.ShowWindow(root, SW_RESTORE)
+        foreground = u.GetForegroundWindow()
+        if foreground == root:
+            return True
+
+        u.AllowSetForegroundWindow(ASFW_ANY)
+        current_tid = self.w.kernel32.GetCurrentThreadId()
+        foreground_tid = u.GetWindowThreadProcessId(foreground, None) if foreground else 0
+        target_tid = u.GetWindowThreadProcessId(root, None)
+        attached = []
+        try:
+            for tid in (foreground_tid, target_tid):
+                if tid and tid != current_tid and tid not in attached and u.AttachThreadInput(current_tid, tid, True):
+                    attached.append(tid)
+            u.BringWindowToTop(root)
+            u.SetForegroundWindow(root)
+            u.SetActiveWindow(root)
+        finally:
+            for tid in reversed(attached):
+                u.AttachThreadInput(current_tid, tid, False)
+
+        if u.GetForegroundWindow() == root:
+            return True
+        switch = getattr(u, "SwitchToThisWindow", None)
+        if switch is not None:
+            switch(root, True)
+        return u.GetForegroundWindow() == root
+
     def _focus_running_window(self, target: str) -> Optional[str]:
-        """若目标应用已有可见顶层窗口，直接还原并置顶（<5ms），避免重复启动缓慢。"""
-        if not IS_WINDOWS or apps._URL_RE.match(target.strip()) or os.path.exists(target.strip()):
+        """找到目标应用已有的可见顶层窗口。"""
+        target = target.strip()
+        if apps._URL_RE.match(target) or apps._DOMAIN_RE.match(target) or apps.norm_key(target) in apps.SITE_ALIASES:
             return None
-        cands = [apps.norm_key(c) for c in apps.candidate_names(target, "win32") if len(apps.norm_key(c)) >= 2]
+        if ntpath.basename(target) != target or os.path.exists(target):
+            return None
+        stem, ext = ntpath.splitext(target)
+        if ext.lower() in APP_TARGET_EXTENSIONS:
+            target = stem
+        cands = {apps.norm_key(c) for c in apps.candidate_names(target, "win32")}
+        cands.discard("")
         if not cands:
             return None
         u = self.w.user32
-        found: List[Tuple[int, str]] = []
-        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        found = None
 
         def _cb(hwnd, _lp):
+            nonlocal found
             if not u.IsWindowVisible(hwnd):
                 return True
-            n = u.GetWindowTextLengthW(hwnd)
-            if n <= 0:
-                return True
-            buf = ctypes.create_unicode_buffer(n + 1)
-            u.GetWindowTextW(hwnd, buf, n + 1)
-            title = buf.value
-            if not title or title == "AgentVoice":
+            title = self._window_text(hwnd).strip()
+            if not title or not self._is_work_window(hwnd, title):
                 return True
             t_norm = apps.norm_key(title)
-            proc = self._proc_name(hwnd)
-            p_norm = apps.norm_key(os.path.splitext(proc)[0])
-            for ck in cands:
-                if ck == p_norm or ck == t_norm or (len(ck) >= 3 and (ck in t_norm or ck in p_norm)):
-                    found.append((hwnd, title))
-                    return False
+            pid = ctypes.c_ulong()
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            proc = self._process_name(pid.value)
+            p_norm = apps.norm_key(ntpath.splitext(proc)[0])
+            if p_norm in cands:
+                found = hwnd, title
+                return False
+            if not found and (t_norm in cands or any(len(ck) >= 3 and (ck in t_norm or ck in p_norm) for ck in cands)):
+                found = hwnd, title
             return True
 
-        u.EnumWindows(WNDENUMPROC(_cb), 0)
+        u.EnumWindows(self.w.EnumProc(_cb), 0)
         if not found:
             return None
-        hwnd, title = found[0]
-        if u.IsIconic(hwnd):
-            u.ShowWindow(hwnd, 9)  # SW_RESTORE
-        u.SetForegroundWindow(hwnd)
-        return f"FocusWindow {title}"
+        hwnd, title = found
+        if self._bring_to_front(hwnd):
+            return f"FocusWindow {title}"
+        return f"已找到窗口 {title}，Windows 未切换前台"
 
     def _open(self, target: str) -> str:
         raw = target.strip()
         if not raw:
             raise OSError("open 目标不能为空")
-        focused = self._focus_running_window(raw)
-        if focused:
-            return focused
+        if self.auto_front:
+            focused = self._focus_running_window(raw)
+            if focused:
+                return focused
         resolved = apps.default_index().resolve(raw)
         t = resolved.target or APP_ALIASES.get(raw, raw)
         if resolved.kind == "command" and t.lower().endswith((".cmd", ".bat")):
@@ -685,9 +747,22 @@ class WindowsBackend(DesktopBackend):
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                 creationflags=0x08000000,  # CREATE_NO_WINDOW
             )
-            return f"Launch {t}"
-        os.startfile(t)  # noqa: S606  目标已经过 SafetyGate
-        return f"ShellExecute {t}"
+            detail = f"Launch {t}"
+        else:
+            os.startfile(t)  # noqa: S606  目标已经过 SafetyGate
+            detail = f"ShellExecute {t}"
+
+        app_path = resolved.kind == "path" and ntpath.splitext(t)[1].lower() in APP_TARGET_EXTENSIONS
+        if self.auto_front and resolved.kind != "url" and (resolved.kind != "path" or app_path):
+            stem, ext = ntpath.splitext(ntpath.basename(raw))
+            focus_target = stem if ext.lower() in APP_TARGET_EXTENSIONS else raw
+            deadline = time.monotonic() + OPEN_FOCUS_TIMEOUT
+            while time.monotonic() < deadline:
+                focused = self._focus_running_window(focus_target)
+                if focused:
+                    return f"{detail} → {focused}"
+                time.sleep(min(OPEN_FOCUS_INTERVAL, max(0.0, deadline - time.monotonic())))
+        return detail
 
     # -- background：PostMessageW
     def _post(self, hwnd, msg, wparam, lparam):
@@ -772,6 +847,7 @@ class WindowsBackend(DesktopBackend):
         d["modes"] = ["dry-run", "background(PostMessageW)", "drive(SendInput)", "guide"]
         d["cursor_glide_ms"] = self.cursor_glide_ms
         d["restore_cursor"] = self.restore_cursor
+        d["auto_front"] = self.auto_front
         d["uia"] = ("disabled" if self._uia is None else
                     {"timeout_ms": round(self._uia.timeout * 1000), "disabled": self._uia.disabled,
                      "last_error": self._uia.last_error, "stats": dict(self._uia.stats)})

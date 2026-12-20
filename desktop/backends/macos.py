@@ -165,6 +165,12 @@ def parse_fg_line(text: str) -> Tuple[str, str]:
     return title.strip(), app.strip()
 
 
+def activate_script(target: str) -> str:
+    """将应用名或 .app 路径作为 AppleScript 字符串传给 activate。"""
+    name = target.replace("\\", "\\\\").replace('"', r'\"').replace("\r", r"\r").replace("\n", r"\n")
+    return f'tell application "{name}" to activate'
+
+
 def physical_size(logical_w: float, logical_h: float, scale: float) -> Tuple[int, int]:
     """“点”尺寸 × Retina 比例 → 物理像素尺寸。"""
     s = scale if scale and scale > 0 else 1.0
@@ -279,13 +285,15 @@ class MacOSBackend(DesktopBackend):
     platform = Platform.MACOS
     accessibility = "ax"
 
-    def __init__(self, esc_window: float = 0.6, osascript_timeout: float = 4.0, restore_cursor: Optional[bool] = None):
+    def __init__(self, esc_window: float = 0.6, osascript_timeout: float = 4.0, restore_cursor: Optional[bool] = None,
+                 auto_front: Optional[bool] = None):
         self._esc = DoubleTapDetector(esc_window)
         self._watch: Optional[threading.Thread] = None
         self._watch_stop = threading.Event()
         self.osascript_timeout = osascript_timeout
         self.restore_cursor = (os.environ.get("AV_RESTORE_CURSOR", "1").strip().lower() not in ("0", "false", "no", "off")
                                if restore_cursor is None else bool(restore_cursor))
+        self.auto_front = os.environ.get("AV_AUTO_FRONT", "1") != "0" if auto_front is None else bool(auto_front)
         self._scale = 1.0
         self._last_ax: Optional[Tuple[float, Tuple[str, str, List[UIElement]]]] = None
         self._last_fg: Optional[Tuple[float, Tuple[str, str]]] = None
@@ -589,7 +597,16 @@ class MacOSBackend(DesktopBackend):
         r = subprocess.run(args, capture_output=True, timeout=15)
         if r.returncode != 0:
             raise OSError("open 失败：" + r.stderr.decode("utf-8", "replace").strip())
-        return " ".join(args)
+        self._last_fg = self._last_ax = None
+        detail = " ".join(args)
+        app = args[-1]
+        if self.auto_front and (args[1] == "-a" or (app.startswith(("/", ".")) and app.lower().endswith(".app"))):
+            try:
+                subprocess.run(["osascript", "-e", activate_script(app)], capture_output=True,
+                               timeout=self.osascript_timeout, check=True)
+            except (OSError, subprocess.SubprocessError) as exc:
+                return f"{detail}（置前失败：{exc}）"
+        return detail
 
     def doctor(self):
         d = super().doctor()
@@ -602,6 +619,7 @@ class MacOSBackend(DesktopBackend):
                 d["screen_points"] = f"未知（{type(e).__name__}）"
         d["modes"] = ["dry-run", "drive(Quartz CGEvent)", "guide"]
         d["restore_cursor"] = self.restore_cursor
+        d["auto_front"] = self.auto_front
         d["background"] = "不支持：macOS 没有可靠的后台输入投递接口"
         d["permissions"] = "需要在“系统设置 › 隐私与安全性”授予终端/Python“屏幕录制”和“辅助功能”权限"
         d["emergency_stop"] = "0.6 秒内双击 Esc"
