@@ -61,6 +61,17 @@ class TauriConfTest(unittest.TestCase):
         for rel in icons:
             self.assertTrue((TAURI / rel).is_file(), rel)
 
+    def test_window_is_manually_resizable_with_handles(self):
+        win = self.conf["app"]["windows"][0]
+        self.assertTrue(win["resizable"])
+        self.assertLessEqual(win["minWidth"], 240)
+        self.assertLessEqual(win["minHeight"], 80)
+        caps = json.loads((TAURI / "capabilities" / "default.json").read_text("utf-8"))
+        self.assertIn("core:window:allow-start-resize-dragging", caps["permissions"])
+        html = (ROOT / "app" / "ui" / "index.html").read_text("utf-8")
+        self.assertIn("startResizeDragging", html)
+        self.assertIn('id="mini"', html)
+
 
 class MainRsTest(unittest.TestCase):
     def setUp(self):

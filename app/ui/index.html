@@ -22,8 +22,38 @@
   .card { position: absolute; inset: 6px; border-radius: 16px; background: var(--bg);
     border: 1px solid var(--line); box-shadow: 0 6px 20px rgba(0,0,0,.35);
     display: flex; flex-direction: column; overflow: hidden; }
-  /* 默认卡片：高 100（窗口 112 减去上下各 6 的阴影边） */
-  .bar { flex: none; height: 98px; display: flex; align-items: center; gap: 12px; padding: 0 10px 0 12px; }
+  /* 默认顶部控制条：高度自适应窗口，拉小成迷你条时自动压缩不溢出 */
+  .bar { flex: none; min-height: 58px; height: 98px; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 12px; }
+  /* 8 方向无边框拖拽缩放热区（Win / macOS / Linux 通用）+ 右下角轻提示手柄 */
+  .rz { position: fixed; z-index: 50; }
+  .rz-n { top: 0; left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
+  .rz-s { bottom: 0; left: 10px; right: 10px; height: 6px; cursor: ns-resize; }
+  .rz-e { top: 10px; bottom: 10px; right: 0; width: 6px; cursor: ew-resize; }
+  .rz-w { top: 10px; bottom: 10px; left: 0; width: 6px; cursor: ew-resize; }
+  .rz-nw { top: 0; left: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+  .rz-ne { top: 0; right: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+  .rz-sw { bottom: 0; left: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+  .rz-se { bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+  .grip { position: absolute; right: 5px; bottom: 5px; width: 10px; height: 10px; pointer-events: none; opacity: .42;
+    background: linear-gradient(135deg, transparent 45%, #fff8 45%, #fff8 55%, transparent 55%, transparent 72%, #fff8 72%, #fff8 82%, transparent 82%); }
+  /* 手动拖小窗口或点击迷你模式时的紧凑响应式布局 */
+  @media (max-height: 92px) {
+    .bar { height: 100%; padding: 4px 8px 4px 10px; gap: 8px; }
+    .orb { width: 40px; height: 40px; }
+    .orb svg { width: 18px; height: 18px; }
+    .cap { display: none; }
+    .btns { flex-direction: row; gap: 2px; }
+    .btn { width: 24px; height: 24px; }
+  }
+  @media (max-width: 300px) {
+    .bar { gap: 7px; padding: 4px 7px 4px 9px; }
+    .orb { width: 38px; height: 38px; }
+    .orb svg { width: 17px; height: 17px; }
+    #badge, #chatbtn { display: none; }
+    .volpct { display: none; }
+    .btns { flex-direction: row; gap: 1px; }
+    .btn { width: 23px; height: 23px; }
+  }
   /* 状态球：点住 = 按住说话 */
   .orb { position: relative; flex: none; width: 56px; height: 56px; border-radius: 50%; cursor: pointer;
     background: radial-gradient(circle at 35% 30%, #fff3, transparent 60%), var(--c, var(--idle));
@@ -123,6 +153,7 @@
     <div class="top" data-tauri-drag-region>
       <span class="who" id="who">AgentVoice</span><span id="status">正在启动语音服务…</span>
       <span class="badge" id="badge"></span>
+      <button class="hbtn" id="mini" title="一键缩小为迷你条 / 恢复（也可拖动任意边缘或角落自由缩放）">缩小</button>
       <button class="hbtn" id="chatbtn" title="展开窗口直接打字对话（与语音同一会话）">打字</button>
       <button class="hbtn" id="hist" title="展开 / 收起本次会话的对话记录">记录 ▾</button>
     </div>
@@ -161,16 +192,36 @@
     <button id="send" type="submit">发送</button>
   </form>
  </div>
+ <div class="grip" aria-hidden="true"></div>
 </div>
+<div class="rz rz-n" data-dir="North"></div>
+<div class="rz rz-s" data-dir="South"></div>
+<div class="rz rz-e" data-dir="East"></div>
+<div class="rz rz-w" data-dir="West"></div>
+<div class="rz rz-nw" data-dir="NorthWest"></div>
+<div class="rz rz-ne" data-dir="NorthEast"></div>
+<div class="rz rz-sw" data-dir="SouthWest"></div>
+<div class="rz rz-se" data-dir="SouthEast"></div>
 <script>
 const API = "http://127.0.0.1:8765";
-const W = 380, H_SMALL = 112, H_BIG = 420;
+const DEFAULT_W = 360, H_SMALL = 112, H_BIG = 420, MINI_W = 240, MINI_H = 74;
+const SIZE_KEY = "agentvoice.winSize.v1";
 const $ = (id) => document.getElementById(id);
 const card = $("card"), orb = $("orb");
 let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false, volume: 1.0, volume_pct: 100 };
 let thinkingAgent = "";   // 已把话交给 agent，还没开口
 let lastAgent = "";
 let draggingVol = false, volTimer = 0;
+let miniMode = false, preMiniSize = null;
+
+function loadSavedSizes() {
+  try { return JSON.parse(localStorage.getItem(SIZE_KEY) || "{}") || {}; } catch (_) { return {}; }
+}
+function saveSizes(patch) {
+  try { localStorage.setItem(SIZE_KEY, JSON.stringify({ ...loadSavedSizes(), ...patch })); } catch (_) {}
+}
+function curW() { return Math.max(220, Math.round(window.innerWidth || DEFAULT_W)); }
+function curH() { return Math.max(72, Math.round(window.innerHeight || H_SMALL)); }
 
 const VOL_SVG_ON = '<path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/>';
 const VOL_SVG_OFF = '<path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63Zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71ZM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3ZM12 4 9.91 6.09 12 8.18V4Z"/>';
@@ -241,8 +292,8 @@ function tauriWin() {
   return Size ? { win: T.window.getCurrentWindow(), Size } : null;
 }
 
-// 平滑改变窗口高度（约 160ms，分几步 setSize）
-function animateHeight(from, to) {
+// 平滑改变窗口尺寸（约 160ms，保留当前或目标宽度，支持自由手动缩放）
+function animateSize(fromW, fromH, toW, toH) {
   const tw = tauriWin();
   if (!tw) return Promise.resolve();
   const id = ++resizing;
@@ -252,26 +303,63 @@ function animateHeight(from, to) {
       if (id !== resizing) return done();
       const k = Math.min(1, (now - t0) / dur);
       const e = 1 - Math.pow(1 - k, 3);
-      tw.win.setSize(new tw.Size(W, Math.round(from + (to - from) * e))).catch(() => {});
+      const w = Math.round(fromW + (toW - fromW) * e);
+      const h = Math.round(fromH + (toH - fromH) * e);
+      tw.win.setSize(new tw.Size(w, h)).catch(() => {});
       if (k < 1) requestAnimationFrame(step); else { resizing = 0; done(); }
     };
     requestAnimationFrame(step);
   });
 }
 
+function updateMiniBtn() {
+  const isSmall = miniMode || curH() <= 84 || curW() <= 265;
+  $("mini").textContent = isSmall ? "还原" : "缩小";
+  $("mini").classList.toggle("on", isSmall);
+}
+
+async function toggleMini() {
+  const w = curW(), h = curH();
+  const saved = loadSavedSizes();
+  if (miniMode || h <= 84 || w <= 265) {
+    miniMode = false;
+    const tw = (preMiniSize && preMiniSize.w) || saved.w || DEFAULT_W;
+    const th = (preMiniSize && preMiniSize.h) || saved.hSmall || H_SMALL;
+    await animateSize(w, h, Math.max(300, tw), Math.max(H_SMALL, th));
+  } else {
+    preMiniSize = { w, h: drawerOpen ? (saved.hSmall || H_SMALL) : h };
+    if (drawerOpen) {
+      drawerOpen = false;
+      $("card").classList.remove("open");
+      $("hist").classList.remove("on");
+      $("hist").textContent = "记录 ▾";
+    }
+    miniMode = true;
+    await animateSize(w, h, MINI_W, MINI_H);
+  }
+  updateMiniBtn();
+}
+
 async function toggleHist() {
+  const saved = loadSavedSizes();
+  const w = curW(), h = curH();
   drawerOpen = !drawerOpen;
   $("hist").classList.toggle("on", drawerOpen);
   $("hist").textContent = drawerOpen ? "记录 ▴" : "记录 ▾";
   if (drawerOpen) {
-    await animateHeight(H_SMALL, H_BIG);
+    miniMode = false;
+    const targetW = Math.max(w, 320);
+    const targetH = Math.max(260, saved.hBig || H_BIG);
+    await animateSize(w, h, targetW, targetH);
     $("card").classList.add("open");
     renderHist();
     $("log").scrollTop = $("log").scrollHeight;
   } else {
     $("card").classList.remove("open");
-    await animateHeight(H_BIG, H_SMALL);
+    const targetH = Math.min(150, Math.max(72, saved.hSmall || H_SMALL));
+    await animateSize(w, h, w, targetH);
   }
+  updateMiniBtn();
 }
 
 async function copyHist() {
@@ -371,8 +459,57 @@ $("vol").addEventListener("change", (e) => {
   clearTimeout(volTimer);
   post("volume", Number(e.target.value) / 100);
 });
+$("mini").onclick = toggleMini;
 $("chatbtn").onclick = () => openDrawer(true);
 $("hist").onclick = toggleHist;
+
+// 绑定 8 方向无边框窗口边缘/角落自由拖拽缩放
+document.querySelectorAll(".rz").forEach((el) => {
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const tw = tauriWin();
+    if (!tw || typeof tw.win.startResizeDragging !== "function") return;
+    e.preventDefault();
+    e.stopPropagation();
+    tw.win.startResizeDragging(el.dataset.dir).catch(() => {});
+  });
+});
+
+// 手动拖动改变窗口大小时：自动展开/收起记录区并记忆用户尺寸
+let saveTimer = 0;
+window.addEventListener("resize", () => {
+  if (resizing) return;
+  const w = curW(), h = curH();
+  if (h >= 190 && !drawerOpen) {
+    drawerOpen = true;
+    $("card").classList.add("open");
+    $("hist").classList.add("on");
+    $("hist").textContent = "记录 ▴";
+    renderHist();
+  } else if (h <= 165 && drawerOpen) {
+    drawerOpen = false;
+    $("card").classList.remove("open");
+    $("hist").classList.remove("on");
+    $("hist").textContent = "记录 ▾";
+  }
+  miniMode = (h <= 84 || w <= 265);
+  updateMiniBtn();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    if (drawerOpen) saveSizes({ w, hBig: h });
+    else if (!miniMode) saveSizes({ w, hSmall: h });
+  }, 250);
+});
+
+// 启动时恢复上次记住的自定义尺寸（若之前调过）
+(() => {
+  const tw = tauriWin();
+  const saved = loadSavedSizes();
+  if (tw && saved.w && saved.hSmall && (saved.w !== DEFAULT_W || saved.hSmall !== H_SMALL)) {
+    tw.win.setSize(new tw.Size(Math.max(220, Math.min(960, saved.w)), Math.max(72, Math.min(200, saved.hSmall)))).catch(() => {});
+  }
+  updateMiniBtn();
+})();
 $("composer").onsubmit = sendText;
 $("txt").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
