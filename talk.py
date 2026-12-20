@@ -133,21 +133,66 @@ class Voice:
     @classmethod
     def en_words(cls) -> set:
         if cls._en is None:
-            f = engine.M / "kokoro-multi-lang-v1_1" / "lexicon-us-en.txt"
-            cls._en = {l.split(" ", 1)[0] for l in f.read_text("utf-8").splitlines()} if f.exists() else set()
+            for rel in (
+                ("matcha-icefall-zh-en", "lexicon-us-en.txt"),
+                ("kokoro-multi-lang-v1_1", "lexicon-us-en.txt"),
+            ):
+                f = engine.M.joinpath(*rel)
+                if f.exists():
+                    cls._en = {l.split(" ", 1)[0].lower() for l in f.read_text("utf-8").splitlines() if l.strip()}
+                    break
+            else:
+                cls._en = set()
         return cls._en
+
+    @staticmethod
+    def trim_edge_silence(x: np.ndarray, sr: int, lead_ms: float = 25.0, trail_ms: float = 85.0,
+                          thresh: float = 0.008) -> np.ndarray:
+        """裁掉合成音频首尾过长的死静音并做 4ms 淡入淡出，让连续多句衔接如真人般流畅无生硬停顿。"""
+        if len(x) == 0:
+            return x
+        idx = np.flatnonzero(np.abs(x) > thresh)
+        if len(idx) == 0:
+            return x[: min(len(x), int(sr * 0.05))]
+        lead = int(sr * lead_ms / 1000.0)
+        trail = int(sr * trail_ms / 1000.0)
+        a = max(0, int(idx[0]) - lead)
+        b = min(len(x), int(idx[-1]) + 1 + trail)
+        y = x[a:b].copy()
+        fade = min(int(sr * 0.004), len(y) // 4)
+        if fade > 1:
+            ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+            y[:fade] *= ramp
+            y[-fade:] *= ramp[::-1]
+        return y
 
     @classmethod
     def clean(cls, s: str) -> str:
         s = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"百分之\1", s)
         s = re.sub(r"[*#`>_~|]+", "", s)  # Markdown 符号不念
         s = re.sub(r"(?<=[A-Za-z0-9])\.(?=[A-Za-z])", " dot ", s)  # notes.txt → notes dot txt
-        for k, v in {"todo": "to do", "json": "jason", "github": "git hub", "README": "read me", "npm": "N P M"}.items():
-            s = re.sub(rf"\b{k}\b", v, s, flags=re.I)
+        for k, v in {
+            "todo": "to do", "json": "jason", "github": "git hub", "README": "read me", "npm": "N P M",
+            "AgentVoice": "Agent Voice", "OpenCode": "Open Code", "DeepSeek": "Deep Seek",
+            "OpenAI": "Open A I", "ChatGPT": "Chat G P T", "VS Code": "V S Code", "VSCode": "V S Code",
+            "TypeScript": "Type Script", "JavaScript": "Java Script", "NumPy": "Num Pie",
+            "PyTorch": "Pie Torch", "LeetCode": "Leet Code", "SGLang": "S G Lang",
+            "API": "A P I", "MCP": "M C P", "LLM": "L L M", "UIA": "U I A", "URL": "U R L",
+            "CLI": "C L I", "GUI": "G U I", "TTS": "T T S", "ASR": "A S R", "CPU": "C P U", "GPU": "G P U",
+        }.items():
+            s = re.sub(rf"\b{re.escape(k)}\b", v, s, flags=re.I)
+        # 拆开不在词典里的驼峰复合英文词（如 FooBar → Foo Bar），杜绝 OOV 跳词
         words = cls.en_words()
-        if words:  # 词典里没有的短英文词按字母念（txt → T X T），否则会被跳过
-            s = re.sub(r"[A-Za-z]+", lambda m: m[0] if m[0].lower() in words or len(m[0]) > 5
-                       else " ".join(m[0].upper()), s)
+        if words:
+            def _fix_word(m):
+                w = m[0]
+                if w.lower() in words:
+                    return w
+                split = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", w)
+                if split != w:
+                    return split
+                return w if len(w) > 5 else " ".join(w.upper())
+            s = re.sub(r"[A-Za-z]+", _fix_word, s)
         return s.strip()
 
     def say(self, s: str, speed: float) -> np.ndarray:
@@ -158,7 +203,7 @@ class Voice:
         if au.sample_rate != self.sr:  # 统一采样率，线性插值足够用于语音
             t = np.arange(int(len(x) * self.sr / au.sample_rate)) * au.sample_rate / self.sr
             x = np.interp(t, np.arange(len(x)), x).astype(np.float32)
-        return x
+        return self.trim_edge_silence(x, self.sr)
 
 
 def wav_source(path: str, q: queue.Queue, done: threading.Event):

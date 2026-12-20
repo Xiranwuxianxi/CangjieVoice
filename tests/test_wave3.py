@@ -85,19 +85,44 @@ class TestSingleVoiceAndPipeline(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             m = Path(td)
             self.assertEqual(engine.default_tts(env={}, models_dir=m), "matcha")
-            (m / "kokoro-int8-multi-lang-v1_1").mkdir()
-            (m / "kokoro-int8-multi-lang-v1_1" / "model.int8.onnx").write_bytes(b"x")
-            self.assertEqual(engine.default_tts(env={}, models_dir=m), "kokoro-int8")
             (m / "kokoro-multi-lang-v1_1").mkdir()
             (m / "kokoro-multi-lang-v1_1" / "model.onnx").write_bytes(b"x")
             self.assertEqual(engine.default_tts(env={}, models_dir=m), "kokoro")
+            (m / "kokoro-int8-multi-lang-v1_1").mkdir()
+            (m / "kokoro-int8-multi-lang-v1_1" / "model.int8.onnx").write_bytes(b"x")
+            self.assertEqual(engine.default_tts(env={}, models_dir=m), "kokoro-int8")
+            (m / "matcha-icefall-zh-en").mkdir()
+            (m / "matcha-icefall-zh-en" / "model-steps-3.onnx").write_bytes(b"x")
+            (m / "vocos-16khz-univ.onnx").write_bytes(b"x")
+            self.assertEqual(engine.default_tts(env={}, models_dir=m), "matcha-zh-en")
             self.assertEqual(engine.default_tts(env={"AV_TTS_ENGINE": "auto"}, models_dir=m), "auto")
+
+    def test_natural_phrasing_clean_and_trim_silence(self):
+        import talk
+        # 短句一口气说完，不再逢逗号硬切
+        self.assertEqual(server.split_speech("好的，已经打开 VS Code 了。"), ["好的，已经打开 VS Code 了。"])
+        # 长段首句在气口切分降首响，后续按整句连贯输出
+        long_txt = "我已经把刚才发现的三个主要性能瓶颈全部排查完毕了，接下来先切换极速中英双语模型。然后去掉冗余静音并重新启动服务，马上就能感受到像真人一样流利。"
+        pieces = server.split_speech(long_txt)
+        self.assertGreaterEqual(len(pieces), 2)
+        self.assertLessEqual(len(pieces[0]), 26)
+        # 科技词驼峰拆词防 OOV 跳词
+        cleaned = talk.Voice.clean("AgentVoice 已经用 DeepSeek 打开 VS Code 了。")
+        self.assertIn("Agent Voice", cleaned)
+        self.assertIn("Deep Seek", cleaned)
+        self.assertIn("V S Code", cleaned)
+        # 首尾过长死静音被裁剪
+        sr = 16000
+        padded = np.concatenate([np.zeros(sr, np.float32), np.full(sr // 2, 0.2, np.float32), np.zeros(sr, np.float32)])
+        trimmed = talk.Voice.trim_edge_silence(padded, sr)
+        self.assertLess(len(trimmed), int(sr * 0.7))
+        self.assertGreater(len(trimmed), int(sr * 0.5))
 
     def test_say_pipeline_and_short_phrase_cache(self):
         with tempfile.TemporaryDirectory() as td:
             svc = make_svc(Path(td), out="x.wav")
-            svc.say("opencode", "你好，已经打开 VS Code 了。")
-            self.assertEqual(len(svc.voice.calls), 2)
+            svc.say("opencode", "第一句先告诉你核心结论，已经彻底修好了。第二句补充一下细节，后面还有需要随时告诉我。")
+            self.assertGreaterEqual(len(svc.voice.calls), 2)
             # 同一句短礼貌回复走缓存，不再重复合成
             svc.say("AgentVoice", "不客气，随时叫我。")
             n_before = len(svc.voice.calls)

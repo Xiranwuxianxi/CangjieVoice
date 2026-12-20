@@ -112,14 +112,36 @@ def courtesy_reply(text: str) -> str:
 
 
 def split_speech(text: str) -> list[str]:
-    """把待播文本切成适合流式预合成的短句：
-    首句尽量短（<=16 字优先在首个停顿处切分）以压低首字出声延迟；极短尾片（<=3 字）合并防碎。"""
-    raw = [p.strip() for p in re.split(r"(?<=[。！？!?；;\n，,、：:])", text) if p.strip()]
-    if len(raw) <= 1:
-        return raw
+    """自然流利分句（配合 ~100ms 极速 TTS）：
+    - 整段 ≤ 28 字时一口气说完（不再逢逗号硬切，语调如真人连贯）；
+    - 长段先在首个自然气口切出短首句（压低首字出声延迟到 ~100ms），后续按整句（。！？；\\n）流畅朗读。"""
+    t = (text or "").strip()
+    if not t:
+        return []
+    if len(t) <= 28:
+        return [t]
+    # 长段先按句末标点拆整句
+    sents = [p.strip() for p in re.split(r"(?<=[。！？!?；;\n])", t) if p.strip()]
+    out: list[str] = []
+    for idx, s in enumerate(sents):
+        limit = 22 if idx == 0 else 55
+        if len(s) <= limit:
+            out.append(s)
+            continue
+        clauses = [c.strip() for c in re.split(r"(?<=[，,、：:])", s) if c.strip()]
+        buf = ""
+        for c in clauses:
+            if buf and len(buf) + len(c) > limit:
+                out.append(buf)
+                buf = c
+            else:
+                buf += c
+        if buf:
+            out.append(buf)
+    # 合并过短尾片（<=4 字），防止最后蹦出孤立两字
     merged: list[str] = []
-    for p in raw:
-        if merged and len(merged) > 1 and len(p) <= 3:
+    for p in out:
+        if merged and len(merged) > 1 and len(p) <= 4:
             merged[-1] += p
         else:
             merged.append(p)

@@ -16,8 +16,8 @@ M = ROOT / "models"
 SR = 16000  # ASR / VAD 采样率
 
 
-def _min_silence(default: float = 0.26) -> float:
-    """说完后静音多久算一句结束（秒）。环境变量 AV_MIN_SILENCE 可覆盖（限制在 0.1–2.0）；默认 0.26（原 0.4→0.32→0.26），断句更跟手。"""
+def _min_silence(default: float = 0.30) -> float:
+    """说完后静音多久算一句结束（秒）。环境变量 AV_MIN_SILENCE 可覆盖（限制在 0.1–2.0）；默认 0.30，兼顾跟手与防气口误断。"""
     try:
         v = float(os.environ.get("AV_MIN_SILENCE", "") or default)
     except ValueError:
@@ -364,25 +364,27 @@ def _fsts(d: str) -> str:
     return ",".join(str(f) for f in sorted((M / d).glob("*.fst")) if "heteronym" not in f.name)
 
 
-TTS_NAMES = ["matcha", "melo", "kokoro", "kokoro-int8"]
+TTS_NAMES = ["matcha-zh-en", "matcha", "melo", "kokoro", "kokoro-int8"]
 
 
 def default_tts(env=None, models_dir: Path = None) -> str:
-    """默认选用单一稳定中英混读音色（避免 auto 按中英文来回切模型导致音色精分）。
-    优先读 AV_TTS_ENGINE；未指定时在 models/ 里优先选 kokoro → kokoro-int8 → matcha。"""
+    """默认选用最快且单一稳定的中英混读音色（避免 auto 来回切声，也避免 kokoro fp32 的 1.2-2.7s 合成卡顿）。
+    优先读 AV_TTS_ENGINE；未指定时在 models/ 里优先选 matcha-zh-en（~100ms 极速双语）→ kokoro-int8 → kokoro → matcha。"""
     env = os.environ if env is None else env
     forced = (env.get("AV_TTS_ENGINE") or "").strip().lower()
     if forced in ("auto", *TTS_NAMES):
         return forced
     base = Path(models_dir) if models_dir is not None else M
-    if (base / "kokoro-multi-lang-v1_1" / "model.onnx").is_file():
-        return "kokoro"
+    if (base / "matcha-icefall-zh-en" / "model-steps-3.onnx").is_file() and (base / "vocos-16khz-univ.onnx").is_file():
+        return "matcha-zh-en"
     if (base / "kokoro-int8-multi-lang-v1_1" / "model.int8.onnx").is_file():
         return "kokoro-int8"
+    if (base / "kokoro-multi-lang-v1_1" / "model.onnx").is_file():
+        return "kokoro"
     return "matcha"
 
 
-def make_tts(name: str = "matcha", threads: int = 2) -> sherpa_onnx.OfflineTts:
+def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.OfflineTts:
     if name in ("kokoro", "kokoro-int8"):
         d, f = ("kokoro-multi-lang-v1_1", "model.onnx") if name == "kokoro" else ("kokoro-int8-multi-lang-v1_1", "model.int8.onnx")
         model = sherpa_onnx.OfflineTtsModelConfig(
@@ -407,6 +409,22 @@ def make_tts(name: str = "matcha", threads: int = 2) -> sherpa_onnx.OfflineTts:
             ),
             num_threads=threads,
         )
+    elif name == "matcha-zh-en":
+        d = "matcha-icefall-zh-en"
+        lex = _p(d, "lexicon.txt")
+        en_lex = M / d / "lexicon-us-en.txt"
+        if en_lex.is_file():
+            lex = lex + "," + str(en_lex)
+        model = sherpa_onnx.OfflineTtsModelConfig(
+            matcha=sherpa_onnx.OfflineTtsMatchaModelConfig(
+                acoustic_model=_p(d, "model-steps-3.onnx"),
+                vocoder=_p("vocos-16khz-univ.onnx"),
+                lexicon=lex,
+                tokens=_p(d, "tokens.txt"),
+                data_dir=_p(d, "espeak-ng-data"),
+            ),
+            num_threads=threads,
+        )
     elif name == "matcha":
         d = "matcha-icefall-zh-baker"
         model = sherpa_onnx.OfflineTtsModelConfig(
@@ -427,4 +445,4 @@ def make_tts(name: str = "matcha", threads: int = 2) -> sherpa_onnx.OfflineTts:
 
 # kokoro v1.1 中文女声 zf_001 的 sid（见模型包说明，默认取一个中文音色）
 _K = int(os.environ.get("AV_KOKORO_SID", "50"))
-DEFAULT_SID = {"kokoro": _K, "kokoro-int8": _K, "melo": 0, "matcha": 0}
+DEFAULT_SID = {"kokoro": _K, "kokoro-int8": _K, "melo": 0, "matcha": 0, "matcha-zh-en": 0}
