@@ -22,6 +22,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
+from . import forms
 from .backends.base import DesktopBackend
 from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
@@ -261,12 +262,98 @@ class DesktopRunner:
             if m is not None:
                 return self._run_instant(ctx, m, elements)
 
+        # 零大模型智能表单填写：口语“帮我填表：姓名张三，邮箱 a@b.com”或“用我的资料填表”
+        parsed_fields = forms.parse_form_utterance(text)
+        if parsed_fields is None and forms.wants_profile_fill(text):
+            parsed_fields = forms.load_profile() or None
+        if parsed_fields:
+            submit_req = bool(re.search(r"并提交|并发送|提交表单|and\s+submit", text, re.I))
+            return self._run_form(ctx, parsed_fields, clear_first=True, submit=submit_req, fallback_to_planner=True)
+
         if self.planner is None:
             rep.route = "none"
             rep.errors.append("快通道没有命中，且没有配置规划器（设置 DEEPSEEK_API_KEY 或使用 --fake）")
             return ctx.finish()
         rep.route = "planner"
         return self._plan_loop(ctx, text)
+
+    def _run_form(self, ctx: "_Ctx", fields: dict, clear_first: bool = True, submit: bool = False,
+                  fallback_to_planner: bool = False) -> RunReport:
+        rep = ctx.rep
+        rep.route = "form"
+        rep.rounds = 1
+        plan = forms.plan_form_fill(ctx.elements, fields, ctx.frame.platform, clear_first=clear_first, submit=submit)
+        rep.timing["form"] = plan.to_dict()
+        if plan.dsl:
+            parser = LineParser(ctx.frame.width, ctx.frame.height, "norm1000", ctx.elements, source="form")
+            cmds = parser.parse_all("\n".join(plan.dsl) + "\n")
+            try:
+                for cmd in cmds:
+                    ctx.handle(cmd)
+            except _Stop:
+                rep.stopped = True
+            rep.parse_errors += [list(e) for e in parser.errors]
+        if plan.unmatched and fallback_to_planner and self.planner is not None and not rep.stopped:
+            rem = {k: fields[k] for k in plan.unmatched if k in fields}
+            rep.route = "form+planner"
+            return self._plan_loop(ctx, "继续填写表单剩余字段：" + json.dumps(rem, ensure_ascii=False))
+        if not plan.matched and not rep.errors:
+            if plan.skipped_sensitive:
+                rep.done = f"已按安全策略跳过敏感字段（{'、'.join(plan.skipped_sensitive)}），请手动输入"
+            elif plan.unmatched:
+                rep.done = f"当前窗口未找到匹配输入框（{'、'.join(plan.unmatched)}）"
+        else:
+            parts = [f"已填写 {len(plan.matched)} 项"]
+            if plan.skipped_sensitive:
+                parts.append(f"跳过敏感项 {len(plan.skipped_sensitive)} 个")
+            if plan.unmatched:
+                parts.append(f"未匹配 {len(plan.unmatched)} 项")
+            rep.done = "，".join(parts)
+        return ctx.finish()
+
+    def type_text(self, text: str, mode=None, replace: bool = False, enter: bool = False) -> RunReport:
+        """零截屏极速打字：直接向当前焦点输入框输入文本（可选先清空、输完回车），全程经过 SafetyGate。"""
+        mode = ExecutionMode.parse(mode) if mode is not None else self.mode
+        plat = Platform.parse(getattr(self.backend, "platform", None) or Platform.current())
+        mod = plat.primary_modifier
+        lines: List[str] = []
+        if replace:
+            lines += [f"press {mod}+a", "press backspace"]
+        lines.append(f"type {json.dumps(text, ensure_ascii=False)}")
+        if enter:
+            lines.append("press enter")
+        rep = RunReport(text=text, mode=mode.value, route="type", rounds=1)
+        t0 = time.perf_counter()
+        fg = self._foreground_fast() or ("", "")
+        frame = ScreenFrame(1, 1, platform=plat, window_title=fg[0], process_name=fg[1])
+        rep.timing["capture_ms"] = 0.0
+        rep.timing["zero_capture"] = True
+        ctx = _Ctx(self, rep, mode, frame, ElementTable(), t0)
+        parser = LineParser(1, 1, "norm1000", ElementTable(), source="type")
+        cmds = parser.parse_all("\n".join(lines) + "\n")
+        try:
+            for cmd in cmds:
+                ctx.handle(cmd)
+        except _Stop:
+            rep.stopped = True
+        rep.parse_errors += [list(e) for e in parser.errors]
+        return ctx.finish()
+
+    def fill_form(self, fields: dict, mode=None, clear_first: bool = True, submit: bool = False,
+                  fallback_to_planner: bool = False) -> RunReport:
+        """结构化自动填表：读取当前窗口无障碍控件表，语义匹配各输入框并安全填写。"""
+        mode = ExecutionMode.parse(mode) if mode is not None else self.mode
+        rep = RunReport(text="fill_form:" + ",".join(str(k) for k in fields), mode=mode.value, route="form", rounds=1)
+        t0 = time.perf_counter()
+        try:
+            frame, elements = self.observe()
+        except Exception as e:
+            rep.errors.append(f"截屏失败：{type(e).__name__}: {e}")
+            return rep
+        rep.timing["capture_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        self.gate.check(frame)
+        ctx = _Ctx(self, rep, mode, frame, elements, t0)
+        return self._run_form(ctx, fields, clear_first=clear_first, submit=submit, fallback_to_planner=fallback_to_planner)
 
     def act(self, dsl_text: str, mode=None, coordinate_space: str = "norm1000", source: str = "mcp") -> RunReport:
         """直接执行一段 DSL（MCP desktop_act）：同样经过 SafetyGate 与模式检查。"""

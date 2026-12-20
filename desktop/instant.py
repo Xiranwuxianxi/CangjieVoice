@@ -16,6 +16,7 @@ from .protocol import Platform
 
 REPEAT_WINDOW_S = 15.0
 MAX_LEN = 48
+MAX_TYPE_LEN = 240  # 语音打字口令允许更长内容（如邮箱、地址、一整句话）
 
 _MULTI_STEP = re.compile(
     r"然后|并且|接着|随后|之后|以后再|再然后|同时|而且|顺便|完了|最后|首先|先.+再|[，,；;。].*\S"
@@ -77,15 +78,57 @@ class InstantRouter:
         if not text:
             return None
         raw = text.strip()
-        if not raw or len(raw) > MAX_LEN or "\n" in raw:
+        if not raw or "\n" in raw:
+            return None
+        mod = plat.primary_modifier
+        mac = plat is Platform.MACOS
+        browser = _is_browser(proc, title)
+
+        # ---- 极速语音打字 / 替换输入框（允许较长文本，优先于 MAX_LEN 与 _MULTI_STEP 截断）
+        tm = re.match(
+            r"^(?:请|麻烦|帮我|给我|你|please|can you)?\s*"
+            r"(?:替换成|替换为|改成|改为|replace\s+with)\s*[:：]?\s*(.+)$",
+            raw, re.I,
+        )
+        if tm and len(raw) <= MAX_TYPE_LEN:
+            val = tm.group(1).strip().strip("“”\"'「」")
+            if val:
+                return InstantMatch("replace-text", [f"press {mod}+a", "press backspace", f"type {_q(val)}"])
+
+        tm = re.match(
+            r"^(?:请|麻烦|帮我|给我|你|please|can you)?\s*"
+            r"(?:输入|打字|打上|写上|写入|填入|帮我打|type|write)\s*[:：]?\s*(.+)$",
+            raw, re.I,
+        )
+        if tm and len(raw) <= MAX_TYPE_LEN:
+            val = tm.group(1).strip().strip("“”\"'「」")
+            if val:
+                return InstantMatch("type-text", [f"type {_q(val)}"])
+
+        if len(raw) > MAX_LEN:
             return None
         s = _SUFFIX.sub("", _PREFIX.sub("", raw)).strip()
         if not s or _MULTI_STEP.search(s):
             return None
         low = s.lower()
-        mod = plat.primary_modifier
-        mac = plat is Platform.MACOS
-        browser = _is_browser(proc, title)
+
+        # ---- 表单导航与常用编辑快捷键
+        if re.fullmatch(r"(?:下一项|下一个(?:输入框|表单项|字段)?|跳到下一(?:格|项|个)|next\s*(?:field|input|box))", low):
+            return InstantMatch("next-field", ["press tab"])
+        if re.fullmatch(r"(?:上一项|上一个(?:输入框|表单项|字段)?|跳到上一(?:格|项|个)|(?:previous|prev)\s*(?:field|input|box))", low):
+            return InstantMatch("prev-field", ["press shift+tab"])
+        if re.fullmatch(r"(?:清空(?:输入框|内容|这里|全部)?|全选删除|全部删除|clear\s*(?:field|input|all|text)?)", low):
+            return InstantMatch("clear-field", [f"press {mod}+a", "press backspace"])
+        if re.fullmatch(r"(?:全选|select\s*all)", low):
+            return InstantMatch("select-all", [f"press {mod}+a"])
+        if re.fullmatch(r"(?:复制|copy)", low):
+            return InstantMatch("copy", [f"press {mod}+c"])
+        if re.fullmatch(r"(?:粘贴|paste)", low):
+            return InstantMatch("paste", [f"press {mod}+v"])
+        if re.fullmatch(r"(?:保存|save)", low):
+            return InstantMatch("save", [f"press {mod}+s"])
+        if re.fullmatch(r"(?:换行|另起一行|new\s*line)", low):
+            return InstantMatch("newline", ["press shift+enter"])
 
         # 重复上次滚动（15 秒内）
         if re.fullmatch(r"(?:再来一次|再来|继续滚?|再滚(?:一下|一点)?|接着滚|还要多?|多一点|多|again|more|keep (?:going|scrolling)|once more)", low):

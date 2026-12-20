@@ -155,6 +155,19 @@ MCP_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"dsl": {"type": "string"}, "mode": _MODE,
                                                       "coordinate_space": {"type": "string", "enum": list(COORD_SPACES) + ["px"]}},
                      "required": ["dsl"]}},
+    {"name": "desktop_type", "description": "零截屏极速打字：直接向当前焦点输入框输入中英文文本（可选 replace=true 先全选清空、enter=true 输完回车），经过安全闸门。",
+     "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "要输入的文字"},
+                                                      "replace": {"type": "boolean", "description": "是否先全选清空当前框，默认 false"},
+                                                      "enter": {"type": "boolean", "description": "输入完是否按回车，默认 false"},
+                                                      "mode": _MODE}, "required": ["text"]}},
+    {"name": "desktop_fill_form", "description": "零大模型智能填表：读取当前前台窗口控件表，按中英文语义自动匹配并填写多个表单字段（自动跳过密码/验证码等敏感框），经过安全闸门。",
+     "inputSchema": {"type": "object", "properties": {
+         "fields": {"type": "object", "description": "要填写的字段键值对，如 {\"姓名\":\"张三\",\"邮箱\":\"a@b.com\"}"},
+         "clear_first": {"type": "boolean", "description": "填写每个框前是否先全选清空，默认 true"},
+         "submit": {"type": "boolean", "description": "填完后是否尝试点击提交按钮（会走安全闸门确认），默认 false"},
+         "use_profile": {"type": "boolean", "description": "是否合并读取本机 ~/.agentvoice/profile.json 常用资料卡，默认 false"},
+         "mode": _MODE,
+     }}},
     {"name": "desktop_status", "description": "后端、规划器（不含密钥）、语音总线与默认模式的诊断信息。",
      "inputSchema": {"type": "object", "properties": {}}},
 ]
@@ -197,6 +210,28 @@ def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
                 if not dsl.strip():
                     return text_result("dsl 不能为空", True)
                 rep = runner.act(dsl, args.get("mode") or runner.mode, args.get("coordinate_space") or "norm1000")
+                return text_result(rep.to_dict(), bool(rep.errors))
+            if name == "desktop_type":
+                text = str(args.get("text") or "")
+                if not text:
+                    return text_result("text 不能为空", True)
+                rep = runner.type_text(text, args.get("mode") or runner.mode,
+                                       replace=bool(args.get("replace")), enter=bool(args.get("enter")))
+                return text_result(rep.to_dict(), bool(rep.errors))
+            if name == "desktop_fill_form":
+                from . import forms as _forms
+                fields = {}
+                if args.get("use_profile"):
+                    fields.update(_forms.load_profile())
+                raw_fields = args.get("fields")
+                if isinstance(raw_fields, dict):
+                    fields.update({str(k): str(v) for k, v in raw_fields.items() if v is not None})
+                if not fields:
+                    return text_result("fields 不能为空（或未找到本机 profile.json 资料卡）", True)
+                rep = runner.fill_form(fields, args.get("mode") or runner.mode,
+                                       clear_first=bool(args.get("clear_first", True)),
+                                       submit=bool(args.get("submit", False)),
+                                       fallback_to_planner=True)
                 return text_result(rep.to_dict(), bool(rep.errors))
         raise ValueError("未知工具 " + str(name))
 
@@ -299,6 +334,37 @@ def cmd_act(args) -> int:
     return 0 if rep.ok else 1
 
 
+def cmd_type(args) -> int:
+    runner = make_runner(args, confirm=tty_confirm)
+    rep = runner.type_text(args.text, replace=args.replace, enter=args.enter)
+    _print_report(rep, args.json)
+    return 0 if rep.ok else 1
+
+
+def cmd_form(args) -> int:
+    from . import forms as _forms
+    fields = {}
+    if args.profile:
+        fields.update(_forms.load_profile())
+    if args.fields_json:
+        obj = json.loads(args.fields_json)
+        if not isinstance(obj, dict):
+            raise SystemExit("--fields-json 必须是 JSON 对象")
+        fields.update({str(k): str(v) for k, v in obj.items() if v is not None})
+    for item in args.field or ():
+        if "=" not in item:
+            raise SystemExit(f"--field 格式应为 键=值：{item}")
+        k, v = item.split("=", 1)
+        fields[k.strip()] = v.strip()
+    if not fields:
+        _err("请至少提供一个 --field 键=值、--fields-json 或 --profile")
+        return 2
+    runner = make_runner(args, confirm=tty_confirm)
+    rep = runner.fill_form(fields, clear_first=not args.no_clear, submit=args.submit, fallback_to_planner=True)
+    _print_report(rep, args.json)
+    return 0 if rep.ok else 1
+
+
 def cmd_observe(args) -> int:
     runner = make_runner(args)
     data, _ = observe_payload(runner)
@@ -360,6 +426,22 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("dsl", nargs="+", help="DSL 行，如 'click 500 500' 'type \"你好\"'")
     a.add_argument("--coordinate-space", default="norm1000", choices=list(COORD_SPACES) + ["px"])
     a.set_defaults(func=cmd_act)
+
+    tp = sub.add_parser("type", help="零截屏极速打字到当前焦点输入框")
+    common(tp)
+    tp.add_argument("text", help="要输入的文本")
+    tp.add_argument("--replace", action="store_true", help="输入前先全选清空")
+    tp.add_argument("--enter", action="store_true", help="输入后按回车")
+    tp.set_defaults(func=cmd_type)
+
+    fm = sub.add_parser("form", help="按语义自动填写当前窗口表单（跳过密码等敏感框）")
+    common(fm)
+    fm.add_argument("--field", "-f", action="append", help="字段键值，格式 键=值，可重复多次")
+    fm.add_argument("--fields-json", default="", help="JSON 格式字段对象")
+    fm.add_argument("--profile", action="store_true", help="合并读取 ~/.agentvoice/profile.json 常用资料卡")
+    fm.add_argument("--no-clear", action="store_true", help="追加输入，不先清空原内容")
+    fm.add_argument("--submit", action="store_true", help="填完后尝试点击提交按钮（需安全确认）")
+    fm.set_defaults(func=cmd_form)
 
     o = sub.add_parser("observe", help="截屏并打印前台窗口与元素表")
     common(o)
