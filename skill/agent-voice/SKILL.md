@@ -24,6 +24,7 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 | `av say "内容" --agent <名字>` | 只说不听，说完才返回 | `[已说完]` 或 `[被用户打断] 用户说：……` |
 | `av say "好的，马上点" --no-wait --agent <名字>` | 入队后**立即返回**、不等念完，边说边干活 | `[已排队播报，未等说完] …` |
 | `av listen --agent <名字> --timeout 110` | 只听 | `用户说：……` |
+| `av chat` | 极速无思考流式直连（0.6s 级首字开口 + 0-LLM 秒开软件/打字/填表） | 实时语音通话 |
 | `av history --limit 30 [--agent <名字>]` | 取回最近的语音对话记录（不会启动语音服务） | Markdown 记录 + 本地 `.md` 文件路径 |
 
 - `--agent` 填你自己的名字（pi、opencode、claude、codex…），悬浮窗据此显示谁在说话。

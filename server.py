@@ -74,6 +74,9 @@ def env_float(name: str, default: float, lo: float, hi: float) -> float:
 
 BARGE_DELAY = env_float("AV_BARGE_DELAY", 0.25, 0.0, 5.0)
 BARGE_WINDOW = env_float("AV_BARGE_WINDOW", 0.22, 0.05, 2.0)
+THINK_ACK_S = env_float("AV_THINK_ACK_S", 1.6, 0.3, 15.0)
+THINK_ACK_PHRASES = ("嗯，我看一下。", "好的，稍等一下。", "嗯，我想一下。")
+PREWARM_PHRASES = ("不客气，随时叫我。", "我在，你说。", "好的，回头聊。") + THINK_ACK_PHRASES
 
 # 单字 / 单词秒断：命中就立即停播，不受“至少 2 个汉字 / 2 个英文词”门槛限制
 QUICK_STOP_ZH = frozenset({"停", "停下", "停一下", "停停", "等", "等等", "等下", "等一下", "不对", "别", "别说了",
@@ -248,6 +251,18 @@ class VoiceService:
             from aec import EchoCanceller
             self.aec = EchoCanceller()
         self.player = Player(self.voice.sr, a.out, on_played=self._played if self.aec else None)
+        if not a.out:
+            threading.Thread(target=self._prewarm_cache, name="tts-prewarm", daemon=True).start()
+
+    def _prewarm_cache(self):
+        """后台预热礼貌与思考过渡短语缓存，命中时 0ms 即时出声，不拖慢启动时间。"""
+        if self.voice is None:
+            return
+        for phrase in PREWARM_PHRASES:
+            try:
+                self._synth_piece(phrase)
+            except Exception:
+                break
 
     def init_state(self, a):
         """不涉及模型和音频设备的状态（测试可以只调用这一步）。"""
@@ -298,6 +313,12 @@ class VoiceService:
         self._tts_cache: dict[tuple[str, float], np.ndarray] = {}
         self.last_courtesy = 0.0
         self.housekeeper: Housekeeper | None = None
+        # 思考过渡提示（反冷场）：把用户话交给外部 agent 后若超过 THINK_ACK_S 仍未开口，
+        # 播放 0ms 预缓存的极短过渡语（不污染 history，不打断真正回复）
+        self._ack_lock = threading.Lock()
+        self._ack_seq = 0
+        self._ack_idx = 0
+        self._ack_timer: threading.Timer | None = None
 
     def _played(self, x: np.ndarray):
         """扬声器回调：把实际播出的声音降到 16k 交给回声消除。"""
@@ -451,9 +472,60 @@ class VoiceService:
         if self.quick_stop_hit(probe) or (self.meaningful(probe) and not self.is_echo(probe)):
             self.trigger_interrupt(probe)
 
+    # ---------- 思考过渡（防冷场） ----------
+    def _cancel_think_ack(self):
+        with self._ack_lock:
+            self._ack_seq += 1
+            t, self._ack_timer = self._ack_timer, None
+        if t is not None:
+            t.cancel()
+
+    def _arm_think_ack(self, agent: str, text: str):
+        if not flag(os.environ.get("AV_THINK_ACK"), True):
+            return
+        if self.voice is None or self.player is None or self.muted:
+            return
+        if len((text or "").strip()) < 4:
+            return
+        delay = env_float("AV_THINK_ACK_S", THINK_ACK_S, 0.3, 15.0)
+        with self._ack_lock:
+            self._ack_seq += 1
+            seq = self._ack_seq
+            old = self._ack_timer
+            t = threading.Timer(delay, self._fire_think_ack, args=(seq, agent))
+            t.daemon = True
+            self._ack_timer = t
+        if old is not None:
+            old.cancel()
+        t.start()
+
+    def _fire_think_ack(self, seq: int, agent: str):
+        with self._ack_lock:
+            if seq != self._ack_seq:
+                return
+            self._ack_timer = None
+            phrase = THINK_ACK_PHRASES[self._ack_idx % len(THINK_ACK_PHRASES)]
+            self._ack_idx += 1
+        if self.muted or self.speaking_agent or self.interrupt.is_set() or self.voice is None or self.player is None:
+            return
+        if self.player.busy(0):
+            return
+        try:
+            x = self._synth_piece(phrase)
+        except Exception:
+            return
+        with self._ack_lock:
+            if seq != self._ack_seq:
+                return
+        if self.muted or self.speaking_agent or self.interrupt.is_set():
+            return
+        self.player.push(x)
+        self.emit("backchannel", agent=agent, text=phrase)
+
     # ---------- 打断 ----------
     def trigger_interrupt(self, probe: str = "", grace: float = INTERRUPT_GRACE):
         """立即停播并开一个归属窗口：grace 秒内落地的用户整句都交给被打断的 agent。"""
+        self._cancel_think_ack()
         agent = self.speaking_agent
         self.player.stop()
         self.interrupt.set()
@@ -524,6 +596,7 @@ class VoiceService:
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=False)
             return  # 没有 agent 在对话：不排队，免得把环境里的说话声交给下一个 agent
         self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True)
+        self._cancel_think_ack()
         self.last_user_end = ended_at if ended_at is not None else t0 - waited  # 只对真正交给 agent 的话计算“说完→开口”
         listeners = sorted(self.listeners)
         self.history.add("user", text, agent=listeners[0] if len(listeners) == 1 else (self.last_agent or "agent"),
@@ -617,6 +690,7 @@ class VoiceService:
                 if time.time() - ts <= MAX_AGE:
                     break
             self.emit("delivered", agent=agent, text=text)
+            self._arm_think_ack(agent, text)
             return text
         except queue.Empty:
             return None
@@ -650,7 +724,8 @@ class VoiceService:
             self._tts_cache[key] = x
         return x
 
-    def say(self, agent: str, text: str) -> dict:
+    def say(self, agent: str, text: str, record: bool = True) -> dict:
+        self._cancel_think_ack()
         raw = text
         text = self.speakable(text)
         pieces = split_speech(text)
@@ -666,7 +741,8 @@ class VoiceService:
             self.emit_state()
             self.emit("agent", agent=agent, text=text)
             self.last_agent = agent
-            self.history.add("agent", raw, agent=agent)  # 记原文（念出来的是去掉 Markdown 的版本）
+            if record:
+                self.history.add("agent", raw, agent=agent)  # 记原文（念出来的是去掉 Markdown 的版本）
             first = True
             # 单线程预合成流水线：播放当前句的同时后台合成下一句，消除句间停顿；被打断立即停产
             synth_q: queue.Queue = queue.Queue(maxsize=2)
@@ -720,14 +796,15 @@ class VoiceService:
             return {"interrupted": interrupted, "heard": heard}
 
     # ---------- 非阻塞播报 ----------
-    def say_async(self, agent: str, text: str) -> dict:
+    def say_async(self, agent: str, text: str, record: bool = True) -> dict:
         """入后台队列立即返回；调用方已校验过文本非空。"""
+        self._cancel_think_ack()
         with self.async_cv:
             if self.async_pending >= MAX_ASYNC_SAY:
                 return {"error": f"后台播报队列已满（{MAX_ASYNC_SAY} 句）", "queued": False}
             self.async_pending += 1
             pending = self.async_pending
-        self.say_queue.put((agent, text))
+        self.say_queue.put((agent, text, record))
         with self.lock:
             if self.say_worker is None or not self.say_worker.is_alive():
                 self.say_worker = threading.Thread(target=self._say_worker_loop, name="say-async", daemon=True)
@@ -736,9 +813,11 @@ class VoiceService:
 
     def _say_worker_loop(self):
         while True:
-            agent, text = self.say_queue.get()
+            item = self.say_queue.get()
+            agent, text = item[0], item[1]
+            record = item[2] if len(item) > 2 else True
             try:
-                r = self.say(agent, text)
+                r = self.say(agent, text, record=record)
                 if r.get("heard"):  # 没人在等这次播报的结果：用户插的话交给下一次 listen
                     self.queue_utterance(r["heard"])
             except Exception as e:  # 播报失败不能让后台线程退出
@@ -754,6 +833,7 @@ class VoiceService:
             return self.async_cv.wait_for(lambda: self.async_pending == 0, timeout)
 
     def queue_utterance(self, text: str):
+        self._cancel_think_ack()
         while self.utter.qsize() >= MAX_PENDING:
             self.utter.get_nowait()
         self.utter.put((time.time(), text))
@@ -761,6 +841,7 @@ class VoiceService:
 
     def control(self, action: str, value=None) -> dict:
         if action == "mute":
+            self._cancel_think_ack()
             self.muted = True
         elif action == "unmute":
             self.muted = False
@@ -905,13 +986,21 @@ def make_handler(svc: VoiceService):
             timeout = float(body.get("timeout") or 100)
             if path == "/say":
                 text = str(body.get("text", ""))
+                record = flag(body.get("record"), True)
                 if not flag(body.get("wait"), True):
                     if not svc.speakable(text):
                         return self._json({"error": "text 不能为空"}, 400)
-                    r = svc.say_async(agent, text)
+                    r = svc.say_async(agent, text, record=record)
                     return self._json(r, 200 if r.get("queued") else 429)
                 svc.wait_async_idle()
-                return self._json(svc.say(agent, text))
+                return self._json(svc.say(agent, text, record=record))
+            if path == "/history":
+                text = str(body.get("text", "")).strip()
+                if not text:
+                    return self._json({"error": "text 不能为空"}, 400)
+                role = "user" if str(body.get("role", "agent")) == "user" else "agent"
+                item = svc.history.add(role, text, agent=agent)
+                return self._json({"ok": True, "item": item})
             if path == "/listen":
                 return self._json({"text": svc.listen(agent, timeout)})
             if path == "/reply":

@@ -6,6 +6,7 @@
   av say "要说的话" --no-wait
                           入队后立即返回，不等念完：干活前的短应答（“好的，马上点”）用它，边说边做
   av listen               只听，打印用户说的话
+  av chat                 极速直连模式（关闭慢思考 + Keep-Alive 流式边出字边念 + 0-LLM 桌面秒通道，~0.6s 开口）
   av status               服务状态
   av history [--limit N] [--agent 名字]
                           打印最近的语音对话记录（Markdown）和本地 .md 文件路径；服务没运行时直接读当天文件
@@ -15,10 +16,12 @@
           --timeout 秒（listen/reply 等待用户开口的最长时间，默认 100）
 文本也可以从标准输入读：echo 你好 | av say -
 """
+import http.client
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -30,9 +33,53 @@ URL = os.environ.get("AV_URL", "http://127.0.0.1:8765")
 sys.path.insert(0, str(ROOT))
 import history  # noqa: E402  同目录、只用标准库
 
+_HTTP_LOCAL = threading.local()
+
 
 def call(path, body=None, timeout=10):
     data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    u = urllib.parse.urlsplit(URL + path)
+    if u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost"):
+        key = (u.hostname, u.port or 80)
+        method = "POST" if data is not None else "GET"
+        req_path = u.path + (f"?{u.query}" if u.query else "")
+        headers = {"Connection": "keep-alive"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+            headers["Content-Length"] = str(len(data))
+        for attempt in range(2):
+            conn = getattr(_HTTP_LOCAL, "conn", None)
+            if conn is None or getattr(_HTTP_LOCAL, "key", None) != key or conn.sock is None:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+                conn = http.client.HTTPConnection(key[0], key[1], timeout=timeout)
+                _HTTP_LOCAL.conn, _HTTP_LOCAL.key = conn, key
+            else:
+                conn.timeout = timeout
+                try:
+                    conn.sock.settimeout(timeout)
+                except OSError:
+                    conn.close()
+                    conn = http.client.HTTPConnection(key[0], key[1], timeout=timeout)
+                    _HTTP_LOCAL.conn = conn
+            try:
+                conn.request(method, req_path, body=data, headers=headers)
+                r = conn.getresponse()
+                raw = r.read()
+                if r.status >= 400:
+                    raise urllib.error.HTTPError(URL + path, r.status, r.reason, r.headers, None)
+                return json.loads(raw.decode("utf-8"))
+            except (http.client.HTTPException, OSError):
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+                _HTTP_LOCAL.conn = None
+                if attempt == 1:
+                    raise
     req = urllib.request.Request(URL + path, data=data, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
@@ -170,8 +217,10 @@ def do_history(limit=30, agent=None):
 # ---------------- MCP（stdio）----------------
 MCP_INSTRUCTIONS = (
     "本机语音对话服务 AgentVoice：麦克风一直在听，带回声消除，用户可随时插话；你的话由它念出来。"
+    "【极速真人感准则】收到用户语音后尽量零思考直出，闲聊/确认直接 1 句（8–25 字）调用 voice_reply，先说结论不铺垫；"
+    "需要查文件、跑命令或操控电脑前，务必先立刻调用 voice_say(text='好，马上看。', wait=false) 再干活，绝不冷场超过 1 秒。"
     "语音模式下每一轮都调用一次 voice_reply（先说出你的回答，再返回用户的下一句话），不要停下来等文字输入。"
-    "说话要口语、简短（1-3 句），不要 Markdown、代码、链接、长路径。"
+    "说话要口语、简短（1-2 句），不要 Markdown、代码、链接、长路径。"
     "没听到用户说话时再调用 voice_listen 继续等，用户明确说“结束语音”才退出。"
     "语音内容默认藏在折叠的工具调用里，聊天界面看不到：每轮调用工具时，在正文里同步写一行简短可读的文字"
     "（例如“用户：…… / 我：……”的要点）。退出语音模式或完成一个阶段任务时，调用 voice_history 取回对话记录，"
@@ -312,6 +361,10 @@ def main(argv):
 
     if cmd == "mcp":
         mcp_serve()
+        return
+    if cmd == "chat":
+        import fast_chat
+        fast_chat.main(rest)
         return
     if cmd == "start":
         ensure_server()

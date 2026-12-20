@@ -40,23 +40,59 @@ def agent_cmd(cmd: str):
     return run
 
 
+def _openai_payload(model: str, msgs: list, thinking: str = "off", max_tokens: int = 180) -> dict:
+    payload: dict = {"model": model, "messages": msgs, "stream": True, "max_tokens": max_tokens}
+    if str(thinking).lower() in ("off", "false", "0", "disabled", "none"):
+        payload["enable_thinking"] = False
+        payload["thinking"] = {"type": "disabled"}
+    return payload
+
+
 def agent_openai(text: str, history: list):
+    import http.client, ssl, urllib.parse
     base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     model = os.environ.get("AV_MODEL", "gpt-4o-mini")
+    thinking = os.environ.get("AV_THINKING", "off")
     history.append({"role": "user", "content": text})
-    msgs = [{"role": "system", "content": "你在进行语音对话。回答简短口语化，不用 Markdown、列表或代码块。"}] + history[-20:]
-    req = urllib.request.Request(
-        f"{base}/chat/completions",
-        data=json.dumps({"model": model, "messages": msgs, "stream": True}).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}"},
-    )
+    msgs = [{"role": "system", "content": "你在进行实时语音对话。像真人通电话一样用1到2句简短口语直接先给结论，不用 Markdown、列表或代码块。"}] + history[-16:]
+    body = json.dumps(_openai_payload(model, msgs, thinking=thinking), ensure_ascii=False).encode("utf-8")
+    url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+    u = urllib.parse.urlsplit(url)
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}",
+        "Connection": "keep-alive",
+    }
     full = []
-    with urllib.request.urlopen(req, timeout=120) as r:
-        for line in r:
-            line = line.decode("utf-8").strip()
-            if not line.startswith("data:") or line.endswith("[DONE]"):
-                continue
-            delta = json.loads(line[5:])["choices"][0]["delta"].get("content") or ""
+    conn = getattr(agent_openai, "_conn", None)
+    key = (u.scheme, u.hostname, u.port or (443 if u.scheme == "https" else 80))
+    if conn is None or getattr(agent_openai, "_key", None) != key or conn.sock is None:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        conn = (http.client.HTTPSConnection(key[1], key[2], timeout=60, context=ssl.create_default_context())
+                if key[0] == "https" else http.client.HTTPConnection(key[1], key[2], timeout=60))
+        agent_openai._conn, agent_openai._key = conn, key
+    for attempt in range(2):
+        try:
+            conn.request("POST", u.path + (f"?{u.query}" if u.query else ""), body=body, headers=headers)
+            r = conn.getresponse()
+            break
+        except (http.client.HTTPException, OSError):
+            conn.close()
+            if attempt == 1:
+                raise
+            conn = (http.client.HTTPSConnection(key[1], key[2], timeout=60, context=ssl.create_default_context())
+                    if key[0] == "https" else http.client.HTTPConnection(key[1], key[2], timeout=60))
+            agent_openai._conn = conn
+    for line in r:
+        line = line.decode("utf-8", "ignore").strip()
+        if not line.startswith("data:") or line.endswith("[DONE]"):
+            continue
+        delta = (json.loads(line[5:]).get("choices") or [{}])[0].get("delta", {}).get("content") or ""
+        if delta:
             full.append(delta)
             yield delta
     history.append({"role": "assistant", "content": "".join(full)})
@@ -225,7 +261,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--agent", default="echo", choices=["echo", "openai", "cmd"])
     ap.add_argument("--cmd", default="")
-    ap.add_argument("--tts", default="auto", choices=["auto"] + engine.TTS_NAMES)
+    ap.add_argument("--tts", default=engine.default_tts(), choices=["auto"] + engine.TTS_NAMES)
     ap.add_argument("--sid", type=int, default=None)
     ap.add_argument("--speed", type=float, default=1.1)
     ap.add_argument("--threads", type=int, default=4)
