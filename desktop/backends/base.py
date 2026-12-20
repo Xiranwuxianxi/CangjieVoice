@@ -205,6 +205,121 @@ def which(name: str) -> Optional[str]:
     return shutil.which(name)
 
 
+# ---------------------------------------------------------------- 给视觉模型的截图：降采样 + Set-of-Mark 编号标注
+
+OBSERVE_MAX_SIDE = 1280   # desktop_observe(image=true) 默认长边上限：2560 宽屏像素量缩到 1/4，编码与视觉模型首字都更快
+
+
+def downscale_rgb(pixels, max_side: int = OBSERVE_MAX_SIDE) -> Tuple[np.ndarray, float]:
+    """长边等比缩到 ≤ max_side → (新数组, 缩放比例)。永远返回独立副本，调用方可放心在上面画标注（原帧不受污染）。
+
+    整数倍（≥2）先做块均值抗锯齿；剩余非整数倍用 2×2 邻域均值采样（比纯最近邻少锯齿，小字更清楚）。纯 numpy。"""
+    px = np.asarray(pixels, dtype=np.uint8)[..., :3]
+    h, w = px.shape[:2]
+    max_side = max(16, int(max_side))
+    if max(h, w) <= max_side:
+        return np.array(px, dtype=np.uint8, copy=True), 1.0
+    scale = max_side / float(max(h, w))
+    th, tw = max(1, int(round(h * scale))), max(1, int(round(w * scale)))
+    f = int(max(h, w) // max_side)
+    src = px
+    if f >= 2:
+        hh, ww = (h // f) * f, (w // f) * f
+        blk = px[:hh, :ww].reshape(hh // f, f, ww // f, f, 3)
+        src = (blk.sum(axis=(1, 3), dtype=np.uint32) // (f * f)).astype(np.uint8)
+    sh, sw = src.shape[:2]
+    if (sh, sw) == (th, tw):
+        return np.ascontiguousarray(src), tw / float(w)
+    r0 = np.minimum((np.arange(th) * sh / th).astype(np.intp), sh - 1)
+    c0 = np.minimum((np.arange(tw) * sw / tw).astype(np.intp), sw - 1)
+    r1, c1 = np.minimum(r0 + 1, sh - 1), np.minimum(c0 + 1, sw - 1)
+    acc = src[r0][:, c0].astype(np.uint16) + src[r1][:, c1] + src[r0][:, c1] + src[r1][:, c0]
+    return np.ascontiguousarray((acc // 4).astype(np.uint8)), tw / float(w)
+
+
+# 5×7 点阵：# 与 0–9（SoM 角标只需要这 11 个字符）
+_GLYPHS = {
+    "#": ("01010", "11111", "01010", "01010", "11111", "01010", "00000"),
+    "0": ("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
+    "1": ("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
+    "2": ("01110", "10001", "00001", "00010", "00100", "01000", "11111"),
+    "3": ("11110", "00001", "00001", "01110", "00001", "00001", "11110"),
+    "4": ("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
+    "5": ("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
+    "6": ("00110", "01000", "10000", "11110", "10001", "10001", "01110"),
+    "7": ("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
+    "8": ("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
+    "9": ("01110", "10001", "10001", "01111", "00001", "00010", "01100"),
+}
+_GLYPH_MASKS = {ch: np.array([[c == "1" for c in row] for row in rows], dtype=bool) for ch, rows in _GLYPHS.items()}
+# 高对比度标注色（在浅色 / 深色界面上都醒目），按元素编号轮换
+SOM_COLORS = ((255, 0, 128), (0, 160, 255), (255, 140, 0), (0, 190, 90), (150, 70, 255), (230, 30, 30))
+SOM_MAX_MARKS = 80
+
+
+def _text_mask(text: str, scale: int) -> np.ndarray:
+    masks = [_GLYPH_MASKS[ch] for ch in text if ch in _GLYPH_MASKS]
+    if not masks:
+        return np.zeros((7 * scale, 1), dtype=bool)
+    gap = np.zeros((7, 1), dtype=bool)
+    parts = []
+    for i, m in enumerate(masks):
+        if i:
+            parts.append(gap)
+        parts.append(m)
+    row = np.concatenate(parts, axis=1)
+    return row.repeat(scale, axis=0).repeat(scale, axis=1)
+
+
+def annotate_som(img: np.ndarray, elements, scale: float = 1.0, max_marks: int = SOM_MAX_MARKS,
+                 border: int = 2) -> list:
+    """在（已降采样的）RGB 副本上就地画 Set-of-Mark：每个元素一个高对比度边框 + 左上角 “#N” 角标。
+
+    elements 是 ElementTable（bounds 为原始屏幕像素），scale 是降采样比例。返回实际标注的
+    [{"id", "box": [x, y, w, h]（图上像素）}]。纯 numpy，绝不修改传入的原始截图帧。"""
+    if img is None or img.ndim != 3:
+        return []
+    H, W = img.shape[:2]
+    glyph_scale = 2 if max(H, W) >= 900 else 1
+    marks = []
+    for e in elements:
+        if len(marks) >= max(0, int(max_marks)):
+            break
+        if not getattr(e, "enabled", True):
+            continue
+        x, y, w, h = e.bounds
+        x0 = int(round(x * scale))
+        y0 = int(round(y * scale))
+        x1 = int(round((x + w) * scale)) - 1
+        y1 = int(round((y + h) * scale)) - 1
+        x0, y0 = max(0, min(W - 1, x0)), max(0, min(H - 1, y0))
+        x1, y1 = max(0, min(W - 1, x1)), max(0, min(H - 1, y1))
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            continue
+        color = np.array(SOM_COLORS[e.id % len(SOM_COLORS)], dtype=np.uint8)
+        b = max(1, min(int(border), (x1 - x0) // 2, (y1 - y0) // 2))
+        img[y0:y0 + b, x0:x1 + 1] = color
+        img[y1 - b + 1:y1 + 1, x0:x1 + 1] = color
+        img[y0:y1 + 1, x0:x0 + b] = color
+        img[y0:y1 + 1, x1 - b + 1:x1 + 1] = color
+        mask = _text_mask(f"#{e.id}", glyph_scale)
+        mh, mw = mask.shape
+        pad = glyph_scale
+        lw, lh = mw + 2 * pad, mh + 2 * pad
+        lx = x0
+        ly = y0 - lh if y0 - lh >= 0 else y0  # 优先放在框外上方，贴顶时放进框内
+        lx, ly = max(0, min(W - lw, lx)), max(0, min(H - lh, ly))
+        if lw > W or lh > H:
+            continue
+        img[ly:ly + lh, lx:lx + lw] = color
+        lum = 0.299 * int(color[0]) + 0.587 * int(color[1]) + 0.114 * int(color[2])
+        ink = np.array((0, 0, 0) if lum > 150 else (255, 255, 255), dtype=np.uint8)
+        region = img[ly + pad:ly + pad + mh, lx + pad:lx + pad + mw]
+        region[mask] = ink
+        marks.append({"id": e.id, "box": [x0, y0, x1 - x0 + 1, y1 - y0 + 1]})
+    return marks
+
+
 class DoubleTapDetector:
     """双击检测：两次按下边沿间隔 ≤ window 秒即触发。纯逻辑，可离线测试。"""
 

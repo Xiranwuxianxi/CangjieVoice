@@ -288,6 +288,7 @@
         <div class="desc">你说完话、主 Agent 还在思考时，先根据你刚说的内容回一句有人味儿的短话（“好，帮你瞅瞅内存”），不再复读“嗯，我看一下”。主 Agent 一开口立刻让位。</div>
         <div class="toggles">
           <label class="switch"><input id="aOn" type="checkbox"><span class="tr"></span><span>启用即时承接</span></label>
+          <label class="switch"><input id="reflexOn" type="checkbox"><span class="tr"></span><span>启用安全口令本地快执行</span></label>
           <label class="switch"><input id="aAi" type="checkbox"><span class="tr"></span><span>用 AI 实时生成（关闭则用按话题区分的本地短句）</span></label>
         </div>
         <div class="field">
@@ -547,6 +548,7 @@ function render() {
   clearKey.desktop = false; keyBadge("dKeyBadge", null, d, "desktop");
   // smart ack
   const a = s.smart_ack;
+  $("reflexOn").checked = (s.instant_reflex || {}).enabled !== false;
   $("aOn").checked = !!a.enabled;
   $("aAi").checked = !!a.ai_enabled;
   $("aDelay").value = a.delay_s; $("aDelayV").textContent = Number(a.delay_s).toFixed(2) + "s";
@@ -593,6 +595,7 @@ function collect() {
   const keep = $("pKeep").value.trim();
   return {
     chat, desktop,
+    instant_reflex: { enabled: $("reflexOn").checked },
     smart_ack: { enabled: $("aOn").checked, ai_enabled: $("aAi").checked, delay_s: Number($("aDelay").value),
                  timeout_s: Number($("aTimeout").value), style_hint: $("aStyle").value.trim() },
     preferences: { volume: Number($("pVol").value) / 100, media_duck_mode: duckMode,

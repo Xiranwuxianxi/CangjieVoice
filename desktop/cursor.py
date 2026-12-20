@@ -72,7 +72,7 @@ def _env_float(name: str, default: float, lo: float, hi: float) -> float:
 class CursorConfig:
     enabled: bool = True
     theme: str = "cyan"
-    motion_ms: float = 220.0       # 自然人手基准滑行时长（毫秒，按距离自适应 140–360ms）；0=瞬移
+    motion_ms: float = 110.0       # 基准滑行时长（毫秒）；0=瞬移
     adaptive_speed: bool = True    # 费茨定律距离自适应：近距离轻快、跨屏从容，如真人自然移动
     ripple_ms: float = 260.0       # 点击涟漪时长（毫秒，异步播放不阻塞点击）
     idle_hide_s: float = 2.8       # 静止多久自动淡出隐藏
@@ -89,7 +89,7 @@ class CursorConfig:
         cfg = cls(
             enabled=_env_bool("AV_VIRTUAL_CURSOR", True),
             theme=theme,
-            motion_ms=_env_float("AV_VIRTUAL_CURSOR_MS", 220.0, 0.0, 1200.0),
+            motion_ms=_env_float("AV_VIRTUAL_CURSOR_MS", 110.0, 0.0, 1200.0),
             adaptive_speed=_env_bool("AV_VIRTUAL_CURSOR_ADAPTIVE", True),
             ripple_ms=_env_float("AV_VIRTUAL_CURSOR_RIPPLE_MS", 260.0, 0.0, 1500.0),
             idle_hide_s=_env_float("AV_VIRTUAL_CURSOR_HIDE_S", 2.8, 0.2, 60.0),
@@ -1445,7 +1445,7 @@ class VirtualCursor:
         for idx, (px, py) in enumerate(pts):
             self.move_to(px, py, duration_ms=max(120.0, self.config.motion_ms))
             self.pulse(px, py, button="double" if idx == 2 else "left", count=2 if idx == 2 else 1)
-            self._sleep(0.18)
+            self._sleep(0.04)
         return {"ok": True, "points": pts, "status": self.status()}
 
     def hide(self) -> None:

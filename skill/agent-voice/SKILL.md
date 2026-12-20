@@ -5,6 +5,14 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 
 # AgentVoice 语音对话
 
+## 常用口令速查（含“看得见的鼠标点击”）
+
+1. **要语音 + 悬浮窗**：“启动 AgentVoice”（一步拉起悬浮窗、语音服务并直接进入监听）。
+2. **要带虚拟光标的真实点击（前台，手动授权）**：“我授权用 drive 模式，打开虚拟光标，点击 XXX”。用户 1.5 秒内动过键鼠自动拦截；0.6 秒内双击 Esc 急停。
+3. **要不抢键鼠的后台点击（不显示鼠标移动）**：“用 background 模式后台点击 XXX”。Windows 优先 UIA Pattern 后台直调及 PostMessageW，不移动真实鼠标。
+
+严禁专门多耗一轮大模型只为了调用 `voice_say("好，我看一下")`：使用桌面工具的 `ack` 参数，或同批次并行调用 `voice_say(wait=false)` 和桌面动作。后台模式优先；前台 drive 须用户明确要求展示或事先授权。
+
 > **装给 Agent 即用，免配任何 API Key**：`python install.py` 注册 `agent-voice` + `agentvoice-desktop` 两个 MCP 后，你（宿主 Agent）就是大脑，语音对话、语义点击、虚拟光标、文件夹读写、文件上传、自动填表全部直接可用，**不需要 `DEEPSEEK_API_KEY` 或任何额外模型 Key**，也不要让用户去配。`desktop_status` 里 `planner.mode = "agent_native"` 是正常状态。只有 AI 实时短承接（smart_ack）、独立运行 `av chat`、脱离外部 Agent 用 `desktop_run` 做复杂看图规划这三项可选增强，才需要用户在 `av settings` 里自填模型 URL + Key。
 
 本机常驻一个语音服务 AgentVoice（全机一份，所有 agent 共用）：麦克风一直在听、带回声消除，用户随时可以说话或打断你；你的回复由它念出来。桌面上的悬浮窗显示字幕和状态。你只需要调用命令 `av`。
@@ -81,9 +89,9 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 ## 说话风格（会被念出来）
 
 - **真人电话感（极速流利）**：像真人通电话一样干脆自然，闲聊或简单确认控制在 **1 句（10–30 字）**，直接先给结论、少铺垫废话；复杂内容只说 1–2 句核心要点，细节写进文件或文字正文。
-- **零冷场先应答**：只要接下来需要跑工具、查文件、搜网页或操作桌面，**务必先立刻发一句 3–6 字短应答** `voice_say("好，马上看。", wait=false)` / `av say "马上帮你弄。" --no-wait`，不等念完立刻干活，杜绝思考十几秒没声音。
+- **零冷场应答**：桌面操作优先使用工具的 `ack`，或同批并行调用 `voice_say(wait=false)` 与动作，勿为应答单独增加模型轮次。
 - **礼貌必回准则（重要）**：用户向你道谢（如“谢谢 / 多谢 / 不用了谢谢 / 辛苦了 / thanks”）、打招呼（“你好 / 在吗”）或道别时，**必须简短、自然、礼貌地回应**（例如“不客气，随时叫我。”“好的，有需要喊我就行。”），绝不能冷场不理人。
-- **打开软件 / 文件夹 / 切窗口提速（毫秒级）**：用户要求打开或切换本机软件、网址或文件夹（如「帮我在浏览器打开小红书」「打开下载文件夹」「把 XX 放到最前面」）时，先立刻 `voice_say("好，马上打开。", wait=false)`，并**优先调用 `agentvoice-desktop` 的 `desktop_run(text, mode="drive")` 或 `desktop_explorer(action="open", path=...)`**（1–30ms 直达且自动把目标窗口置前），严禁写几十秒的 PowerShell 找窗口脚本。
+- **打开软件 / 文件夹 / 切窗口**：优先后台操作；仅在用户明确要求展示或已授权前台操作时使用 `desktop_run(text, mode="drive")`。
 - **读取屏幕已打开文件夹 & 后台无感发布到小红书**：用户说“把我当前打开的文件夹里的内容/发布包发到小红书”时，**全程后台完成、绝不抢用户鼠标和窗口**：**第 1 步**调 `desktop_explorer(action="list_open")`（原生支持 Arke 与 Explorer，<40ms 拿齐路径和图片/视频/文案预览）；**第 2 步**调 `desktop_web(action="open", url="小红书发布页")` 在独立后台浏览器打开创作中心（若检测到未登录，语音告知用户并调 `desktop_web(action="show")` 让用户扫码一次，之后登录态永久复用）；**第 3 步**调 `desktop_web(action="upload", folder="open", kind="images")` 零弹窗直传素材，再用 `desktop_web(action="type", query="标题", text=...)` 和正文填入文案；**第 4 步**点击最终「发布」按钮前务必语音请用户确认（可按需 `desktop_web(action="show")` 让用户看一眼）。
 - **绝不未经允许切前台抢焦点**：用户看视频或工作时保持后台静默执行；只有用户明确说「把 XX 放到最前面给我看」时才把对应窗口抬到前台。
 - **语音打字与自动填表**：用户要求在当前输入框打字、替换、清空、切到下一项或填写表单时，优先走桌面快通道：`python -m desktop type "内容" --mode drive`（支持 `--replace`、`--enter`）或 `python -m desktop form -f 姓名=张三 -f 邮箱=a@b.com --mode drive`（自动跳过密码/验证码敏感框，MCP 下直接调 `desktop_type` / `desktop_fill_form`）。

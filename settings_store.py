@@ -92,6 +92,7 @@ def default_settings() -> Dict[str, Any]:
         "chat": copy.deepcopy(_CHAT_DEFAULT),
         "desktop": copy.deepcopy(_DESKTOP_DEFAULT),
         "smart_ack": copy.deepcopy(_SMART_ACK_DEFAULT),
+        "instant_reflex": {"enabled": True},
         "preferences": copy.deepcopy(_PREFS_DEFAULT),
     }
 
@@ -362,6 +363,11 @@ def _normalize(data: Any) -> Dict[str, Any]:
     base = default_settings()
     if not isinstance(data, dict):
         return base
+    if isinstance(data.get("instant_reflex"), dict):
+        try:
+            base["instant_reflex"]["enabled"] = _as_bool(data["instant_reflex"].get("enabled", True), "instant_reflex.enabled")
+        except SettingsError:
+            pass
     for sec, merger in (("chat", lambda c, p: _merge_endpoint(c, p, "chat")),
                         ("desktop", lambda c, p: _merge_endpoint(c, p, "desktop", desktop=True)),
                         ("smart_ack", _merge_smart_ack), ("preferences", _merge_prefs)):
@@ -474,12 +480,18 @@ class SettingsStore:
             raise SettingsError("配置更新必须是 JSON 对象")
         patch = dict(patch)
         top_clear = patch.pop("clear_api_key", None)
-        unknown = sorted(set(patch) - {"chat", "desktop", "smart_ack", "preferences", "active_profile", "version",
+        unknown = sorted(set(patch) - {"chat", "desktop", "smart_ack", "instant_reflex", "preferences", "active_profile", "version",
                                        "profiles"})
         if unknown:
             raise SettingsError(f"未知配置项：{', '.join(unknown)}")
         with self._lock:
             new = copy.deepcopy(self._data)
+            if patch.get("instant_reflex") is not None:
+                reflex = _as_dict(patch["instant_reflex"], "instant_reflex")
+                if set(reflex) - {"enabled"}:
+                    raise SettingsError("instant_reflex 有未知字段")
+                if "enabled" in reflex:
+                    new["instant_reflex"]["enabled"] = _as_bool(reflex["enabled"], "instant_reflex.enabled")
             chat_patch = _as_dict(patch.get("chat"), "chat")
             if top_clear is not None:
                 chat_patch = {**chat_patch, "clear_api_key": top_clear}

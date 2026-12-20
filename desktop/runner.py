@@ -30,9 +30,10 @@ from .backends.base import DesktopBackend
 from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
 from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
+from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
 from .instant import InstantRouter
 from .protocol import (PASSIVE_ROLES, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
-                       ScreenFrame, UIElement)
+                       ScreenFrame, UIElement, px_to_norm1000)
 from .safety import ConfirmFn, SafetyGate
 
 VOICE_URL = "http://127.0.0.1:8765"
@@ -176,21 +177,41 @@ def prefer_interactive(ranked):
     return sorted(ranked, key=lambda it: (-(it[0] - (PASSIVE_PENALTY if _is_passive(it[1]) else 0.0)), it[1].id))
 
 
-def element_card(e: UIElement, score: Optional[float] = None, how: str = "") -> dict:
+def element_card(e: UIElement, score: Optional[float] = None, how: str = "",
+                 size: Optional[tuple] = None, include_coords: bool = False) -> dict:
+    """候选控件卡片；给了屏幕尺寸 size=(w, h) 时附带中心点归一化坐标 at=[x, y]（norm1000）。"""
     card = {"id": e.id, "ref": f"#{e.id}", "role": e.role, "name": e.name}
     if score is not None:
         card["score"] = round(float(score), 3)
     if how:
         card["match"] = how
+    if include_coords and size and size[0] > 1 and size[1] > 1:
+        cx, cy = e.center
+        card["at"] = list(px_to_norm1000(cx, cy, size[0], size[1]))
     return card
 
 
-def visible_candidates(elements: ElementTable, limit: int = 5) -> List[dict]:
-    """前 N 个可见、可用、非敏感控件（敏感控件已被 ElementTable 过滤）；具名控件优先。"""
+def visible_candidates(elements: ElementTable, limit: int = 5, size: Optional[tuple] = None,
+                       interactive_first: bool = False, include_coords: bool = False) -> List[dict]:
+    """前 N 个可见、可用、非敏感控件（敏感控件已被 ElementTable 过滤）；具名控件优先，
+    interactive_first=True 时纯文字/图片节点再往后排。"""
     usable = [e for e in elements if e.enabled]
     named = [e for e in usable if (e.name or "").strip()]
     rest = [e for e in usable if not (e.name or "").strip()]
-    return [element_card(e) for e in (named + rest)[:limit]]
+    order = named + rest
+    if interactive_first:
+        order = [e for e in order if not _is_passive(e)] + [e for e in order if _is_passive(e)]
+    return [element_card(e, size=size, include_coords=include_coords) for e in order[:limit]]
+
+
+# 低于此分且不是控件名的精确子串命中时，match_element 拒绝点击（防瞎点）
+MIN_MATCH_SCORE = 0.45
+
+
+def _strong_name_hit(query: str, e: UIElement) -> bool:
+    """查询与控件名互为子串（规范化后、≥2 字）才算强命中；只沾几个二元组的不算。"""
+    qn, n = _norm_name(query), _norm_name(e.name)
+    return len(qn) >= 2 and len(n) >= 2 and (qn in n or n in qn)
 
 
 def match_element(query: str, elements: ElementTable, prefer_input: bool = False):
@@ -212,7 +233,12 @@ def match_element(query: str, elements: ElementTable, prefer_input: bool = False
             alt = next(((sc, e) for sc, e in ranked if e.is_input), None)
             if alt is not None:
                 best_score, best = alt
-        return best, best_score, "rank", ranked
+        if best_score >= MIN_MATCH_SCORE or _strong_name_hit(q, best):
+            return best, best_score, "rank", ranked
+        # 低置信度：宁可不点也不瞎点错控件。先看有没有宽松子串命中，否则把候选交回调用方（看 SoM 编号图后用 #N 精准点）
+        weak = (best_score, ranked)
+    else:
+        weak = None
     qn = _norm_name(q)
     loose = []
     if len(qn) >= 2:  # 单个字太含糊，不做子串猜测
@@ -244,10 +270,15 @@ def match_element(query: str, elements: ElementTable, prefer_input: bool = False
         if hits and (len(hits) == 1 or "edit" in roles):
             return hits[0], 0.3, "role", [(0.3, e) for e in hits[:5]]
         return None, 0.0, "role-ambiguous", [(0.3, e) for e in hits[:5]]
+    if weak is not None:
+        return None, weak[0], "low-confidence", weak[1]
     return None, 0.0, "none", []
 
 
 HANDOFF_NEXT = "请直接使用 desktop_click_element / desktop_act / desktop_observe 完成操作，无需配置额外 API Key"
+HANDOFF_HINT = ("interactive 里已是当前窗口前 8 个可交互控件（#编号 + norm1000 坐标）：能对上就直接 "
+                "desktop_click_element(query=\"#N\")；对不上再调 desktop_observe(image=true, annotate=true) 看 SoM 编号图后按 #N 点，"
+                "不要盲猜像素坐标")
 
 
 class _Stop(Exception):
@@ -260,8 +291,9 @@ class DesktopRunner:
                  instant: bool = True, max_rounds: Optional[int] = None, gate: Optional[ChangeGate] = None,
                  log: Optional[Callable[[str], None]] = None, max_history: int = DEFAULT_MAX_HISTORY,
                  text_first: str = "auto", text_first_threshold: float = TEXT_FIRST_THRESHOLD,
-                 cursor: Optional[VirtualCursor] = None, prefs_store=None,
-                 input_guard_ms: Optional[int] = None):
+                 cursor=None, prefs_store=None,
+                 input_guard_ms: Optional[int] = None, frame_cache_ms: Optional[float] = None,
+                 prefetch: Optional[bool] = None):
         self.backend = backend
         self.planner = planner
         self.mode = ExecutionMode.parse(mode)
@@ -289,7 +321,10 @@ class DesktopRunner:
             raise ValueError(f"text_first 只能是 {'/'.join(TEXT_FIRST_MODES)}")
         self.text_first = tf
         self.text_first_threshold = float(text_first_threshold)
-        if cursor is not None:
+        if cursor is False:  # 显式关闭（如语音服务里的本地反射执行只发按键，不需要光标浮层）
+            self.cursor = None
+            self._owns_cursor = False
+        elif cursor is not None:
             self.cursor: Optional[VirtualCursor] = cursor
             self._owns_cursor = False
         elif getattr(backend, "name", "") != "fake":
@@ -301,6 +336,17 @@ class DesktopRunner:
         # 配置后台光标偏好热生效：runner 自己建的光标（或显式注入 prefs_store）每次操作前按配置文件签名同步
         self._prefs_store = prefs_store
         self._cursor_sig = self._cursor_signature() if (self._owns_cursor and prefs_store is None) else None
+        # 热帧缓存：真实后端默认 1.2s（AV_FRAME_CACHE_MS），离线假后端默认关闭（测试里直接改假数据时不读到旧帧）
+        is_fake = getattr(backend, "name", "") == "fake"
+        if frame_cache_ms is not None:
+            ttl = max(0.0, float(frame_cache_ms))
+        else:
+            ttl = 0.0 if is_fake else float(env_ttl_ms())
+        self.frame_cache = FrameCache(self._observe_fresh, ttl_ms=ttl, validator=self._frame_still_valid)
+        if prefetch is None:
+            prefetch = (not is_fake) and (os.environ.get("AV_FRAME_PREFETCH", "1").strip().lower()
+                                          not in ("0", "false", "no", "off"))
+        self.prefetch = bool(prefetch)
 
     # ------------------------------------------------------------ 虚拟光标偏好热生效
     def _cursor_signature(self):
@@ -342,7 +388,7 @@ class DesktopRunner:
             self._log(msg)
 
     # ------------------------------------------------------------ 观察
-    def observe(self):
+    def _observe_fresh(self):
         frame = self.backend.capture()
         try:
             elements = self.backend.elements(frame)
@@ -350,6 +396,28 @@ class DesktopRunner:
             self.log(f"元素表获取失败：{type(e).__name__}: {e}")
             elements = ElementTable()
         return frame, elements
+
+    def _frame_still_valid(self, frame, age_s: float) -> bool:
+        """缓存帧是否仍可信（< 1ms）：前台窗口没换，且截屏之后用户没有动过真实键鼠。"""
+        try:
+            title, proc = self.backend.foreground_info()[:2]
+        except Exception:
+            return False
+        if (str(title or ""), str(proc or "")) != (frame.window_title or "", frame.process_name or ""):
+            return False
+        idle_fn = getattr(self.backend, "user_idle_ms", None)
+        idle = idle_fn() if callable(idle_fn) else None
+        if idle is not None and idle + 30 < age_s * 1000.0:
+            return False
+        return True
+
+    def observe(self, force: bool = False):
+        """(帧, 元素表)。热帧缓存新鲜时 < 5ms 直接返回；force=True 或缓存过期 / 被动作标脏时重新截屏。"""
+        return self.frame_cache.get(force=force)
+
+    def invalidate_frame(self) -> None:
+        """界面可能已变化（执行了写操作）：立即标脏，下一次 observe() 必拿新帧。"""
+        self.frame_cache.invalidate()
 
     # ------------------------------------------------------------ 零截屏快通道
     def _foreground_fast(self):
@@ -467,12 +535,17 @@ class DesktopRunner:
             if c["id"] not in seen:
                 candidates.append(c)
                 seen.add(c["id"])
+        size = (ctx.frame.width, ctx.frame.height)
         rep.extra["handoff"] = {
             "reason": "no_instant_match",
             "key_required": False,
             "foreground": {"title": ctx.frame.window_title, "process": ctx.frame.process_name},
             "candidates": candidates,
+            # 前 8 个交互候选（交互控件优先，带 norm1000 中心坐标），宿主可直接 desktop_click_element(query="#N")，省一次 observe
+            "interactive": visible_candidates(ctx.elements, limit=8, size=size, interactive_first=True, include_coords=True),
+            "frame_cache": self.frame_cache.stats(),
             "next": HANDOFF_NEXT,
+            "hint": HANDOFF_HINT,
         }
         rep.errors.append("快通道未命中，未执行任何操作：已返回 handoff（当前窗口 + 候选控件），"
                           "请宿主 Agent 直接用 desktop_click_element / desktop_act / desktop_observe 接手（无需配置 API Key）")
@@ -607,11 +680,25 @@ class DesktopRunner:
         el, score, how, ranked = match_element(query, elements, prefer_input=bool(type_text))
         rep.extra["query"] = query
         if el is None:
+            size = (frame.width, frame.height)
             rep.extra["matched"] = None
-            rep.extra["candidates"] = visible_candidates(elements)
-            rep.errors.append(f"当前窗口没有与“{query}”匹配的可用控件" + (
-                "；请从 candidates 里挑一个，用 query=\"#编号\" 重试" if rep.extra["candidates"]
-                else "；该窗口没有可读的无障碍控件表，可改用 desktop_observe(image=true) 看图后 desktop_act"))
+            cands = [element_card(e, sc, "rank", size=size) for sc, e in ranked] if how == "low-confidence" else []
+            seen = {c["id"] for c in cands}
+            for c in visible_candidates(elements, limit=8, size=size, interactive_first=True):
+                if len(cands) >= 8:
+                    break
+                if c["id"] not in seen:
+                    cands.append(c)
+                    seen.add(c["id"])
+            rep.extra["candidates"] = cands if how == "low-confidence" else cands[:5]
+            if how == "low-confidence":
+                rep.extra["low_confidence"] = {"best_score": round(float(score), 3), "threshold": MIN_MATCH_SCORE}
+                rep.errors.append(f"“{query}”与当前控件的最高匹配度只有 {score:.2f}（低于 {MIN_MATCH_SCORE}），为防误点已拒绝点击；"
+                                  "请看 candidates 或调 desktop_observe(image=true, annotate=true) 的 SoM 编号图，用 query=\"#编号\" 精准点")
+            else:
+                rep.errors.append(f"当前窗口没有与“{query}”匹配的可用控件" + (
+                    "；请从 candidates 里挑一个，用 query=\"#编号\" 重试" if rep.extra["candidates"]
+                    else "；该窗口没有可读的无障碍控件表，可改用 desktop_observe(image=true) 看图后 desktop_act"))
             rep.timing["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
             return rep
         rep.extra["matched"] = element_card(el, score, how)
@@ -864,6 +951,7 @@ class _Ctx:
         self.safety = SafetyGate(frame.platform, mode, runner.confirm)
         self.focused: Optional[UIElement] = None
         self.finished = False
+        self.wrote = False
 
     def _target(self, cmd: ActionCommand) -> Optional[UIElement]:
         if cmd.element_id is not None:
@@ -989,6 +1077,9 @@ class _Ctx:
                     return
             self._cursor_before(cmd)
             res = self.r.backend.execute(cmd, self.mode)
+            if cmd.is_write:
+                self.r.invalidate_frame()  # 界面可能已变：标脏，后续 observe 必拿新帧
+                self.wrote = True
             self._cursor_after(cmd)
             res.level = d.level
             if d.fast_path:
@@ -1001,6 +1092,8 @@ class _Ctx:
         self.frame = None
         self.elements = ElementTable()
         self.rep.timing["total_ms"] = round((time.perf_counter() - self.t0) * 1000, 2)
+        if self.wrote and self.r.prefetch:
+            self.r.frame_cache.prefetch(DEFAULT_PREFETCH_MS / 1000.0)  # 动作后后台预热一帧，下一次 observe 零等待
         return self.rep
 
 

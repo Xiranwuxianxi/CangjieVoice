@@ -777,7 +777,7 @@ class WindowsBackend(DesktopBackend):
     def _focus_running_window(self, target: str) -> Optional[str]:
         """找到目标应用已有的可见顶层窗口。"""
         target = target.strip()
-        if apps._URL_RE.match(target) or apps._DOMAIN_RE.match(target) or apps.norm_key(target) in apps.SITE_ALIASES:
+        if apps._URL_RE.match(target) or apps._DOMAIN_RE.match(target):
             return None
         if ntpath.basename(target) != target or os.path.exists(target):
             return None
@@ -785,6 +785,12 @@ class WindowsBackend(DesktopBackend):
         if ext.lower() in APP_TARGET_EXTENSIONS:
             target = stem
         cands = {apps.norm_key(c) for c in apps.candidate_names(target, "win32")}
+        # 多词应用别名中的通用短词只允许精确匹配进程名，避免 code 命中 OpenCode。
+        ambiguous = {"code"} if apps.norm_key(target) in {"vscode", "visualstudiocode"} else set()
+        site = apps.SITE_ALIASES.get(apps.norm_key(target))
+        if site:
+            from urllib.parse import urlsplit
+            cands.add(apps.norm_key(urlsplit(site).hostname.split(".")[-2]))
         cands.discard("")
         if not cands:
             return None
@@ -806,7 +812,7 @@ class WindowsBackend(DesktopBackend):
             if p_norm in cands:
                 found = hwnd, title
                 return False
-            if not found and (t_norm in cands or any(len(ck) >= 3 and (ck in t_norm or ck in p_norm) for ck in cands)):
+            if not found and (t_norm in cands or any(len(ck) >= 3 and ck not in ambiguous and (ck in t_norm or ck in p_norm) for ck in cands)):
                 found = hwnd, title
             return True
 

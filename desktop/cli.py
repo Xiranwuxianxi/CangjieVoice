@@ -115,7 +115,7 @@ def make_runner(args, confirm=None) -> DesktopRunner:
     return DesktopRunner(backend, make_planner(args), mode=args.mode, confirm=confirm, log=None, **_runner_opts(args))
 
 
-def observe_payload(runner: DesktopRunner, include_image: bool = False):
+def observe_payload(runner: DesktopRunner, include_image: bool = False, annotate: bool = True):
     frame, elements = runner.observe()
     cur = runner.backend.cursor_position()
     data = {
@@ -128,8 +128,13 @@ def observe_payload(runner: DesktopRunner, include_image: bool = False):
     }
     png = None
     if include_image:
-        from .deepseek import frame_png
-        png = frame_png(frame)
+        from .backends.base import downscale_rgb, annotate_som, encode_png_rgb, decode_image
+        pixels = frame.pixels if frame.pixels is not None else (decode_image(frame.png) if frame.png else None)
+        if pixels is not None:
+            image, scale = downscale_rgb(pixels)
+            data["marks"] = annotate_som(image, elements, scale) if annotate else []
+            data["image_size"] = [image.shape[1], image.shape[0]]
+            png = encode_png_rgb(image, level=1)
     return data, png
 
 
@@ -187,7 +192,7 @@ MCP_INSTRUCTIONS = (
 _MODE = {"type": "string", "enum": MODES, "description": "执行模式，默认 dry-run"}
 MCP_TOOLS = [
     {"name": "desktop_observe", "description": "截屏并返回前台窗口、屏幕尺寸、光标和元素表（norm1000 坐标）；image=true 时附带截图。",
-     "inputSchema": {"type": "object", "properties": {"image": {"type": "boolean", "description": "是否附带截图，默认 false"}}}},
+     "inputSchema": {"type": "object", "properties": {"image": {"type": "boolean", "description": "是否附带截图，默认 false"}, "annotate": {"type": "boolean", "default": True, "description": "叠加控件编号"}}}},
     {"name": "desktop_run", "description": "用自然语言下达桌面任务，免配 API Key：先走零模型快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、"
      "自动填表），逐行过安全闸门后执行。未命中快通道时：若本机可选配置了内置模型则由它规划；未配置（默认）则返回 handoff"
      "（当前前台窗口 + 候选控件 + 建议），请你直接用 desktop_click_element / desktop_act / desktop_observe 接手。"
@@ -275,6 +280,27 @@ MCP_TOOLS = [
 ]
 
 
+_ACK_TOOLS = {"desktop_run", "desktop_click_element", "desktop_act", "desktop_web", "desktop_explorer", "desktop_type", "desktop_fill_form", "desktop_upload_files"}
+for _tool in MCP_TOOLS:
+    if _tool["name"] in _ACK_TOOLS:
+        _tool["inputSchema"]["properties"]["ack"] = {"type": "string", "description": "执行前异步播报"}
+
+
+def _ack_async(text):
+    if not isinstance(text, str) or not text.strip():
+        return
+    def send_ack():
+        try:
+            import urllib.request
+            body = json.dumps({"text": text, "wait": False}, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request("http://127.0.0.1:8765/say", data=body, headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=0.5):
+                pass
+        except Exception:
+            pass
+    threading.Thread(target=send_ack, daemon=True).start()
+
+
 def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
     stdin = stdin or sys.stdin.buffer
     stdout = stdout or sys.stdout.buffer
@@ -291,11 +317,13 @@ def mcp_serve(runner: DesktopRunner, stdin=None, stdout=None) -> None:
         return {"content": [{"type": "text", "text": body}], "isError": is_error}
 
     def tool(name, args):
+        if name in _ACK_TOOLS:
+            _ack_async(args.get("ack"))
         if name == "desktop_status":
             return text_result(status_payload(runner))
         with work:
             if name == "desktop_observe":
-                data, png = observe_payload(runner, bool(args.get("image")))
+                data, png = observe_payload(runner, bool(args.get("image")), bool(args.get("annotate", True)))
                 res = text_result(data)
                 if png:
                     res["content"].append({"type": "image", "data": base64.b64encode(png).decode("ascii"),

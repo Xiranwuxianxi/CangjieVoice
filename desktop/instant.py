@@ -121,6 +121,26 @@ class InstantRouter:
             return None
         low = s.lower()
 
+        if re.fullmatch(r"(?:最大化窗口|窗口最大化)", low):
+            return InstantMatch("maximize-window", ["press win+up" if not mac else "press ctrl+cmd+f"])
+        if re.fullmatch(r"(?:最小化窗口|窗口最小化)", low):
+            return InstantMatch("minimize-window", ["press win+down" if not mac else "press cmd+m"])
+
+        # 媒体快捷键仅在浏览器或已知播放器的前台窗口中生效。
+        media = browser or any(p in (proc or "").lower() for p in ("vlc", "potplayer", "mpv", "mplayer"))
+        if media:
+            for pattern, label, key in (
+                (r"(?:把)?(?:这个|那个)?视频(?:全屏|放大)|全屏", "video-fullscreen", "f"),
+                (r"退出全屏", "video-exit-fullscreen", "esc"),
+                (r"暂停(?:视频|播放)?|继续播放|播放视频", "video-play-pause", "space"),
+                (r"静音|取消静音", "video-mute", "m"),
+                (r"快进|往后跳", "video-forward", "right"),
+                (r"快退|往前跳", "video-back", "left"),
+                (r"下一个视频", "video-next", "shift+n"),
+            ):
+                if re.fullmatch(pattern, low):
+                    return InstantMatch(label, ["press " + key])
+
         # ---- 表单导航与常用编辑快捷键
         if re.fullmatch(r"(?:下一项|下一个(?:输入框|表单项|字段)?|跳到下一(?:格|项|个)|next\s*(?:field|input|box))", low):
             return InstantMatch("next-field", ["press tab"])
@@ -208,6 +228,8 @@ class InstantRouter:
             r"^(?:(?:请|麻烦|可以|能不能)?(?:帮我|给我|替我)?(?:在浏览器(?:里|中)?|在电脑(?:上|里)?|用浏览器)?\s*)+",
             "", s, flags=re.I,
         ).strip() or s
+        s_open = re.sub(r"^(打开)窗口(?:那个|这个)?\s*", r"\1", s_open)
+        s_open = re.sub(r"^把我(?:之前)?打开的(?:那个|这个)?\s*(.+?)\s*(?:调出来|切出来)$", r"切到\1", s_open)
         m = re.fullmatch(
             r"(?:打开|启动|运行|开启|切到|切换到|回到|open|launch|start|switch\s+to|focus\s+)\s*(.+)"
             r"|把\s*(.+?)\s*(?:(?:放|提|调)到(?:最)?前面|置前)"

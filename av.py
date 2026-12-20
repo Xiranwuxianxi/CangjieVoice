@@ -189,7 +189,13 @@ def do_listen(agent, timeout, text=None):
     path = "/listen" if text is None else "/reply"
     r = call(path, {"agent": agent, "text": text or "", "timeout": timeout}, timeout=timeout + 900)
     if r.get("text"):
-        return ("[打断] " if r.get("interrupted") else "") + "用户说：" + r["text"]
+        heard = r["text"]
+        try:
+            from desktop.reflex import try_reflex
+            heard = try_reflex(heard)
+        except Exception:
+            pass
+        return ("[打断] " if r.get("interrupted") else "") + "用户说：" + heard
     return f"[{int(timeout)} 秒内没有听到用户说话] 语音对话仍在进行，请再次 listen 继续等待；用户明确说结束时才退出。"
 
 
