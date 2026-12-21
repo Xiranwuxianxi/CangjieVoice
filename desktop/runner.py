@@ -2,7 +2,7 @@
 
 instant 零截屏快通道：run() 先只取前台窗口（标题/进程名，不截屏不编码）试 InstantRouter；
 命中的 DSL 全部不引用 #N 元素、不带坐标时直接执行，跳过 observe()（这类命令的安全判定本来就不依赖截图和元素表）。
-AgentVoiceBridge：经 HTTP 消费 AgentVoice 语音总线（/listen 听、/say 说），把“说话 → 识别 → 界面操作 → 语音反馈”串成闭环。
+CangjieVoiceBridge：经 HTTP 消费 CangjieVoice 语音总线（/listen 听、/say 说），把“说话 → 识别 → 界面操作 → 语音反馈”串成闭环。
 
 语音服务 server.py 保持纯语音总线，不知道桌面控制的存在；两者只通过 127.0.0.1:8765 的 HTTP 接口解耦。
 默认执行模式是 dry-run：只报告“将会做什么”，不碰鼠标键盘。
@@ -375,7 +375,7 @@ def _scene_hint(frame: ScreenFrame) -> str:
 
 class DesktopRunner:
     def __init__(self, backend: DesktopBackend, planner=None, mode=ExecutionMode.DRY_RUN,
-                 confirm: Optional[ConfirmFn] = None, voice: Optional["AgentVoiceBridge"] = None,
+                 confirm: Optional[ConfirmFn] = None, voice: Optional["CangjieVoiceBridge"] = None,
                  instant: bool = True, max_rounds: Optional[int] = None, gate: Optional[ChangeGate] = None,
                  log: Optional[Callable[[str], None]] = None, max_history: int = DEFAULT_MAX_HISTORY,
                  text_first: str = "auto", text_first_threshold: float = TEXT_FIRST_THRESHOLD,
@@ -1423,8 +1423,8 @@ class _Ctx:
 
 # ---------------------------------------------------------------- 语音总线
 
-class AgentVoiceBridge:
-    """AgentVoice HTTP 客户端：POST /listen {agent, timeout} → {text}；POST /say {agent, text} → {interrupted, heard}。
+class CangjieVoiceBridge:
+    """CangjieVoice HTTP 客户端：POST /listen {agent, timeout} → {text}；POST /say {agent, text} → {interrupted, heard}。
     say(text, wait=False) 发 {"wait": false}：语音服务入队后立即返回 {queued, speaking}，不等念完。"""
 
     def __init__(self, base_url: str = VOICE_URL, agent: str = "desktop", listen_timeout: float = 55.0,

@@ -1,4 +1,4 @@
-"""AgentVoice 零负担定时清理卫士（Housekeeper，100% 标准库，跨 Windows / macOS / Linux）。
+"""CangjieVoice 零负担定时清理卫士（Housekeeper，100% 标准库，跨 Windows / macOS / Linux）。
 
 确保长期高强度使用不给用户电脑造成任何硬盘或临时文件负担：
 1. 清理系统临时目录下异常残留的孤儿截屏临时文件 / 目录（`desktop-cap-*`，默认超过 10 分钟即删）；

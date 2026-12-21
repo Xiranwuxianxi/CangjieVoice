@@ -1,5 +1,5 @@
 {
-  "name": "agentvoice-app",
+  "name": "cangjievoice-app",
   "private": true,
   "version": "0.1.0",
   "scripts": { "tauri": "tauri" },

@@ -71,7 +71,7 @@ class HistoryStoreTest(TempDirCase):
                 self.assertIn(k, r)
 
         md = (self.dir / f"{today()}.md").read_text(encoding="utf-8")
-        self.assertTrue(md.startswith(f"# AgentVoice 对话记录 {today()}"))
+        self.assertTrue(md.startswith(f"# CangjieVoice 对话记录 {today()}"))
         self.assertEqual(md.count(f"## 会话 {st.session_id}"), 1)
         self.assertIn("你**：今天有什么待办", md)
         self.assertIn("opencode**：有三项", md)
@@ -295,7 +295,7 @@ class ServerHttpTest(HttpServerCase):
         code, ctype, body = self.get("/history?format=md&agent=opencode")
         self.assertEqual(code, 200)
         self.assertIn("text/markdown", ctype)
-        self.assertIn("# AgentVoice 对话记录", body)
+        self.assertIn("# CangjieVoice 对话记录", body)
         self.assertIn(f"## 会话 {self.svc.history.session_id}", body)
         self.assertIn("你**：opencode 帮我跑测试", body)
         self.assertIn("opencode**：好，测试全部通过。", body)
@@ -420,7 +420,7 @@ class AvMcpTest(HttpServerCase):
             r = mcp.request(3, "tools/call", {"name": "voice_history", "arguments": {"limit": 2, "agent": "opencode"}})["result"]
             self.assertFalse(r["isError"])
             text = r["content"][0]["text"]
-            self.assertIn("# AgentVoice 对话记录 · 最近 2 条 · agent=opencode", text)
+            self.assertIn("# CangjieVoice 对话记录 · 最近 2 条 · agent=opencode", text)
             self.assertIn("来源：语音服务", text)
             self.assertIn(f"完整记录文件：{self.dir / (today() + '.md')}", text)
             self.assertIn(f"## 会话 {self.svc.history.session_id}", text)

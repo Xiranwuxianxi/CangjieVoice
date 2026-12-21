@@ -671,7 +671,7 @@ class TestSettingsHttp(unittest.TestCase):
     def test_settings_page_and_get(self):
         st, html = self.req("GET", "/settings")
         self.assertEqual(st, 200)
-        self.assertIn("AgentVoice 设置", html)
+        self.assertIn("CangjieVoice 设置", html)
         self.assertIn("/api/settings", html)
         self.assertIn("/api/settings/models", html)
         self.assertIn("cFetchModels", html)

@@ -193,7 +193,7 @@ class BriefReplyTests(unittest.TestCase):
     def test_brief(self):
         b = fast_chat._brief
         self.assertEqual(b("已开始播放第 5 条音频 Test 5-横向测试。"), "在播了。")
-        self.assertEqual(b("你想打开哪个？现在前台是 Claude 的 AgentVoice 会话，后面还有浏览器"), "你想打开哪个？")
+        self.assertEqual(b("你想打开哪个？现在前台是 Claude 的 CangjieVoice 会话，后面还有浏览器"), "你想打开哪个？")
         self.assertEqual(b("已切回浏览器页面。"), "已切回浏览器页面。")
         self.assertEqual(b("好了。"), "好了。")
         self.assertLessEqual(len(b("刚才没有把内容分成一半一半，只是打开了 chapter 3 名词的 PDF 和音频列表。")), 15)

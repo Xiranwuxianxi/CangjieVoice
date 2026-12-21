@@ -1,4 +1,4 @@
-"""AgentVoice 独立音量控制测试（仅缩放本应用输出，绝不改动系统主音量）。
+"""CangjieVoice 独立音量控制测试（仅缩放本应用输出，绝不改动系统主音量）。
 
 覆盖：
 1. talk.Player 实时 PCM 缩放 + [-1, 1] 限幅 + AEC 参考回传缩放后波形 + --out 录制缩放
@@ -88,7 +88,7 @@ class TestIndependentVolume(unittest.TestCase):
         self.assertEqual(server.parse_volume_value(200), 1.5)
         self.assertIsNone(server.parse_volume_value("abc"))
 
-        # 口语指令：仅针对 AgentVoice 自身
+        # 口语指令：仅针对 CangjieVoice 自身
         self.assertEqual(server.parse_voice_volume_cmd("把你的音量调到50%"), ("set", 0.5))
         self.assertEqual(server.parse_voice_volume_cmd("声音调到百分之三十"), None)
         self.assertEqual(server.parse_voice_volume_cmd("声音调到百分之30"), ("set", 0.3))

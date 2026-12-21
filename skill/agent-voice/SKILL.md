@@ -1,13 +1,13 @@
 ---
 name: agent-voice
-description: 用语音和用户实时、持续地对话（本机 AgentVoice：一直在听，随时可插话，纯本地运行）。当用户说“启动 AgentVoice”“打开 AgentVoice”“开启语音”“开语音”“打开语音”“语音模式”“跟我语音聊”“打电话”“用语音回答”“voice mode”，或语音对话进行中时使用。
+description: 用语音和用户实时、持续地对话（本机 CangjieVoice：一直在听，随时可插话，纯本地运行）。当用户说“启动 CangjieVoice”“打开 CangjieVoice”“启动仓颉”“启动 AgentVoice”“开启语音”“开语音”“打开语音”“语音模式”“跟我语音聊”“打电话”“用语音回答”“voice mode”，或语音对话进行中时使用。
 ---
 
-# AgentVoice 语音对话
+# CangjieVoice 语音对话
 
 ## 常用口令速查（含“看得见的鼠标点击”）
 
-1. **要语音 + 悬浮窗**：“启动 AgentVoice”（一步拉起悬浮窗、语音服务并直接进入监听）。
+1. **要语音 + 悬浮窗**：“启动 CangjieVoice”（一步拉起悬浮窗、语音服务并直接进入监听）。
 2. **要带虚拟光标的真实点击（前台，手动授权）**：“我授权用 drive 模式，打开虚拟光标，点击 XXX”。用户 1.5 秒内动过键鼠自动拦截；0.6 秒内双击 Esc 急停。
 3. **要不抢键鼠的后台点击（不显示鼠标移动）**：“用 background 模式后台点击 XXX”。Windows 优先 UIA Pattern 后台直调及 PostMessageW，不移动真实鼠标。
 
@@ -15,7 +15,7 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 
 > **装给 Agent 即用，免配任何 API Key**：`python install.py` 注册 `agent-voice` + `agentvoice-desktop` 两个 MCP 后，你（宿主 Agent）就是大脑，语音对话、语义点击、虚拟光标、文件夹读写、文件上传、自动填表全部直接可用，**不需要 `DEEPSEEK_API_KEY` 或任何额外模型 Key**，也不要让用户去配。`desktop_status` 里 `planner.mode = "agent_native"` 是正常状态。只有 AI 实时短承接（smart_ack）、独立运行 `av chat`、脱离外部 Agent 用 `desktop_run` 做复杂看图规划这三项可选增强，才需要用户在 `av settings` 里自填模型 URL + Key。
 
-本机常驻一个语音服务 AgentVoice（全机一份，所有 agent 共用）：麦克风一直在听、带回声消除，用户随时可以说话或打断你；你的回复由它念出来。桌面上的悬浮窗显示字幕和状态。你只需要调用命令 `av`。
+本机常驻一个语音服务 CangjieVoice（全机一份，所有 agent 共用）：麦克风一直在听、带回声消除，用户随时可以说话或打断你；你的回复由它念出来。桌面上的悬浮窗显示字幕和状态。你只需要调用命令 `av`。
 
 ## 双模式与热词纠偏
 
@@ -46,9 +46,9 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 | `av history --limit 30 [--agent <名字>]` | 取回最近的语音对话记录（不会启动语音服务） | Markdown 记录 + 本地 `.md` 文件路径 |
 | `av settings` | 在默认浏览器打开本地配置后台 `http://127.0.0.1:8765/settings` | 配置页地址 |
 
-- 对话中有人说话、按住说话或 Agent 播报时，默认把其他软件音量压到最高 12%，结束 1.2 秒后恢复。空闲时不触发。`av duck mute` 临时静音，`av duck pause` 临时暂停（Linux 和 Windows 暂停不可用时退回静音），`av duck off` 关闭。macOS 仅支持 Music 和 Spotify。AgentVoice 自身音量仍用 `av volume`。
+- 对话中有人说话、按住说话或 Agent 播报时，默认把其他软件音量压到最高 12%，结束 1.2 秒后恢复。空闲时不触发。`av duck mute` 临时静音，`av duck pause` 临时暂停（Linux 和 Windows 暂停不可用时退回静音），`av duck off` 关闭。macOS 仅支持 Music 和 Spotify。CangjieVoice 自身音量仍用 `av volume`。
 - **本地配置后台**：用户要配置/更换模型 Base URL、API Key、模型名、多套方案，或调 AI 实时承接、媒体避让、音量、记录保留天数时，运行 `av settings`（悬浮窗的「设置」按钮同效）让用户在页面里填写，保存即生效、无需重启。不要让用户把密钥念出来或贴进聊天；配置文件在用户配置目录（Windows `%APPDATA%\AgentVoice\config.json`），接口只返回脱敏后的密钥。
-- **AI 实时承接**：用户说完后你若超过约 0.85 秒还没开口，AgentVoice 会自动根据用户刚说的内容先回一句 4–12 字的短承接（如“好，帮你瞅瞅内存”）；你一调用 `say` / `reply` 它就立刻让位，不会抢话，也不写进对话记录。所以不必为了防冷场去说“我想一下”这类套话；要干活时照常先发一句具体的短应答。
+- **AI 实时承接**：用户说完后你若超过约 0.85 秒还没开口，CangjieVoice 会自动根据用户刚说的内容先回一句 4–12 字的短承接（如“好，帮你瞅瞅内存”）；你一调用 `say` / `reply` 它就立刻让位，不会抢话，也不写进对话记录。所以不必为了防冷场去说“我想一下”这类套话；要干活时照常先发一句具体的短应答。
 - `--agent` 填你自己的名字（pi、opencode、claude、codex…），悬浮窗据此显示谁在说话。
 - 服务没启动时 `av` 会自动拉起悬浮窗和服务（首次约 10 秒）。
 - 命令会一直阻塞到用户说完（`say --no-wait` 除外，它立即返回）。必须在前台运行，不要放到后台。
@@ -72,7 +72,7 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 
 ## 持续对话流程
 
-1. **一步到位启动**：用户说「启动/打开/开启 AgentVoice」「开语音」「语音模式」时，直接调用 `voice_reply("AgentVoice 已启动，你说吧。")`（或 `av reply "AgentVoice 已启动，你说吧。" --agent <名字>`），自动拉起悬浮窗和后台服务并立刻开听，**禁止只启动服务然后文字反问用户要不要进语音模式**（除非用户明确要求“只拉起服务先用文字”）。普通进入语音对话同理：`av reply "好的，我们语音聊，你说。" --agent <名字>`
+1. **一步到位启动**：用户说「启动/打开/开启 CangjieVoice」「开语音」「语音模式」时，直接调用 `voice_reply("CangjieVoice 已启动，你说吧。")`（或 `av reply "CangjieVoice 已启动，你说吧。" --agent <名字>`），自动拉起悬浮窗和后台服务并立刻开听，**禁止只启动服务然后文字反问用户要不要进语音模式**（除非用户明确要求“只拉起服务先用文字”）。普通进入语音对话同理：`av reply "好的，我们语音聊，你说。" --agent <名字>`
 2. 读到 `用户说：xxx` 后，正常思考，正常使用其他工具完成任务。
 3. 每一轮都用 **一次** `av reply "回答"` 说出回答并拿到下一句。不要说完就停下来等文字输入。
 4. 要干活时，**短应答优先用不等待的说法**：`voice_say(text="好的，马上点", wait=false)` 或 `av say "好，我去处理。" --no-wait`，
@@ -89,7 +89,7 @@ description: 用语音和用户实时、持续地对话（本机 AgentVoice：�
 
 - **语音对话期间**：每次调用 `voice_reply` / `av reply` 时，在正文里同步写一行简短可读的文字，例如 `用户：明天的待办有哪些 → 我：列了三项，写在 todo.md`。不要只调用工具不出正文。
 - **退出语音模式或完成一个阶段任务时**：调用 `voice_history`（或 `av history --limit 30 --agent <名字>`），把返回的记录整理成简短纪要（谁说了什么、做了什么决定、产出了哪些文件）写进聊天正文，并附上它给出的本地 `.md` 记录文件路径。
-- 服务端会把每条进入对话的发言自动存到 AgentVoice 目录下的 `history/日期.jsonl` 和 `history/日期.md`；正文纪要是给聊天界面留痕用的，两者都要有。
+- 服务端会把每条进入对话的发言自动存到 CangjieVoice 目录下的 `history/日期.jsonl` 和 `history/日期.md`；正文纪要是给聊天界面留痕用的，两者都要有。
 - 正文里的纪要不会被念出来，可以用 Markdown；念给用户听的话仍按下面的说话风格。
 
 ## 说话风格（会被念出来）

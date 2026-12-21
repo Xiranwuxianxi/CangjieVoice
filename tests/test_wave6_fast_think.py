@@ -133,7 +133,7 @@ class TestThinkBackchannelAndRecord(unittest.TestCase):
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
                 # 流式分句不写重复历史
                 c.request("POST", "/say",
-                          body=json.dumps({"agent": "AgentVoice", "text": "好的，", "wait": True, "record": False}).encode(),
+                          body=json.dumps({"agent": "CangjieVoice", "text": "好的，", "wait": True, "record": False}).encode(),
                           headers={"Content-Type": "application/json"})
                 r1 = c.getresponse()
                 r1.read()
@@ -141,7 +141,7 @@ class TestThinkBackchannelAndRecord(unittest.TestCase):
                 self.assertEqual(len(svc.history.query()), 0)
                 # 整句完成后通过 POST /history 记一次完整气泡
                 c.request("POST", "/history",
-                          body=json.dumps({"agent": "AgentVoice", "role": "agent", "text": "好的，已经帮你弄好了。"}).encode(),
+                          body=json.dumps({"agent": "CangjieVoice", "role": "agent", "text": "好的，已经帮你弄好了。"}).encode(),
                           headers={"Content-Type": "application/json"})
                 r2 = c.getresponse()
                 data = json.loads(r2.read().decode("utf-8"))

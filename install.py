@@ -1,4 +1,4 @@
-"""把 AgentVoice 接入本机各个 agent：注册 MCP 服务器 + 安装 agent-voice skill。
+"""把 CangjieVoice 接入本机各个 agent：注册 MCP 服务器 + 安装 agent-voice skill。
 
   python install.py              # 安装/更新（MCP + skill）
   python install.py --dry-run    # 只显示会改哪些文件，不动手
@@ -210,7 +210,7 @@ def install_mcp():
 
 
 def main():
-    print(("【预览】" if DRY else "") + ("卸载" if REMOVE else "安装") + " AgentVoice")
+    print(("【预览】" if DRY else "") + ("卸载" if REMOVE else "安装") + " CangjieVoice")
     if not REMOVE and os.name != "nt":
         av = ROOT / "av"
         if DRY:

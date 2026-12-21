@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentVoice 设置</title>
+<title>CangjieVoice 设置</title>
 <style>
   :root {
     --bg0: #05070d; --bg1: #0a0f1c;
@@ -462,7 +462,7 @@
     </div>
     <div class="hero-text">
       <div class="kicker">LOCAL VOICE CONSOLE</div>
-      <h1>AgentVoice 设置</h1>
+      <h1>CangjieVoice 设置</h1>
       <div class="sub">本地配置后台 · 只在本机 127.0.0.1 访问 · 保存后立即生效，无需重启</div>
       <div class="sub" id="noKeyNote">外部 Agent（Claude Code / OpenCode / Codex / Gemini CLI）通过 MCP 使用语音与桌面控制时<b>无需在此配置任何 Key</b>，以下模型配置均为可选增强。</div>
     </div>
@@ -535,9 +535,9 @@
       <!-- ================= 语音与避让 ================= -->
       <section class="card" id="secPref">
         <h2><span class="dot" style="background:#f472b6"></span>语音与媒体避让</h2>
-        <div class="desc">只调 AgentVoice 自己的音量，不动电脑主音量；对话时自动压低 / 暂停其他软件的声音。</div>
+        <div class="desc">只调 CangjieVoice 自己的音量，不动电脑主音量；对话时自动压低 / 暂停其他软件的声音。</div>
         <div class="field">
-          <span class="lbl">AgentVoice 独立音量</span>
+          <span class="lbl">CangjieVoice 独立音量</span>
           <div class="row"><input id="pVol" type="range" min="0" max="150" step="5"><span class="val" id="pVolV">100%</span></div>
         </div>
         <div class="field">
@@ -1038,7 +1038,7 @@ async function load() {
     render();
   } catch (e) {
     $("pSvc").textContent = "服务未连接"; $("pSvc").className = "pill bad";
-    toast("连不上 AgentVoice 服务：" + e.message, "bad");
+    toast("连不上 CangjieVoice 服务：" + e.message, "bad");
   }
 }
 

@@ -230,7 +230,7 @@ class Voice:
         s = re.sub(r"(?<=[A-Za-z0-9])\.(?=[A-Za-z])", " dot ", s)  # notes.txt → notes dot txt
         for k, v in {
             "todo": "to do", "json": "jason", "github": "git hub", "README": "read me", "npm": "N P M",
-            "AgentVoice": "Agent Voice", "OpenCode": "Open Code", "DeepSeek": "Deep Seek",
+            "CangjieVoice": "仓颉 Voice", "OpenCode": "Open Code", "DeepSeek": "Deep Seek",
             "OpenAI": "Open A I", "ChatGPT": "Chat G P T", "VS Code": "V S Code", "VSCode": "V S Code",
             "TypeScript": "Type Script", "JavaScript": "Java Script", "NumPy": "Num Pie",
             "PyTorch": "Pie Torch", "LeetCode": "Leet Code", "SGLang": "S G Lang",

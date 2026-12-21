@@ -1,5 +1,5 @@
 #!/bin/sh
-# av — AgentVoice 命令行入口（macOS / Linux / Windows Git Bash 通用）
+# av — CangjieVoice 命令行入口（macOS / Linux / Windows Git Bash 通用）
 # 依次使用：.venv/bin/python3 → .venv/bin/python → .venv/Scripts/python.exe（Git Bash）→ 系统 python3
 here=$(cd "$(dirname "$0")" && pwd)
 for py in "$here/.venv/bin/python3" "$here/.venv/bin/python" "$here/.venv/Scripts/python.exe"; do

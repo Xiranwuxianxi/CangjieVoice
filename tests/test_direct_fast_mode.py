@@ -216,7 +216,7 @@ class HotwordTests(unittest.TestCase):
             svc = make_svc(td, settings_path=cfg)
             # 另一个进程/命令行写入热词后，ASR 流程会 reload 并立刻生效
             SettingsStore(cfg, persist=True).update({"hotwords": {"廖云": "药灵"}})
-            svc.listeners["AgentVoice"] = 1
+            svc.listeners["CangjieVoice"] = 1
             svc.last_listen = time.time()
             seg = np.full(4000, 0.2, np.float32)
             with mock.patch.object(server.engine, "transcribe", return_value="廖云，帮我看看"):
@@ -260,7 +260,7 @@ class BrainModeServerTests(unittest.TestCase):
                 proc = FakeProcess.created[0]
                 self.assertEqual(proc.args[0], sys.executable)
                 self.assertTrue(str(proc.args[1]).endswith("fast_chat.py"))
-                self.assertEqual(list(proc.args[2:]), ["--agent", "AgentVoice"])
+                self.assertEqual(list(proc.args[2:]), ["--agent", "CangjieVoice"])
                 if sys.platform == "win32":
                     self.assertEqual(proc.kwargs.get("creationflags"), subprocess.CREATE_NO_WINDOW)
 
@@ -587,7 +587,7 @@ class DirectIsolationRegression(unittest.TestCase):
             t.start()
             for i in range(3):
                 svc.submit_text(str(i), interrupt=False)
-                self.assertEqual(svc.listen("AgentVoice", 0.2), str(i))
+                self.assertEqual(svc.listen("CangjieVoice", 0.2), str(i))
             t.join()
             self.assertIsNone(result["external"])
             svc.set_brain_mode("external")

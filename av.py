@@ -8,7 +8,7 @@
   av listen               只听，打印用户说的话
   av chat                 极速直连模式（关闭慢思考 + Keep-Alive 流式边出字边念 + 0-LLM 桌面秒通道，~0.6s 开口）
   av volume [值|+10|-10|mute]
-                          单独查看或调节 AgentVoice 播报音量（0%~150%，不影响电脑其他软件声音）
+                          单独查看或调节 CangjieVoice 播报音量（0%~150%，不影响电脑其他软件声音）
   av duck [on|off|duck|mute|pause|status]
                           设置或查看对话期间其他软件的音频避让
   av status               服务状态
@@ -118,12 +118,13 @@ def app_candidates(root=ROOT, platform=None):
     """悬浮窗可执行文件的候选路径（按优先级）。platform 取 sys.platform 的写法：win32 / darwin / linux。"""
     platform = platform or sys.platform
     release = Path(root) / "app" / "src-tauri" / "target" / "release"
+    # 改名前编译的 agentvoice 排在后面兜底：拉新代码后还没重新编译也能打开
     if platform.startswith("win"):
-        return [release / "agentvoice.exe"]
+        return [release / "cangjievoice.exe", release / "agentvoice.exe"]
     if platform == "darwin":
-        return [release / "bundle" / "macos" / "AgentVoice.app" / "Contents" / "MacOS" / "agentvoice",
-                release / "agentvoice"]
-    return [release / "agentvoice"]
+        return [release / "bundle" / "macos" / f"{app}.app" / "Contents" / "MacOS" / app.lower()
+                for app in ("CangjieVoice", "AgentVoice")] + [release / "cangjievoice", release / "agentvoice"]
+    return [release / "cangjievoice", release / "agentvoice"]
 
 
 def find_app(root=ROOT, platform=None):
@@ -165,7 +166,7 @@ def ensure_server():
         time.sleep(0.5)
         if alive():
             return
-    sys.exit("AgentVoice 服务启动失败，见 " + str(ROOT / "server.log"))
+    sys.exit("CangjieVoice 服务启动失败，见 " + str(ROOT / "server.log"))
 
 
 def out(s):
@@ -217,7 +218,7 @@ def do_history(limit=30, agent=None):
         file_md = str(today) if today.exists() else None
         sid = items[-1].get("session_id") if items else None
         src = "本地文件（语音服务未运行）"
-    head = f"AgentVoice 对话记录 · 最近 {len(items)} 条" + (f" · agent={agent}" if agent else "")
+    head = f"CangjieVoice 对话记录 · 最近 {len(items)} 条" + (f" · agent={agent}" if agent else "")
     lines = [f"# {head}", "",
              f"- 来源：{src}",
              f"- 当前会话：{sid or '无'}",
@@ -228,9 +229,9 @@ def do_history(limit=30, agent=None):
 
 # ---------------- MCP（stdio）----------------
 MCP_INSTRUCTIONS = (
-    "本机语音对话服务 AgentVoice：麦克风一直在听，带回声消除，用户可随时插话；你的话由它念出来。"
-    "【一步到位启动】用户说“启动 AgentVoice / 打开 AgentVoice / 开语音 / 开始语音 / 语音模式”时，"
-    "禁止只调 voice_say 或 voice_status 后停下来反问用户！直接调用 voice_reply(text=\"AgentVoice 已启动，直接说就行。\")——"
+    "本机语音对话服务 CangjieVoice：麦克风一直在听，带回声消除，用户可随时插话；你的话由它念出来。"
+    "【一步到位启动】用户说“启动 CangjieVoice / 打开 CangjieVoice / 启动仓颉 / 启动 AgentVoice（旧名）/ 开语音 / 开始语音 / 语音模式”时，"
+    "禁止只调 voice_say 或 voice_status 后停下来反问用户！直接调用 voice_reply(text=\"CangjieVoice 已启动，直接说就行。\")——"
     "这一步会自动拉起悬浮窗和服务、念出提示、并立刻进入持续语音对话循环（除非用户明确说“只启动后台服务，先用文字聊”）。"
     "【极速真人感准则】收到用户语音后尽量零思考直出，闲聊/确认直接 1 句（8–25 字）调用 voice_reply，先说结论不铺垫；"
     "需要查文件、跑命令或操控电脑前，务必先立刻调用 voice_say(text='好，马上看。', wait=false) 再干活，绝不冷场超过 1 秒。"
@@ -244,11 +245,11 @@ MCP_INSTRUCTIONS = (
 _T = {"type": "number", "description": "最多等用户开口多少秒（默认 55，留在 MCP 客户端的调用超时之内）"}
 MCP_TOOLS = [
     {"name": "voice_reply", "description": "语音对话主工具：把 text 念给用户听，然后等用户说下一句，返回识别出的文字。每一轮对话调用一次。"
-     "未启动时会自动拉起悬浮窗和语音服务，适合一步到位启动并开始语音对话（用户说“启动 AgentVoice”时直接调用它）。",
+     "未启动时会自动拉起悬浮窗和语音服务，适合一步到位启动并开始语音对话（用户说“启动 CangjieVoice”时直接调用它）。",
      "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": "要念出来的回复（口语、简短）"}, "timeout": _T}, "required": ["text"]}},
     {"name": "voice_say", "description": "只说不听，例如做耗时任务前说“好，我去处理，稍等”。默认说完才返回，用户若插话会返回他说的话；"
      "wait=false 时入队后立即返回、不等念完，适合干活前的短应答（边说边做），插话会留给下一次 listen。"
-     "不要只用它来“启动 AgentVoice”然后停下来等文字指令，启动请直接用 voice_reply。",
+     "不要只用它来“启动 CangjieVoice”然后停下来等文字指令，启动请直接用 voice_reply。",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string"},
          "wait": {"type": "boolean", "default": True,
@@ -258,7 +259,7 @@ MCP_TOOLS = [
      "inputSchema": {"type": "object", "properties": {"timeout": _T}}},
     {"name": "voice_status", "description": "查看语音服务状态（是否在运行、谁在说话、谁在听、独立音量）。",
      "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "voice_volume", "description": "单独查看或调节 AgentVoice 自身播报音量（0%~150%，只调 AgentVoice，绝不改系统主音量和其他软件声音）。"
+    {"name": "voice_volume", "description": "单独查看或调节 CangjieVoice 自身播报音量（0%~150%，只调 CangjieVoice，绝不改系统主音量和其他软件声音）。"
      "value 可填 0.6 / '60%' / '+15%' / '-15%' / 'mute'；不填则返回当前音量。",
      "inputSchema": {"type": "object", "properties": {
          "value": {"type": "string", "description": "目标音量（如 '50%'、'0.5'、'+15%'、'-15%'、'mute'）；省略则只查询"}}}},
@@ -298,18 +299,18 @@ def mcp_serve():
         agent = args.get("agent") or state["agent"] or "agent"
         timeout = float(args.get("timeout") or 55)
         if name == "voice_status":
-            return json.dumps(call("/state"), ensure_ascii=False) if alive() else "AgentVoice 未运行（调用任一语音工具会自动启动）"
+            return json.dumps(call("/state"), ensure_ascii=False) if alive() else "CangjieVoice 未运行（调用任一语音工具会自动启动）"
         if name == "voice_volume":
             ensure_server()
             val = args.get("value")
             if val is None or str(val).strip() == "":
                 st = call("/state")
-                return f"当前 AgentVoice 独立音量：{st.get('volume_pct', 100)}%"
+                return f"当前 CangjieVoice 独立音量：{st.get('volume_pct', 100)}%"
             s = str(val).strip().lower()
             r = call("/control", {"action": "volume_mute"} if s in ("mute", "toggle") else {"action": "volume", "value": val})
             if r.get("error"):
                 return r["error"]
-            return f"AgentVoice 独立音量已调至 {r.get('volume_pct', 100)}%（不影响系统其他声音）"
+            return f"CangjieVoice 独立音量已调至 {r.get('volume_pct', 100)}%（不影响系统其他声音）"
         if name == "voice_history":
             return do_history(args.get("limit") or 30, args.get("agent") or None)
         ensure_server()
@@ -418,10 +419,10 @@ def main(argv):
         return
     if cmd == "start":
         ensure_server()
-        out("AgentVoice 已就绪")
+        out("CangjieVoice 已就绪")
         return
     if cmd == "status":
-        out(json.dumps(call("/state"), ensure_ascii=False) if alive() else "AgentVoice 未运行")
+        out(json.dumps(call("/state"), ensure_ascii=False) if alive() else "CangjieVoice 未运行")
         return
     if cmd == "history":  # --agent 在这里是过滤条件，不填就看全部
         if "--agent" in rest:
@@ -437,7 +438,7 @@ def main(argv):
                 webbrowser.open(url, new=2)
             except Exception:
                 pass
-        out(f"AgentVoice 配置后台：{url}")
+        out(f"CangjieVoice 配置后台：{url}")
         return
     ensure_server()
     if cmd == "stop-voice":
@@ -456,15 +457,15 @@ def main(argv):
         val = text.strip()
         if not val:
             st = call("/state")
-            out(f"AgentVoice 独立音量：{st.get('volume_pct', 100)}%")
+            out(f"CangjieVoice 独立音量：{st.get('volume_pct', 100)}%")
         elif val.lower() in ("mute", "toggle"):
             r = call("/control", {"action": "volume_mute"})
-            out(f"AgentVoice 独立音量：{r.get('volume_pct', 100)}%")
+            out(f"CangjieVoice 独立音量：{r.get('volume_pct', 100)}%")
         else:
             r = call("/control", {"action": "volume", "value": val})
             if r.get("error"):
                 sys.exit(r["error"])
-            out(f"AgentVoice 独立音量已调至 {r.get('volume_pct', 100)}%")
+            out(f"CangjieVoice 独立音量已调至 {r.get('volume_pct', 100)}%")
         return
     if cmd in ("say", "reply") and not text.strip():
         sys.exit("缺少要说的文本")

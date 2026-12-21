@@ -31,7 +31,7 @@ def _notepad_backend(elements=None):
 class TestStatusAgentNative(unittest.TestCase):
     def status(self, planner):
         r = DesktopRunner(FakeBackend(platform="windows"), planner, mode="dry-run")
-        with mock.patch.object(cli.AgentVoiceBridge, "alive", return_value=False), \
+        with mock.patch.object(cli.CangjieVoiceBridge, "alive", return_value=False), \
                 mock.patch.dict(os.environ, NO_KEY_ENV, clear=True):
             return cli.status_payload(r)
 
@@ -162,16 +162,16 @@ class TestDocsDeclareNoKey(unittest.TestCase):
 
 
 class TestOneStepStart(unittest.TestCase):
-    """“启动 AgentVoice”一步到位：直接 voice_reply 拉起服务并进入语音循环，不再只 voice_say 后文字反问。"""
+    """“启动 CangjieVoice”一步到位：直接 voice_reply 拉起服务并进入语音循环，不再只 voice_say 后文字反问。"""
 
     def test_av_mcp_instructions(self):
         import av
         ins = av.MCP_INSTRUCTIONS
         self.assertIn("一步到位启动", ins)
-        for word in ("启动 AgentVoice", "打开 AgentVoice", "开语音", "开始语音", "语音模式"):
+        for word in ("启动 CangjieVoice", "打开 CangjieVoice", "开语音", "开始语音", "语音模式"):
             self.assertIn(word, ins)
         self.assertIn("禁止只调 voice_say 或 voice_status", ins)
-        self.assertIn('voice_reply(text="AgentVoice 已启动，直接说就行。")', ins)
+        self.assertIn('voice_reply(text="CangjieVoice 已启动，直接说就行。")', ins)
         self.assertIn("持续语音对话循环", ins)
 
     def test_av_tool_descriptions(self):
@@ -186,15 +186,15 @@ class TestOneStepStart(unittest.TestCase):
     def test_skill_md_one_step(self):
         s = (ROOT / "skill" / "agent-voice" / "SKILL.md").read_text(encoding="utf-8")
         front = s.split("---", 2)[1]
-        for word in ("启动 AgentVoice", "打开 AgentVoice", "开启语音", "开语音", "打开语音"):
+        for word in ("启动 CangjieVoice", "打开 CangjieVoice", "开启语音", "开语音", "打开语音"):
             self.assertIn(word, front)
         self.assertIn("一步到位启动", s)
-        self.assertIn('voice_reply("AgentVoice 已启动，你说吧。")', s)
+        self.assertIn('voice_reply("CangjieVoice 已启动，你说吧。")', s)
         self.assertIn("禁止只启动服务然后文字反问用户", s)
 
     def test_readme_one_step(self):
         s = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("启动 AgentVoice", s)
+        self.assertIn("启动 CangjieVoice", s)
         self.assertIn("不需要先启动再另说“开始语音”", s)
 
 

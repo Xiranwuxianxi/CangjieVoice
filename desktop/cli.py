@@ -1,7 +1,7 @@
 """命令行与 stdio MCP 服务器。
 
   python -m desktop run --text "向下滚动" [--mode dry-run|background|drive|guide] [--voice] [--fake] [--json]
-  python -m desktop run --voice [--mode ...]        不给 --text：从 AgentVoice 持续听指令，说“结束桌面控制”退出
+  python -m desktop run --voice [--mode ...]        不给 --text：从 CangjieVoice 持续听指令，说“结束桌面控制”退出
   python -m desktop act "click 500 500" 'type "你好"' [--mode ...] [--fake]   每个参数一行 DSL
   python -m desktop observe [--fake]
   python -m desktop doctor [--fake]
@@ -43,7 +43,7 @@ from .deepseek import DeepSeekConfig, DeepSeekFlashPlanner, FakePlanner, redact
 from .protocol import COORD_SPACES, ExecutionMode, px_to_norm1000
 from . import providers as prov
 from .prefs import CURSOR_PRESETS
-from .runner import CLICK_ACTION_NAMES, VOICE_URL, AgentVoiceBridge, DesktopRunner
+from .runner import CLICK_ACTION_NAMES, VOICE_URL, CangjieVoiceBridge, DesktopRunner
 
 MODES = [m.value for m in ExecutionMode]
 
@@ -168,7 +168,7 @@ def status_payload(runner: DesktopRunner) -> dict:
             "text_first": runner.text_first, "max_history": runner.max_history,
             "input_guard_ms": getattr(runner, "input_guard_ms", 0),
             "virtual_cursor": runner.cursor.status() if runner.cursor is not None else None,
-            "planner": pinfo, "voice_bus": {"url": VOICE_URL, "alive": AgentVoiceBridge().alive()},
+            "planner": pinfo, "voice_bus": {"url": VOICE_URL, "alive": CangjieVoiceBridge().alive()},
             "python": sys.version.split()[0], "os": f"{_platform.system()} {_platform.release()}"}
 
 
@@ -564,9 +564,9 @@ def _print_report(rep, as_json: bool) -> None:
 
 def cmd_run(args) -> int:
     if args.voice:
-        bridge = AgentVoiceBridge(args.voice_url, agent=args.agent)
+        bridge = CangjieVoiceBridge(args.voice_url, agent=args.agent)
         if not bridge.alive():
-            _err(f"AgentVoice 语音服务未运行（{args.voice_url}）。先运行 av start 或打开悬浮窗。")
+            _err(f"CangjieVoice 语音服务未运行（{args.voice_url}）。先运行 av start 或打开悬浮窗。")
             return 2
         runner = make_runner(args, confirm=bridge.confirm)
         runner.voice = bridge
@@ -715,7 +715,7 @@ def cmd_list_providers(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="python -m desktop", description="AgentVoice 第二阶段：三端桌面 GUI 控制")
+    p = argparse.ArgumentParser(prog="python -m desktop", description="CangjieVoice 第二阶段：三端桌面 GUI 控制")
     p.add_argument("--list-providers", action="store_true", help="列出内置模型预设（不含密钥）后退出")
     p.add_argument("--model-config", default=None, help="配合 --list-providers：同时列出该 JSON 里的自定义模型")
     sub = p.add_subparsers(dest="cmd")
@@ -735,7 +735,7 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="执行一条自然语言指令")
     common(r)
     r.add_argument("--text", "-t", help="指令文本")
-    r.add_argument("--voice", action="store_true", help="接入 AgentVoice：语音反馈 / 语音确认；不给 --text 时持续听指令")
+    r.add_argument("--voice", action="store_true", help="接入 CangjieVoice：语音反馈 / 语音确认；不给 --text 时持续听指令")
     r.add_argument("--voice-url", default=os.environ.get("AGENTVOICE_URL", VOICE_URL))
     r.add_argument("--agent", default="desktop", help="在悬浮窗里显示的 agent 名")
     r.set_defaults(func=cmd_run)

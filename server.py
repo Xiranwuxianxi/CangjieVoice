@@ -1,4 +1,4 @@
-"""AgentVoice 语音服务：常驻后台，管麦克风和扬声器，任何 agent 通过本机 HTTP（或 av 命令）来“听”和“说”。
+"""CangjieVoice 语音服务：常驻后台，管麦克风和扬声器，任何 agent 通过本机 HTTP（或 av 命令）来“听”和“说”。
 
   .venv/Scripts/python.exe server.py [--port 8765] [--mic N] [--barge-in]
 测试：--wav 录音.wav 代替麦克风，--out 回复.wav 代替扬声器。
@@ -74,7 +74,7 @@ from settings_store import SettingsError, SettingsStore
 from smart_ack import SmartAckEngine
 from talk import Player, Voice, wav_source
 
-DIRECT_AGENT = "AgentVoice"
+DIRECT_AGENT = "CangjieVoice"
 MAX_PENDING = 5  # 最多缓存几句话
 ACTIVE_WINDOW = 60  # agent 最近一次来听之后多少秒内，算“对话进行中”，用户的话才排队
 MAX_AGE = 90  # 排队超过多少秒的话直接丢弃（长任务执行期间不轻易丢用户追问）
@@ -195,7 +195,7 @@ def parse_volume_value(value, current: float = 1.0) -> float | None:
 
 
 def parse_voice_volume_cmd(text: str) -> tuple[str, float] | None:
-    """识别口语中仅针对 AgentVoice 自身的独立调音指令；涉及电脑/系统/其他软件音量返回 None。"""
+    """识别口语中仅针对 CangjieVoice 自身的独立调音指令；涉及电脑/系统/其他软件音量返回 None。"""
     s = re.sub(r"[。.!！?？~～]+$", "", (text or "").strip())
     if not s or len(s) > 32 or _OTHER_AUDIO_RE.search(s):
         return None
@@ -434,7 +434,7 @@ class VoiceService:
         self._ack_lock = threading.Lock()
         self._ack_seq = 0
         self._ack_cancel: threading.Event | None = None
-        # AgentVoice 独立播报音量（仅缩放本应用输出，绝不改动系统主音量），持久化到 prefs.json
+        # CangjieVoice 独立播报音量（仅缩放本应用输出，绝不改动系统主音量），持久化到 prefs.json
         self.volume = self._load_volume()
         self._last_nonzero_volume = self.volume if self.volume > 0 else 1.0
         self._apply_startup_prefs()
@@ -641,7 +641,7 @@ class VoiceService:
             if sys.platform == "win32":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / "fast_chat.py"),
-                                     "--agent", "AgentVoice"], **kwargs)
+                                     "--agent", "CangjieVoice"], **kwargs)
             self._brain_process = proc
         elif value == "external" and proc is not None:
             if proc.poll() is None:
@@ -1057,15 +1057,15 @@ class VoiceService:
             vol_reply = self.apply_voice_volume(text)
             if vol_reply:
                 self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
-                self.history.add("user", text, agent="AgentVoice", asr_ms=asr_ms)
+                self.history.add("user", text, agent="CangjieVoice", asr_ms=asr_ms)
                 if self.voice is not None and self.player is not None and self.volume > 0:
-                    self.say_async("AgentVoice", vol_reply)
+                    self.say_async("CangjieVoice", vol_reply)
                 return
             reply = self.maybe_courtesy_reply(text)
             if reply:
                 self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
-                self.history.add("user", text, agent="AgentVoice", asr_ms=asr_ms)
-                self.say_async("AgentVoice", reply)
+                self.history.add("user", text, agent="CangjieVoice", asr_ms=asr_ms)
+                self.say_async("CangjieVoice", reply)
                 return
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=False)
             return  # 没有 agent 在对话：不排队，免得把环境里的说话声交给下一个 agent
@@ -1113,15 +1113,15 @@ class VoiceService:
             vol_reply = self.apply_voice_volume(text)
             if vol_reply:
                 self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", courtesy=True)
-                self.history.add("user", text, agent="AgentVoice", asr_ms=0, source="text")
+                self.history.add("user", text, agent="CangjieVoice", asr_ms=0, source="text")
                 if self.voice is not None and self.player is not None and self.volume > 0:
-                    self.say_async("AgentVoice", vol_reply)
+                    self.say_async("CangjieVoice", vol_reply)
                 return {"ok": True, "queued": False, "interrupted": False, "volume": round(self.volume, 2), "reply": vol_reply}
             reply = self.maybe_courtesy_reply(text)
             if reply:
                 self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", courtesy=True)
-                self.history.add("user", text, agent="AgentVoice", asr_ms=0, source="text")
-                self.say_async("AgentVoice", reply)
+                self.history.add("user", text, agent="CangjieVoice", asr_ms=0, source="text")
+                self.say_async("CangjieVoice", reply)
                 return {"ok": True, "queued": False, "interrupted": False, "courtesy": reply}
         self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text")
         self.last_user_end = time.perf_counter()
@@ -1711,7 +1711,7 @@ def main():
 
     srv = Server(("127.0.0.1", a.port), make_handler(svc))
     srv.daemon_threads = True
-    print(f"AgentVoice 就绪 http://127.0.0.1:{a.port}（模型加载 {svc.load_s:.1f}s）", flush=True)
+    print(f"CangjieVoice 就绪 http://127.0.0.1:{a.port}（模型加载 {svc.load_s:.1f}s）", flush=True)
     print(f"对话记录：{svc.history.file_path('md') or '只留在内存（--no-history）'}", flush=True)
     print(f"配置后台：http://127.0.0.1:{a.port}/settings（配置文件 {svc.settings.path or '仅内存'}）", flush=True)
     try:

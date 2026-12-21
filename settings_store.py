@@ -1,4 +1,4 @@
-"""AgentVoice 本地用户配置中心（纯标准库，Win / macOS / Linux 通用，零第三方依赖）。
+"""CangjieVoice 本地用户配置中心（纯标准库，Win / macOS / Linux 通用，零第三方依赖）。
 
 配置文件独立于代码目录，打包升级不丢配置：
   1. 环境变量 AV_CONFIG_PATH（完整文件路径）或 AV_CONFIG_DIR（目录，文件名 config.json）

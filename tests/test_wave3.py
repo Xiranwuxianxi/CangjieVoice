@@ -107,8 +107,8 @@ class TestSingleVoiceAndPipeline(unittest.TestCase):
         self.assertGreaterEqual(len(pieces), 2)
         self.assertLessEqual(len(pieces[0]), 26)
         # 科技词驼峰拆词防 OOV 跳词
-        cleaned = talk.Voice.clean("AgentVoice 已经用 DeepSeek 打开 VS Code 了。")
-        self.assertIn("Agent Voice", cleaned)
+        cleaned = talk.Voice.clean("CangjieVoice 已经用 DeepSeek 打开 VS Code 了。")
+        self.assertIn("仓颉 Voice", cleaned)
         self.assertIn("Deep Seek", cleaned)
         self.assertIn("V S Code", cleaned)
         # 首尾过长死静音被裁剪
@@ -124,9 +124,9 @@ class TestSingleVoiceAndPipeline(unittest.TestCase):
             svc.say("opencode", "第一句先告诉你核心结论，已经彻底修好了。第二句补充一下细节，后面还有需要随时告诉我。")
             self.assertGreaterEqual(len(svc.voice.calls), 2)
             # 同一句短礼貌回复走缓存，不再重复合成
-            svc.say("AgentVoice", "不客气，随时叫我。")
+            svc.say("CangjieVoice", "不客气，随时叫我。")
             n_before = len(svc.voice.calls)
-            svc.say("AgentVoice", "不客气，随时叫我。")
+            svc.say("CangjieVoice", "不客气，随时叫我。")
             self.assertEqual(len(svc.voice.calls), n_before)
 
 

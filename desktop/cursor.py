@@ -599,7 +599,7 @@ class Win32CursorOverlay(_OverlayBase):
             cw, ch, hot_x, hot_y = scaled_canvas(scale)
 
             hinst = k.GetModuleHandleW(None)
-            cls_name = f"AgentVoiceVirtualCursor_{id(self)}"
+            cls_name = f"CangjieVoiceVirtualCursor_{id(self)}"
 
             def _wndproc(hwnd_, msg, wp, lp):
                 override = cursor_wndproc_override(msg)
@@ -617,7 +617,7 @@ class Win32CursorOverlay(_OverlayBase):
             )
             u.RegisterClassExW(ctypes.byref(wc))
             ex = _WS_EX_LAYERED | _WS_EX_TRANSPARENT | _WS_EX_TOPMOST | _WS_EX_TOOLWINDOW | _WS_EX_NOACTIVATE
-            hwnd = u.CreateWindowExW(ex, cls_name, "AgentVoiceCursor", _WS_POPUP,
+            hwnd = u.CreateWindowExW(ex, cls_name, "CangjieVoiceCursor", _WS_POPUP,
                                      -cw, -ch, cw, ch, None, None, hinst, None)
             if not hwnd:
                 self._ready.set()

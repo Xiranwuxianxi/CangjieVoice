@@ -186,11 +186,12 @@ class AvPyPathsTest(unittest.TestCase):
     def test_app_candidates(self):
         r = Path("/r")
         rel = r / "app" / "src-tauri" / "target" / "release"
-        self.assertEqual(av.app_candidates(r, "win32"), [rel / "agentvoice.exe"])
+        self.assertEqual(av.app_candidates(r, "win32"), [rel / "cangjievoice.exe", rel / "agentvoice.exe"])
         self.assertEqual(av.app_candidates(r, "darwin"),
-                         [rel / "bundle" / "macos" / "AgentVoice.app" / "Contents" / "MacOS" / "agentvoice",
-                          rel / "agentvoice"])
-        self.assertEqual(av.app_candidates(r, "linux"), [rel / "agentvoice"])
+                         [rel / "bundle" / "macos" / "CangjieVoice.app" / "Contents" / "MacOS" / "cangjievoice",
+                          rel / "bundle" / "macos" / "AgentVoice.app" / "Contents" / "MacOS" / "agentvoice",
+                          rel / "cangjievoice", rel / "agentvoice"])
+        self.assertEqual(av.app_candidates(r, "linux"), [rel / "cangjievoice", rel / "agentvoice"])
 
     def test_find_app(self):
         with tempfile.TemporaryDirectory() as d:
@@ -202,12 +203,14 @@ class AvPyPathsTest(unittest.TestCase):
             self.assertEqual(av.find_app(d, "linux"), rel / "agentvoice")
             self.assertEqual(av.find_app(d, "darwin"), rel / "agentvoice")
             self.assertIsNone(av.find_app(d, "win32"))
-            mac = rel / "bundle" / "macos" / "AgentVoice.app" / "Contents" / "MacOS"
+            mac = rel / "bundle" / "macos" / "CangjieVoice.app" / "Contents" / "MacOS"
             mac.mkdir(parents=True)
-            (mac / "agentvoice").write_bytes(b"")
-            self.assertEqual(av.find_app(d, "darwin"), mac / "agentvoice")  # .app 包优先
+            (mac / "cangjievoice").write_bytes(b"")
+            self.assertEqual(av.find_app(d, "darwin"), mac / "cangjievoice")  # .app 包优先
             (rel / "agentvoice.exe").write_bytes(b"")
-            self.assertEqual(av.find_app(d, "win32"), rel / "agentvoice.exe")
+            self.assertEqual(av.find_app(d, "win32"), rel / "agentvoice.exe")  # 只有旧名编译产物时兜底
+            (rel / "cangjievoice.exe").write_bytes(b"")
+            self.assertEqual(av.find_app(d, "win32"), rel / "cangjievoice.exe")
 
     def test_find_venv_python(self):
         with tempfile.TemporaryDirectory() as d:

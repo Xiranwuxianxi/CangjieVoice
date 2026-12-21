@@ -40,7 +40,7 @@ from desktop.instant import InstantRouter  # noqa: E402
 from desktop.protocol import (ActionCommand, ChangeGate, ElementTable, ExecutionMode, Platform,  # noqa: E402
                               ScreenFrame, UIElement, norm1000_to_px, normalize_keys, px_to_norm1000,
                               thumbnail_gray)
-from desktop.runner import AgentVoiceBridge, DesktopRunner  # noqa: E402
+from desktop.runner import CangjieVoiceBridge, DesktopRunner  # noqa: E402
 from desktop.safety import SafetyGate, hard_deny_reason, risky_name  # noqa: E402
 
 PY = sys.executable
@@ -978,7 +978,7 @@ class TestRunner(unittest.TestCase):
 
 # ======================================================================== voice bridge
 class VoiceStub:
-    """模拟 AgentVoice server.py 的 /health /listen /say。"""
+    """模拟 CangjieVoice server.py 的 /health /listen /say。"""
 
     def __init__(self, utterances):
         self.q = queue.Queue()
@@ -1026,12 +1026,12 @@ class VoiceStub:
 
 class TestVoiceBridge(unittest.TestCase):
     def test_default_url_is_agentvoice_bus(self):
-        self.assertEqual(AgentVoiceBridge().base_url, "http://127.0.0.1:8765")
+        self.assertEqual(CangjieVoiceBridge().base_url, "http://127.0.0.1:8765")
 
     def test_closed_loop_listen_act_speak(self):
         stub = VoiceStub(["往下滚", "搜索 天气", "结束桌面控制"])
         try:
-            bridge = AgentVoiceBridge(stub.url, agent="desktop", listen_timeout=1)
+            bridge = CangjieVoiceBridge(stub.url, agent="desktop", listen_timeout=1)
             self.assertTrue(bridge.alive())
             b = FakeBackend()
             runner = DesktopRunner(b, FakePlanner(), mode="drive")
@@ -1053,7 +1053,7 @@ class TestVoiceBridge(unittest.TestCase):
     def test_voice_confirm(self):
         stub = VoiceStub(["确认", "不要"])
         try:
-            bridge = AgentVoiceBridge(stub.url)
+            bridge = CangjieVoiceBridge(stub.url)
             cmd = ActionCommand("click", 1, 1)
             self.assertTrue(bridge.confirm(cmd, "目标含高危词"))
             self.assertFalse(bridge.confirm(cmd, "目标含高危词"))
@@ -1063,7 +1063,7 @@ class TestVoiceBridge(unittest.TestCase):
         self.assertIn("需要你确认", stub.said[0][1])
 
     def test_dead_bus(self):
-        self.assertFalse(AgentVoiceBridge("http://127.0.0.1:9").alive())
+        self.assertFalse(CangjieVoiceBridge("http://127.0.0.1:9").alive())
 
 
 # ======================================================================== CLI & MCP

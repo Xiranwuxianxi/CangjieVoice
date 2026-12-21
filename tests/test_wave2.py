@@ -230,7 +230,7 @@ class TestAsrPostprocess(unittest.TestCase):
         self.assertEqual(f("打开 pyython 和 open ai"), "打开 Python 和 OpenAI")
         self.assertEqual(f("用 deep seek 还是 claude"), "用 DeepSeek 还是 Claude")
         self.assertEqual(f("run it with cloud code and codex"), "run it with Claude Code and Codex")
-        self.assertEqual(f("mcp 接到 agent voice"), "MCP 接到 AgentVoice")
+        self.assertEqual(f("mcp 接到 agent voice"), "MCP 接到 CangjieVoice")
         self.assertEqual(f("go sky dive"), "go skydive")
         self.assertEqual(f("pythonic style"), "pythonic style")  # 整词匹配，不误伤
         self.assertEqual(f("ChatGPT"), "ChatGPT")

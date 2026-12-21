@@ -1,4 +1,4 @@
-"""AgentVoice 对话记录：内存环形缓存 + 按天落盘（JSONL 结构化 + Markdown 可读）。
+"""CangjieVoice 对话记录：内存环形缓存 + 按天落盘（JSONL 结构化 + Markdown 可读）。
 
 只用标准库，兼容 Python 3.8+（av.py 也会 import 它来离线读记录）。
 
@@ -137,7 +137,7 @@ class HistoryStore:
         md = self.dir / f"{day}.md"
         parts = []
         if not md.exists() or md.stat().st_size == 0:
-            parts.append(f"# AgentVoice 对话记录 {day}\n")
+            parts.append(f"# CangjieVoice 对话记录 {day}\n")
         key = (day, it["session_id"])
         if key not in self._md_sections:
             parts.append("\n" + _md_session_header(it["session_id"], it["ts"]) + "\n\n")
@@ -196,7 +196,7 @@ class HistoryStore:
                 "persist": self.persist, "items": self.query(limit, agent, session)}
 
     def markdown(self, limit: int | None = None, agent: str | None = None, session: str | None = None) -> str:
-        return to_markdown(self.query(limit, agent, session), "AgentVoice 对话记录")
+        return to_markdown(self.query(limit, agent, session), "CangjieVoice 对话记录")
 
     def _notify(self, kind: str, payload):
         if self.on_change:

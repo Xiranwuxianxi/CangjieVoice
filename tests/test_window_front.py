@@ -81,7 +81,7 @@ class TestWindowsFront(unittest.TestCase):
         self.assertFalse(self.backend._bring_to_front(200))
 
     def test_skips_shell_and_overlay_without_restoring_them(self):
-        for title, cls in (("AgentVoice", "EditorClass"), ("Desktop", "Progman"),
+        for title, cls in (("CangjieVoice", "EditorClass"), ("AgentVoice", "EditorClass"), ("Desktop", "Progman"),
                            ("Desktop", "WorkerW"), ("Taskbar", "Shell_TrayWnd")):
             with self.subTest(title=title, cls=cls):
                 self.backend._window_text.return_value = title
@@ -102,7 +102,7 @@ class TestWindowsFront(unittest.TestCase):
 
         self.u.EnumWindows.side_effect = enumerate_windows
         self.u.IsWindowVisible.side_effect = lambda hwnd: hwnd != 1
-        titles = {2: "  ", 3: "AgentVoice", 4: "Desktop", 5: "notepad help", 200: "Untitled"}
+        titles = {2: "  ", 3: "CangjieVoice", 4: "Desktop", 5: "notepad help", 200: "Untitled"}
         self.backend._window_text.side_effect = titles.__getitem__
         self.backend._class_name.side_effect = lambda hwnd: "WorkerW" if hwnd == 4 else "EditorClass"
         self.u.GetWindowThreadProcessId.side_effect = window_thread

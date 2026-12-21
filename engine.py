@@ -1,4 +1,4 @@
-"""AgentVoice 语音引擎：VAD + ASR + TTS，纯 CPU（sherpa-onnx）。
+"""CangjieVoice 语音引擎：VAD + ASR + TTS，纯 CPU（sherpa-onnx）。
 
 被 bench.py（实测）和 talk.py（实时对话原型）共用。
 """
@@ -285,7 +285,8 @@ DEFAULT_FIXES = {
     "deep seek": "DeepSeek", "deepseek": "DeepSeek", "deep sick": "DeepSeek",
     "claude": "Claude", "clawed": "Claude", "cloud code": "Claude Code", "claude code": "Claude Code", "克劳德": "Claude",
     "codex": "Codex", "code x": "Codex", "codecs": "Codex",
-    "mcp": "MCP", "m c p": "MCP", "agent voice": "AgentVoice", "agentvoice": "AgentVoice",
+    "mcp": "MCP", "m c p": "MCP", "agent voice": "CangjieVoice", "agentvoice": "CangjieVoice",
+    "cangjie voice": "CangjieVoice", "cang jie voice": "CangjieVoice", "仓颉 voice": "CangjieVoice", "仓颉voice": "CangjieVoice",
     "github": "GitHub", "git hub": "GitHub", "chat gpt": "ChatGPT", "chatgpt": "ChatGPT", "gpt": "GPT",
     "gemini": "Gemini", "javascript": "JavaScript", "typescript": "TypeScript", "json": "JSON", "api": "API",
     "vs code": "VS Code", "vscode": "VS Code", "linux": "Linux", "mac os": "macOS", "macos": "macOS",

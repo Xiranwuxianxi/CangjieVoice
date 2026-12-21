@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AgentVoice",
+  "productName": "CangjieVoice",
   "version": "0.1.0",
   "identifier": "local.agentvoice.desktop",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "AgentVoice",
+        "title": "CangjieVoice",
         "width": 400,
         "height": 96,
         "minWidth": 236,

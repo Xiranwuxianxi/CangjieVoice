@@ -1,8 +1,8 @@
-# AgentVoice — 给所有 agent 用的本地语音对话
+# CangjieVoice — 给所有 agent 用的本地语音对话
 
 # 常用口令速查（含“看得见的鼠标点击”）
 
-1. **要语音 + 悬浮窗**：说“启动 AgentVoice”，一步拉起悬浮窗、语音服务并直接进入监听。
+1. **要语音 + 悬浮窗**：说“启动 CangjieVoice”，一步拉起悬浮窗、语音服务并直接进入监听。
 2. **要带虚拟光标的真实点击（前台，手动授权）**：说“我授权用 drive 模式，打开虚拟光标，点击 XXX”。用户 1.5 秒内动过键鼠会自动拦截；0.6 秒内双击 Esc 急停。
 3. **要不抢键鼠的后台点击（不显示鼠标移动）**：说“用 background 模式后台点击 XXX”。Windows 优先使用 UIA Pattern 后台直调及 PostMessageW，不移动真实鼠标。
 
@@ -17,7 +17,7 @@
    文本 → Matcha（中文）/ Kokoro（含英文）合成 → 扬声器
    │  SSE 事件流
    ▼
- 悬浮窗 agentvoice(.exe)（Tauri，3MB，置顶；负责拉起服务）
+ 悬浮窗 cangjievoice(.exe)（Tauri，3MB，置顶；负责拉起服务）
 ```
 
 ## 接入 agent
@@ -27,17 +27,17 @@
 > **哪些可选功能才用到模型 Key**：仅当你想开启「AI 实时短承接（`smart_ack`）」、「脱离外部 Agent 独立运行 `av chat`」或「脱离外部 Agent 用 `desktop_run` 做复杂看图规划」时，才需要在 `http://127.0.0.1:8765/settings`（或 `av settings`）可选填写你自己的任意模型 URL + Key。不填完全不影响 MCP 正常使用。
 
 ```powershell
-python E:\Opc\AgentVoice\install.py --dry-run   # 预览会改哪些配置
-python E:\Opc\AgentVoice\install.py             # 注册 MCP + 安装 skill（改前自动备份 *.bak-agentvoice）
-python E:\Opc\AgentVoice\install.py --remove    # 撤销
+python path\to\CangjieVoice\install.py --dry-run   # 预览会改哪些配置
+python path\to\CangjieVoice\install.py             # 注册 MCP + 安装 skill（改前自动备份 *.bak-agentvoice）
+python path\to\CangjieVoice\install.py --remove    # 撤销
 ```
 
-macOS / Linux：`python3 /path/to/AgentVoice/install.py`，各 agent 注册的命令是仓库里的 `av`（安装时自动 `chmod +x`）；Windows 注册 `av.cmd`。
+macOS / Linux：`python3 /path/to/CangjieVoice/install.py`，各 agent 注册的命令是仓库里的 `av`（安装时自动 `chmod +x`）；Windows 注册 `av.cmd`。
 
 - MCP 注册到：Claude Code（`~/.claude.json`）、opencode（`~/.config/opencode/opencode.json`）、Gemini CLI（`~/.gemini/settings.json`）、Codex（`~/.codex/config.toml`）。
 - skill `agent-voice` 装到各 agent 的 skills 目录（含 pi）。
 - 用法：对 agent 说“进入语音模式”。第一次调用语音工具时会自动弹出悬浮窗、启动服务（约 10 秒）。
-- 一句话启动：对 Agent 说「启动 AgentVoice」即可一步拉起悬浮窗、语音服务并直接进入对话监听，不需要先启动再另说“开始语音”。
+- 一句话启动：对 Agent 说「启动 CangjieVoice」即可一步拉起悬浮窗、语音服务并直接进入对话监听，不需要先启动再另说“开始语音”。
 
 MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · `voice_listen()` 只听 · `voice_status()` · `voice_history(limit, agent)` 取回对话记录。
 命令行等价：`av reply "…"` · `av say "…"` · `av listen` · `av status` · `av start` · `av history [--limit N] [--agent 名字]`。
@@ -83,11 +83,11 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 |---|---|---|---|
 | 启动命令 | `av.cmd` | `av` | `av` |
 | 虚拟环境 Python | `.venv\Scripts\pythonw.exe` / `python.exe` | `.venv/bin/python3` → `.venv/bin/python` → 系统 `python3` | 同 macOS |
-| 悬浮窗 | `target/release/agentvoice.exe` | `target/release/bundle/macos/AgentVoice.app/Contents/MacOS/agentvoice`，否则 `target/release/agentvoice` | `target/release/agentvoice` |
+| 悬浮窗 | `target/release/cangjievoice.exe` | `target/release/bundle/macos/CangjieVoice.app/Contents/MacOS/cangjievoice`，否则 `target/release/cangjievoice` | `target/release/cangjievoice` |
 | 悬浮窗拉起服务 | 无控制台窗口（`CREATE_NO_WINDOW`） | 独立进程组（`process_group(0)`） | 同 macOS |
 
 - `av`（POSIX shell）依次找 `.venv/bin/python3`、`.venv/bin/python`、`.venv/Scripts/python.exe`（Windows Git Bash）、系统 `python3`。
-- 悬浮窗按顺序找项目根目录：环境变量 `AGENTVOICE_HOME` → 从可执行文件所在目录往上找 `server.py`（macOS 会从 `AgentVoice.app/Contents/MacOS/` 一路往上）→ 从当前工作目录往上找。把 `.app` 拷到 `/Applications` 时请设置 `AGENTVOICE_HOME`。
+- 悬浮窗按顺序找项目根目录：环境变量 `AGENTVOICE_HOME` → 从可执行文件所在目录往上找 `server.py`（macOS 会从 `CangjieVoice.app/Contents/MacOS/` 一路往上）→ 从当前工作目录往上找。把 `.app` 拷到 `/Applications` 时请设置 `AGENTVOICE_HOME`。
 - Tauri identifier 为 `local.agentvoice.desktop`，图标含 `icon.ico` / `icon.icns` / `icon.png`。
 - **未实测**：macOS / Linux 上的编译和运行（Linux 编译 Tauri 需要 webkit2gtk 等系统库）；`sounddevice` 在这两个平台需要系统的 PortAudio。
 
@@ -96,7 +96,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 说一句话就能操作电脑界面。**核心定位：键鼠独立、互不干扰的后台助理**——网页任务（小红书发帖/上传、网页填表、搜索等）走纯标准库 CDP 独立后台浏览器 `desktop_web`（默认无头静默，零弹窗、零抢键鼠、`DOM.setFileInputFiles` 零弹窗直传 Arke/Explorer 文件夹素材）；本机软件优先走 `mode=background`（Windows UIA Pattern `Invoke/SetValue` 后台直调 + `PostMessageW`）；`drive` 模式内置 `GetLastInputInfo` 活跃保护（用户最近 1.5s 动过键鼠自动拦截，绝不抢鼠）。**作为 MCP 装给外部 Agent 时免配任何 API Key**：`desktop_web` / `desktop_click_element` / `desktop_upload_files` / `desktop_explorer` / `desktop_fill_form` / `desktop_type` / `desktop_act` 由宿主 Agent 直接驱动，`desktop_run` 的快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、自动填表）也免 Key；未命中快通道且未配内置模型时，`desktop_run` 返回 `handoff`（前台窗口 `title`/`process` + 前 5 个 `candidates` + 建议下一步）交给宿主 Agent 接手。下图里的流式规划器只在**脱离外部 Agent 独立运行**时才可选启用。和语音服务**完全解耦**：`server.py` 仍是纯语音总线，`desktop/` 只通过 `127.0.0.1:8765` 的 `/listen`、`/say` 消费它。只依赖标准库和 numpy。
 
 ```
- 说话 ─▶ AgentVoice /listen ─▶ AgentVoiceBridge ─▶ DesktopRunner ─▶ 语音反馈 /say
+ 说话 ─▶ CangjieVoice /listen ─▶ CangjieVoiceBridge ─▶ DesktopRunner ─▶ 语音反馈 /say
                                                    │
    capture 截屏 + 元素表 ──▶ InstantRouter 快通道（命中：≈1 ms，零模型）
                         ├─▶ 未配内置模型（MCP 默认）：返回 handoff（当前窗口 + 候选控件）给宿主 Agent
@@ -116,7 +116,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 | `deepseek.py` | 可选：DeepSeek-V4.1-Flash-1214 流式视觉规划器（`urllib.request`，零厂商 SDK）+ 确定性离线 `FakePlanner` |
 | `web_bg.py` | 独立后台浏览器引擎（纯标准库 RFC 6455 WebSocket + CDP，Win/macOS/Linux）：零弹窗、零抢键鼠、持久化独立登录态、`DOM.setFileInputFiles` 绕过系统文件框直传 Arke/Explorer 素材 |
 | `explorer.py` | 跨平台文件夹读取与盘点（原生支持 Arke 会话 + Windows Explorer + Finder），纯后台毫秒级拿到目录与素材清单 |
-| `runner.py` | `DesktopRunner`（串联全流程、用户键鼠活跃防抢保护、焦点跟踪、多轮观察-规划、急停）与 `AgentVoiceBridge`（语音闭环、语音确认） |
+| `runner.py` | `DesktopRunner`（串联全流程、用户键鼠活跃防抢保护、焦点跟踪、多轮观察-规划、急停）与 `CangjieVoiceBridge`（语音闭环、语音确认） |
 | `cli.py` / `__main__.py` | 命令行与 stdio MCP 服务器 |
 | `backends/` | `base.py` 统一接口与纯 numpy 的 PNG/BMP/PPM 编解码；`windows.py`（ctypes：GDI 截屏、SendInput、PostMessageW、Win32 子控件元素表）；`macos.py`（Quartz CGEvent、CGDisplayCreateImage / `screencapture`、osascript 读 AX 元素，自动换算 Retina 比例）；`linux.py`（X11：libX11 XGetImage / `import` / `scrot` + xdotool；Wayland：`grim` / `gnome-screenshot` + ydotool）；`fake.py` 离线假后端。`create_backend(platform=None, fake=False)` 按系统选择，所有后端在任何系统上都能安全导入 |
 
@@ -151,7 +151,7 @@ python -m desktop mcp                                      # stdio MCP：desktop
 ## 从零搭建
 
 ```powershell
-cd E:\Opc\AgentVoice
+cd path\to\CangjieVoice
 D:\develop\miniconda\python.exe -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 bash scripts/download_models.sh                     # 约 800 MB
@@ -161,7 +161,7 @@ cd app; npm install; $env:CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="fallback"; 
 macOS / Linux：
 
 ```sh
-cd /path/to/AgentVoice
+cd /path/to/CangjieVoice
 python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt
 sh scripts/download_models.sh
 cd app && npm install && CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback npx tauri build --no-bundle

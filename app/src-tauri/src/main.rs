@@ -1,4 +1,4 @@
-// AgentVoice 悬浮窗：置顶小窗 + 拉起本地语音服务（全机只跑一份）
+// CangjieVoice 悬浮窗：置顶小窗 + 拉起本地语音服务（全机只跑一份）
 // Windows / macOS / Linux 通用：平台相关部分用 #[cfg(windows)] / #[cfg(unix)] 隔离。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -42,8 +42,8 @@ fn search_up(start: &Path) -> Option<PathBuf> {
 
 /// 项目根目录：
 /// 1. 环境变量 AGENTVOICE_HOME（目录里有 server.py 才采用）；
-/// 2. 从 exe 所在目录往上找 server.py。macOS 的 exe 在 `AgentVoice.app/Contents/MacOS/` 里，
-///    向上会依次经过 Contents、AgentVoice.app 以及 .app 所在目录，同样能找到仓库根目录；
+/// 2. 从 exe 所在目录往上找 server.py。macOS 的 exe 在 `CangjieVoice.app/Contents/MacOS/` 里，
+///    向上会依次经过 Contents、CangjieVoice.app 以及 .app 所在目录，同样能找到仓库根目录；
 /// 3. 从当前工作目录往上找（exe 被复制到仓库外、又在仓库目录里启动时）。
 fn find_root() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("AGENTVOICE_HOME") {

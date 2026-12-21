@@ -4,7 +4,7 @@
 1. 本地 0-LLM 秒回快通道：礼貌寒暄（0ms 缓存）、打开/切换软件、语音打字/替换/清空、自动填表（<25ms），不进大模型；
 2. 持久化 HTTPS Keep-Alive 连接池（复用 TCP+TLS，省 300–450ms 握手）；
 3. 默认关闭慢思考（enable_thinking=False + thinking={"type":"disabled"}），彻底消除 1.5–2.5s 隐藏 CoT 空等；
-4. 边生成边按气口分句推送到 AgentVoice `/say (wait=false)`：首句 4–20 字一到立刻合成发声，总延迟压缩到 ~0.6–0.8s；
+4. 边生成边按气口分句推送到 CangjieVoice `/say (wait=false)`：首句 4–20 字一到立刻合成发声，总延迟压缩到 ~0.6–0.8s；
 5. 硬滑动历史窗口（默认保留最近 12 轮），高强度连聊上百轮也不会越聊越慢。
 
 用法：
@@ -233,7 +233,7 @@ class FastChatConfig:
     max_turns: int = 12            # 保留最近 N 轮对话，防长聊变慢
     timeout: float = 30.0
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
-    agent_name: str = "AgentVoice"
+    agent_name: str = "CangjieVoice"
     desktop_enabled: bool = True
     desktop_mode: str = "drive"    # drive | dry-run | guide
     require_confirm: bool = False
@@ -354,7 +354,7 @@ class ClauseStreamSplitter:
 
 
 class LocalAVClient:
-    """连接本机 AgentVoice 服务（127.0.0.1:8765）的持久化 HTTP 客户端，省去每句新建 TCP 连接。"""
+    """连接本机 CangjieVoice 服务（127.0.0.1:8765）的持久化 HTTP 客户端，省去每句新建 TCP 连接。"""
 
     def __init__(self, url: str = "http://127.0.0.1:8765"):
         self.url = url.rstrip("/")
@@ -788,7 +788,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     import av
     av.ensure_server()
     client = LocalAVClient(av_url)
-    agent = cfg.agent_name or "AgentVoice"
+    agent = cfg.agent_name or "CangjieVoice"
 
     def confirm_fn(cmd, reason: str) -> bool:
         """高危动作语音确认：问用户“确认执行吗？”，只在明确肯定时放行（Fail-Closed）。"""
@@ -842,7 +842,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    ap = argparse.ArgumentParser(description="AgentVoice 极速无思考流式语音直连")
+    ap = argparse.ArgumentParser(description="CangjieVoice 极速无思考流式语音直连")
     ap.add_argument("--model", default=None)
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--api-key", default=None)
@@ -850,7 +850,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     ap.add_argument("--mode", default="drive", choices=["drive", "dry-run", "guide"])
     ap.add_argument("--no-desktop", action="store_true")
     ap.add_argument("--confirm", action="store_true")
-    ap.add_argument("--agent", default="AgentVoice")
+    ap.add_argument("--agent", default="CangjieVoice")
     ap.add_argument("--url", default=os.environ.get("AV_URL", "http://127.0.0.1:8765"))
     ap.add_argument("--timeout", type=float, default=100.0)
     ap.add_argument("--once", default="", help="单轮文本测试并打印首字/首句耗时（不播报）")

@@ -56,6 +56,11 @@ OCCLUSION_TIMEOUT = 0.2  # 元素表遮挡过滤（最多 24 个可疑元素）�
 HIT_TEST_TIMEOUT = 0.25  # 点 #N 前的 UIA 命中测试单次上限；超时按原点点击，不拖慢操作
 CLICK_EDGE_INSET = 2   # 点控件时离边框至少这么多物理像素，避免点在 1px 描边/相邻控件上
 SHELL_CLASSES = {"progman", "workerw", "shell_traywnd", "shell_secondarytraywnd"}
+SELF_TITLES = {"cangjievoice", "agentvoice"}  # 自己的悬浮窗（含改名前编译的旧版），绝不当成操作目标
+
+
+def _is_self_title(title: str) -> bool:
+    return (title or "").strip().casefold() in SELF_TITLES
 APP_TARGET_EXTENSIONS = {".exe", ".lnk", ".cmd", ".bat"}
 OPEN_FOCUS_TIMEOUT, OPEN_FOCUS_INTERVAL = 1.2, 0.08
 
@@ -384,13 +389,13 @@ class WindowsBackend(DesktopBackend):
     def _target_foreground_hwnd(self):
         u = self.w.user32
         fg = u.GetForegroundWindow()
-        if not fg or self._window_text(fg).strip().casefold() != "agentvoice":
+        if not fg or not _is_self_title(self._window_text(fg)):
             return fg
         found = []
         def visit(hwnd, _):
             if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd):
                 return 1
-            if self._window_text(hwnd).strip().casefold() == "agentvoice" or self._class_name(hwnd).casefold() in SHELL_CLASSES:
+            if _is_self_title(self._window_text(hwnd)) or self._class_name(hwnd).casefold() in SHELL_CLASSES:
                 return 1
             rect = RECT()
             if not u.GetWindowRect(hwnd, ctypes.byref(rect)) or rect.right <= rect.left or rect.bottom <= rect.top:
@@ -767,7 +772,7 @@ class WindowsBackend(DesktopBackend):
         raise BackendUnavailable(f"未知动作 {v}")
 
     def _is_work_window(self, hwnd, title: str) -> bool:
-        return title.casefold() != "agentvoice" and self._class_name(hwnd).casefold() not in SHELL_CLASSES
+        return not _is_self_title(title) and self._class_name(hwnd).casefold() not in SHELL_CLASSES
 
     def _bring_to_front(self, hwnd) -> bool:
         u = self.w.user32
