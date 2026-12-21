@@ -31,6 +31,7 @@ from .. import apps
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, encode_png_rgb, has_modifier  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
+from .uia import drop_occluded, occlusion_suspects, visible_point  # noqa: F401
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -51,6 +52,8 @@ ES_MULTILINE, ES_PASSWORD = 0x4, 0x20
 GA_ROOT, SW_RESTORE, ASFW_ANY = 2, 9, 0xFFFFFFFF
 HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x0001, 0x0002, 0x0010, 0x0040
+OCCLUSION_TIMEOUT = 0.2  # 元素表遮挡过滤（最多 24 个可疑元素）的总上限
+HIT_TEST_TIMEOUT = 0.25  # 点 #N 前的 UIA 命中测试单次上限；超时按原点点击，不拖慢操作
 CLICK_EDGE_INSET = 2   # 点控件时离边框至少这么多物理像素，避免点在 1px 描边/相邻控件上
 SHELL_CLASSES = {"progman", "workerw", "shell_traywnd", "shell_secondarytraywnd"}
 APP_TARGET_EXTENSIONS = {".exe", ".lnk", ".cmd", ".bat"}
@@ -318,6 +321,7 @@ class WindowsBackend(DesktopBackend):
         self._proc_cache: Dict[int, Tuple[float, str]] = {}
         self.last_elements_source = ""
         self._last_bounds: Dict[int, Tuple[int, int, int, int]] = {}
+        self.last_hit_test: Optional[str] = None
         self.last_front_raised = False
 
     def available(self) -> bool:
@@ -543,7 +547,16 @@ class WindowsBackend(DesktopBackend):
             screen = (int(sw), int(sh)) if isinstance(sw, int) and isinstance(sh, int) and sw > 0 and sh > 0 else None
         except Exception:
             screen = None
-        return clamp_point(cmd.x, cmd.y, bounds, screen)
+        x, y = clamp_point(cmd.x, cmd.y, bounds, screen)
+        finder = self._uia
+        if bounds is None or finder is None or finder.disabled or not hasattr(finder, "rect_at"):
+            return x, y
+        x2, y2, status = visible_point(x, y, bounds, lambda px, py: finder.rect_at(px, py, timeout=HIT_TEST_TIMEOUT))
+        self.last_hit_test = status
+        if status == "occluded":
+            raise BackendUnavailable(f"目标 #{cmd.element_id} 被其他控件遮挡或已滚出可视区域，未点击；"
+                                     "请先滚动让它完整露出，或改用搜索/快捷键找到它")
+        return x2, y2
 
     def _prefetch_elements(self) -> None:
         if self._uia is None or self._uia.disabled:
@@ -571,6 +584,13 @@ class WindowsBackend(DesktopBackend):
             if not records:
                 return []
             els = records_to_elements(records, UIA_MAX_ELEMENTS, popup=popup, screen=self.screen_size())
+            suspects = occlusion_suspects(els)
+            if suspects and hasattr(finder, "occluded_ids"):
+                # 滚出可视区 / 藏在工具栏后面的元素（实测：竖排标签栏里滚上去的标签页坐标压在工具栏上）
+                # 命中测试一次 3–5ms，只测可疑的这几个；超时就保持原表
+                occ = finder.occluded_ids([(e.id, e.bounds) for e in suspects], timeout=OCCLUSION_TIMEOUT)
+                if occ:
+                    els = drop_occluded(els, occ)
             if els:
                 self.last_elements_source = "uia"
             return els

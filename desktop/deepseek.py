@@ -176,6 +176,7 @@ def iter_sse(lines: Iterable[Union[bytes, str]]) -> Iterator[str]:
 
 SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前屏幕并操控鼠标键盘。根据截图、元素表和用户指令输出 DSL，每行一条命令，不要输出命令之外的解释、Markdown 或代码围栏。
 用户要求点开、播放、搜索、输入、发送、切换、滚动或浏览时，直接执行操作。对于 B 站视频封面、网页卡片、播放器按钮等元素表没有 #N 的视觉目标，根据截图用 click X Y（norm1000 坐标）点击目标中心。
+切换已打开的浏览器标签页：元素表里角色为 tab 的就是标签页，名称（同音近义也算）对上就直接 click #N；没看到时优先 press ctrl+shift+a（或点元素表里的“搜索标签页”），wait 0.5，type "关键词"，再看结果点对应项或 press enter 切过去；也可以在左侧竖排标签栏位置 scroll 后再找。不要新建重复标签页，也不要只看一眼就说找不到。
 用户在闲聊或仅提问、无需操作电脑时，只输出 done "一句简短自然的口语回答"。如果当前发言是上一轮操作需要的内容或选择，接着完成操作。不要声称你不能操作页面、点开视频或替用户点击。
 
 坐标系：norm1000——屏幕左上角 0,0，右下角 1000,1000，与截图实际分辨率无关。
@@ -238,10 +239,22 @@ def frame_png(frame: ScreenFrame, max_side: int = MAX_IMAGE_SIDE) -> Optional[by
 
 
 def frame_image(frame: ScreenFrame, max_side: int = MAX_IMAGE_SIDE, image_format: str = "auto",
-                quality: int = JPEG_QUALITY) -> Optional[Tuple[str, bytes]]:
+                quality: int = JPEG_QUALITY, elements: Optional[ElementTable] = None,
+                annotate: bool = False) -> Optional[Tuple[str, bytes]]:
     """给模型的截图 → (mime, bytes)。image_format=auto/jpeg 时优先 JPEG（体积更小、上传更快），
     没有可用编码器或编码失败时无缝回退 PNG；png 时与旧行为一致。"""
     fmt = (image_format or "png").lower()
+    if annotate and frame.pixels is not None and elements:
+        from .backends.base import downscale_rgb, annotate_som, encode_jpeg_rgb, encode_png_rgb
+        img, _scale = downscale_rgb(np.asarray(frame.pixels), max_side)
+        # 元素坐标是屏幕像素（frame.width），截图像素可能因 DPI 不同而另有尺寸：按屏幕宽度换算，框才对得准
+        scale = img.shape[1] / float(frame.width) if frame.width else _scale
+        annotate_som(img, elements, scale)
+        if fmt in ("auto", "jpeg", "jpg"):
+            data = encode_jpeg_rgb(img, quality)
+            if data:
+                return "image/jpeg", data
+        return "image/png", encode_png_rgb(img, level=1)
     if fmt in ("auto", "jpeg", "jpg") and frame.pixels is not None:
         from .backends.base import encode_jpeg_rgb
         data = encode_jpeg_rgb(_downscale(np.asarray(frame.pixels), max_side), quality)
@@ -252,7 +265,8 @@ def frame_image(frame: ScreenFrame, max_side: int = MAX_IMAGE_SIDE, image_format
 
 
 def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool = True, image_format: str = "png",
-                   max_side: int = MAX_IMAGE_SIDE, quality: int = JPEG_QUALITY) -> List[dict]:
+                   max_side: int = MAX_IMAGE_SIDE, quality: int = JPEG_QUALITY,
+                   elements: Optional[ElementTable] = None, annotate: bool = False) -> List[dict]:
     nonce = nonce or new_nonce()
     f = req.frame
     plat = f.platform.value if isinstance(f.platform, Platform) else str(f.platform)
@@ -264,8 +278,11 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
     if req.history:
         ctx.append(fence_untrusted("历史动作与结果", "\n".join(req.history[-30:]), nonce))
     ctx.append("用户指令（可信，来自用户本人）：" + req.task.strip())
+    img = frame_image(f, max_side, image_format, quality, elements, annotate) if (vision and req.vision is not False) else None
+    if img and annotate and f.pixels is not None and elements:
+        ctx.append("（截图上已给元素表里的控件画了彩色框，框角的数字就是 #N：目标有框时直接用 click #N / type #N，"
+                   "执行时会自动命中控件中心并校验没被遮挡；只有没框的目标才用坐标）")
     text = "\n\n".join(ctx)
-    img = frame_image(f, max_side, image_format, quality) if (vision and req.vision is not False) else None
     if img:
         mime, data = img
         url = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
@@ -287,6 +304,7 @@ class DeepSeekConfig:
     timeout: float = 60.0
     thinking: str = "disabled"
     vision: bool = True
+    annotate_som: bool = False
     image_format: str = "png"           # 直接构造保持旧行为；from_env 默认 auto（优先 JPEG）
     max_image_side: int = MAX_IMAGE_SIDE
     jpeg_quality: int = JPEG_QUALITY
@@ -325,7 +343,7 @@ class DeepSeekConfig:
         return {"model": self.model, "base_url": self.base_url, "endpoint": self.endpoint, "api_key_set": bool(self.api_key),
                 "thinking": self.thinking, "coordinate_space": COORDINATE_SPACE, "max_tokens": self.max_tokens,
                 "vision": self.vision, "image_format": self.image_format, "max_image_side": self.max_image_side,
-                "keep_alive": self.keep_alive}
+                "keep_alive": self.keep_alive, "annotate_som": self.annotate_som}
 
 
 # ---------------------------------------------------------------- Keep-Alive 传输
@@ -506,7 +524,8 @@ class DeepSeekFlashPlanner:
     def build_payload(self, req: PlanRequest, nonce: Optional[str] = None) -> dict:
         c = self.config
         messages = build_messages(req, nonce, vision=c.vision, image_format=c.image_format,
-                                  max_side=int(c.max_image_side), quality=int(c.jpeg_quality))
+                                  max_side=int(c.max_image_side), quality=int(c.jpeg_quality),
+                                  elements=req.elements, annotate=c.annotate_som)
         payload = {
             "model": c.model,
             "messages": messages,

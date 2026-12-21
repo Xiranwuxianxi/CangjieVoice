@@ -98,6 +98,7 @@ def env_float(name: str, default: float, lo: float, hi: float) -> float:
 
 BARGE_DELAY = env_float("AV_BARGE_DELAY", 0.25, 0.0, 5.0)
 BARGE_WINDOW = env_float("AV_BARGE_WINDOW", 0.22, 0.05, 2.0)
+BARGE_RMS = env_float("AV_BARGE_RMS", 0.004, 0.0, 1.0)
 THINK_ACK_S = 0.85  # 默认承接延迟（秒）；实际取 settings.smart_ack.delay_s，环境变量 AV_THINK_ACK_S 优先
 # 兼容旧名：现在是话题感知兜底的通用短语池（不再是固定套话）
 THINK_ACK_PHRASES = smart_ack.GENERIC_PHRASES
@@ -709,8 +710,9 @@ class VoiceService:
         self.speech_run = self.speech_run + len(chunk) if speaking and speech else 0
         if (self.full_duplex and speaking and not self.interrupt.is_set() and self.speech_run > engine.SR * BARGE_WINDOW
                 and time.time() - self.say_start > BARGE_DELAY):
-            # 开口 BARGE_DELAY 秒后就开始判；先识别这段声音，确认是“人说的新内容”或快词才打断
-            if self.aec is not None and float(np.sqrt(np.mean(chunk ** 2))) >= 0.018:
+            win = self.ring.last(min(self.speech_run, int(engine.SR * 0.25)))
+            win_rms = float(np.sqrt(np.mean(win ** 2))) if len(win) else 0.0
+            if self.aec is not None and win_rms >= BARGE_RMS:
                 self.trigger_interrupt("vad")
             elif now - self.last_check > BARGE_POLL:
                 self.last_check = now
@@ -1283,6 +1285,9 @@ class VoiceService:
                     if self.interrupt.is_set():
                         break
                     x = payload
+                    if not first and self.aec is not None and self.user_speaking and not self.interrupt.is_set():
+                        self.trigger_interrupt("vad")
+                        break
                     if first and self.last_user_end and time.perf_counter() - self.last_user_end < 120:
                         self.emit("latency", agent=agent, s=round(time.perf_counter() - self.last_user_end, 2))
                         self.last_user_end = 0.0

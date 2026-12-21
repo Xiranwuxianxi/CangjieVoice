@@ -19,6 +19,7 @@ vtable 下标按 Windows SDK 10.0.26100 的 UIAutomationClient.h 核对。
 from __future__ import annotations
 
 import ctypes
+import dataclasses
 import queue
 import re
 import sys
@@ -100,6 +101,49 @@ def _contains(outer: Tuple[int, int, int, int], inner: Tuple[int, int, int, int]
     return (ix >= ox - slack and iy >= oy - slack and ix + iw <= ox + ow + slack and iy + ih <= oy + oh + slack)
 
 
+def _iou(a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]) -> float:
+    ix = min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0])
+    iy = min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])
+    if ix <= 0 or iy <= 0:
+        return 0.0
+    inter = ix * iy
+    return inter / float(a[2] * a[3] + b[2] * b[3] - inter)
+
+
+WRAPPER_IOU = 0.8
+
+
+def _drop_wrapper_items(items: list) -> list:
+    """列表项和它里面的按钮/链接几乎同一块区域时（ChatGPT 侧栏、GitHub 页签、网页列表常见），只留里面那个可点控件：
+    同一位置两个编号会让截图标注重叠、模型二选一，还白占元素表名额（实测把竖排标签页挤出了 120 个上限）。"""
+    inner = [b for role, _n, b, _e in items if role not in ("listitem", "label")]
+    if not inner:
+        return items
+    return [it for it in items
+            if not (it[0] == "listitem" and any(_iou(it[2], b) >= WRAPPER_IOU for b in inner))]
+
+
+GHOST_OVERLAP = 0.5
+
+
+def _drop_ghost_tabs(items: list) -> list:
+    """标签页不会嵌套，两个 tab 大面积重叠（≥ 较小者的一半）时只可能有一个真在屏幕上。
+    实测：浏览器折叠分组里的 7 个标签页 UIA 不标 offscreen，坐标正好压在后面可见的标签页上，点它会点到别的标签。
+    没有命中测试可用（Chromium 标签栏按点只返回整个面板），按绘制顺序：文档里靠后的画在上面，保留靠后的。"""
+    tabs = [i for i, it in enumerate(items) if it[0] == "tab"]
+    ghost = set()
+    for a_pos, i in enumerate(tabs):
+        bi = items[i][2]
+        for j in tabs[a_pos + 1:]:
+            bj = items[j][2]
+            ix = min(bi[0] + bi[2], bj[0] + bj[2]) - max(bi[0], bj[0])
+            iy = min(bi[1] + bi[3], bj[1] + bj[3]) - max(bi[1], bj[1])
+            if ix > 0 and iy > 0 and ix * iy >= GHOST_OVERLAP * min(bi[2] * bi[3], bj[2] * bj[3]):
+                ghost.add(i)
+                break
+    return [it for k, it in enumerate(items) if k not in ghost] if ghost else items
+
+
 def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS, popup: bool = False,
                         screen: Optional[Tuple[int, int]] = None) -> List[UIElement]:
     """UIA 原始记录 → UIElement 列表（编号从 1 起）。
@@ -154,10 +198,22 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
             extra.append(item)
         else:
             normal.append(item)
+    normal = _drop_ghost_tabs(_drop_wrapper_items(normal))
     if len(normal) > limit:
-        # 优先保留有名称的控件和输入框，其余按原顺序补足；最终仍按文档顺序编号
-        ranked = sorted(range(len(normal)),
-                        key=lambda i: (0 if (normal[i][1] or normal[i][0] in ("edit", "combobox")) else 1, i))
+        # 优先级：标签页（tab）> 有名称的控件和输入框 > 标签页里的小按钮（关闭 / 静音）> 无名控件；同级按原顺序。
+        # 最终仍按文档顺序编号。实测：网页内容排在浏览器竖排标签栏前面，常把几十个标签页整块挤出上限，
+        # 用户说“切到 XX 那个标签页”时模型就看不到。
+        tab_boxes = [b for role, _n, b, _e in normal if role == "tab"]
+
+        def _rank(i: int):
+            role, name, b, _e = normal[i]
+            if role == "tab":
+                return (0, i)
+            if any(_contains(t, b) and t != b for t in tab_boxes):
+                return (2, i)
+            return (1 if (name or role in ("edit", "combobox")) else 3, i)
+
+        ranked = sorted(range(len(normal)), key=_rank)
         keep = sorted(ranked[:limit])
         normal = [normal[i] for i in keep]
     # 补充候选：不与已有交互控件重合（按钮里的文字 span 交给按钮本身），只填剩余名额，排在标准控件之后
@@ -181,6 +237,82 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
     for role, name, bounds, enabled in sensitive:
         out.append(UIElement(len(out) + 1, role, name, bounds, sensitive=True, popup=popup, enabled=enabled))
     return out
+
+
+def _hit_owned(bounds: Tuple[int, int, int, int], hit: Tuple[int, int, int, int], slack: int = 4) -> bool:
+    """命中测试拿到的控件（hit = l,t,r,b）是否属于目标控件（bounds = x,y,w,h）：
+    hit 落在目标里（目标的子元素，如链接里的文字）或目标落在 hit 里（目标本身不可命中、命中了它的容器）都算属于。
+    两者只是部分相交 = 目标在这个点被别的控件盖住了（如滚出可视区、藏在工具栏后面的标签页）。"""
+    bx, by, bw, bh = bounds
+    tl, tt, tr, tb = bx, by, bx + bw, by + bh
+    hl, ht, hr, hb = hit
+    inside = hl >= tl - slack and ht >= tt - slack and hr <= tr + slack and hb <= tb + slack
+    contains = tl >= hl - slack and tt >= ht - slack and tr <= hr + slack and tb <= hb + slack
+    return inside or contains
+
+
+def visible_point(x: int, y: int, bounds: Optional[Tuple[int, int, int, int]],
+                  hit_rect: Callable[[int, int], Optional[Tuple[int, int, int, int]]],
+                  max_probes: int = 8) -> Tuple[int, int, str]:
+    """点 #N 前做 UIA 命中测试，保证点下去的确实是目标控件 → (x, y, 状态)。
+
+    状态：ok（原点就命中目标）/ moved（原点被遮挡，换到目标可见部分的另一点）/
+    occluded（目标各处都被盖住，调用方应拒绝点击）/ unknown（命中测试不可用，按原点点击）。"""
+    if bounds is None or bounds[2] <= 0 or bounds[3] <= 0:
+        return x, y, "unknown"
+    hit = hit_rect(x, y)
+    if hit is None:
+        return x, y, "unknown"
+    if _hit_owned(bounds, hit):
+        return x, y, "ok"
+    bx, by, bw, bh = bounds
+    probes = []
+    for fy in (0.5, 0.8, 0.2):
+        for fx in (0.5, 0.25, 0.75, 0.1, 0.9):
+            px, py = int(bx + bw * fx), int(by + bh * fy)
+            if (px, py) != (x, y) and (px, py) not in probes:
+                probes.append((px, py))
+    # 先试落在遮挡物外面的点（稳定排序，保持“中间优先”的原顺序）
+    hl, ht, hr, hb = hit
+    probes.sort(key=lambda p: 1 if (hl <= p[0] < hr and ht <= p[1] < hb) else 0)
+    for px, py in probes[:max(1, int(max_probes))]:
+        h2 = hit_rect(px, py)
+        if h2 is None:
+            return x, y, "unknown"
+        if _hit_owned(bounds, h2):
+            return px, py, "moved"
+    return x, y, "occluded"
+
+
+def occlusion_suspects(elements: Sequence[UIElement], slack: int = 4, limit: int = 24) -> List[UIElement]:
+    """和排在它前面的控件“部分相交”（既不包含也不被包含）的元素：可能滚出了可视区、藏在工具栏/弹层后面。
+    只有这些需要做命中测试；正常界面里控件要么互不重叠、要么是父子包含，数量很少。
+    漏判的（遮挡物排在后面）点击前还有 visible_point 兜底。"""
+    out: List[UIElement] = []
+    items = [(e, e.bounds) for e in elements if e.bounds[2] > 0 and e.bounds[3] > 0]
+    for i, (e, (ax, ay, aw, ah)) in enumerate(items):
+        for j, (_o, (bx, by, bw, bh)) in enumerate(items[:i]):  # 只怀疑文档顺序靠后的一方（滚动列表通常排在工具栏后面）
+            ix = min(ax + aw, bx + bw) - max(ax, bx)
+            iy = min(ay + ah, by + bh) - max(ay, by)
+            if ix <= slack or iy <= slack:
+                continue
+            a_in_b = ax >= bx - slack and ay >= by - slack and ax + aw <= bx + bw + slack and ay + ah <= by + bh + slack
+            b_in_a = bx >= ax - slack and by >= ay - slack and bx + bw <= ax + aw + slack and by + bh <= ay + ah + slack
+            if not a_in_b and not b_in_a:
+                out.append(e)
+                break
+        if len(out) >= limit:
+            break
+    return out
+
+
+def drop_occluded(elements: Sequence[UIElement], occluded_ids) -> List[UIElement]:
+    """去掉被遮挡的元素并重新连续编号（#N 与截图标注、元素表一一对应）。"""
+    bad = set(occluded_ids or ())
+    if not bad:
+        return list(elements)
+    kept = [e for e in elements if e.id not in bad]
+    return [dataclasses.replace(e, id=i + 1) for i, e in enumerate(kept)]
 
 
 # ---------------------------------------------------------------- 真实 UIA 客户端（只在后台线程里创建与使用）
@@ -362,6 +494,30 @@ class UIAClient:
             return VP()
         return pat
 
+    def rect_at(self, x: int, y: int) -> Optional[Tuple[int, int, int, int]]:
+        """命中测试：屏幕点 (x, y) 上最顶层控件的 (left, top, right, bottom)；拿不到返回 None。"""
+        el = self._element_from_point(x, y)
+        if not el.value:
+            return None
+        try:
+            r = _RECT()
+            if failed(vcall(el, 43, HRESULT_T, [ctypes.POINTER(_RECT)], ctypes.byref(r))):  # get_CurrentBoundingRectangle
+                return None
+            if r.right <= r.left or r.bottom <= r.top:
+                return None
+            return int(r.left), int(r.top), int(r.right), int(r.bottom)
+        finally:
+            release(el)
+
+    def occluded_ids(self, items: Sequence[Tuple[int, Tuple[int, int, int, int]]], max_probes: int = 4) -> List[int]:
+        """批量命中测试（在 UIA 线程里一次跑完）：返回各处都被别的控件盖住的元素编号。"""
+        out = []
+        for eid, b in items:
+            cx, cy = b[0] + b[2] // 2, b[1] + b[3] // 2
+            if visible_point(cx, cy, b, self.rect_at, max_probes=max_probes)[2] == "occluded":
+                out.append(int(eid))
+        return out
+
     def invoke_at(self, x: int, y: int) -> Optional[str]:
         """纯后台无鼠标触发控件：依次尝试 Invoke / Toggle / SelectionItem Pattern，绝不移动物理鼠标、绝不抢焦点。"""
         el = self._element_from_point(x, y)
@@ -528,6 +684,12 @@ class UIAFinder:
 
     def invoke_at(self, x: int, y: int, timeout: float = 0.4) -> Optional[str]:
         return self._run_pattern("invoke_at", (int(x), int(y)), timeout=timeout)
+
+    def rect_at(self, x: int, y: int, timeout: float = 0.25) -> Optional[Tuple[int, int, int, int]]:
+        return self._run_pattern("rect_at", (int(x), int(y)), timeout=timeout)
+
+    def occluded_ids(self, items, timeout: float = 0.2) -> Optional[List[int]]:
+        return self._run_pattern("occluded_ids", ([(int(i), tuple(int(v) for v in b)) for i, b in items],), timeout=timeout)
 
     def set_value_at(self, x: int, y: int, text: str, timeout: float = 0.4) -> Optional[str]:
         return self._run_pattern("set_value_at", (int(x), int(y), str(text)), timeout=timeout)

@@ -162,6 +162,7 @@ def is_desktop_task(text: str) -> bool:
 
 @dataclass
 class FastChatConfig:
+    speak_ack: bool = False
     base_url: str = ""
     api_key: str = ""
     model: str = "deepseek-v4.1-flash-1214"
@@ -390,6 +391,7 @@ class FastVoiceBrain:
             model=c.model or "deepseek-v4.1-flash-1214",
             thinking="disabled",
             vision=True,
+            annotate_som=True,
             image_format="auto", max_image_side=1280,
         )
         return DeepSeekFlashPlanner(dcfg, transport=self.transport)
@@ -605,11 +607,12 @@ class FastVoiceBrain:
                 context = "；".join(task[0][:160] for task in recent_tasks if task and t0 - task[1] <= 120)
                 target = f"近期用户原话（仅作参考）：{context}。重新查看真实屏幕。当前用户要求：{user_text}"
             ack = "好，马上处理。"
-            emit = on_clause or self.on_clause
-            if emit is not None:
-                emit(ack)
-            else:
-                say_fn(ack, False, False)  # wait=false：异步非阻塞短承接，立刻开干
+            if self.config.speak_ack:
+                emit = on_clause or self.on_clause
+                if emit is not None:
+                    emit(ack)
+                else:
+                    say_fn(ack, False, False)
             first_ms = round((self.clock() - t0) * 1000.0, 1)
             try:
                 runner = self._get_desktop_runner()
@@ -654,7 +657,7 @@ class FastVoiceBrain:
                 "first_token_ms": first_ms,
                 "first_clause_ms": first_ms,
                 "total_ms": total_ms,
-                "clauses": [ack, reply],
+                "clauses": ([ack] if self.config.speak_ack else []) + [reply],
             }
 
         splitter = ClauseStreamSplitter()

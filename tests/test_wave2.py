@@ -514,6 +514,19 @@ class TestMicPipeline(TempDirCase):
         svc.start_asr_worker = lambda: None  # 只看投递，不起线程
         return svc
 
+    def test_aec_quiet_speech_interrupts_without_probe(self):
+        svc = self._svc()
+        svc.vad.speech = True
+        svc.aec = mock.Mock()
+        svc.aec.near.side_effect = lambda x: x
+        with mock.patch.object(svc, "trigger_interrupt") as interrupt, mock.patch.object(svc, "submit_probe") as probe:
+            for i in range(6):
+                svc.process_chunk(np.full(512, 0.008, np.float32), now=1 + i * 0.032)
+            interrupt.assert_not_called()
+            svc.process_chunk(np.full(512, 0.008, np.float32), now=2)
+            interrupt.assert_called_once_with("vad")
+            probe.assert_not_called()
+
     def test_user_speech_cancels_ack_and_stops_backchannel_and_aec_barge_in(self):
         svc = self._svc()
         svc.vad.speech = True
@@ -1121,6 +1134,10 @@ class TestWireFormats(unittest.TestCase):
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        # 本机若设了 ANTHROPIC_BASE_URL（Claude Code / cc-switch 常见），它优先于 base_url，会把请求打到真实 API
+        env = mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": ""})
+        env.start()
+        self.addCleanup(env.stop)
         try:
             s = spec("anthropic", base_url=f"http://127.0.0.1:{srv.server_address[1]}/v1", timeout=10)
             st = P.ProviderPlanner(s).stream(make_req(vision=False))

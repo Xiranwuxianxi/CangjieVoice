@@ -384,13 +384,14 @@ class DirectBrainDesktopTests(unittest.TestCase):
         self.assertEqual(planner.config.api_key, "demo-key")
         self.assertEqual(planner.config.model, "deepseek-v4.1-flash-1214")
         self.assertEqual(planner.config.thinking, "disabled")
+        self.assertTrue(planner.config.annotate_som)
         self.assertEqual(planner.coordinate_space, "norm1000")
         self.assertIs(planner.transport, brain.transport)
         brain.close()
 
     def test_tier2_ack_first_then_streaming_desktop_dsl_result(self):
         cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="k", model="m",
-                                       desktop_mode="drive")
+                                       desktop_mode="drive", speak_ack=True)
         events: list[tuple] = []
 
         class Report:
@@ -426,7 +427,7 @@ class DirectBrainDesktopTests(unittest.TestCase):
         self.assertEqual(brain.history[-1], {"role": "assistant", "content": "已经帮你发出消息了。"})
 
     def test_on_clause_callback_used_for_ack(self):
-        cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="k", model="m")
+        cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="k", model="m", speak_ack=True)
         events: list[tuple] = []
 
         class Runner:
@@ -445,6 +446,33 @@ class DirectBrainDesktopTests(unittest.TestCase):
         )
         self.assertEqual(events[0], ("clause", "好，马上处理。"))
         self.assertEqual(result["clauses"], ["好，马上处理。", "好了。"])
+
+    def test_default_no_ack(self):
+        from types import SimpleNamespace
+        cfg = fast_chat.FastChatConfig()
+        self.assertFalse(cfg.speak_ack)
+        runner = mock.Mock()
+        runner.run.return_value = SimpleNamespace(ok=True, results=[], done="好了。")
+        brain = fast_chat.FastVoiceBrain(cfg, desktop_runner=runner)
+        spoken = []
+        result = brain.handle_turn("点一下屏幕右上角的设置", lambda t, w, r: spoken.append(t))
+        self.assertEqual(spoken, [result["reply"]])
+        self.assertEqual(result["clauses"], [result["reply"]])
+        self.assertNotIn("好，马上处理。", spoken)
+
+    def test_som_changes_image(self):
+        import base64
+        from desktop.backends.base import decode_png_rgb
+        from desktop.deepseek import build_messages, SYSTEM_PROMPT, PlanRequest
+        backend = FakeBackend()
+        frame = backend.capture()
+        elements = backend.elements(frame)
+        req = PlanRequest(task="点击", frame=frame, elements=elements)
+        def pixels(annotate):
+            content = build_messages(req, elements=elements, annotate=annotate)[1]["content"]
+            return decode_png_rgb(base64.b64decode(content[1]["image_url"]["url"].split(",", 1)[1]))
+        self.assertTrue(np.any(pixels(True) != pixels(False)))
+        self.assertIn("ctrl+shift+a", SYSTEM_PROMPT)
 
     def test_instant_report_summary_method_is_serializable_string(self):
         cfg = fast_chat.FastChatConfig(base_url="https://example.test/v1", api_key="k", model="m")

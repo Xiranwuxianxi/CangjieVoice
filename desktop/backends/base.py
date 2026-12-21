@@ -254,7 +254,7 @@ _GLYPHS = {
 _GLYPH_MASKS = {ch: np.array([[c == "1" for c in row] for row in rows], dtype=bool) for ch, rows in _GLYPHS.items()}
 # 高对比度标注色（在浅色 / 深色界面上都醒目），按元素编号轮换
 SOM_COLORS = ((255, 0, 128), (0, 160, 255), (255, 140, 0), (0, 190, 90), (150, 70, 255), (230, 30, 30))
-SOM_MAX_MARKS = 80
+SOM_MAX_MARKS = 160  # ≥ 元素表上限（UIA 120 + 敏感控件），保证表里的每个 #N 在截图上都有框
 
 
 def _text_mask(text: str, scale: int) -> np.ndarray:
@@ -271,52 +271,118 @@ def _text_mask(text: str, scale: int) -> np.ndarray:
     return row.repeat(scale, axis=0).repeat(scale, axis=1)
 
 
+def _box_overlap(a, b) -> int:
+    ix = min(a[2], b[2]) - max(a[0], b[0])
+    iy = min(a[3], b[3]) - max(a[1], b[1])
+    return ix * iy if ix > 0 and iy > 0 else 0
+
+
+def _box_contains(outer, inner, slack: int = 2) -> bool:
+    return (inner[0] >= outer[0] - slack and inner[1] >= outer[1] - slack
+            and inner[2] <= outer[2] + slack and inner[3] <= outer[3] + slack)
+
+
+SOM_DEDUP_IOU = 0.85
+
+
 def annotate_som(img: np.ndarray, elements, scale: float = 1.0, max_marks: int = SOM_MAX_MARKS,
                  border: int = 2) -> list:
-    """在（已降采样的）RGB 副本上就地画 Set-of-Mark：每个元素一个高对比度边框 + 左上角 “#N” 角标。
+    """在（已降采样的）RGB 副本上就地画 Set-of-Mark：每个元素一个高对比度边框 + 编号角标（只画数字，对应 #N）。
 
-    elements 是 ElementTable（bounds 为原始屏幕像素），scale 是降采样比例。返回实际标注的
-    [{"id", "box": [x, y, w, h]（图上像素）}]。纯 numpy，绝不修改传入的原始截图帧。"""
+    elements 是 ElementTable（bounds 为原始屏幕像素），scale 是屏幕像素→图像像素的比例。返回实际标注的
+    [{"id", "box": [x, y, w, h]（图上像素）}]。纯 numpy，绝不修改传入的原始截图帧。
+
+    为了让模型看清、点准（实测侧栏/列表/竖排标签页里编号互相压住、盖住文字）：
+    - 几乎同一块区域的元素只标一个（IoU ≥ 0.85，先出现的优先）；
+    - 已经把 ≥2 个其他标注框整个包住的容器不标（点它等于点空白，里面的子控件各自有编号）；
+    - 角标在“框外左上 / 框内左上 / 框外左侧 / 框外右上 / 框外下方 / 框内右上”里挑：绝不压住别的角标，
+      尽量不盖住其他控件（父容器除外）；先画全部边框再画角标，角标永远完整可读。"""
     if img is None or img.ndim != 3:
         return []
     H, W = img.shape[:2]
     glyph_scale = 2 if max(H, W) >= 900 else 1
-    marks = []
+    cap = max(0, int(max_marks))
+    cand = []
     for e in elements:
-        if len(marks) >= max(0, int(max_marks)):
+        if len(cand) >= cap:
             break
         if not getattr(e, "enabled", True):
             continue
         x, y, w, h = e.bounds
-        x0 = int(round(x * scale))
-        y0 = int(round(y * scale))
-        x1 = int(round((x + w) * scale)) - 1
-        y1 = int(round((y + h) * scale)) - 1
-        x0, y0 = max(0, min(W - 1, x0)), max(0, min(H - 1, y0))
-        x1, y1 = max(0, min(W - 1, x1)), max(0, min(H - 1, y1))
+        x0 = max(0, min(W - 1, int(round(x * scale))))
+        y0 = max(0, min(H - 1, int(round(y * scale))))
+        x1 = max(0, min(W - 1, int(round((x + w) * scale)) - 1))
+        y1 = max(0, min(H - 1, int(round((y + h) * scale)) - 1))
         if x1 - x0 < 2 or y1 - y0 < 2:
             continue
+        box = (x0, y0, x1 + 1, y1 + 1)
+        area = (box[2] - box[0]) * (box[3] - box[1])
+        dup = False
+        for _e, b in cand:
+            inter = _box_overlap(box, b)
+            if inter and inter / float(area + (b[2] - b[0]) * (b[3] - b[1]) - inter) >= SOM_DEDUP_IOU:
+                dup = True
+                break
+        if not dup:
+            cand.append((e, box))
+    boxes = [b for _e, b in cand]
+    chosen = []
+    for i, (e, box) in enumerate(cand):
+        if getattr(e, "role", "") not in ("edit", "combobox"):
+            inside = sum(1 for j, b in enumerate(boxes) if j != i and _box_contains(box, b))
+            if inside >= 2:
+                continue
+        chosen.append((e, box))
+    sel_boxes = [b for _e, b in chosen]
+    # 1) 边框
+    for e, (x0, y0, x2, y2) in chosen:
         color = np.array(SOM_COLORS[e.id % len(SOM_COLORS)], dtype=np.uint8)
-        b = max(1, min(int(border), (x1 - x0) // 2, (y1 - y0) // 2))
+        x1, y1 = x2 - 1, y2 - 1
+        b = max(1, min(int(border) if glyph_scale > 1 else 1, (x1 - x0) // 2, (y1 - y0) // 2))
         img[y0:y0 + b, x0:x1 + 1] = color
         img[y1 - b + 1:y1 + 1, x0:x1 + 1] = color
         img[y0:y1 + 1, x0:x0 + b] = color
         img[y0:y1 + 1, x1 - b + 1:x1 + 1] = color
-        mask = _text_mask(f"#{e.id}", glyph_scale)
+    # 2) 角标
+    placed = []
+    marks = []
+    pad = glyph_scale
+    for idx, (e, box) in enumerate(chosen):
+        x0, y0, x2, y2 = box
+        mask = _text_mask(str(e.id), glyph_scale)
         mh, mw = mask.shape
-        pad = glyph_scale
         lw, lh = mw + 2 * pad, mh + 2 * pad
-        lx = x0
-        ly = y0 - lh if y0 - lh >= 0 else y0  # 优先放在框外上方，贴顶时放进框内
-        lx, ly = max(0, min(W - lw, lx)), max(0, min(H - lh, ly))
         if lw > W or lh > H:
             continue
+        own_area = lw * lh
+        options = (
+            (x0, y0 - lh, 0), (x0, y0, own_area // 3), (x0 - lw, y0, 0),
+            (x2 - lw, y0 - lh, 0), (x0, y2, 0), (x2 - lw, y0, own_area // 3),
+        )
+        best = None
+        for lx, ly, base_pen in options:
+            lx, ly = max(0, min(W - lw, lx)), max(0, min(H - lh, ly))
+            lab = (lx, ly, lx + lw, ly + lh)
+            clash = sum(_box_overlap(lab, p) for p in placed)
+            pen = base_pen
+            for j, b in enumerate(sel_boxes):
+                if j == idx or _box_contains(b, box):
+                    continue  # 自己 / 父容器
+                pen += _box_overlap(lab, b)
+            key = (clash, pen)
+            if best is None or key < best[0]:
+                best = (key, lx, ly)
+            if clash == 0 and pen == 0:
+                break
+        _key, lx, ly = best
+        placed.append((lx, ly, lx + lw, ly + lh))
+        color = np.array(SOM_COLORS[e.id % len(SOM_COLORS)], dtype=np.uint8)
         img[ly:ly + lh, lx:lx + lw] = color
         lum = 0.299 * int(color[0]) + 0.587 * int(color[1]) + 0.114 * int(color[2])
         ink = np.array((0, 0, 0) if lum > 150 else (255, 255, 255), dtype=np.uint8)
         region = img[ly + pad:ly + pad + mh, lx + pad:lx + pad + mw]
         region[mask] = ink
-        marks.append({"id": e.id, "box": [x0, y0, x1 - x0 + 1, y1 - y0 + 1]})
+        marks.append({"id": e.id, "box": [x0, y0, x2 - x0, y2 - y0], "label": [lx, ly, lw, lh]})
     return marks
 
 
