@@ -827,6 +827,49 @@ class WindowsBackend(DesktopBackend):
         ok = self._bring_to_front(hwnd)
         return bool(ok or self.last_front_raised)
 
+    BROWSER_PROCS = ("chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium",
+                     "360se", "qqbrowser", "sogouexplorer", "tabbit")
+
+    def browser_windows(self) -> List[Tuple[int, str, str]]:
+        """按 Z 序（最上面的在前）列出可见的浏览器顶层窗口 → [(hwnd, 标题, 进程名)]。"""
+        u = self.w.user32
+        out: List[Tuple[int, str, str]] = []
+
+        def _cb(hwnd, _lp):
+            if not u.IsWindowVisible(hwnd) or u.GetAncestor(hwnd, GA_ROOT) != hwnd:
+                return True
+            title = self._window_text(hwnd).strip()
+            if not title or not self._is_work_window(hwnd, title):
+                return True
+            pid = ctypes.c_ulong()
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            proc = self._process_name(pid.value)
+            if any(b in proc.lower().replace(" ", "") for b in self.BROWSER_PROCS):
+                out.append((int(hwnd), title, proc))
+            return True
+
+        u.EnumWindows(self.w.EnumProc(_cb), 0)
+        return out
+
+    def window_elements(self, hwnd: int, timeout: float = 1.0) -> ElementTable:
+        """不切前台，直接读指定窗口的 UIA 元素表（如浏览器的竖排标签栏）。读不到返回空表。"""
+        finder = self._uia
+        if finder is None or finder.disabled or not hwnd:
+            return ElementTable()
+        try:
+            records = finder.find(int(hwnd), timeout=timeout)
+            if not records:
+                return ElementTable()
+            return ElementTable(records_to_elements(records, UIA_MAX_ELEMENTS, screen=self.screen_size()))
+        except Exception:
+            return ElementTable()
+
+    def activate_window(self, hwnd: int) -> bool:
+        return bool(self._bring_to_front(hwnd))
+
+    def title_of(self, hwnd: int) -> str:
+        return self._window_text(hwnd).strip()
+
     def _focus_running_window(self, target: str) -> Optional[str]:
         """找到目标应用已有的可见顶层窗口。"""
         target = target.strip()

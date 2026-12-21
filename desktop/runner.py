@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 from . import forms
 from . import model_adapter
@@ -45,6 +45,66 @@ TEXT_FIRST_MODES = ("auto", "always", "off")
 TEXT_FIRST_THRESHOLD = 0.75
 EXIT_PHRASES = re.compile(r"^(?:结束|退出|停止|关闭)(?:桌面)?(?:控制|操作|模式)?$|^(?:stop|exit|quit)(?: desktop)?$", re.I)
 YES = re.compile(r"^(?:确认|确定|是的?|好的?|可以|执行|对|没问题|yes|yeah|ok|okay|confirm|sure)", re.I)
+
+
+# ---------------------------------------------------------------- 按名字切浏览器标签页（零模型）
+_TAB_CUE = re.compile(r"标签|网页|页面|这一?[面页]|那一?[面页]|浏览器|\btab\b", re.I)
+_TAB_VERB = re.compile(r"打开|切到|切换|切回|回到|跳到|点开|点一?下|点击|去|看一?下|找到?|进入", re.I)
+_TAB_EXCLUDE = re.compile(r"新建|新开|关闭|关掉|刷新|收藏|下载|翻到|翻页|最后一页|下一页|上一页|滚|搜索(?!标签)|输入|发送|复制|粘贴")
+_TAB_FILLER = re.compile(
+    r"帮我|帮忙|给我|请|麻烦|有一?个|你|我要|我想|打开|切换到|切换|切到|切回|回到|跳到|点开|点一?下|点个?击|点|看一?下|看看|找到?|进入|去|"
+    r"浏览器|标签页?|网页|页面|这一?[面页]|那一?[面页]|这个|那个|里面|里头|里|上面|上|左边|右边|列表|一下|的|在|吧|呗|啊|呀|了")
+_TAB_SUFFIX = re.compile(r"\s*-\s*(?:属于[“\"].*?[”\"]群组|内存用量.*|正在播放音频.*|闲置标签页.*)", re.S)
+
+
+def _tab_norm(s: str) -> str:
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(s or "").lower())
+
+
+def tab_query(text: str) -> Optional[str]:
+    """“帮我打开浏览器里 SGLang 我的队伍成绩那个页面” → “sglang我的队伍成绩”；不像“切到某个标签页”时返回 None。"""
+    t = str(text or "")
+    if "当前用户要求：" in t:
+        t = t.rsplit("当前用户要求：", 1)[1]
+    strong = re.search(r"浏览器|标签", t)  # “在浏览器，我的队伍成绩这一面”：没有动词，但目标很明确
+    if not (_TAB_CUE.search(t) and (_TAB_VERB.search(t) or strong)) or _TAB_EXCLUDE.search(t):
+        return None
+    q = _tab_norm(_TAB_FILLER.sub(" ", t))
+    return q if len(q) >= 2 else None
+
+
+def _bigrams(s: str) -> set:
+    return {s[i:i + 2] for i in range(len(s) - 1)}
+
+
+def tab_score(query: str, name: str) -> float:
+    """口令与标签名的相似度（0..1）：字符召回 + 二元组召回各半，能扛 ASR 同音错字（sgaline ≈ SGLang）。"""
+    q, n = _tab_norm(query), _tab_norm(name)
+    if not q or not n:
+        return 0.0
+    chars = sum(1 for c in q if c in n) / len(q)
+    qb = _bigrams(q)
+    bi = (len(qb & _bigrams(n)) / len(qb)) if qb else chars
+    return 0.5 * chars + 0.5 * bi
+
+
+TAB_MIN_SCORE = 0.5
+TAB_MARGIN = 0.12
+
+
+def best_tab(query: str, elements) -> Tuple[Optional[object], float, float]:
+    scored = sorted(((tab_score(query, e.name), e) for e in elements if e.role == "tab"),
+                    key=lambda x: -x[0])
+    if not scored:
+        return None, 0.0, 0.0
+    top, e = scored[0]
+    second = scored[1][0] if len(scored) > 1 else 0.0
+    return e, top, second
+
+
+def tab_title(name: str) -> str:
+    """标签名去掉“属于 XX 群组 / 内存用量”等浏览器附注，剩下的就是网页标题（用来核对切换是否成功）。"""
+    return _TAB_SUFFIX.sub("", str(name or "")).strip()
 
 
 MEDIA_POLL_S = 1.2       # 点击后等待媒体开始播放的最长时间（比再看一轮截图便宜得多）
@@ -504,9 +564,16 @@ class DesktopRunner:
         fast, skip_toggle = self._media_fast(text, rep, mode, t0)
         if fast is not None:
             return fast
+        tab = self._tab_fast(text, rep, mode, t0)
+        if tab is not None:
+            return tab
         if skip_toggle:
             use_instant = False  # 状态已知是“需要切换”，但别盲按空格：让规划器看图点播放键，点完按真实状态确认
             initial_history = list(initial_history or []) + [rep.extra.get("media_hint", "")]
+        if rep.extra.get("tab_hint"):
+            initial_history = list(initial_history or []) + [rep.extra["tab_hint"]]
+        if tab_query(text) is not None and mode.executes:
+            use_instant = False  # 说的是浏览器里的某个页面：快通道会把它当应用名去 open，交给规划器看图
         if self.router is not None and use_instant is not False:
             fg = self._foreground_fast()
             if fg is not None:
@@ -635,6 +702,59 @@ class DesktopRunner:
             if time.perf_counter() >= deadline:
                 return False
             time.sleep(MEDIA_POLL_STEP)
+
+    def _tab_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
+        """“打开浏览器里 XX 那个页面 / 切到 XX 标签页”：不管前台是什么窗口，直接读浏览器标签栏按名字匹配，
+        切到浏览器、点中标签、按窗口标题核对。匹配不唯一 / 不可见 / 后端不支持时返回 None 走原流程。"""
+        b = self.backend
+        if not mode.executes or not all(hasattr(b, f) for f in ("browser_windows", "window_elements", "activate_window", "title_of")):
+            return None
+        q = tab_query(text)
+        if q is None:
+            return None
+        try:
+            wins = b.browser_windows()
+        except Exception:
+            return None
+        for hwnd, _title, _proc in wins[:3]:
+            els = b.window_elements(hwnd)
+            e, top, second = best_tab(q, els)
+            if e is None or top < TAB_MIN_SCORE or top - second < TAB_MARGIN:
+                continue
+            want = tab_title(e.name)
+            rep.route = "tab"
+            rep.extra["tab"] = {"query": q, "match": e.name, "score": round(top, 3), "second": round(second, 3)}
+            if not b.activate_window(hwnd):
+                return None
+            if want and b.title_of(hwnd).startswith(want[:20]):
+                rep.done = "已经在这页了。"
+                return rep
+            time.sleep(0.12)
+            self.invalidate_frame()
+            frame, fresh = self.observe(force=True)
+            target = next((x for x in fresh if x.role == "tab" and x.name == e.name), None)
+            if target is None:  # 在浏览器里但当前不可见（如折叠分组）：交给规划器，已切到浏览器
+                rep.route = ""
+                rep.extra["tab_hint"] = (f"[目标标签页「{want[:40]}」在浏览器标签栏里但当前不可见（可能在折叠的分组里）："
+                                         "先点开它所在的分组或用“搜索标签页”找到它，再点开]")
+                return None
+            ctx = _Ctx(self, rep, mode, frame, fresh, t0)
+            ctx.handle(ActionCommand(verb="click", x=target.center[0], y=target.center[1], element_id=target.id,
+                                     raw=f"click #{target.id}", source="tab"))
+            if not rep.results or rep.results[-1].status != "executed":
+                return rep
+            deadline = time.perf_counter() + 1.5
+            while time.perf_counter() < deadline:
+                if not want or b.title_of(hwnd).startswith(want[:20]):
+                    rep.done = "打开了。"
+                    break
+                time.sleep(0.1)
+            else:
+                rep.errors.append(f"点了标签「{want[:30]}」，但窗口标题没变成它")
+            self.invalidate_frame()
+            rep.timing["tab_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+            return rep
+        return None
 
     def _media_goal(self, text: str, proc: str) -> Optional[_MediaGoal]:
         intent = media_intent(text)

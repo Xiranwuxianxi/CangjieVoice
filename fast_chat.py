@@ -86,6 +86,42 @@ def _brief(text: str, limit: int = BRIEF_MAX) -> str:
     return "好了。"
 
 
+def _silent_report(report) -> bool:
+    """规划器判断这句是噪音 / 旁人说话 / 与它无关（done ""）且什么都没做：保持安静，不回应。"""
+    if report is None or getattr(report, "done", None) != "":
+        return False
+    if getattr(report, "errors", None) or getattr(report, "stopped", False):
+        return False
+    return not any(getattr(getattr(r, "command", None), "is_write", False) for r in (getattr(report, "results", None) or []))
+
+
+def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
+    """每次桌面操作写一行执行轨迹（history/desktop-YYYY-MM-DD.jsonl，随对话记录一起按天清理）：
+    出了“说做了其实没做 / 点错了”能复盘到每一步。失败静默。"""
+    try:
+        import json as _json
+        from history import env_dir
+        d = env_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": round(time.time(), 3), "user": user_text, "reply": reply}
+        if target != user_text:
+            rec["target"] = target[:400]
+        if report is not None:
+            rec.update({
+                "route": getattr(report, "route", ""), "rounds": getattr(report, "rounds", 0),
+                "done": getattr(report, "done", None), "errors": list(getattr(report, "errors", []) or [])[:5],
+                "steps": [[r.command.to_dsl(), r.status, str(getattr(r, "detail", "") or "")[:160]]
+                          for r in (getattr(report, "results", None) or [])][:30],
+                "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint")},
+                "timing": {k: v for k, v in (getattr(report, "timing", {}) or {}).items()
+                           if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "media_verified", "media_fallback")},
+            })
+        with open(d / time.strftime("desktop-%Y-%m-%d.jsonl"), "a", encoding="utf-8") as f:
+            f.write(_json.dumps(rec, ensure_ascii=False, default=str) + "\n")
+    except Exception:
+        pass
+
+
 def _report_text(report, fallback: str) -> str:
     if report is None:
         return fallback
@@ -679,15 +715,18 @@ class FastVoiceBrain:
                 finally:
                     if use_planner and hasattr(runner, "router"):
                         runner.router = router
-                reply = _report_text(report, "好的，已经处理好了。")
+                reply = "" if _silent_report(report) else _report_text(report, "好的，已经处理好了。")
             except Exception:
+                report = None
                 reply = "刚才没操作成功，你再说一遍。"
+            _trace_desktop(user_text, target, report, reply)
             self._previous_desktop_task = last_task if follow else None
             self._last_desktop_task = (user_text, self.clock())
-            say_fn(reply, False, False)
-            self._remember(user_text, reply)
-            if record_fn is not None:
-                record_fn(reply)
+            if reply:
+                say_fn(reply, False, False)
+                self._remember(user_text, reply)
+                if record_fn is not None:
+                    record_fn(reply)
             total_ms = round((self.clock() - t0) * 1000.0, 1)
             return {
                 "reply": reply,
@@ -697,7 +736,8 @@ class FastVoiceBrain:
                 "first_token_ms": first_ms,
                 "first_clause_ms": first_ms,
                 "total_ms": total_ms,
-                "clauses": ([ack] if self.config.speak_ack else []) + [reply],
+                "clauses": ([ack] if self.config.speak_ack else []) + ([reply] if reply else []),
+                "silent": not reply,
             }
 
         splitter = ClauseStreamSplitter()
