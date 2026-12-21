@@ -112,6 +112,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 | `protocol.py` | 平台/模式枚举、屏幕帧、元素表（密码框不交给模型）、动作与结果、norm1000 ↔ 像素映射、ChangeGate（96×60 缩略图变化门控 + 心跳） |
 | `dsl.py` | 逐行 DSL 解析（`click X Y` / `click #N` / `type "…"` / `press ctrl+f` / `scroll down 5` / `open` / `say` / `done` …）；`StreamGuard` 按 offset 去重、补齐乱序分片、检测代理重试的前缀分叉 |
 | `instant.py` | 中英双语零模型快通道：滚动/翻页/缩放/撤销/按键/打开应用等单步口令；多步语句交给模型；后退/刷新/标签页等只在前台是浏览器时生效 |
+| `phonetic.py` | 听错字纠正：按拼音把“贝苏”对上屏幕上的“倍速”，作为提示交给规划器，也用于按名字切标签页。读音表取自 TTS 模型自带的 lexicon，没有时自动停用 |
 | `safety.py` | 四级安全闸门；guide 模式拒绝一切写操作；需要确认但没有确认通道时 Fail-Closed 拒绝 |
 | `deepseek.py` | 可选：DeepSeek-V4.1-Flash-1214 流式视觉规划器（`urllib.request`，零厂商 SDK）+ 确定性离线 `FakePlanner` |
 | `web_bg.py` | 独立后台浏览器引擎（纯标准库 RFC 6455 WebSocket + CDP，Win/macOS/Linux）：零弹窗、零抢键鼠、持久化独立登录态、`DOM.setFileInputFiles` 绕过系统文件框直传 Arke/Explorer 素材 |
@@ -126,7 +127,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 
 - 环境变量（均可选）：`DEEPSEEK_API_KEY`（启用该规划器时才需要）、`DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com/v1`）、`DEEPSEEK_MODEL`（默认 `deepseek-flash`；百炼等网关设为 `deepseek-v4.1-flash-1214`，`DEEPSEEK_BASE_URL` 设为网关的 OpenAI 兼容地址）。不配 Key 时全部 MCP 工具与快通道照常可用，未命中快通道时返回 handoff 交给宿主 Agent。
 - payload 默认显式带 `"thinking": {"type": "disabled"}`、`"stream": true`。
-- 坐标系 `coordinate_space = "norm1000"`：模型输出 0–1000 归一化坐标，与截图分辨率和 Retina 缩放无关；截图长边超过 1280 时等步长缩小后再上传。
+- 坐标系 `coordinate_space = "norm1000"`：模型输出 0–1000 归一化坐标，与截图分辨率和 Retina 缩放无关；截图过大时先用邻域均值缩小再上传。语音直连模式用 1800（`fast_chat.py`）：在 2520×1680 屏上看图点小字，1280 只命中约三分之一，1600 约九成，1800 约 97%，首字只多约 0.2 秒。
 - SSE 的 `finish_reason == "length"` 写入 `timing.truncated`，最后一行不完整的命令被丢弃（`click 640 3` 不会被当成 `click 640 300` 执行）；连接中断（既无 `finish_reason` 也无 `[DONE]`）同样处理。
 - 窗口标题、控件名、历史动作结果放进带随机 nonce 的 untrusted 围栏，内容里的 `<<<`、`>>>`、`UNTRUSTED` 字样和 nonce 都被中和，无法伪造闭合；错误信息与日志里的 API Key（原文、`Bearer …`、`sk-…`、`api_key=…`）一律脱敏。
 - 模型每吐出一整行就执行一条，不等整段回复结束；`done` 结束，否则在 drive/background 模式下重新截屏进入下一轮（最多 3 轮）。

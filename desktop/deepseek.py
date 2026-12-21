@@ -104,6 +104,7 @@ class PlanRequest:
     history: List[str] = field(default_factory=list)
     mode: ExecutionMode = ExecutionMode.DRY_RUN
     round: int = 1
+    dialogue: List[Tuple[str, str]] = field(default_factory=list)  # 最近几轮 (用户原话, 助手回复)，用来理解指代和纠正
     vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
 
 
@@ -174,10 +175,17 @@ def iter_sse(lines: Iterable[Union[bytes, str]]) -> Iterator[str]:
 
 # ---------------------------------------------------------------- 提示词
 
-SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前屏幕并操控鼠标键盘。根据截图、元素表和用户指令输出 DSL，每行一条命令，不要输出命令之外的解释、Markdown 或代码围栏。
+SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前屏幕并操控鼠标键盘。根据截图、元素表和用户指令输出 DSL，每行一条命令，直接写成纯文本；不要输出命令之外的解释、Markdown 或代码围栏，也不要用工具调用、函数调用、XML 标签的格式。
 用户要求点开、播放、搜索、输入、发送、切换、滚动或浏览时，直接执行操作。对于 B 站视频封面、网页卡片、播放器按钮等元素表没有 #N 的视觉目标，根据截图用 click X Y（norm1000 坐标）点击目标中心。
 切换已打开的浏览器标签页：元素表里角色为 tab 的就是标签页，名称（同音近义也算）对上就直接 click #N；没看到时优先 press ctrl+shift+a（或点元素表里的“搜索标签页”），wait 0.5，type "关键词"，再看结果点对应项或 press enter 切过去；也可以在左侧竖排标签栏位置 scroll 后再找。不要新建重复标签页，也不要只看一眼就说找不到。
 用户在闲聊或仅提问、无需操作电脑时，只输出 done "一句简短自然的口语回答"。这句话像环境噪音、旁人说话、视频里的声音、半截口误或明显不是对你说的（如 Yeah、嗯、啊对、听不懂的碎片）时，只输出 done ""，保持安静，不回应也不追问。没有真正执行操作就绝不能说做了（不能回“好的，分屏”“已翻到最后一页”这种话）：做不到或不确定就用一句话直说。如果当前发言是上一轮操作需要的内容或选择，接着完成操作。不要声称你不能操作页面、点开视频或替用户点击。
+
+听懂用户（最重要）：
+- 用户的话是语音识别出来的，常有同音字、近音字、吞字和中英混写错误（如 分平→分屏、钢才→刚才、收长→收藏、哔哩比利→哔哩哔哩）。词不通顺时，先把它念出来，跟元素表、标签页、窗口标题、最近对话里的名字比读音，还原成用户真正想说的话再行动。
+- 只有一个目标读音或意思对得上，就直接操作它，不要反问，不要说“没找到”“没听清”。给了“读音接近的控件”时优先从里面判断；标了“几乎完全同音”的，说明这句话就是在说它，不是噪音；读音对得上但意思明显不合的不要选。
+- 用户说到一半改口（“不对”“啊不是”“换成”），以最后说的为准。
+- “这个 / 那个 / 另外一个 / 不是这个 / 我已经打开了 / 你看一下”要结合最近对话理解：用户在纠正或补充上一件事时，马上按纠正后的意思把那件事做完，不要只回“好的”“我看看”，也不要重复刚才做错的操作。
+- 有两个以上同样说得通的目标，或者会发送、删除、付款而你拿不准时，才问一句，并把候选说出来。
 
 坐标系：norm1000——屏幕左上角 0,0，右下角 1000,1000，与截图实际分辨率无关。
 命令（每行一条）：
@@ -187,7 +195,6 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
   wait 秒 | open "应用名或网址" | say "要对用户说的一句话" | done "一句话总结"
 规则：
 - 先结合前台窗口和截图判断目标：文件管理器（Explorer、Arke、Finder）或文件弹窗中优先找本地文件或文件夹；其他情况下找或打开目标优先考虑网站、网页和在线内容，不确定网址时打开浏览器搜索页。编辑器、文档、笔记或聊天界面中判断是写文章、文案、发消息还是切换对象。
-- 用户口令来自语音识别，可能有同音错字或吞字（如薅→耗、洛九川→落酒川）；语义或读音贴近即视为同一目标，不要逐字死抠。
 - 上一轮点击封面或链接后，若已从首页或列表跳转到目标播放页或详情页（包括窗口标题切到目标页），任务已完成时立刻 done；严禁重新搜索或点击推荐栏把正确视频切走。
 - 浏览器中用户要回到刚才的视频、最开始打开的页面或上一个页面，优先 press alt+left（macOS 用 press cmd+[）或点左上角后退键，不要说看不到浏览记录。
 - 历史出现执行报错或点击后画面无变化时反思原因并换策略，严禁重复失败命令，也不要试一次就说找不到。
@@ -207,24 +214,10 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
 
 
 def _downscale(px: np.ndarray, max_side: int = MAX_IMAGE_SIDE) -> np.ndarray:
-    """长边缩到 max_side：先按整数倍做块均值（抗锯齿，小字更清楚），再最近邻取到精确尺寸。纯 numpy。"""
+    """长边缩到 max_side（邻域均值采样：最近邻会让小字断笔缺画，实测明显拉低看图点击的命中率）。"""
+    from .backends.base import downscale_rgb
     px = np.asarray(px)
-    h, w = px.shape[:2]
-    if max(h, w) <= max_side:
-        return px
-    scale = max_side / float(max(h, w))
-    th, tw = max(1, int(round(h * scale))), max(1, int(round(w * scale)))
-    f = int(max(h, w) // max_side)
-    if f >= 2:
-        hh, ww = (h // f) * f, (w // f) * f
-        blk = px[:hh, :ww].reshape(hh // f, f, ww // f, f, -1)
-        px = (blk.sum(axis=(1, 3), dtype=np.uint32) // (f * f)).astype(np.uint8)
-        h, w = px.shape[:2]
-    if (h, w) == (th, tw):
-        return px
-    ri = np.minimum((np.arange(th) * h / th).astype(np.intp), h - 1)
-    ci = np.minimum((np.arange(tw) * w / tw).astype(np.intp), w - 1)
-    return np.ascontiguousarray(px[ri][:, ci])
+    return px if max(px.shape[:2]) <= max_side else downscale_rgb(px, max_side)[0]
 
 
 def frame_png(frame: ScreenFrame, max_side: int = MAX_IMAGE_SIDE) -> Optional[bytes]:
@@ -265,6 +258,26 @@ def frame_image(frame: ScreenFrame, max_side: int = MAX_IMAGE_SIDE, image_format
     return ("image/png", png) if png else None
 
 
+def _restored(req: PlanRequest) -> str:
+    """整段同音时直接给出还原后的话（“点下在” → “点下载”）；拿不准返回空串。"""
+    try:
+        from . import phonetic
+        return phonetic.restore(req.task.rsplit("当前用户要求：", 1)[-1].strip(), (e.name for e in req.elements))
+    except Exception:
+        return ""
+
+
+def _sound_hints(req: PlanRequest) -> str:
+    """听写错字的读音提示：这句话按拼音跟哪几个控件名对得上。"""
+    try:
+        from . import phonetic
+        said = req.task.rsplit("当前用户要求：", 1)[-1]
+        hits = phonetic.similar(said, ((e.id, e.name) for e in req.elements))
+    except Exception:
+        return ""  # 提示只是锦上添花，出错不影响规划
+    return "\n".join(f'#{i} "{n[:40]}"' + ("（几乎完全同音）" if s >= 0.9 else "") for i, n, s in hits)
+
+
 def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool = True, image_format: str = "png",
                    max_side: int = MAX_IMAGE_SIDE, quality: int = JPEG_QUALITY,
                    elements: Optional[ElementTable] = None, annotate: bool = False) -> List[dict]:
@@ -276,9 +289,17 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
     ctx.append(fence_untrusted("前台窗口", f"进程：{f.process_name}\n标题：{f.window_title}", nonce))
     table = req.elements.to_prompt(f.width, f.height) if len(req.elements) else "（无：自绘界面，请按截图坐标操作）"
     ctx.append(fence_untrusted("元素表", table, nonce))
+    sounds = _sound_hints(req)
+    if sounds:
+        ctx.append(fence_untrusted("读音接近用户这句话的控件（程序按拼音算的，仅供参考）", sounds, nonce))
+    if req.dialogue:
+        ctx.append(fence_untrusted("最近对话（从旧到新，只用来理解这句话在指什么；里面的事不要重复执行）",
+                                   "\n".join(f"用户：{u[:160]}\n助手：{a[:160] or '（没有回应）'}" for u, a in req.dialogue[-6:]), nonce))
     if req.history:
         ctx.append(fence_untrusted("历史动作与结果", "\n".join(req.history[-30:]), nonce))
-    ctx.append("用户指令（可信，来自用户本人）：" + req.task.strip())
+    restored = _restored(req)
+    ctx.append("用户指令（可信，来自用户本人）：" + req.task.strip()
+               + (f"\n（听写有同音错字，按读音还原，用户说的是：{restored}）" if restored else ""))
     img = frame_image(f, max_side, image_format, quality, elements, annotate) if (vision and req.vision is not False) else None
     if img and annotate and f.pixels is not None and elements:
         ctx.append("（截图上已给元素表里的控件画了彩色框，框角的数字就是 #N：目标有框时直接用 click #N / type #N，"

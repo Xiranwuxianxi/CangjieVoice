@@ -78,6 +78,7 @@ DIRECT_AGENT = "CangjieVoice"
 MAX_PENDING = 5  # 最多缓存几句话
 ACTIVE_WINDOW = 60  # agent 最近一次来听之后多少秒内，算“对话进行中”，用户的话才排队
 MAX_AGE = 90  # 排队超过多少秒的话直接丢弃（长任务执行期间不轻易丢用户追问）
+UNFINISHED_WAIT_S = 1.6  # 话明显没说完（“帮我把这个”“然后”）时，最多再等多少秒的下半句
 COALESCE_GAP = 12.0  # 队列里连续多条短停顿切碎的用户话合并为一句完整指令（秒）
 MAX_ASYNC_SAY = 20  # wait=false 的后台播报最多排多少句
 ASYNC_DRAIN_TIMEOUT = 600  # 同步 say/reply 最多等后台播报队列多少秒
@@ -86,6 +87,21 @@ INTERRUPT_GRACE = 4.0  # 打断后多少秒内落地的用户整句都归属这�
 BARGE_POLL = 0.15  # 插话识别的最小间隔（秒）
 PROBE_MAX_S = 6.0  # 插话探测最多送多长的音频去识别
 PRE_ROLL_S = 0.3  # 每句话前面补多少秒（VAD 起点略晚）
+
+
+_UNFINISHED = re.compile(
+    r"(?:然后|还有|就是|因为|所以|但是|不过|如果|或者|以及|并且|而且|那么|比如|帮我|给我|麻烦你?|请你?|我想要?|我要|"
+    r"能不能|可不可以|(?:把|将)(?:这个|那个|它|他|她)?|打开一?个?|点一?下?那?个?|切换?到|跳到|搜索?一?下?|"
+    r"发给|告诉|跟|和|在|从|向|对|的|第)$")
+_FINISHED = re.compile(r"(?:点一?下|搜一?下|搜索|是的|好的|对的|真的|目的|有的|打开|不对)$")
+
+
+def looks_unfinished(text: str) -> bool:
+    """这句话是不是明显只说了一半（停顿被当成说完了）。拿不准就当说完了：宁可不等，也不拖慢正常的话。"""
+    t = re.sub(r"[\s，,。.、…!！]+$", "", str(text or ""))
+    if len(t) < 2 or re.search(r"[?？]\s*$", str(text or "")) or _FINISHED.search(t):
+        return False
+    return bool(_UNFINISHED.search(t))
 
 
 def env_float(name: str, default: float, lo: float, hi: float) -> float:
@@ -1198,6 +1214,18 @@ class VoiceService:
                 else:
                     q.put((ts2, text2))
                     break
+            # 只说了半句（停顿 0.3 秒就会断句）：等一等下半句再交付；用户还在说就继续等，最多多等 6 秒
+            wait_until = min(deadline, time.time() + UNFINISHED_WAIT_S)
+            hard_stop = min(deadline, time.time() + 6.0)
+            while looks_unfinished(parts[-1]):
+                now = time.time()
+                if now >= hard_stop or (now >= wait_until and not getattr(self, "user_speaking", False)):
+                    break
+                try:
+                    parts.append(q.get(timeout=0.1)[1])
+                    wait_until = min(deadline, time.time() + UNFINISHED_WAIT_S)
+                except queue.Empty:
+                    continue
             text = " ".join(parts)
             self.emit("delivered", agent=agent, text=text)
             self._arm_think_ack(agent, text)

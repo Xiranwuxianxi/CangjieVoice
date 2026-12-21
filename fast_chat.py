@@ -62,6 +62,9 @@ _COURTESY_BYE = re.compile(r"^(?:拜拜|再见|回头聊|先这样(?:吧|了)?|b
 
 
 BRIEF_MAX = 14      # 操作完成后的播报上限（字）：用户只想知道“做好了”，不想听复述
+DIALOGUE_TURNS = 6      # 给桌面规划器看的最近对话轮数
+DIALOGUE_TTL_S = 300    # 超过多久的对话不再参考
+FRAGMENT_TTL_S = 15     # 没有回应的半句话 / 噪音只参考这么久
 BRIEF_ASK_MAX = 30  # 需要用户回答的问句上限
 
 
@@ -433,6 +436,8 @@ class FastVoiceBrain:
         self._instant_router = None
         self._last_desktop_task = None
         self._previous_desktop_task = None
+        self._dialogue: List[Tuple[float, str, str]] = []  # (时间, 用户原话, 回复)：给桌面规划器理解指代 / 纠正
+        self.trace = False  # 执行轨迹只在真实对话（run_loop）里写盘，测试不污染用户的记录
 
     def close(self) -> None:
         runner = getattr(self, "_desktop_runner", None)
@@ -459,7 +464,8 @@ class FastVoiceBrain:
             thinking="disabled",
             vision=True,
             annotate_som=True,
-            image_format="auto", max_image_side=1280,
+            # 实测（2520×1680 屏、看图点小字）：1280 命中约 1/3，1600 约 9 成，1800 约 97%，首字只多约 0.2 秒
+            image_format="auto", max_image_side=1800,
         )
         return DeepSeekFlashPlanner(dcfg, transport=self.transport)
 
@@ -641,6 +647,19 @@ class FastVoiceBrain:
         if len(self.history) > cap:
             self.history = self.history[-cap:]
 
+    def _recent_dialogue(self) -> List[Tuple[str, str]]:
+        now = self.clock()
+        return [(u, a) for t, u, a in self._dialogue
+                if now - t <= (DIALOGUE_TTL_S if a else FRAGMENT_TTL_S)][-DIALOGUE_TURNS:]
+
+    def _note_dialogue(self, user_text: str, reply: str, report=None) -> None:
+        """记下这一轮。附上到底有没有动手，免得它把没做的事当成做过。没回应的话（多半是噪音或半句）只短暂保留。"""
+        if reply and report is not None:
+            n = sum(1 for r in (getattr(report, "results", None) or [])
+                    if getattr(r, "status", "") == "executed" and getattr(getattr(r, "command", None), "is_write", False))
+            reply += f"（实际执行了 {n} 步操作）" if n else "（没有执行操作）"
+        self._dialogue = (self._dialogue + [(self.clock(), user_text, reply)])[-DIALOGUE_TURNS * 2:]
+
     def handle_turn(
         self,
         user_text: str,
@@ -667,6 +686,7 @@ class FastVoiceBrain:
                 self._previous_desktop_task = None
                 self._last_desktop_task = (user_text, self.clock())
             self._remember(user_text, instant)
+            self._note_dialogue(user_text, instant)
             return {
                 "reply": instant,
                 "instant": True,
@@ -692,6 +712,7 @@ class FastVoiceBrain:
             first_ms = round((self.clock() - t0) * 1000.0, 1)
             try:
                 runner = self._get_desktop_runner()
+                runner.dialogue = self._recent_dialogue()
                 mode = ExecutionMode.parse(self.config.desktop_mode)
                 router = getattr(runner, "router", None)
                 use_planner = follow or bool(
@@ -719,7 +740,9 @@ class FastVoiceBrain:
             except Exception:
                 report = None
                 reply = "刚才没操作成功，你再说一遍。"
-            _trace_desktop(user_text, target, report, reply)
+            if self.trace:
+                _trace_desktop(user_text, target, report, reply)
+            self._note_dialogue(user_text, reply, report)
             self._previous_desktop_task = last_task if follow else None
             self._last_desktop_task = (user_text, self.clock())
             if reply:
@@ -806,6 +829,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         control_fn=lambda action, value: client.call("/control", {"action": action, "value": value}, timeout=5.0),
         confirm_fn=confirm_fn if cfg.require_confirm else lambda cmd, reason: True,
     )
+    brain.trace = True
 
     def say_fn(text: str, wait: bool, record: bool) -> dict:
         return client.call("/say", {"agent": agent, "text": text, "wait": wait, "record": record},

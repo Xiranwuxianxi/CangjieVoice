@@ -25,6 +25,7 @@ from typing import Callable, List, Optional, Tuple
 
 from . import forms
 from . import model_adapter
+from . import phonetic
 from . import upload as _upload
 from .backends.base import DesktopBackend
 from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
@@ -85,7 +86,8 @@ def tab_score(query: str, name: str) -> float:
     chars = sum(1 for c in q if c in n) / len(q)
     qb = _bigrams(q)
     bi = (len(qb & _bigrams(n)) / len(qb)) if qb else chars
-    return 0.5 * chars + 0.5 * bi
+    # 字面对不上时按读音再比一次（“我的对武成级” = “我的队伍成绩”）；略打折，字面匹配优先
+    return max(0.5 * chars + 0.5 * bi, 0.95 * phonetic.score(q, n))
 
 
 TAB_MIN_SCORE = 0.5
@@ -392,6 +394,7 @@ class DesktopRunner:
         self.media = None
         self.audible = None   # callable(进程名) → 是否真在出声（desktop.media.audible）；只作“在播”的正面证据
         self.media_poll_s = MEDIA_POLL_S
+        self.dialogue: List[Tuple[str, str]] = []  # 最近几轮 (用户原话, 助手回复)，由语音大脑在每次 run 前更新
         self.max_rounds = max_rounds
         self.gate = gate or ChangeGate()
         self._log = log
@@ -1137,7 +1140,8 @@ class DesktopRunner:
             rep.rounds = rnd
             round_text_only = text_only
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
-                              mode=mode, round=rnd, vision=False if round_text_only else None)
+                              mode=mode, round=rnd, vision=False if round_text_only else None,
+                              dialogue=list(self.dialogue))
             guard = StreamGuard()
             parser = None
             first_round_results = len(rep.results)
@@ -1218,6 +1222,11 @@ class DesktopRunner:
                 break
             if not executed:
                 self._feedback(False)
+                if parser is not None and parser.errors and not round_results and reflect_errors < 2 and rnd < budget:
+                    # 这一轮输出全都解析不了，等于什么都没做：说清格式让它重来，不能当成“处理好了”
+                    reflect_errors += 1
+                    self.remember(history, f"[上一轮输出无法识别，没有执行：{parser.errors[0][0][:60]}] 请只输出规定格式的命令，每行一条")
+                    continue
                 break
             reflect_errors = 0
             for r in round_results:

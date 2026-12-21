@@ -123,6 +123,7 @@ class SilenceTests(unittest.TestCase):
         runner.run.return_value = SimpleNamespace(ok=True, results=[], done="", errors=[], stopped=False,
                                                   route="planner", rounds=1, extra={}, timing={})
         brain = fast_chat.FastVoiceBrain(cfg, desktop_runner=runner)
+        brain.trace = True
         spoken = []
         with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"AV_HISTORY_DIR": d}):
             res = brain.handle_turn("也也也绍些楚", lambda t, w, r: spoken.append(t))

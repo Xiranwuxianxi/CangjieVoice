@@ -667,7 +667,7 @@ class DirectIsolationRegression(unittest.TestCase):
         for text in ("今天周几", "解释一下快速排序", "今天天气怎么样", "讲个笑话", "什么是量子力学"):
             self.assertFalse(fast_chat.is_desktop_task(text), text)
         cfg = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig())._build_desktop_planner().config
-        self.assertEqual((cfg.image_format, cfg.max_image_side), ("auto", 1280))
+        self.assertEqual((cfg.image_format, cfg.max_image_side), ("auto", 1800))
 
     def test_alive_direct_brain_accepts_input(self):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:

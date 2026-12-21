@@ -28,6 +28,40 @@ _STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _NUM = r"-?\d+(?:\.\d+)?"
 _DIRS = ("up", "down", "left", "right")
 MAX_WAIT_S = 10.0
+_TOOL_MARK = re.compile(r"<\s*/?\s*[｜|]\s*DSML\s*[｜|]")
+
+
+def _tool_line(name: str, params: Dict[str, str]) -> str:
+    """模型偶尔把命令写成自己的工具调用格式（<｜DSML｜ invoke name="click">…）：还原成一行 DSL。
+    name 里可能已经带着参数（name="click #10）。还原后的命令照常走解析、元素校验和安全闸门。"""
+    m = re.match(r"\s*([A-Za-z]+)\W*?(#\d+.*|[\d\s.,\-]+|\s.*)?$", name, re.S)
+    if not m:
+        return name
+    verb, inline = m.group(1).lower(), (m.group(2) or "").strip()
+    if inline:
+        if verb not in ("type", "open", "say", "done"):
+            inline = inline.replace('"', " ").strip()
+        return f"{verb} {inline}".strip()
+    p = {k.lower(): v.strip() for k, v in params.items()}
+    first = lambda *ks: next((p[k] for k in ks if p.get(k)), "")  # noqa: E731
+    eid = first("element_id", "element", "id", "ref", "target", "index")
+    eid = "#" + eid.lstrip("#") if re.fullmatch(r"#?\d+", eid) else ""
+    if not eid and verb in ("click", "double", "focus", "type", "press"):  # 编号被塞进别的参数名里：url="#10"
+        eid = next((v for v in p.values() if re.fullmatch(r"#\d+", v)), "")
+    text = first("text", "content", "message", "value", "summary", "name", "app", "url", "target")
+    if verb in ("type", "open", "say", "done"):
+        q = json.dumps(text, ensure_ascii=False)
+        return " ".join(x for x in (verb, eid if verb == "type" else "", q) if x)
+    if verb == "press":
+        return f"press {eid or first('keys', 'key', 'combo', 'text')}"
+    if verb == "wait":
+        return f"wait {first('seconds', 'secs', 'time', 'duration')}"
+    xy = " ".join(x for x in (p.get("x", ""), p.get("y", "")) if x)
+    if verb == "scroll":
+        return " ".join(x for x in (verb, xy, first("direction", "dir"), first("amount", "clicks")) if x)
+    if verb == "drag":
+        return " ".join(x for x in (verb, first("x1", "x"), first("y1", "y"), first("x2"), first("y2")) if x)
+    return " ".join(x for x in (verb, eid or xy, "" if eid else p.get("button", "")) if x)
 MAX_SCROLL = 50
 
 
@@ -82,6 +116,7 @@ class LineParser:
         self.errors: List[Tuple[str, str]] = []
         self.dropped: Optional[str] = None
         self.lines_seen = 0
+        self._tool: Optional[Tuple[str, Dict[str, str]]] = None  # 正在接收的工具调用（见 _tool_line）
 
     # -- 流式接口
     def feed(self, chunk: str) -> List[ActionCommand]:
@@ -115,12 +150,29 @@ class LineParser:
         s = line.strip().rstrip("\r").strip()
         if not s or s.startswith("```") or s.startswith("//"):
             return None
+        if _TOOL_MARK.search(s):
+            s = self._feed_tool(s)
+            if not s:
+                return None
         self.lines_seen += 1
         try:
             return self.parse_line(s)
         except DSLError as e:
             self.errors.append((s, str(e)))
             return None
+
+    def _feed_tool(self, s: str) -> str:
+        """工具调用格式的一行；凑齐一个 invoke（见到结束标记）才返回还原出的 DSL，否则返回空串。"""
+        m = re.search(r'invoke\s+name\s*=\s*"([^<>]*)', s)
+        if m:
+            self._tool = (re.sub(r'"\s*$', "", m.group(1)), {})
+        if self._tool is not None:
+            for k, v in re.findall(r'parameter\s+name\s*=\s*"([^"]+)"[^>]*>(.*?)<', s, re.S):
+                self._tool[1][k] = v
+            if re.search(r"/\s*[｜|]\s*DSML\s*[｜|]\s*invoke", s):
+                (name, params), self._tool = self._tool, None
+                return _tool_line(name, params)
+        return ""
 
     def _pt(self, x: float, y: float) -> Tuple[int, int]:
         """模型坐标 → 屏幕像素（五种坐标系见 protocol.CoordMapper）。"""
