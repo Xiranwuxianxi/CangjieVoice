@@ -16,3 +16,20 @@ scratch/
 app/icon-src.png
 .media-duck.json
 .media-duck.json.tmp
+# 密钥与本机配置，绝不入库
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+credentials*.json
+.claude/settings.local.json
+# 编辑器与系统杂项
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
