@@ -32,6 +32,7 @@ from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
 from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
 from .instant import InstantRouter
+from .media import media_intent, playing_session
 from .protocol import (PASSIVE_ROLES, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000)
 from .safety import ConfirmFn, SafetyGate
@@ -44,6 +45,23 @@ TEXT_FIRST_MODES = ("auto", "always", "off")
 TEXT_FIRST_THRESHOLD = 0.75
 EXIT_PHRASES = re.compile(r"^(?:结束|退出|停止|关闭)(?:桌面)?(?:控制|操作|模式)?$|^(?:stop|exit|quit)(?: desktop)?$", re.I)
 YES = re.compile(r"^(?:确认|确定|是的?|好的?|可以|执行|对|没问题|yes|yeah|ok|okay|confirm|sure)", re.I)
+
+
+MEDIA_POLL_S = 1.2       # 点击后等待媒体开始播放的最长时间（比再看一轮截图便宜得多）
+MEDIA_POLL_STEP = 0.15
+
+
+@dataclass
+class _MediaGoal:
+    intent: str                     # play / resume / pause
+    proc: str                       # 前台进程（匹配 SMTC 会话与音频会话）
+    was_playing: bool               # 开始时是否在播
+    baseline_title: Optional[str]   # 开始时在播的 SMTC 标题
+
+
+def _media_hint(proc: str) -> str:
+    from .media import _hint
+    return _hint(proc).lower()
 
 
 @dataclass
@@ -310,6 +328,10 @@ class DesktopRunner:
         self.confirm = confirm
         self.voice = voice
         self.router = InstantRouter() if instant else None
+        # 系统媒体会话（desktop.media.MediaControl）：有则让播放/暂停幂等、点开视频后按真实播放状态立即完成
+        self.media = None
+        self.audible = None   # callable(进程名) → 是否真在出声（desktop.media.audible）；只作“在播”的正面证据
+        self.media_poll_s = MEDIA_POLL_S
         self.max_rounds = max_rounds
         self.gate = gate or ChangeGate()
         self._log = log
@@ -479,6 +501,12 @@ class DesktopRunner:
         rep = RunReport(text=text, mode=mode.value)
         t0 = time.perf_counter()
         m = None
+        fast, skip_toggle = self._media_fast(text, rep, mode, t0)
+        if fast is not None:
+            return fast
+        if skip_toggle:
+            use_instant = False  # 状态已知是“需要切换”，但别盲按空格：让规划器看图点播放键，点完按真实状态确认
+            initial_history = list(initial_history or []) + [rep.extra.get("media_hint", "")]
         if self.router is not None and use_instant is not False:
             fg = self._foreground_fast()
             if fg is not None:
@@ -529,6 +557,112 @@ class DesktopRunner:
             return self._handoff(ctx, text)
         rep.route = "planner"
         return self._plan_loop(ctx, text, initial_history=initial_history)
+
+    # ------------------------------------------------------------ 媒体：幂等播放 / 暂停
+    # 播放键、空格都是“切换”：不知道当前状态就按，正在播时会把它停掉（实测）。这里先读真实状态再决定动不动。
+    # 状态 = 系统媒体会话（SMTC）+ 真实声音输出（WASAPI 峰值）。声音只当“在播”的正面证据：
+    # 对话时 media_duck 会把外部媒体静音，峰值读成 0 不代表停了。
+    def _media_sessions(self):
+        media = self.media
+        if media is None or getattr(media, "disabled", False):
+            return None
+        try:
+            return media.sessions()
+        except Exception as e:
+            self.log(f"媒体状态读取失败：{type(e).__name__}: {e}")
+            return None
+
+    def _media_state(self, proc: str):
+        """(是否在播 True/False/None=未知, 在播的 SMTC 会话或 None)。"""
+        sessions = self._media_sessions()
+        mine = [x for x in (sessions or []) if _media_hint(proc) and _media_hint(proc) in x.app.lower()]
+        p = playing_session(mine) if mine else None
+        if p is not None:
+            return True, p
+        if self.audible is not None and self.audible(proc):
+            return True, None
+        if mine:
+            return False, None
+        return None, None
+
+    def _media_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float):
+        """“播放 / 继续播放 / 暂停”这类不带目标的口令 → (报告或 None, 是否跳过空格快通道)。
+        状态已知且 SMTC 命令真的生效 → 直接完成；SMTC 命令被网页忽略（实测 Tabbit 返回成功却不动）→
+        不盲按空格，交给规划器点播放键，并在点完后按真实状态立刻完成。状态未知 → 原路径。"""
+        intent = media_intent(text)
+        if intent not in ("resume", "pause") or not mode.executes or self.media is None:
+            return None, False
+        fg = self._foreground_fast()
+        proc = fg[1] if fg else ""
+        state, _p = self._media_state(proc)
+        if state is None:
+            # 前台应用没有媒体（用户停在聊天窗口里说“继续播放 / 暂停”）：改对系统里正在播 / 最近的媒体会话操作
+            sessions = self._media_sessions() or []
+            pick = next((x for x in sessions if x.playing), sessions[0] if sessions else None)
+            if pick is None:
+                return None, False
+            proc, state = pick.app, pick.playing
+        rep.route = "media"
+        done = None
+        if intent == "resume":
+            if state:
+                done = "在播了。"
+            elif self.media.play(proc) and self._wait_state(proc, True, 0.6):
+                done = "继续播了。"
+        else:
+            if not state:
+                done = "已经停了。"
+            elif self.media.pause(proc) and self._wait_state(proc, False, 0.6):
+                done = "暂停了。"
+        rep.timing["media_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        if done is None:
+            rep.route = ""
+            rep.timing["media_fallback"] = intent
+            app = re.split(r"[._]", proc)[0] if proc else ""
+            rep.extra["media_hint"] = (
+                f"[系统媒体状态：{app or '前台应用'} 当前{'在播' if state else '已暂停'}；系统播放指令被网页忽略。"
+                f"请在画面里把它{'暂停' if intent == 'pause' else '播放'}——不在前台就先切过去，只点一次播放/暂停键，"
+                "点完系统会按真实播放状态自动确认，不要重复点，也不要按空格]")
+            return None, True
+        rep.done = done
+        return rep, False
+
+    def _wait_state(self, proc: str, want: bool, timeout: float) -> bool:
+        deadline = time.perf_counter() + max(0.0, timeout)
+        while True:
+            if self._media_state(proc)[0] is want:
+                return True
+            if time.perf_counter() >= deadline:
+                return False
+            time.sleep(MEDIA_POLL_STEP)
+
+    def _media_goal(self, text: str, proc: str) -> Optional[_MediaGoal]:
+        intent = media_intent(text)
+        if intent is None or self.media is None:
+            return None
+        state, p = self._media_state(proc)
+        if state is None and intent == "pause":
+            return None
+        return _MediaGoal(intent, proc, bool(state), p.title if p is not None else None)
+
+    def _goal_reached(self, goal: _MediaGoal, timeout: float) -> bool:
+        """暂停：已经不在播。播放：在播，且是“新”的（开始时没在播；或开始时在播、SMTC 标题变了）。"""
+        deadline = time.perf_counter() + max(0.0, timeout)
+        while True:
+            fg = self._foreground_fast()  # 操作过程中可能切到了浏览器：按当前前台判断，回退到开始时的应用
+            state, p = self._media_state(fg[1]) if fg and fg[1] else (None, None)
+            if state is None:
+                state, p = self._media_state(goal.proc)
+            if goal.intent == "pause":
+                ok = state is False
+            else:
+                ok = bool(state) and (not goal.was_playing or (p is not None and goal.baseline_title is not None
+                                                               and p.title != goal.baseline_title))
+            if ok:
+                return True
+            if time.perf_counter() >= deadline:
+                return False
+            time.sleep(MEDIA_POLL_STEP)
 
     def _handoff(self, ctx: "_Ctx", text: str) -> RunReport:
         """未配内置模型且快通道/表单通道都没命中：不执行任何动作，把当前窗口与候选控件结构化交给宿主 Agent 接手。
@@ -871,7 +1005,13 @@ class DesktopRunner:
         rep.timing["text_first"] = why
         rnd = 0
         no_change_streak = 0
+        goal = self._media_goal(text, ctx.frame.process_name) if mode.executes else None
         while rnd < budget:
+            if goal is not None and rnd > 0 and self._goal_reached(goal, 0):
+                # 上一轮之后已经达成（在播 / 已停）：直接完成。绝不再规划一轮——播放键是切换的，再点一下就反了
+                rep.done = "暂停了。" if goal.intent == "pause" else "在播了。"
+                rep.timing["media_verified"] = True
+                break
             rnd += 1
             ctx.round_failed = False
             rep.rounds = rnd
@@ -962,6 +1102,11 @@ class DesktopRunner:
             reflect_errors = 0
             for r in round_results:
                 self.remember(history, f"{r.command.to_dsl()} → {r.status}{('：' + r.detail) if r.detail else ''}")
+            if goal is not None and any(r.command.verb in ("click", "double", "press") for r in executed) \
+                    and self._goal_reached(goal, self.media_poll_s):
+                rep.done = "暂停了。" if goal.intent == "pause" else "在播了。"
+                rep.timing["media_verified"] = True
+                break
             prev_title = ctx.frame.window_title
             try:
                 ctx.frame, ctx.elements = self.observe()

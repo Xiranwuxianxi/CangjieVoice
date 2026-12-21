@@ -61,6 +61,31 @@ _COURTESY_HELLO = re.compile(r"^(?:你好(?:呀|啊|吗)?|哈喽|嗨|在吗|在�
 _COURTESY_BYE = re.compile(r"^(?:拜拜|再见|回头聊|先这样(?:吧|了)?|bye(?:\s*bye)?|goodbye|see\s+you)$", re.I)
 
 
+BRIEF_MAX = 14      # 操作完成后的播报上限（字）：用户只想知道“做好了”，不想听复述
+BRIEF_ASK_MAX = 30  # 需要用户回答的问句上限
+
+
+def _brief(text: str, limit: int = BRIEF_MAX) -> str:
+    """把操作结果压成一句短话：问句保留到第一个问号；否则取第一句 / 第一个分句；还长就按动作给通用短句。"""
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(t) <= limit:
+        return t
+    q = re.search(r"[？?]", t)
+    if q and q.end() <= BRIEF_ASK_MAX:
+        return t[:q.end()]
+    first = re.split(r"(?<=[。！!；;])", t, maxsplit=1)[0].strip()
+    if len(first) <= limit:
+        return first
+    clause = re.split(r"[，,；;：:（(]", first, maxsplit=1)[0].strip(" 。")
+    if 2 <= len(clause) <= limit:
+        return clause + "。"
+    if re.search(r"播|放", t):
+        return "在播了。"
+    if re.search(r"打开|切到|切回|跳转|进入", t):
+        return "打开了。"
+    return "好了。"
+
+
 def _report_text(report, fallback: str) -> str:
     if report is None:
         return fallback
@@ -73,16 +98,16 @@ def _report_text(report, fallback: str) -> str:
     if executed is None:
         executed = sum(getattr(r, "status", "") == "executed" for r in results)
     if failed and executed == 0:
-        return "刚才没操作成功：" + (str(getattr(failed[0], "detail", "") or "没有真的发出去。"))
+        return "没成功：" + _brief(str(getattr(failed[0], "detail", "") or "没有真的发出去。"), 20)
     errors = getattr(report, "errors", None)
     if not getattr(report, "ok", True) and errors:
-        return "操作没完成：" + str(errors[0])
+        return "没做完：" + _brief(str(errors[0]), 20)
     text = str(getattr(report, "done", "") or "")
     if not text:
         summary = getattr(report, "summary", None)
         text = str(summary() if callable(summary) else summary or "")
     text = re.sub(r"[，,]?已执行\s*\d+\s*步|[（(]?L[0-4]\s*快路径[）)]?|(?:一|二|三|四|第[一二三四\d]+)级(?:反射|直连|规划|安全|闸门)?|等待确认窗口状态", "", text, flags=re.I)
-    return text.strip() if text.strip(" \t\r\n，,。.!！?？；;：:（）()") else fallback
+    return _brief(text) if text.strip(" \t\r\n，,。.!！?？；;：:（）()") else fallback
 
 
 def _friendly_error(exc: BaseException) -> str:
@@ -380,6 +405,12 @@ class FastVoiceBrain:
                 runner.close()
             except Exception:
                 pass
+        media = getattr(runner, "media", None) if runner is not None else None
+        if media is not None and hasattr(media, "close"):
+            try:
+                media.close()
+            except Exception:
+                pass
         self.transport.close()
 
     def _build_desktop_planner(self) -> DeepSeekFlashPlanner:
@@ -413,6 +444,15 @@ class FastVoiceBrain:
             max_rounds=8, input_guard_ms=0,
             text_first="off" if self.config.desktop_always else "auto",
         )
+        try:  # 系统媒体会话：播放/暂停幂等、点开视频后按真实播放状态立即完成（非 Windows 自动停用）
+            from desktop.media import MediaControl, audible
+            media = MediaControl()
+            if not media.disabled:
+                media.warm()
+                self._desktop_runner.media = media
+                self._desktop_runner.audible = audible
+        except Exception:
+            pass
         return self._desktop_runner
 
     def build_payload(self, user_text: str) -> dict:
