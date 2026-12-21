@@ -154,6 +154,14 @@ class MediaDucker:
             atexit.unregister(self.close)
 
     def _work(self):
+        recover = getattr(self._backend, "recover", None)
+        if recover:
+            try:
+                n = recover()
+                if n:
+                    print(f"media_duck：恢复了上次没来得及还原的 {n} 个媒体会话", flush=True)
+            except Exception:
+                pass  # 补救失败不影响本次避让
         current = None
         retry = 0
         refresh = 0.0
@@ -383,7 +391,16 @@ def _eligible(pid, state, system, owner=None):
     return state == 1 and not system and _external(pid, owner)
 
 
-def _sessions(ole, owner):
+def _wstr(ole, ptr, slot):
+    raw = _get(ptr, slot, _P)
+    try:
+        return ct.wstring_at(raw)
+    finally:
+        ole.CoTaskMemFree(_P(raw))
+
+
+def _all_sessions(ole):
+    """默认播放设备上的全部会话（含不活动的）：(实例 ID, ISimpleAudioVolume, 信息)。"""
     with ExitStack() as stack:
         sessions = _session_controls(ole, stack)
         for i in range(_get(sessions, 3, _I)):
@@ -392,18 +409,98 @@ def _sessions(ole, owner):
                     base = _interface(item, sessions, 4, _I(i))
                     ctl = _interface(item, base, 0, ct.pointer(_guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d")))
                     pid = _get(ctl, 14, _U)
-                    if not _eligible(pid, _get(ctl, 3, _I), _call(ctl, 15) == 0, owner):
-                        continue
-                    raw = _get(ctl, 13, _P)
-                    try:
-                        key = ct.wstring_at(raw)
-                    finally:
-                        ole.CoTaskMemFree(_P(raw))
+                    key = _wstr(ole, ctl, 13)
                     vol = _interface(item, base, 0, ct.pointer(_guid("87ce5498-68d6-44e5-9215-6da47ef883d8")))
-                    info = dict(pid=pid, volume=_get(vol, 4, _F), muted=bool(_get(vol, 6, _I)))
+                    info = dict(pid=pid, state=_get(ctl, 3, _I), system=_call(ctl, 15) == 0, sid=_wstr(ole, ctl, 12),
+                                volume=_get(vol, 4, _F), muted=bool(_get(vol, 6, _I)))
                 except OSError:
                     continue  # 枚举过程中会话可能已经退出
                 yield key, vol, info
+
+
+def _sessions(ole, owner):
+    for key, vol, info in _all_sessions(ole):
+        if _eligible(info["pid"], info["state"], info["system"], owner):
+            yield key, vol, info
+
+
+# 改过的会话记到这个文件里。服务连同守护进程被强杀（关悬浮窗会 taskkill /T）时
+# 守护进程来不及恢复，下次启动按记录把仍停在我们设的值的会话改回去。
+def state_path():
+    p = os.environ.get("AV_MEDIA_DUCK_STATE")
+    if p is not None:
+        return p or None  # 设成空串 = 不记录
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), ".media-duck.json")
+
+
+def _alive(pid):
+    if not pid or sys.platform != "win32":
+        return False
+    k32 = ct.WinDLL("kernel32")
+    k32.OpenProcess.restype = _P
+    h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    try:
+        code = ct.c_ulong()
+        return bool(k32.GetExitCodeProcess(_P(h), ct.byref(code))) and code.value == 259  # STILL_ACTIVE
+    finally:
+        k32.CloseHandle(_P(h))
+
+
+def _write_state(path, sessions):
+    if not path:
+        return
+    try:
+        if not sessions:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "sessions": sessions}, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        pass  # 记录失败只影响强杀后的补救，不影响正常避让
+
+
+def recover_stale(path=None):
+    """按上次留下的记录恢复会话，返回恢复了几个。记录的守护进程还活着就不动它。"""
+    path = state_path() if path is None else path
+    if not path or not os.path.exists(path) or sys.platform != "win32":
+        return 0
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        sessions = data.get("sessions") or {}
+        owner = data.get("pid")
+    except (OSError, ValueError, AttributeError):
+        sessions, owner = {}, None
+    if owner and owner != os.getpid() and _alive(owner):
+        return 0
+    restored = 0
+    if isinstance(sessions, dict) and sessions:
+        by_sid = {r.get("sid"): r for r in sessions.values() if isinstance(r, dict) and r.get("sid")}
+        with _com() as ole:
+            for key, vol, info in _all_sessions(ole):
+                rec = sessions.get(key) or by_sid.get(info["sid"])
+                if not isinstance(rec, dict):
+                    continue
+                try:
+                    if rec.get("slot") == 5 and info["muted"]:
+                        _call(vol, 5, _I(0), _P())
+                    elif rec.get("slot") == 3 and abs(info["volume"] - float(rec.get("target", -1))) < 0.01:
+                        _call(vol, 3, _F(float(rec["original"])), _P())
+                    else:
+                        continue  # 用户已经自己改过，不覆盖
+                    restored += 1
+                except (OSError, ValueError, KeyError):
+                    continue
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return restored
 
 
 # 保留成功暂停的 WinRT 对象本身，同一浏览器的多个标签页可能共享 AppUserModelId。
@@ -448,9 +545,11 @@ _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class Win32AudioDucker:
-    def __init__(self, owner=None):
+    def __init__(self, owner=None, state=None):
         self.owner = owner
+        self.state = state  # 记录文件路径；None = 不记录（测试默认）
         self.saved = {}
+        self._journal = {}
         self._stack = ExitStack()
         self._ole = None
         self._smtc = None
@@ -487,6 +586,9 @@ class Win32AudioDucker:
                 slot, target, original = 3, _F(level), _F(row["volume"])
             else:
                 slot, target, original = 5, _I(1), _I(0)
+            # 先落盘再改：改完立刻被强杀也有记录可恢复
+            self._journal[key] = dict(sid=row.get("sid"), slot=slot, original=original.value, target=target.value)
+            _write_state(self.state, self._journal)
             _call(vol, slot, target, _P())
             _call(vol, 1)  # AddRef，切换默认设备后也能恢复原会话
             self._stack.callback(_call, vol, 2)
@@ -497,7 +599,11 @@ class Win32AudioDucker:
             with self._smtc as proc:
                 proc.stdin.close()  # EOF → PowerShell finally
             self._smtc = None
-        _restore_saved(self.saved, lambda key, args: _call(*args))
+        try:
+            _restore_saved(self.saved, lambda key, args: _call(*args))
+        finally:
+            self._journal = {k: v for k, v in self._journal.items() if k in self.saved}
+            _write_state(self.state, self._journal)
         self._stack.close()
         self._ole = None
 
@@ -533,6 +639,9 @@ class _Guard:
         if self.proc is not None and self.proc.poll() is None:
             self._request(None)
 
+    def recover(self):
+        return recover_stale() if sys.platform == "win32" else 0
+
     def close(self):
         if self.proc is not None:
             with self.proc as p:
@@ -566,7 +675,7 @@ def _serve(backend, reader, writer):
 if __name__ == "__main__" and sys.argv[1:2] == ["--guard"]:
     owner_pid = int(sys.argv[2])
     if sys.platform == "win32":
-        native = Win32AudioDucker(owner_pid)
+        native = Win32AudioDucker(owner_pid, state_path())
     elif sys.platform == "darwin":
         native = MacOSAudioDucker()
     elif sys.platform.startswith("linux"):

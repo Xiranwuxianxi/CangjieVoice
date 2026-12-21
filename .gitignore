@@ -14,3 +14,5 @@ results/*.log
 *.log
 scratch/
 app/icon-src.png
+.media-duck.json
+.media-duck.json.tmp
