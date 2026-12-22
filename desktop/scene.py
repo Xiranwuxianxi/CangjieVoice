@@ -14,7 +14,7 @@ from typing import List, Optional, Union
 MAX_WINDOWS = 24
 MAX_TABS = 80
 _GROUP = re.compile(r"\s*-\s*属于(?:“(.*?)”|[^-]*?)群组")
-_TAB_SUFFIX = re.compile(r"\s*-\s*(?:属于(?:[“\"].*?[”\"]|未命名)群组|内存用量.*|正在播放音频.*|闲置标签页.*)", re.S)
+_TAB_SUFFIX = re.compile(r"\s*-\s*(?:属于(?:[“\"].*?[”\"]|未命名)群组|内存(?:使用|用)量.*|memory usage.*|正在播放音频.*|闲置标签页.*)", re.S | re.I)
 
 
 def tab_title(name: str) -> str:
@@ -74,6 +74,13 @@ class Scene:
             return None
         items = self.windows if m.group(1) == "W" else self.tabs
         return next((x for x in items if x.id == int(m.group(2))), None)
+
+    def drop_tab(self, tab: TabInfo) -> None:
+        """这一页已经关掉：从清单里去掉，同一个窗口里排在它后面的往前挪一位。"""
+        self.tabs = [t for t in self.tabs if t is not tab]
+        for t in self.tabs:
+            if t.hwnd == tab.hwnd and t.index > tab.index:
+                t.index -= 1
 
     def names(self):
         """[(编号, 名字)]：给读音匹配用。"""

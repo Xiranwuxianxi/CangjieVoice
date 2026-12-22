@@ -273,7 +273,8 @@ class InstantRouter:
         if re.fullmatch(r"(?:上一个|切到上一个|切换到上一个|左边的?)标签页?|previous tab|prev tab", low):
             return InstantMatch("prev-tab", ["press ctrl+shift+tab"], browser_only=True)
         if re.fullmatch(r"(?:关闭|关掉|关了)(?:当前|这个|这一?)?(?:标签页?|网页|页面|页)"
-                        r"|(?:把)?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)(?:给我)?(?:关闭|关掉|关了|关上)|close (?:this |the )?tab", low):
+                        r"|(?:把)?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)(?:给我)?(?:关闭|关掉|关了|关上|关)|close (?:this |the )?tab"
+                        r"|(?:删掉|删除|删了|叉掉|去掉)(?:当前|这个|这一?)?标签页?|(?:把)?(?:当前|这个|这一?)标签页?(?:给我)?(?:删掉|删除|删了|删|叉掉|叉|去掉)", low):
             return InstantMatch("close-tab", [f"press {mod}+w"], browser_only=True)
         m = re.fullmatch(r"(?:查找|搜索页面|页面内查找|在页面(?:里|中)查找|find(?: in page)?)(?:\s+(.{1,30}))?", s, re.I)
         if m:

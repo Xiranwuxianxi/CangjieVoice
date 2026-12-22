@@ -666,6 +666,19 @@ class WindowsBackend(DesktopBackend):
             return False
         return ok
 
+    def select_tab(self, tab) -> Optional[bool]:
+        """只在浏览器里选中那一页，不把浏览器调到最前面。"""
+        finder = self._uia
+        return None if finder is None or finder.disabled else finder.select_tab(tab.hwnd, tab.name, tab.index)
+
+    def close_tab(self, tab) -> Optional[bool]:
+        finder = self._uia
+        return None if finder is None or finder.disabled else finder.close_tab(tab.hwnd, tab.name, tab.index)
+
+    def page_url(self, hwnd: int) -> str:
+        finder = self._uia
+        return "" if finder is None or finder.disabled else finder.page_url(hwnd)
+
     def window_op(self, win, op: str) -> bool:
         u, hwnd = self.w.user32, win.hwnd
         if op == "go":

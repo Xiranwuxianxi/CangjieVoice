@@ -31,7 +31,7 @@ from . import forms
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
-from . import window_words
+from . import tab_words, window_words
 from .apps import candidate_names, norm_key
 from .backends.base import DesktopBackend
 from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
@@ -137,7 +137,8 @@ _BRING = re.compile(r"^(?:请|麻烦|你)?(?:帮我|帮忙|给我)?把(?:那个|
 _ASK_OPEN = re.compile(r"(?:开着|打开了|开了|有)(?:哪些|哪几个|几个|多少个?|什么)(窗口|标签页?|网页|软件|程序|应用)|(?:哪些|哪几个|什么)(窗口|标签页?|网页|软件|程序|应用)(?:是)?(?:还)?(?:开着|打开着?)")
 # 关窗口 / 关标签页的叉，和用户话里“确实想关”的说法
 _CLOSE_MARK = re.compile(r"[×✕✖xX]|关闭.{0,14}|close\b.{0,20}", re.I)
-_WANT_CLOSE = re.compile(r"关|叉|退出|去掉|取消|收起|不要了|close|quit|exit|dismiss", re.I)
+_MAX_CLICK_RUN = 5     # 一轮里连着点这么多下，就得先看一眼结果
+_WANT_CLOSE = re.compile(r"关|叉|(?:删|清).{0,6}(?:标签|网页)|(?:标签|网页).{0,8}(?:删|清)|退出|去掉|取消|收起|不要了|close|quit|exit|dismiss", re.I)
 
 
 def open_query(text: str) -> Optional[str]:
@@ -730,6 +731,8 @@ class DesktopRunner:
         win = None if self.retry else self._window_fast(text, rep, mode, t0)
         if win is not None:
             return win
+        if mode.executes and tab_words.wants_dedupe(text) and self._close_same_tabs(rep, t0):
+            return rep
         tab = self._tab_fast(text, rep, mode, t0)
         if tab is not None:
             return tab
@@ -1005,6 +1008,70 @@ class DesktopRunner:
             res.status = "executed"
             rep.done = "还没关上，看看它是不是在问保存。"
         return rep
+
+    def _close_same_tabs(self, rep: RunReport, t0: float) -> bool:
+        """关掉重复的标签页，每样留一页。名字一样、网址不一样的（两个不同的 Gemini 对话）留着，并告诉用户。"""
+        sc = self._scene()
+        if sc is not None and not sc.tabs:      # 浏览器正忙时会一下子读不到
+            time.sleep(0.5)
+            self.invalidate_frame()
+            sc = self._scene()
+        if sc is None or not sc.tabs:
+            return False
+        rep.route = "tabs"
+        front = next((w.hwnd for w in sc.windows if w.foreground), 0)
+        if any(t.hwnd == front for t in sc.tabs):       # 开着几个浏览器窗口：只管眼前这个
+            sc.tabs = [t for t in sc.tabs if t.hwnd == front]
+        stay = {t.hwnd: t for t in sc.tabs if t.selected}
+        b, closed, differ, failed, asking = self.backend, 0, 0, 0, False
+        try:
+            for keep, same in tab_words.groups(sc.tabs):
+                url = b.page_url(keep.hwnd) if b.select_tab(keep) else ""
+                for tab in reversed(same):
+                    if self.cancel.is_set() or b.emergency_stop():
+                        rep.stopped = True
+                        return True
+                    other = b.page_url(tab.hwnd) if b.select_tab(tab) else ""
+                    if url and other and url != other:
+                        differ += 1
+                        continue
+                    ok = self._close_checked(tab, sum(t.hwnd == tab.hwnd for t in sc.tabs))
+                    cmd = ActionCommand(verb="close", text=tab.ref, label=tab.name[:60], raw=f"close {tab.ref}", source="tab")
+                    rep.results.append(ActionResult(cmd, "executed" if ok else "error", "已核对" if ok else "没关掉", "L4"))
+                    if ok:
+                        closed += 1
+                        sc.drop_tab(tab)
+                    else:
+                        failed += 1
+                        if ok is False:      # 网页在问“要离开吗”：后面的先别碰
+                            asking = True
+                            return True
+        finally:
+            for tab in stay.values():        # 回到用户原来看的那一页
+                if not asking and tab in sc.tabs:
+                    b.select_tab(tab)
+            self.invalidate_frame()
+            rep.timing["tab_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+            left = f"还有{differ}个名字一样、内容不同，我留着了。" if differ else ""
+            if failed:
+                rep.done = (f"关掉了{closed}个，" if closed else "") + ("有一个没关掉，你看看它是不是在问什么。" if asking else f"有{failed}个没关掉。")
+            elif closed:
+                rep.done = f"关掉了{closed}个重复的。" + left
+            else:
+                rep.done = f"有{differ}个名字一样、但内容不同，没敢关。" if differ else "没有重复的标签页了。"
+        return True
+
+    def _close_checked(self, tab, count: int) -> Optional[bool]:
+        """关一页；没得到准信就重新数一遍，确实还在才再试一次，绝不多关。count 是关之前那个窗口的页数。"""
+        ok = self.backend.close_tab(tab)
+        if ok is not None:
+            return ok
+        time.sleep(0.4)
+        now = self.backend.scene()
+        left = sum(t.hwnd == tab.hwnd for t in now.tabs) if now is not None else 0
+        if left == count - 1:
+            return True
+        return self.backend.close_tab(tab) if left == count else None
 
     def _bring_window(self, name: str, sc: Scene, rep: RunReport, t0: float) -> bool:
         """“把语雀调出来”：名字确实对上唯一一个窗口时直接切过去。"""
@@ -1893,13 +1960,45 @@ class _Ctx:
             return ActionResult(cmd, "error", f"清单里没有 {cmd.text}")
         t = time.perf_counter()
         try:
-            ok = self.r.backend.switch_tab(item) if cmd.text.startswith("T") else self.r.backend.window_op(item, cmd.verb)
+            if cmd.text.startswith("T") and cmd.verb == "close":
+                ok = self._close_tab(item)
+            elif cmd.text.startswith("T"):
+                ok = self.r.backend.switch_tab(item)
+            else:
+                ok = self.r.backend.window_op(item, cmd.verb)
         except Exception as e:
             return ActionResult(cmd, "error", f"{type(e).__name__}: {e}")
         ms = (time.perf_counter() - t) * 1000
         if not ok:
-            return ActionResult(cmd, "error", f"「{item.name[:30]}」没有{'切过去' if cmd.verb == 'go' else '变化'}", elapsed_ms=ms)
+            return ActionResult(cmd, "error", f"「{item.name[:30]}」没有{'切过去' if cmd.verb == 'go' else '关掉' if cmd.verb == 'close' else '变化'}", elapsed_ms=ms)
         return ActionResult(cmd, "executed", "已核对", elapsed_ms=ms)
+
+    def _close_tab(self, tab) -> bool:
+        """关掉清单里的一页，再回到用户原来看的那页。"""
+        b = self.r.backend
+        stay = next((t for t in self.scene.tabs if t.hwnd == tab.hwnd and t.selected and t is not tab), None)
+        if not self.r._close_checked(tab, sum(t.hwnd == tab.hwnd for t in self.scene.tabs)):
+            return False
+        self.scene.drop_tab(tab)
+        if stay is not None:
+            b.select_tab(stay)
+        return True
+
+    def _clicks_blindly(self, cmd: ActionCommand) -> bool:
+        """一轮里连着点一长串、中间不看结果：先停下看一眼。按住 ctrl / shift 多选的不算。"""
+        run = 0
+        for r in reversed(self.rep.results[self.round_start:]):
+            if r.command.verb not in ("click", "double") or r.status != "executed" or r.command.keys:
+                break
+            run += 1
+        if run < _MAX_CLICK_RUN or cmd.keys:
+            return False
+        self.round_failed = True
+        self.held += 1
+        why = f"已经连着点了{run}下，先看新截图有没有效果，别一口气点下去"
+        self.notes.append(f"[{why}]")
+        self._add(ActionResult(cmd, "skipped", why, "L0"))
+        return True
 
     def _target(self, cmd: ActionCommand) -> Optional[UIElement]:
         if cmd.element_id is not None:
@@ -2093,6 +2192,13 @@ class _Ctx:
                 self._add(ActionResult(cmd, "skipped", why, "L0"))
                 return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double", "go", "open") and self._going_round(cmd):
+            return
+        if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and self._clicks_blindly(cmd):
+            return
+        if self.mode.executes and cmd.source == "model" and cmd.verb == "close" and not _WANT_CLOSE.search(self.rep.text):
+            self.round_failed = True
+            self.notes.append("[用户没说要关东西，没有关]")
+            self._add(ActionResult(cmd, "skipped", "用户没说要关东西", "L0"))
             return
         before = self.r._foreground_fast() if cmd.verb == "open" and self.mode.executes else None
         self._own_tab(cmd)

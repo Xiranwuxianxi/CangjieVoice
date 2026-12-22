@@ -326,7 +326,7 @@ class LineParser:
             ref = toks[0].lstrip("#").upper() if toks else ""
             if not re.fullmatch(r"[WT]\d+", ref):
                 raise DSLError(f"{verb} 需要窗口 W2 或标签页 T5：{line!r}")
-            if ref[0] == "T" and verb != "go":
+            if ref[0] == "T" and verb not in ("go", "close"):
                 raise DSLError(f"{verb} 只能用于窗口：{line!r}")
             item = self.scene.get(ref) if self.scene is not None else None
             if item is None:

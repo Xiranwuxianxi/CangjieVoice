@@ -116,6 +116,115 @@ class SoundTests(unittest.TestCase):
         self.assertEqual((b.switched, rep.done, planner.requests), (["模型路由器解析 - Google Gemini"], "打开了。", []))
 
 
+class ManyTabs(DeskFake):
+    """真实浏览器的样子：关掉一页后，后面的往前挪；urls 是每一页的网址。"""
+
+    def __init__(self, names, urls=None, selected=0, **kw):
+        super().__init__(selected=selected, front="Browser", **kw)
+        self.open = [[n, u] for n, u in zip(names, urls or [f"site/{n}" for n in names])]
+        self.at, self.closed = self.open[selected], []
+
+    def scene(self):
+        return Scene([WindowInfo(1, 22, "x", "Tabbit Browser.exe", foreground=True)],
+                     [TabInfo(i + 1, 22, t[0], i, t is self.at, "W1") for i, t in enumerate(self.open)])
+
+    def select_tab(self, tab):
+        assert self.open[tab.index][0] == tab.name
+        self.at = self.open[tab.index]
+        return True
+
+    def page_url(self, hwnd):
+        return self.at[1]
+
+    def close_tab(self, tab):
+        if not self.works:
+            return self.works
+        self.select_tab(tab)
+        self.closed.append(self.open.pop(tab.index))
+        self.at = self.open[min(tab.index, len(self.open) - 1)]
+        return True
+
+
+class CloseTabsTests(unittest.TestCase):
+    """2026-12-22 真人试用：“取消重复的标签页”点了 21 下侧栏，一页也没关掉。"""
+    NAMES = ["雅思", "雅思", "Gemini", "雅思", "新标签页", "作业", "新标签页"]
+
+    def test_what_people_say(self):
+        from desktop.tab_words import wants_dedupe
+        hist = "近期用户原话（仅作参考）：取消重复的标签页。重新查看真实屏幕。当前用户要求："
+        for said in ("取消重复的标签页", "把一样的标签页都关了", "让你直接关闭多的标签页， 同样的标签页关掉。", "重复的网页只留一个", "删掉重复的标签",
+                     hist + "一样的全都删掉。", hist + "我说让你删标签页。", hist + "直接点叉关掉就行了呀， 为什么要那么麻烦呢？", hist + "同样的关掉， 不要点那么多出来。"):
+            self.assertTrue(wants_dedupe(said), said)
+        for said in ("一样的全都删掉。", "关掉这个标签页", "别关重复的标签页", "有没有重复的标签页", "删掉重复的文件", "太多的标签页了", "关掉雅思那个标签页", "重复的标签页关了吗",
+                     hist + "谁让你给我点那么多呀？", hist + "你点那个干嘛？", hist + "关掉记事本", hist + "打开 Gemini"):
+            self.assertFalse(wants_dedupe(said), said)
+
+    def test_keeps_one_of_each_and_returns_to_the_page_in_view(self):
+        for selected in range(len(self.NAMES)):
+            b = ManyTabs(self.NAMES, selected=selected)
+            seen = b.at[0]
+            rep, planner = run(b, "取消重复的标签页")
+            self.assertEqual(sorted(t[0] for t in b.open), sorted(set(self.NAMES)), selected)
+            self.assertEqual((b.at[0], rep.done, planner.requests), (seen, "关掉了3个重复的。", []))
+
+    def test_complaint_does_not_send_it_back_to_clicking(self):
+        b = ManyTabs(self.NAMES)
+        rep, planner = run(b, "近期用户原话：取消重复的标签页。当前用户要求：我说让你删标签页。", retry="x")
+        self.assertEqual((len(b.closed), planner.requests), (3, []))
+
+    def test_same_name_other_page_is_kept(self):
+        b = ManyTabs(["Gemini", "Gemini", "Gemini"], ["g/1", "g/2", "g/1"])
+        rep, _ = run(b, "关掉重复的标签页")
+        self.assertEqual([t[1] for t in b.open], ["g/1", "g/2"])
+        self.assertEqual(rep.done, "关掉了1个重复的。还有1个名字一样、内容不同，我留着了。")
+
+    def test_nothing_to_close_and_failure_are_said_plainly(self):
+        self.assertEqual(run(ManyTabs(["a1", "b1"]), "关掉重复的标签页")[0].done, "没有重复的标签页了。")
+        rep, _ = run(ManyTabs(["a1", "a1"], works=False), "关掉重复的标签页")
+        self.assertEqual(rep.done, "有一个没关掉，你看看它是不是在问什么。")
+
+    def test_no_answer_never_closes_one_too_many(self):
+        for really in (True, False):       # 超时了：有时其实已经关掉，有时真没关
+            b = ManyTabs(["a1", "a1", "b1"])
+            real, calls = b.close_tab, []
+
+            def flaky(tab):
+                calls.append(tab.ref)
+                if len(calls) == 1:
+                    if really:
+                        real(tab)
+                    return None
+                return real(tab)
+            b.close_tab = flaky
+            rep, _ = run(b, "关掉重复的标签页")
+            self.assertEqual(([t[0] for t in b.open], rep.done, len(calls)), (["a1", "b1"], "关掉了1个重复的。", 1 if really else 2))
+
+    def test_edge_memory_note_is_not_part_of_the_name(self):
+        self.assertEqual(tab_title("作业 - 内存使用量 - 19.7 MB"), "作业")
+
+    def test_planner_can_close_several_tabs_in_one_go(self):
+        b = ManyTabs(self.NAMES, selected=5)
+        rep, _ = run(b, "把雅思那几个标签页全关掉", 'close T1\nclose T2\nclose T4\ndone "雅思的都关了。"\n')
+        self.assertEqual(([t[0] for t in b.open], b.at[0], rep.done), (["Gemini", "新标签页", "作业", "新标签页"], "作业", "雅思的都关了。"))
+
+    def test_planner_may_not_close_unasked(self):
+        b = ManyTabs(self.NAMES)
+        run(b, "看看雅思那页讲了什么", 'close T1\ndone "好"\n', 'done "没看到。"\n')
+        self.assertEqual(b.closed, [])
+
+    def test_long_click_run_is_cut(self):
+        b = DeskFake()
+        rep, _ = run(b, "整理一下左边", "".join(f"click 100 {100 + 40 * i}\n" for i in range(20)), 'done "没弄成。"\n')
+        self.assertEqual(sum(r.command.verb == "click" and r.status == "executed" for r in rep.results), 5)
+
+    def test_delete_wording_closes_current_tab(self):
+        from desktop.instant import InstantRouter
+        for said in ("删掉这个标签页", "把这个标签页删了", "叉掉当前标签页", "关掉这个标签页"):
+            self.assertEqual(InstantRouter().route(said, "windows", "chrome.exe", "x").label, "close-tab", said)
+        got = InstantRouter().route("删除这个页面", "windows", "chrome.exe", "x")   # Notion 里是删文档
+        self.assertIsNone(got)
+
+
 class SceneTests(unittest.TestCase):
     def test_title_and_group(self):
         s = DeskFake().scene()
@@ -145,7 +254,7 @@ class SceneTests(unittest.TestCase):
 
     def test_commands(self):
         p = LineParser(100, 100, scene=DeskFake().scene())
-        cmds = p.parse_all('go T6\nminimize w1\nclose W3\ngo T99\nclose T1\nthink "上次点错了"\n')
+        cmds = p.parse_all('go T6\nminimize w1\nclose W3\ngo T99\nminimize T1\nthink "上次点错了"\n')
         self.assertEqual([(c.verb, c.text) for c in cmds],
                          [("go", "T6"), ("minimize", "W1"), ("close", "W3"), ("think", "上次点错了")])
         self.assertEqual(len(p.errors), 2)

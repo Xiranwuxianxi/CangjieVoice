@@ -478,6 +478,18 @@ class DesktopBackend(abc.ABC):
         """切到标签页并核对：True 切过去了 / False 没切过去 / None 不支持。"""
         return None
 
+    def select_tab(self, tab) -> Optional[bool]:
+        """只选中那一页，不动窗口的前后次序。"""
+        return None
+
+    def close_tab(self, tab) -> Optional[bool]:
+        """关掉一页并核对：True 关掉了 / False 按了没关掉 / None 找不到或不支持。"""
+        return None
+
+    def page_url(self, hwnd: int) -> str:
+        """浏览器当前那一页的网址；读不到返回空串。"""
+        return ""
+
     def window_op(self, win, op: str) -> bool:
         """op = go / minimize / maximize / restore / left / right / close；返回是否真的生效。"""
         raise BackendUnavailable(f"{self.name} 后端不支持窗口切换")

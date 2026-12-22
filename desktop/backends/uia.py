@@ -576,6 +576,90 @@ class UIAClient:
         self._tab_items(hwnd, visit)
         return state["ok"]
 
+    def _first(self, root, prop: int, value) -> VP:
+        """root 下面第一个符合条件的控件（条件只建一次）。"""
+        conds = self.__dict__.setdefault("_first_conds", {})
+        key = (prop, str(value))
+        if key not in conds:
+            if isinstance(value, str):
+                var = VARIANT()
+                var.vt, var.u.ptr = 8, self.oleaut.SysAllocString(value)   # VT_BSTR；条件里存的是副本
+                try:
+                    conds[key] = self._prop_condition(prop, var)
+                finally:
+                    self.oleaut.SysFreeString(VP(var.u.ptr))
+            else:
+                conds[key] = self._prop_condition(prop, variant_i4(value))
+        out = VP()
+        hr = vcall(root, 5, HRESULT_T, [ctypes.c_int, VP, ctypes.POINTER(VP)], TreeScope_Descendants, conds[key], ctypes.byref(out))
+        return VP() if failed(hr) else out
+
+    def page_url(self, hwnd: int) -> str:
+        """浏览器地址栏里的网址（当前那一页的）；读不到返回空串。"""
+        root = VP()
+        if failed(vcall(self.uia, 6, HRESULT_T, [VP, ctypes.POINTER(VP)], hwnd, ctypes.byref(root))) or not root.value:
+            return ""
+        box = VP()
+        try:
+            box = self._first(root, UIA_ClassNamePropertyId, "OmniboxViewViews")
+            if not box.value:
+                return ""
+            var = VARIANT()
+            hr = vcall(box, 10, HRESULT_T, [ctypes.c_int, ctypes.POINTER(VARIANT)], 30045, ctypes.byref(var))  # ValueValue
+            if failed(hr) or var.vt != 8 or not var.u.ptr:
+                return ""
+            try:
+                return ctypes.wstring_at(var.u.ptr)
+            finally:
+                self.oleaut.SysFreeString(VP(var.u.ptr))
+        finally:
+            release(box)
+            release(root)
+
+    def close_tab(self, hwnd: int, title: str, index: int, wait: float = 1.5) -> Optional[bool]:
+        """关掉一页：先选中它并核对，再按它自己的关闭按钮，最后看标签页真的少了一个。
+        竖排标签栏只有选中的那一页才有关闭按钮。None = 找不到 / 没有关闭按钮；False = 按了但没关掉（可能在问要不要离开）。"""
+        from ..scene import tab_title
+        before = self.tabs(hwnd)
+        hits = [i for i, name, _s in before if tab_title(name) == title]
+        if index not in hits and len(hits) != 1:     # 位置变了又有好几个同名的：分不清是哪个，不关
+            return None
+        if not self.select_tab(hwnd, title, index):
+            return None
+        state = {"pressed": False}
+
+        def visit(_i, _name, selected, el):
+            if not selected:
+                return False
+            btn = self._first(el, UIA_ControlTypePropertyId, 50000)
+            try:
+                if btn.value and re.search(r"关闭|close", self._current_name(btn), re.I):
+                    pat = self._get_pattern(btn, UIA_InvokePatternId, IID_IUIAutomationInvokePattern)
+                    try:
+                        state["pressed"] = bool(pat.value) and not failed(vcall(pat, 3, HRESULT_T, []))
+                    finally:
+                        release(pat)
+            finally:
+                release(btn)
+            return True
+
+        end = time.perf_counter() + 0.8
+        while not state["pressed"] and time.perf_counter() < end:   # 刚选中，按钮要等一下才画出来
+            self._tab_items(hwnd, visit)
+            if not state["pressed"]:
+                time.sleep(0.05)
+        if not state["pressed"]:
+            return None
+        end = time.perf_counter() + wait
+        while time.perf_counter() < end:
+            if len(self.tabs(hwnd)) < len(before):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def _current_name(self, el) -> str:
+        return self._cached_bstr(el, 23)     # get_CurrentName
+
     def rect_at(self, x: int, y: int) -> Optional[Tuple[int, int, int, int]]:
         """命中测试：屏幕点 (x, y) 上最顶层控件的 (left, top, right, bottom)；拿不到返回 None。"""
         el = self._element_from_point(x, y)
@@ -775,6 +859,12 @@ class UIAFinder:
 
     def select_tab(self, hwnd: int, title: str, index: int, timeout: float = 3.0) -> Optional[bool]:
         return self._run_pattern("select_tab", (int(hwnd), str(title), int(index)), timeout=timeout)
+
+    def close_tab(self, hwnd: int, title: str, index: int, timeout: float = 5.0) -> Optional[bool]:
+        return self._run_pattern("close_tab", (int(hwnd), str(title), int(index)), timeout=timeout)
+
+    def page_url(self, hwnd: int, timeout: float = 0.8) -> str:
+        return self._run_pattern("page_url", (int(hwnd),), timeout=timeout) or ""
 
     def fetch_of(self, hwnd: int, timeout: float = 0.35) -> Optional[List[UIARecord]]:
         """读另一个窗口（任务栏、旁边的窗口）的控件；不占用前台窗口预取的那个名额。"""
