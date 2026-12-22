@@ -686,7 +686,7 @@ class DesktopRunner:
             return False
         frame, elements = self.observe()
         page = self.page_now(frame, 0.6)
-        if page is None or page.nth(text) or page.named(text) or spot.named_button(text) or not self.text_first_decision(elements, text, page)[0]:
+        if page is None or page.nth(text) or page.named(text) or page.extreme(text) or spot.named_button(text) or spot.sort_key(text) or not self.text_first_decision(elements, text, page)[0]:
             return False
         req = PlanRequest(task=text, frame=frame, elements=elements, history=[], mode=self.mode, round=1, vision=False, dialogue=list(dialogue),
                           scene=self._scene(), can_talk=can_talk, memory=memory, page=page.prompt())
@@ -888,7 +888,7 @@ class DesktopRunner:
             submit_req = bool(re.search(r"并提交|并发送|提交表单|and\s+submit", text, re.I))
             return self._run_form(ctx, parsed_fields, clear_first=True, submit=submit_req, fallback_to_planner=True)
 
-        if mode.executes and not self.retry and (self._button_fast(ctx, text) or self._nth_fast(ctx, text)):
+        if mode.executes and not self.retry and (self._sort_fast(ctx, text) or self._button_fast(ctx, text) or self._nth_fast(ctx, text)):
             return ctx.finish()
         if ctx.notes:
             initial_history, ctx.notes = list(initial_history or []) + ctx.notes, []
@@ -1716,11 +1716,14 @@ class DesktopRunner:
         """“我要看第四个”：分析里已经数好了，直接点那一格，打开了才算数。"""
         if self.text_first != "page" or not _is_browser(ctx.frame.process_name, ctx.frame.window_title or ""):
             return False
-        page = self.page_now(ctx.frame)
+        page, opened = self.page_now(ctx.frame), "打开了。"
         got = page.nth(text) if page is not None else None
         if got is None and page is not None:
-            item = page.named(text)
+            top = page.extreme(text)
+            item = top[0] if top is not None else page.named(text)
             got = (0, item) if item is not None else None
+            if top is not None:
+                opened = f"这一屏里{top[2]}的打开了，{top[1]:g}块。"
         if got is None:
             return False
         t0 = time.perf_counter()
@@ -1732,9 +1735,50 @@ class DesktopRunner:
             return False
         if ctx._new_page(3.0):
             ctx.rep.timing["button_ms"] = round((time.perf_counter() - t0) * 1000, 1)
-            ctx.rep.done, ctx.rep.route, ctx.finished = (f"第{'一二三四五六七八九十'[n - 1] if n <= 10 else n}个打开了。" if n else "打开了。"), "nth", True
+            ctx.rep.done, ctx.rep.route, ctx.finished = (f"第{'一二三四五六七八九十'[n - 1] if n <= 10 else n}个打开了。" if n else opened), "nth", True
             return True
         ctx.notes.append(f"[已经替你点过「{item.title[:20]}」，网页还没变。先看新截图：弹窗挡着就关掉，没点上就点它的图片]")
+        return False
+
+    def _sort_fast(self, ctx: "_Ctx", text: str) -> bool:
+        """“按销量排一下”“价格从低到高”：点一次，看条目的顺序真的变了才算。价格这类再点一次会反过来，所以自己核对方向，不靠再点一下试。"""
+        want = spot.sort_key(text)
+        if want is None or self.text_first != "page" or not _is_browser(ctx.frame.process_name, ctx.frame.window_title or ""):
+            return False
+        name, way = want
+        t0, page = time.perf_counter(), self.page_now(ctx.frame, 0.6) or self.read_page(ctx.frame)
+        names = {name, name + "优先", name + "排序", "按" + name}
+        if way and name != "价格":
+            return False          # 只有价钱核对得了方向
+        for go in range(2):
+            spots = [s for s in page.segs if s.text.strip() in names] if page is not None else []
+            if len(spots) != 1:
+                return self._sort_left(ctx, name) if go else False
+            old, (x, y) = [i.title for i in page.items], spots[0].center
+            ctx.handle(ActionCommand(verb="click", x=x, y=y, label=name, source="model"))
+            last = ctx.rep.results[-1] if ctx.rep.results else None
+            if last is None or last.status != "executed":
+                ctx.round_failed = False
+                return False
+            self._settle(ctx, last.command, text)
+            ctx.frame, ctx.elements = self.observe()       # 停稳时看的那一张就是新的，不用重截
+            page = self.read_page(ctx.frame)
+            now = [i.title for i in page.items] if page is not None else []
+            if not old or not now or now == old:
+                return self._sort_left(ctx, name)
+            order = page.order() if name == "价格" else ""
+            if not way or order == way:
+                ctx.rep.timing["button_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+                ctx.rep.done = f"按{name}排好了{'，从低到高' if order == 'up' else '，从高到低' if order == 'down' else ''}。"
+                ctx.rep.route, ctx.finished = "sort", True
+                return True
+            if not order:
+                break
+        return self._sort_left(ctx, name)
+
+    @staticmethod
+    def _sort_left(ctx: "_Ctx", name: str) -> bool:
+        ctx.notes.append(f"[刚才已经替你点过「{name}」，还没看准排成了什么样。先看新截图：已经是他要的顺序就 done，别再点，再点一次会反过来；弹出了菜单就在里面选]")
         return False
 
     def _button_fast(self, ctx: "_Ctx", text: str) -> bool:
@@ -2017,6 +2061,7 @@ class DesktopRunner:
             if round_text_only and not decision.changed:
                 rep.timing["vision_upgrade"] = "static"
             how, said_so = self.aimer.outcome(ctx.frame)
+            ctx.took = next((r.command for r in reversed(executed) if r.command.verb != "wait"), None) if how == "changed" else None
             if said_so:
                 self.remember(history, said_so, NOTE_CHARS)
             self._feedback(decision.changed or how == "changed")
@@ -2128,6 +2173,7 @@ class _Ctx:
         self.circles = 0               # 兜圈子被拦下的次数
         self.page = None               # 这一轮没给截图、只给了这份页面分析
         self.look = False              # 文字不够用，要看截图
+        self.took = None               # 上一轮最后点的那一下，画面真的变了
         self.combo = None              # (下拉框, 点开前的画面)：这一轮刚点开的
         self.picked = False            # 这一轮刚选好一项
         self.unopened = 0              # 说点开了、网页却没变，已经打回几次
@@ -2363,6 +2409,10 @@ class _Ctx:
         if cmd.verb in ("click", "double") and cmd.has_point and not cmd.keys and cmd.button == "left" and not re.search(r"再点|多点|连点|[次遍]", said) \
                 and self.r.aimer.is_dead(self.frame, cmd.x, cmd.y):
             return self._blocked(cmd, "这里点过、没反应，不再点同一个地方", self.r.aimer.advice(self.frame, cmd.x, cmd.y, cmd.label or ""))
+        took, self.took = self.took, None      # 只提醒一次：它看过新截图还坚持，就让它点
+        if took is not None and took.verb == cmd.verb == "click" and cmd.has_point and took.has_point and max(abs(took.x - cmd.x), abs(took.y - cmd.y)) <= 12 \
+                and not re.search(r"[次遍下页张集]|再|又|一直|连续|不停|更多|加|减|[+＋－\-]", re.sub(r"一下", "", said) + (cmd.label or "")):
+            return self._blocked(cmd, "这里刚点过，画面已经变了，再点一次多半会反过来；看新截图，做成了就 done", "")
         same = sum(1 for r in self.rep.results if r.status == "executed" and r.command.to_dsl() == cmd.to_dsl())
         if cmd.verb == "go" and same == 1:       # 切到 A、切到 B、又要切回 A，中间什么都没干：来回切也切不出新东西
             i = max(k for k, r in enumerate(self.rep.results) if r.status == "executed" and r.command.to_dsl() == cmd.to_dsl())

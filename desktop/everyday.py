@@ -130,6 +130,11 @@ _NOT_WEB = re.compile(r"文件|文件夹|[a-z]\s*盘|硬盘|本地|电脑里|桌
                       r"这个(?:$|是)|那个$|它|第.{1,2}[个条]|(?:搜到|搜出来|结果)", re.I)
 
 
+_SHOPS = ("淘宝", "天猫", "京东", "闲鱼", "亚马逊", "什么值得买")
+# 停在购物网站上问的却不是商品：还是去网上搜
+_NOT_GOODS = re.compile(r"天气|气温|新闻|是什么|什么是|什么意思|的意思|为什么|怎么|如何|是谁|谁是|教程|攻略|官网|股价|汇率|热搜|比分|几号|多少度")
+
+
 def web_search(text: str, front_site=None, web_front: bool = False) -> Optional[Tuple[str, str]]:
     """“在B站搜猫”“搜一下哈尼斯是什么”→ (网址, 在哪搜)。说的是本机文件、聊天记录之类的返回 None。
     没说在哪搜：前台网页自己能搜就在那儿搜，否则用搜索引擎；前台根本不是网页时也返回 None，让看屏幕的那一路判断。"""
@@ -153,6 +158,7 @@ def web_search(text: str, front_site=None, web_front: bool = False) -> Optional[
         return sites.search_url(q, site), site.names[0]
     if not web_front:
         return None
-    if front_site is not None and front_site.search and front_site.names[0] not in ("ChatGPT", "chatgpt"):
+    if front_site is not None and front_site.search and front_site.names[0] not in ("ChatGPT", "chatgpt") \
+            and not (front_site.names[0] in _SHOPS and _NOT_GOODS.search(q)):
         return sites.search_url(q, front_site), front_site.names[0]
     return sites.search_url(q), "网上"

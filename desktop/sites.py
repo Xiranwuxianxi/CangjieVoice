@@ -147,6 +147,9 @@ _WEB_HEAD = re.compile(r"^(?:网页版(?:的)?|(?:在|用)?(?:浏览器|网页)(
 _APP_TAIL = re.compile(r"\s*(?:的)?\s*(?:软件|客户端|桌面版|电脑版|桌面端|应用|程序|app)$", re.I)
 
 
+_TITLE_TAIL = re.compile(r"(?:站内|商品)?搜索(?:结果)?$|网$|首页$|官网$")
+
+
 def find(name: str) -> Optional[Site]:
     return _BY_NAME.get(key(name))
 
@@ -177,7 +180,12 @@ def of_url(url: str) -> Optional[Site]:
 def of_title(title: str) -> Optional[Site]:
     """看窗口标题认出现在停在哪个站：“某某视频_哔哩哔哩_bilibili - Chrome”。认不出返回 None。"""
     parts = [p for p in re.split(r"\s*[-–—_|·｜]\s*", re.sub(r"^\(\d+\+?\)\s*", "", str(title or ""))) if p.strip()]
-    return next((s for s in map(find, reversed(parts)) if s is not None), None)
+    for p in reversed(parts):
+        # “纸巾_淘宝搜索”“洗洁精-淘宝网”“京东(JD.COM)”：站名后面常带着搜索、网、首页
+        s = find(p) or find(_TITLE_TAIL.sub("", re.sub(r"[(（][^)）]*[)）]|^\S+\.com(?=[\u4e00-\u9fff])", "", p)))
+        if s is not None:
+            return s
+    return None
 
 
 def search_url(query: str, site: Optional[Site] = None) -> str:

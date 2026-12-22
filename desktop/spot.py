@@ -89,6 +89,19 @@ def named_button(text: str) -> Optional[str]:
     return m.group(1).strip()
 
 
+_SORT = re.compile(r"(?:帮我|给我|请|你|就|那|再|，|,|\s)*(?:把|按照?|以|用|根据)?(?:商品|它们|这些)?(?:的)?(销量|价格|价钱|综合|最新|时间|评分|好评|人气|热度|播放量?|信用|距离)(?:来)?"
+                   r"(?:(?:从|由)?(低到高|高到低|便宜到贵|贵到便宜|小到大|大到小))?(?:的顺序)?(?:来)?(排序|排列|排一?下序?|排个序|排|优先|排)?(?:一下)?(?:吧|啊|呀|。|\.|！|!|\s)*")
+
+
+def sort_key(text: str) -> Optional[Tuple[str, str]]:
+    """“按销量排一下”“价格从低到高” → (点哪个字, "up" / "down" / "")；不是在说排序返回 None。"""
+    m = _SORT.fullmatch(str(text or "").strip())
+    if m is None or not (m.group(2) or m.group(3)):
+        return None
+    way = m.group(2) or ""
+    return m.group(1).replace("价钱", "价格"), "up" if way in ("低到高", "便宜到贵", "小到大") else "down" if way else ""
+
+
 def cart_state(lines: Sequence[ocr.Line]) -> str:
     """加购之后屏幕上的凭据："added" 加上了 / "order" 跑到下单页去了 / "" 看不出来。"""
     texts = [ocr._norm(ln.text) for ln in lines]

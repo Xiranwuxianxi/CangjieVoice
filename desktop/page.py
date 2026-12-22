@@ -22,6 +22,7 @@ _NUM = {c: i for i, c in enumerate("零一二三四五六七八九十")}
 _NUM["两"] = 2
 _NTH = re.compile(r"(?:帮我|给我|请|你|我要|我想|就|那|呃|嗯|，|,|\s)*(?:看看?|打开|点开|点击?|播放|放|选|要)*(?:一下)?第([一二三四五六七八九十两]|\d{1,2})[个条款项张](?:视频|商品|文章|链接|结果)?([\u4e00-\u9fffA-Za-z0-9]{2,12}?)?(?:那个|吧|啊|呀|呢|。|\.|！|!|\s)*")
 _THAT = re.compile(r"(?:帮我|给我|请|你|我要|我想|就|呃|嗯|，|,|\s)*(?:看看?|打开|点开|点进|点击?|进|播放|选)(?:一下)?(那个|这个)?([\u4e00-\u9fffA-Za-z0-9]{2,14}?)(那个|这个|的)?(?:吧|啊|呀|。|\.|！|!|\s)*")
+_EXTREME = re.compile(r"(?:帮我|给我|请|你|我要|我想|就|那|呃|嗯|，|,|\s)*(?:看看?|打开|点开|点进|点击?|进|选)(?:一下)?(?:这里面?|里面|这一?页)?(最便宜|价格最低|最低价|价钱最低|最贵|价格最高|价钱最高)的?(?:那个|那一?[款件]|商品)?(?:吧|啊|呀|。|\.|！|!|\s)*")
 # 点进某一条就算办完：打开了新的一页就不用再看一轮
 OPENS_ITEM = re.compile(r"(?:帮我|给我|请|你|我要|我想|就|呃|嗯|，|,|\s)*(?:看看?|打开|点开|点进|点击?|进|播放)(?!.*(?:然后|再|，|,|加|买|搜|输入|写|发|关|多少|什么|怎么))[^？?]{2,20}")
 # 光有字判断不了的
@@ -44,6 +45,12 @@ class Item:
     title: str
     more: str
     at: Tuple[int, int]        # 点哪里
+
+
+def price(item: Item) -> Optional[float]:
+    """这一格的价钱。小数点常被认成“·”“，”；1,299 这种是千分位。"""
+    m = re.search(r"[¥￥]\s*(\d{1,3}(?:[,，]\d{3})+|\d{1,6})(?:[.·．,，](\d{1,2}))?(?![\d,，.·．万])", item.more)
+    return float(f"{re.sub(r'[^0-9]', '', m.group(1))}.{m.group(2) or 0}") if m else None
 
 
 @dataclass
@@ -79,6 +86,25 @@ class Page:
         key = ocr._norm(m.group(2))
         hits = [i for i in self.items if key in ocr._norm(i.title)] if len(key) >= 2 else []
         return hits[0] if len(hits) == 1 else None
+
+    def extreme(self, text: str) -> Optional[Tuple[Item, float, str]]:
+        """“打开最便宜的那个” → (那一格, 价钱, 最便宜 / 最贵)；有一格的价钱没认出来、或者并列，就不猜。"""
+        m = _EXTREME.fullmatch(str(text or "").strip())
+        costs = [price(i) for i in self.items]
+        if m is None or len(costs) < 2 or None in costs:
+            return None
+        low = m.group(1) in ("最便宜", "价格最低", "最低价", "价钱最低")
+        best = (min if low else max)(costs)
+        return (self.items[costs.index(best)], best, "最便宜" if low else "最贵") if costs.count(best) == 1 else None
+
+    def order(self) -> str:
+        """这一屏的价钱是怎么排的："up" 从低到高 / "down" 从高到低 / "" 看不出来（夹着广告、认错一两个不要紧）。"""
+        costs = [c for c in map(price, self.items) if c is not None]
+        pairs = [(a, b) for i, a in enumerate(costs) for b in costs[i + 1:] if a != b]
+        if len(costs) < 4 or len(pairs) < 4:
+            return ""
+        up = sum(a < b for a, b in pairs) / len(pairs)
+        return "up" if up >= 0.8 else "down" if up <= 0.2 else ""
 
     def near(self, label: str, x: int, y: int, reach: int = 130) -> bool:
         """这个位置附近真的写着 label。"""
@@ -116,8 +142,11 @@ def split(lines: Sequence[ocr.Line]) -> List[Seg]:
         for w in list(ln.words) + [None]:
             if w is None or run and w[1][0] - run[-1][1][2] > 1.1 * max(12, ln.box[3] - ln.box[1]):
                 text = ""
-                for t, _ in run:
-                    text += (" " if text and text[-1].isascii() and text[-1].isalpha() and t[:1].isascii() and t[:1].isalpha() else "") + t
+                for i, (t, b) in enumerate(run):
+                    words = text and text[-1].isascii() and text[-1].isalpha() and t[:1].isascii() and t[:1].isalpha()
+                    # “¥9.9 300+人付款”挨得近，粘在一起会读成 9.9300
+                    apart = i and text[-1].isdigit() and t[:1].isdigit() and b[0] - run[i - 1][1][2] > 0.6 * max(12, ln.box[3] - ln.box[1])
+                    text += (" " if words or apart else "") + t
                 if ocr._norm(text):
                     out.append(Seg(text, ocr.union([b for _, b in run])))
                 run = []
