@@ -48,6 +48,7 @@ from .scene import Scene, tab_title
 VOICE_URL = "http://127.0.0.1:8765"
 DEFAULT_MAX_HISTORY = 6
 HISTORY_ITEM_CHARS = 160
+NOTE_CHARS = 600        # 程序查到的事实（硬盘里找到的路径等）不截断
 DEFAULT_INPUT_GUARD_MS = 1500  # 用户最近 1.5s 内有真实键鼠活动时，禁止 drive 抢占物理键鼠（AV_INPUT_GUARD_MS=0 可关闭）
 TEXT_FIRST_MODES = ("auto", "always", "off")
 TEXT_FIRST_THRESHOLD = 0.75
@@ -170,6 +171,14 @@ def _names_it(query: str, name: str) -> bool:
 # 说“打开 / 切到 / 关掉”的话，点完要看结果才能说做好了
 _NEEDS_LOOK = re.compile(r"打开|切到|切换到|切回|回到|进入|跳到|点开|关掉|关闭|关上|关了|收起")
 _NOT_CLAIM = re.compile(r"[？?]|没|不|找不到|哪")
+# 一步都没做却说做成了：“打开了”“发出去了”。说现状的（已经开着、正在播）不算
+_CLAIMED = re.compile(r"(?:打开|开|切|回|点|关|发|送|输|填|写|放大|缩小|收起?|删|建|移|挪|复制|粘贴|存|搜|播|停|弄|搞|处理|办|改|选|装|翻)[^，,。]{0,6}了|搞定|完成")
+_STATE = re.compile(r"已经|本来|早就|一直|正在|正[开放播]|在播|开着|就在|现在就?是")
+_ORDER = re.compile(r"开|切|关|点|发|输入|填|写|放大|缩小|收|删|建|移|挪|复制|粘贴|保存|搜|找|播|放|停|改|选|装|翻|滚|进|回到|去|弄")
+# 做完必须亲眼看过结果才能说成了的事：发错人、删错东西、建错地方，光凭“按过键了”说不准
+_MUST_SEE = re.compile(r"发给|发送|发到|发条|发个|回复|提交|发布|删|清空|保存|存[到成为]|新建|建[一个]|重命名|改名|移动?到|挪到|复制到|放到.{1,12}(?:里|盘|文件夹)|安装|卸载|填")
+OPEN_SETTLE_S = 2.5            # 打开软件后，最多等它多久跑到最前面，才接着打字
+WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find)\b", re.I)
 
 TAB_MIN_SCORE = 0.5
 TAB_MARGIN = 0.12
@@ -245,7 +254,7 @@ class RunReport:
             parts.append(f"已执行 {c['executed']} 步")
         blocked = c.get("blocked", 0) + c.get("denied", 0)
         if blocked:
-            parts.append(f"{blocked} 步被安全闸门拦下")
+            parts.append(f"{blocked} 步没有确认，没做")
         if c.get("error"):
             parts.append(f"{c['error']} 步出错")
         if self.done:
@@ -476,6 +485,8 @@ class DesktopRunner:
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.can_talk = False  # 语音大脑有对话通道时设为真：规划器遇到该聊的话输出 talk 交回去
         self.memory = ""       # 用户以前告诉它的事，供规划器参考
+        self.finder = None     # callable(名字, 盘符) → [(路径, 是不是文件夹), …]：在硬盘里找，find 命令用
+        self.cancel = threading.Event()  # 用户说“停”或改口了：做到一半也马上停手，后面的不再做
         self.dialogue: List[Tuple[str, str]] = []  # 最近几轮 (用户原话, 助手回复)，由语音大脑在每次 run 前更新
         self.max_rounds = max_rounds
         self.gate = gate or ChangeGate()
@@ -1345,11 +1356,11 @@ class DesktopRunner:
         return ctx.finish()
 
     # ------------------------------------------------------------ 规划循环
-    def remember(self, history: List[str], line: str) -> None:
+    def remember(self, history: List[str], line: str, limit: int = HISTORY_ITEM_CHARS) -> None:
         """滑动窗口：只留最近 max_history 条精简摘要（每条截到 HISTORY_ITEM_CHARS 字），永不无限增长。"""
         line = re.sub(r"\s+", " ", str(line)).strip()
-        if len(line) > HISTORY_ITEM_CHARS:
-            line = line[:HISTORY_ITEM_CHARS - 1] + "…"
+        if len(line) > limit:
+            line = line[:limit - 1] + "…"
         history.append(line)
         if len(history) > self.max_history:
             del history[:-self.max_history]
@@ -1384,7 +1395,7 @@ class DesktopRunner:
         budget = self.max_rounds or (3 if mode.executes else 1)
         history: List[str] = []
         for item in initial_history or []:
-            self.remember(history, item)
+            self.remember(history, item, NOTE_CHARS)
         if initial_history:
             self.remember(history, _scene_hint(ctx.frame))
         reflect_errors = 0
@@ -1403,6 +1414,9 @@ class DesktopRunner:
             ctx.round_failed = False
             ctx.round_explored = False
             ctx.recheck = ""
+            ctx.notes = []
+            ctx.just_opened = None
+            ctx.held = 0
             ctx.can_look = rnd < budget
             ctx.round_start = len(rep.results)
             ctx.scene = self._scene()
@@ -1416,9 +1430,11 @@ class DesktopRunner:
             guard = StreamGuard()
             parser = None
             first_round_results = len(rep.results)
-            stream = None
+            stream, bad = None, 0
             tp = time.perf_counter()
             try:
+                if self.cancel.is_set():
+                    raise _Stop()
                 stream = self.planner.stream(req)
                 space = getattr(stream, "coordinate_space", None) or getattr(self.planner, "coordinate_space", "norm1000")
                 parser = LineParser(ctx.frame.width, ctx.frame.height, space, ctx.elements, source="model",
@@ -1429,10 +1445,20 @@ class DesktopRunner:
                         rep.diverged = True
                         rep.errors.append("流式分片与已执行前缀不一致（代理重试分叉），已中止")
                         break
-                    for cmd in parser.feed(new):
-                        ctx.handle(cmd)
+                    for piece in new.splitlines(keepends=True):   # 一行一行来：前一行没看懂或没做成，后面的就不能照做
+                        for cmd in parser.feed(piece):
+                            ctx.handle(cmd)
+                        if len(parser.errors) > bad:
+                            bad = len(parser.errors)
+                            if WRITE_LINE.match(parser.errors[-1][0]):
+                                ctx.round_failed = True
+                                ctx.notes.append(f"[这行没看懂，没有执行：{parser.errors[-1][0][:80]}（{parser.errors[-1][1][:50]}）；它后面的也没做]")
+                        if ctx.finished:
+                            break
                     if ctx.finished:
                         break
+                    if self.cancel.is_set():
+                        raise _Stop()
                 timing = stream.timing
                 if not ctx.finished and not rep.diverged:
                     rep.truncated = rep.truncated or timing.truncated
@@ -1482,6 +1508,8 @@ class DesktopRunner:
                     reflect_errors += 1
                     for r in errored:
                         self.remember(history, f"{r.command.to_dsl()} → error：{r.detail}")
+                    if ctx.held:
+                        self.remember(history, f"[因为上面这步没成，这一轮后面的 {ctx.held} 步都没有做]")
                     self.remember(history, f"[失败反思#{reflect_errors}] 上步执行失败，严禁重复相同命令！判断目标是网站、文件、应用还是待写文章，结合当前界面换策略重试。")
                     try:
                         ctx.frame, ctx.elements = self.observe()
@@ -1500,8 +1528,11 @@ class DesktopRunner:
                 if executed:
                     ctx.frame, ctx.elements = self.observe()
                 continue
-            if ctx.recheck and not executed:
-                self.remember(history, ctx.recheck)
+            if (ctx.recheck or ctx.notes) and not executed and (ctx.recheck or not ctx.round_failed or reflect_errors < 3):
+                reflect_errors += bool(ctx.round_failed)
+                for line in ctx.notes + [ctx.recheck]:
+                    if line:
+                        self.remember(history, line, NOTE_CHARS)
                 self.invalidate_frame()
                 ctx.frame, ctx.elements = self.observe()
                 continue
@@ -1542,8 +1573,9 @@ class DesktopRunner:
                     rep.errors.append("连续两次操作后画面没有变化，已停止重试")
                 break
             self.remember(history, f"[屏幕{'有变化' if decision.changed else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
-            if ctx.recheck:
-                self.remember(history, ctx.recheck)
+            for line in ctx.notes + [ctx.recheck]:
+                if line:
+                    self.remember(history, line, NOTE_CHARS)
             if not decision.changed:
                 cap = getattr(self.planner, "capability", None)
                 if cap is None or getattr(cap, "stuck_recovery", True):
@@ -1571,23 +1603,38 @@ class _Ctx:
         self.challenged: set = set()   # 已经让模型重新判断过的目标：再要点它就改成问用户
         self.wrote = False
         self.scene: Optional[Scene] = None   # 本轮给规划器看的窗口 / 标签页清单
+        self.just_opened: Optional[tuple] = None  # 这一轮刚 open 的：(目标, 打开前的前台窗口)
+        self.notes: List[str] = []     # 本轮查到的事实 / 没看懂的行，下一轮告诉规划器
+        self.held = 0                  # 前一步没成，跟着没做的步数
         self.recheck = ""              # 本轮的 done 没被采信，下一轮要先核对什么
         self.can_look = False          # 后面还有轮次可以再看一眼
         self.looked = False            # 已经为“打开 / 切换”多看过一眼
+        self.empty_claim = False       # 一步没做却说做成了，已经让它重来过一次
         self.doubted = False           # 已经让模型重新想过一次“已经开着了”
         self.round_start = 0
 
     def _done_check(self, text: str) -> str:
         """模型说做好了，信不信 → 空串表示可信；否则是要它下一轮先核对的话。"""
-        if not text or _NOT_CLAIM.search(text) or not self.can_look:
+        if not text or _NOT_CLAIM.search(text):
             return ""
         wrote = [r for r in self.rep.results if r.status == "executed" and r.command.is_write]
-        if self.r.retry and not wrote:
+        if self.r.retry and not wrote and self.can_look:
             self.doubted = True
             return ("[你一步都没做就说做好了，没有采信。用户刚刚才说没成，光说“已经开着”没有用：对照截图和窗口 / 标签页清单，"
                     "找到他真正要的东西切过去或点开；如果看着真的已经是了，就问他要的是哪一个，把你看到的候选说出来]")
         now = [r for r in self.rep.results[self.round_start:] if r.status == "executed" and r.command.is_write]
         said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
+        if not wrote and _CLAIMED.search(text) and not _STATE.search(text) and _ORDER.search(said) \
+                and not phonetic.related(said, self.frame.window_title or ""):
+            self.empty_claim = True
+            return ("[你说做成了，可这次一步都没有做成，没有采信。真的去做：直接 open / go / click；"
+                    "找不到就用 find 在硬盘里找，或者问用户一句具体的；确实做不了就照实说没弄成]")
+        if not self.can_look:
+            return ""
+        if not self.looked and now and _MUST_SEE.search(said) and now[-1].command.verb not in SCENE_VERBS:
+            self.looked = True
+            return ("[按键都按了，但还没看结果，这句做好了没有采信。看新截图：东西真的发出去 / 建好 / 存好 / 删掉了、位置和对象都对，才 done；"
+                    "不对就接着弄，做不成就照实说]")
         if self.looked or not now or not _NEEDS_LOOK.search(said) or now[-1].command.verb in SCENE_VERBS | {"open"}:
             return ""
         if self._landed(said, now[-1].command):
@@ -1618,6 +1665,43 @@ class _Ctx:
             return float(np.mean(np.abs(thumbnail_gray(frame.pixels) - thumbnail_gray(self.frame.pixels)))) >= 0.5
         except Exception:
             return False
+
+    def _not_ready(self, cmd: ActionCommand) -> str:
+        """刚打开了新东西，现在能不能接着打字 / 点：不能时返回原因。旧截图上的位置、还没加载好的网页都信不过。"""
+        target, before = self.just_opened
+        if cmd.verb in ("click", "double", "drag", "focus") or cmd.has_point:
+            return "刚打开新东西，旧截图上的位置不能用了"
+        if re.match(r"(?i)https?://|[\w-]+(?:\.[\w-]+)+(?:/|$)", target) and not re.match(r"[A-Za-z]:", target):
+            return "网页刚打开，还不知道光标在哪"
+        name = re.split(r"[\\/]", target.rstrip("\\/"))[-1]
+        end = time.perf_counter() + OPEN_SETTLE_S
+        while True:
+            fg = self.r._foreground_fast()
+            if fg is None or before is None or fg != before or phonetic.related(name, fg[0]) \
+                    or name.lower().split(".")[0] in f"{fg[0]} {fg[1]}".lower():
+                self.just_opened = None
+                return ""
+            if time.perf_counter() >= end or self.r.cancel.is_set():
+                return f"「{target[:20]}」还没到最前面，现在打字会打到别的窗口里"
+            time.sleep(0.1)
+
+    def _find(self, cmd: ActionCommand) -> None:
+        """find "名字" [盘]：只读地在硬盘里找，结果写进下一轮的历史。"""
+        try:
+            got = self.r.finder(cmd.text or "", cmd.label) if self.r.finder is not None else None
+        except Exception as e:  # noqa: BLE001
+            self.r.log(f"找文件失败：{type(e).__name__}: {e}")
+            got = None
+        where = f"{cmd.label} 盘" if cmd.label else "硬盘"
+        if got is None:
+            note = "[find 现在用不了，换别的办法]"
+        elif got:
+            note = f"[在{where}里找“{cmd.text}”，最像的在前：" + "；".join(f"{'文件夹' if d else '文件'} {str(p).replace(chr(92), '/')}" for p, d in got[:6]) \
+                + "。要打开就 open \"完整路径\"；分不清是哪个就问用户]"
+        else:
+            note = f"[{where}里没有叫“{cmd.text}”的文件夹或文件。别再乱找，问用户一句：在哪个盘、或者里面有什么]"
+        self.notes.append(note)
+        self._add(ActionResult(cmd, "executed" if got else "skipped", note[:200], "L0"))
 
     def _scene_action(self, cmd: ActionCommand) -> ActionResult:
         """go / minimize / maximize / close：作用于清单里的窗口或标签页，执行后核对。"""
@@ -1732,7 +1816,7 @@ class _Ctx:
     def handle(self, cmd: ActionCommand) -> None:
         if self.finished:
             return
-        if self.r.backend.emergency_stop():
+        if self.r.cancel.is_set() or self.r.backend.emergency_stop():
             self.rep.stopped = True
             self._add(ActionResult(cmd, "skipped", "急停已触发"))
             raise _Stop()
@@ -1769,7 +1853,10 @@ class _Ctx:
                 if self.doubted and self.r.retry and not self.wrote and cmd.text and not _NOT_CLAIM.search(cmd.text):
                     cmd.text = "我看着是开着的，你要的是哪一个？"
                 else:
+                    again = self.empty_claim
                     self.recheck = self._done_check(cmd.text or "")
+                    if self.recheck and self.empty_claim and (again or not self.can_look):
+                        self.recheck, cmd.text = "", "这个没弄成，你说具体点，我再找找？"   # 还是空口说做好了：替它说实话
                     if self.recheck:
                         self._add(ActionResult(cmd, "skipped", "没有凭据，先核对再说做好了", "L0"))
                         return
@@ -1778,6 +1865,24 @@ class _Ctx:
             self._add(ActionResult(cmd, "done", cmd.text or "", "L0"))
             return
 
+        if cmd.verb == "find":
+            self._find(cmd)
+            return
+        if self.mode.executes and cmd.source == "model" and self.round_failed and not self.mismatch and (cmd.is_write or cmd.verb == "wait"):
+            # 前一步没成功：窗口没打开就接着打字、点击，会打到别的地方去
+            self.held += cmd.is_write
+            self._add(ActionResult(cmd, "skipped", "前一步没成功，这一步不做", "L0"))
+            return
+        if self.mode.executes and cmd.source == "model" and self.just_opened is not None and cmd.is_write and cmd.verb != "open" \
+                and "win" not in cmd.keys:
+            why = self._not_ready(cmd)
+            if why:
+                self.round_failed = True
+                self.held += 1
+                self.notes.append(f"[{why}；这一步和后面的都没做，看新截图再接着做]")
+                self._add(ActionResult(cmd, "skipped", why, "L0"))
+                return
+        before = self.r._foreground_fast() if cmd.verb == "open" and self.mode.executes else None
         self._own_tab(cmd)
         target = self._target(cmd)
         explored = False
@@ -1790,6 +1895,7 @@ class _Ctx:
             explored = bool(name) and not phonetic.related(said, name)
             if self._closes_something_else(cmd, target, name, said):
                 self.round_failed = True
+                self.notes.append(f"[没有点「{name[:20]}」：用户没说要关东西。找不到目标就直接问他]")
                 self._add(ActionResult(cmd, "skipped", f"用户没说要关东西，不点「{name[:20]}」；找不到目标就直接问他", "L0"))
                 return
             if name and phonetic.near_miss(said, name):
@@ -1846,6 +1952,8 @@ class _Ctx:
                                    and self.safety.check(cmd, target, self.elements).verdict != "confirm")
         if cmd.is_write and target is not None and cmd.verb in ("click", "focus", "type", "double"):
             self.focused = target
+        if cmd.verb == "open" and res.status == "executed":
+            self.just_opened = (cmd.text or "", before)
         self._add(res)
 
     def finish(self) -> RunReport:

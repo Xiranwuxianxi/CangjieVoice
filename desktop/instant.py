@@ -126,8 +126,15 @@ class InstantRouter:
         if re.fullmatch(r"(?:最小化窗口|窗口最小化)", low):
             return InstantMatch("minimize-window", ["press win+down" if not mac else "press cmd+m"])
 
-        if re.fullmatch(r"(?:显示|回到|返回|看看?)桌面|(?:把)?(?:所有|全部)(?:的)?窗口(?:都|全部?)?(?:最小化|收起来)|最小化(?:所有|全部)(?:的)?窗口|show desktop", low):
+        if re.fullmatch(r"(?:显示|回到|返回|看看?)桌面|(?:把)?(?:所有|全部)(?:的)?窗口(?:都|全部?)?(?:最小化|收起来)|(?:把)?窗口(?:都|全部?|全都)(?:给我)?(?:最小化|收起来|收了)|最小化(?:所有|全部)(?:的)?窗口|show desktop", low):
             return InstantMatch("show-desktop", ["press win+d" if not mac else "press f11"])
+
+        # 整台电脑的音量（说明了是“电脑 / 系统”的；没说明的是调助手自己的声音）
+        m = re.fullmatch(r"(?:把)?(?:电脑|系统|windows)(?:的)?(?:(?:声音|音量)(?:给我)?(?:调|开|弄)?(?:得)?(大|高|小|低)(?:一?点�?|一些)?|(取消静音|静音))", low)
+        if m and not mac:
+            if m.group(2):
+                return InstantMatch("system-mute", ["press volumemute"])
+            return InstantMatch("system-volume", ["press " + ("volumeup" if m.group(1) in "大高" else "volumedown")] * 5)
 
         # 媒体快捷键仅在浏览器或已知播放器的前台窗口中生效。
         media = browser or any(p in (proc or "").lower() for p in ("vlc", "potplayer", "mpv", "mplayer"))
@@ -245,6 +252,8 @@ class InstantRouter:
             target = re.sub(r"(?<=[^这那])(?:这边|那边|这儿|那儿|这里|那里)(?:啊|呀|吧)?$", "", target)  # “打开谷歌这边”
             if not target or len(target) > 60 or re.search(r"[，,；;。]{1,}|[|&<>`$]", target):
                 return None
+            if re.search(r".{2,}(?:看看|看一下|算一?下|算算|搜一?下|搜索(?!栏|框)|查一?下|找一?下|写上|写一|输入(?!法)|帮我|告诉我|播放(?!器)|放一?首)", target):
+                return None   # “打开计算器算一下……”：后面还有事，整句不是一个软件名
             if re.fullmatch(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?", target, re.I) and not target.startswith("http"):
                 target = "https://" + target
             return InstantMatch("open", [f"open {_q(target)}"])

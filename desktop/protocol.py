@@ -342,7 +342,7 @@ class ElementTable:
 WRITE_VERBS = frozenset({"click", "double", "move", "drag", "scroll", "type", "press", "open", "focus",
                          "go", "minimize", "maximize", "restore", "close"})  # 后五个作用于窗口 W2 / 标签页 T5
 SCENE_VERBS = frozenset({"go", "minimize", "maximize", "restore", "close"})
-ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think", "talk"}  # talk：这句不用动手，交给语音大脑好好聊
+ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think", "talk", "find"}  # talk：这句不用动手，交给语音大脑好好聊；find：在硬盘里找，只读
 
 
 @dataclass
@@ -353,7 +353,7 @@ class ActionCommand:
     x2: Optional[int] = None
     y2: Optional[int] = None
     text: Optional[str] = None
-    keys: Tuple[str, ...] = ()
+    keys: Tuple[str, ...] = ()       # press 的按键；click 时是按住不放的键（ctrl / shift 多选）
     direction: Optional[str] = None  # scroll: up/down/left/right
     amount: int = 0                   # scroll 格数
     button: str = "left"
@@ -382,6 +382,7 @@ class ActionCommand:
             if not self.has_point:
                 return v
             suffix = f" {self.button}" if v == "click" and self.button != "left" else ""
+            suffix += "".join(f" {k}" for k in self.keys) if v == "click" else ""
             return f"{v} {self.x} {self.y}{suffix}"
         if v == "drag":
             return f"drag {self.x} {self.y} {self.x2} {self.y2}"
@@ -397,6 +398,8 @@ class ActionCommand:
             return f"wait {self.seconds:g}"
         if v == "open":
             return f"open {q(self.text)}"
+        if v == "find":
+            return f"find {q(self.text)}" + (f" {self.label}" if self.label else "")
         if v in SCENE_VERBS:
             return f"{v} {self.text}" + (f" {q(self.label)}" if self.label else "")
         if v in ("say", "think"):

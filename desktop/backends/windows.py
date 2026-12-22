@@ -80,8 +80,9 @@ VK: Dict[str, int] = {
     "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
     "=": 0xBB, "+": 0xBB, "-": 0xBD, ",": 0xBC, ".": 0xBE, "/": 0xBF, ";": 0xBA, "`": 0xC0,
     "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE, "capslock": 0x14, "printscreen": 0x2C,
+    "menu": 0x5D, "volumemute": 0xAD, "volumedown": 0xAE, "volumeup": 0xAF, "medianext": 0xB0, "mediaprev": 0xB1, "playpause": 0xB3,
 }
-EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B}
+EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5D, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB3}
 TYPE_FOCUS_DELAY = 0.065  # 点输入框后等焦点落稳再打字（现代浏览器 / Electron 输入框 15ms 来不及，会丢首字）
 APP_ALIASES = {"记事本": "notepad", "计算器": "calc", "画图": "mspaint", "资源管理器": "explorer",
                "文件管理器": "explorer", "任务管理器": "taskmgr", "命令提示符": "cmd", "设置": "ms-settings:"}
@@ -899,9 +900,16 @@ class WindowsBackend(DesktopBackend):
                     time.sleep(0.035)
         if v in ("click", "double", "focus"):
             count = 2 if v == "double" else 1
-            if cmd.has_point:
-                self._click_at(px, py, cmd.button, count)
-                return f"SendInput {v} @ {px},{py}"
+            held = [vk_for(k) for k in cmd.keys] if v == "click" else []   # 按住 ctrl / shift 再点：多选
+            if held:
+                self._send([self._key(vk, 0, 0) for vk in held])
+            try:
+                if cmd.has_point:
+                    self._click_at(px, py, cmd.button, count)
+                    return f"SendInput {v} @ {px},{py}" + "".join(f" +{k}" for k in cmd.keys if held)
+            finally:
+                if held:
+                    self._send([self._key(vk, 0, KEYEVENTF_KEYUP) for vk in reversed(held)])
             self._click(cmd.button, count)
             return f"SendInput {v}（原地）"
         if v == "move":
@@ -911,11 +919,13 @@ class WindowsBackend(DesktopBackend):
             down, up = MOUSE_BUTTONS["left"]
             self._move_to(cmd.x, cmd.y)
             self._send([self._mouse(down)])
+            time.sleep(0.08)      # 太快的拖动，文件管理器和网页都不认：按住一下、慢慢走、到了停一下再松
             w, h = self.screen_size()
-            for t in (0.25, 0.5, 0.75, 1.0):
+            for t in (0.03, 0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1.0):
                 ax, ay = absolute_coords(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t, w, h)
                 self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)])
-                time.sleep(0.02)
+                time.sleep(0.03)
+            time.sleep(0.12)
             self._send([self._mouse(up)])
             return f"SendInput drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
         if v == "scroll":
@@ -1113,6 +1123,12 @@ class WindowsBackend(DesktopBackend):
                 creationflags=0x08000000,  # CREATE_NO_WINDOW
             )
             detail = f"Launch {t}"
+        elif resolved.kind == "path" and os.path.isdir(t):
+            from ..explorer import open_folder   # 已经开着就把那个窗口拿到最前面，不再多开一个
+            r = open_folder(t)
+            if not r.get("ok"):
+                raise OSError(str(r.get("error") or "文件夹打不开"))
+            return f"OpenFolder {t}" + ("" if r.get("brought_to_front", True) else "（打开了，但没能放到最前面）")
         else:
             os.startfile(t)  # noqa: S606  目标已经过 SafetyGate
             detail = f"ShellExecute {t}"

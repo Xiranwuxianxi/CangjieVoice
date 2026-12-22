@@ -151,7 +151,7 @@ class SafetyGate:
         if cmd.verb == "open" and cmd.text:
             t = cmd.text.strip()
             m = _URL_SCHEME.match(t)
-            scheme = m.group(1).lower() if m and not re.match(r"^[a-z]:\\", t, re.I) else None
+            scheme = m.group(1).lower() if m and not re.match(r"^[a-z]:(?:[\\/]|$)", t, re.I) else None
             if scheme and scheme not in ("http", "https"):
                 return SafetyDecision("confirm", "L2", f"打开非 http(s) 链接（{scheme}:）")
             # 网址只看路径部分（example.com 的 .com 是域名，不是 COM 可执行文件）

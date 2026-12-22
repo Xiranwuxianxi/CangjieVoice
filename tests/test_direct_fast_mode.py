@@ -614,7 +614,7 @@ class DirectIsolationRegression(unittest.TestCase):
         brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig())
         with mock.patch("desktop.backends.create_backend", return_value=FakeBackend()), mock.patch("desktop.runner.DesktopRunner") as factory:
             brain._get_desktop_runner()
-        self.assertEqual(factory.call_args.kwargs["max_rounds"], 8)
+        self.assertEqual(factory.call_args.kwargs["max_rounds"], 20)
         self.assertEqual(factory.call_args.kwargs["input_guard_ms"], 0)
         self.assertEqual(factory.call_args.kwargs["text_first"], "off")
 

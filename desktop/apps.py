@@ -22,7 +22,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 CACHE_TTL_S = 300.0
 
-_URL_RE = re.compile(r"^(?:https?://|ms-settings:|shell:)", re.I)
+_URL_RE = re.compile(r"^(?:https?://|ms-settings:|ms-windows-store:|shell:)", re.I)
 _DOMAIN_RE = re.compile(r"^(?:[\w-]+\.)+(?:com|cn|org|net|io|ai|dev|app|edu|gov|co|me|tv|cc|gg|xyz|top)(?:/\S*)?$", re.I)
 
 
@@ -33,6 +33,21 @@ def _normalize_spoken_domain(raw: str) -> str:
     host, suffix = match.groups()
     domain = f"{host.lower()}.{suffix.lower()}"
     return "x.com" if domain == "x.co" else domain
+
+
+def _same_app(key: str, name: str) -> bool:
+    """有名有姓的软件不拿名字更长的另一个顶替：没装微信时，“打开微信”不能打开“微信开发者工具”。"""
+    rest = name.replace(key, "", 1)
+    return bool(re.fullmatch(r"(?:专业|桌面|电脑|个人|旗舰|国际|最新)*版?(?:v?[0-9a-z.]*)|(?:microsoft|google|windows|adobe|mozilla|tencent|腾讯|微软|office)*", rest)) \
+        or (key.isascii() and rest.isascii())
+
+
+def _whole_word(key: str, label: str) -> bool:
+    """英文短名要对上整个单词的开头：“opc” 不能算作 Remote Deskt·op C·onnection。"""
+    if not key.isascii():
+        return True
+    words = [w for w in re.split(r"[^0-9a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", label or "").lower()) if w]
+    return any("".join(words[i:]).startswith(key) for i in range(len(words)))
 
 
 def norm_key(text: str) -> str:
@@ -101,6 +116,21 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
     "画图": {"win32": ("mspaint",), "darwin": ("Preview",), "linux": ("gimp", "kolourpaint")},
     "资源管理器": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")},
     "文件管理器": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")},
+    **{k: {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")}
+       for k in ("文件资源管理器", "windows资源管理器", "我的电脑", "此电脑", "这台电脑", "fileexplorer", "explorer")},
+    **{k: {"win32": (v,)} for ks, v in (
+        ("蓝牙 蓝牙设置", "ms-settings:bluetooth"), ("wifi wifi设置 无线网络 网络设置 无线设置", "ms-settings:network-wifi"),
+        ("显示设置 屏幕设置 分辨率设置", "ms-settings:display"), ("声音设置 音量设置", "ms-settings:sound"),
+        ("个性化 个性化设置 壁纸设置 换壁纸", "ms-settings:personalization-background"), ("打印机 打印机设置", "ms-settings:printers"),
+        ("默认应用 默认应用设置", "ms-settings:defaultapps"), ("应用管理 已安装的应用 卸载软件 卸载程序", "ms-settings:appsfeatures"),
+        ("系统更新 windows更新", "ms-settings:windowsupdate"), ("电源设置 睡眠设置", "ms-settings:powersleep"),
+        ("存储设置", "ms-settings:storagesense"), ("通知设置", "ms-settings:notifications"), ("输入法设置 语言设置", "ms-settings:regionlanguage"),
+        ("时间设置 日期设置", "ms-settings:dateandtime"), ("应用商店 微软商店 windows商店", "ms-windows-store:")) for k in ks.split()},
+    "便笺": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺")},
+    "便签": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺")},
+    "回收站": {"win32": ("shell:RecycleBinFolder",)},
+    "控制面板": {"win32": ("control",)},
+    "截图工具": {"win32": ("SnippingTool", "截图工具")},
     "文件夹": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin")},
     "finder": {"darwin": ("Finder",), "win32": ("explorer",)},
     "arke": {"win32": ("Arke", "arke")},
@@ -311,8 +341,10 @@ class AppIndex:
             try:
                 cp = subprocess.run(
                     ["powershell", "-NoProfile", "-Command",
+                     "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "   # 中文系统默认按 GBK 输出，“照片”“时钟”会变成乱码
                      "Get-StartApps | ForEach-Object { \"$($_.Name)`t$($_.AppID)\" }"],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3.0,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6.0,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 tmp = []
                 for line in cp.stdout.splitlines():
@@ -384,7 +416,7 @@ class AppIndex:
         for ck in cand_keys:
             if len(ck) < 2:
                 continue
-            hits = [(len(ek), app) for ek, app in self._entries if ek.startswith(ck)]
+            hits = [(len(ek), app) for ek, app in self._entries if ek.startswith(ck) and (ck not in APP_ALIAS_TABLE or _same_app(ck, ek))]
             if hits:
                 hits.sort(key=lambda t: t[0])
                 return hits[0][1]
@@ -392,7 +424,8 @@ class AppIndex:
         for ck in cand_keys:
             if len(ck) < 2:
                 continue
-            hits = [(len(ek), app) for ek, app in self._entries if ck in ek]
+            hits = [(len(ek), app) for ek, app in self._entries if ck in ek and _whole_word(ck, app.label)
+                    and (ck not in APP_ALIAS_TABLE or _same_app(ck, ek))]
             if hits:
                 hits.sort(key=lambda t: t[0])
                 return hits[0][1]
@@ -414,6 +447,8 @@ class AppIndex:
         if key in SITE_ALIASES:
             return ResolvedApp("url", SITE_ALIASES[key], raw)
         # 显式存在的本地文件路径或常见用户文件夹别名（下载/桌面/文档/图片/XX文件夹）
+        if re.fullmatch(r"[A-Za-z]:", raw):
+            raw += "\\"   # “D:” 会打开程序当前所在的目录，不是盘根目录
         if os.path.exists(raw):
             return ResolvedApp("path", raw, raw)
         from . import explorer as _exp

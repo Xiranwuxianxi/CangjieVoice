@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
@@ -39,6 +39,8 @@ import asr_names  # noqa: E402
 import memory as mem  # noqa: E402
 import settings_store  # noqa: E402
 import converse  # noqa: E402
+import finder  # noqa: E402
+import power  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
@@ -71,7 +73,16 @@ ANSWER_MAX = 160    # 没动手、是在回答问题：完整说出来，绝不�
 DIALOGUE_TURNS = 6      # 给桌面规划器看的最近对话轮数
 DIALOGUE_TTL_S = 300    # 超过多久的对话不再参考
 FRAGMENT_TTL_S = 15     # 没有回应的半句话 / 噪音只参考这么久
-BRIEF_ASK_MAX = 30  # 需要用户回答的问句上限
+BRIEF_ASK_MAX = 60  # 需要用户回答的问句上限：带着候选问，截掉就没法选了
+STILL_AT_IT_S = 10  # 干活超过这么久还没吭声，说一句“还在弄”
+WRONG_ONE_S = 60    # 打开之后多久内说“不是这个”，算是要换同名的另一个
+
+# 正在动手时又说话：叫停、改口，马上停手；别的话排队，做完手上的接着做
+_HALT = re.compile(r"(?:(?:停|停下来?|停一下|别动|别弄|别点|别搞|住手|算了|取消|不用|不弄|不要|等等|等一?下|等会儿?|先别[动弄点]?|先等等|stop|wait|hold on|cancel)[了吧啊呀，,。.!！\s]*)+", re.I)
+_CHANGE = re.compile(r"^(?:啊|哦|诶|哎|嗯|，|,|\s)*(?:不对|不是|错了|搞错|弄错|点错|换成|改成|我说的是|我是说|我要的是|应该是|不要|别(?!人|的)|先别|停)")
+_NOT_THERE = re.compile(r"没(?:有)?(?:给我)?(?:打开|开|看[到见]|出来|反应|动静|弹出来)|哪儿?呢|在哪[里儿]?[啊呀]?$|看不[到见]")
+_YES_DO = re.compile(r"^(?:对|是|是的|嗯+|好|好的|确定|确认|可以|行|没错|关|关吧|关机|重启吧?|要|要的|保存(?:好)?了)[吧啊呀的了，,。.!！\s]*(?:关吧?|关机|重启)?[吧。.!！\s]*$")
+_WRONG_ONE = re.compile(r"不是(?:这个|它|这里|这儿)?|不对|错了|另[外一]+个|换一个|开错")
 
 
 _FAILED = re.compile(r"(?<!有)没(?!问题|关系|事)|[关点打找看切选输播放删拖拉搜登做弄]不[了到开掉上动]|失败|无法|(?<!能)不能|不行|不支持|不成功")
@@ -157,8 +168,18 @@ def _brief(text: str, limit: int = BRIEF_MAX) -> str:
 _GENERIC = re.compile(r"(?:好的?，?)?(?:都|已经?|帮你|给你)*(?:弄|处理|搞|做|操作)?(?:好|定|完成|完)(?:了|啦)?")
 
 
+_DID_KEYS = {"undo": "撤回去了。", "redo": "恢复了。", "copy": "复制了。", "paste": "贴上了。", "save": "存了。", "select-all": "全选上了。",
+             "show-desktop": "都收起来了。", "system-volume": "音量调了一格。", "system-mute": "静音切换了。", "zoom-in": "放大了。",
+             "zoom-out": "缩小了。", "zoom-reset": "恢复原来大小了。", "back": "退回去了。", "forward": "往前了。", "reload": "刷新了。",
+             "new-tab": "新标签页开好了。", "close-tab": "这页关掉了。", "clear-field": "清空了。", "type-text": "写上了。", "replace-text": "换好了。",
+             "maximize-window": "放大了。", "minimize-window": "收起来了。"}
+
+
 def _did(report) -> str:
     """刚才到底做成了什么（照着真实执行的步骤说）：用来代替一句空的“好了”。说不清就返回空串。"""
+    label = (getattr(report, "timing", None) or {}).get("instant") if isinstance(getattr(report, "timing", None), dict) else None
+    if label in _DID_KEYS:
+        return _DID_KEYS[label]
     cmd = next((r.command for r in reversed(getattr(report, "results", None) or [])
                 if getattr(r, "status", "") == "executed" and getattr(getattr(r, "command", None), "is_write", False)), None)
     if cmd is None:
@@ -180,6 +201,7 @@ _COMPLAIN = re.compile(
     r"没有?(?:给我|帮我)?(?:真的?)?(?:打开|点开|开|切|关|成功|反应|动静|弄|点[到中]|点|变|生效|用|搜|发|播|看[到见])|(?<!是)不是(?!吗|吧|很|太)|不对|"
     r"(?:打|点|开|搞|弄|又|都)错|错了|还是(?:没|不|那)|还没|根本|我说的?是|我是说|我要的是|说了.{0,3}遍|假的|骗")
 # 本来就会连着说好几遍的话（一直往下翻、下一个、再大声点）：重复不代表没做对
+_DICTATE = re.compile(r"^(?:帮我|请|再|然后|,|，)*(?:输入|写上|写|打字|打上|填上|填|键入|记下|搜索?|发送?)")
 _AGAIN_OK = re.compile(r"翻|滚|滑|下一|上一|下个|上个|再|继续|快进|快退|后退|前进|音量|声音|大一?点|小一?点|放大|缩小|刷新|撤销|往[上下左右]|退格|删|"
                        r"^(?:好|对|是|嗯|行|可以|确认|确定|谢谢|你好|在吗)")
 
@@ -567,6 +589,15 @@ class FastVoiceBrain:
         self._talked: Tuple[float, str] = (-1e9, "")  # 上次聊天的时间和我说的话
         self._to_learn: List[Tuple[str, str]] = []
         self._folders: Tuple[float, str, list] = (-1e9, "", [])
+        self.finder: Optional[Callable] = None  # 在硬盘里找文件夹 / 文件（finder.search）；只有真实对话才接上
+        self.opener: Callable = finder.open_hit
+        self.power_fn: Callable = power.run             # 锁屏、关机
+        self._sure: Optional[tuple] = None              # (时刻, 动作)：刚问了“要关机吗”，等他点头
+        self._ask: Optional[finder.Ask] = None          # 刚问了用户“要哪个 / 在哪个盘”，等他回答
+        self._opened: Optional[tuple] = None            # (时刻, 要找的, 打开的, 其余同名的)
+        self._folder_now: Tuple[float, str] = (-1e9, "")  # 刚替用户打开的文件夹
+        self._acting = False                            # 正在动手（规划器在跑）
+        self._halted = -1e9                             # 上次被用户叫停的时刻
         self._stop_talk = threading.Event()   # 用户插话：立刻停下，不再往下说
         self._hearing = ""                    # 正在回答的这句话
         self.busy = False   # 正在处理一句话（run_loop 设置）：后台的 ScreenWords 这时不读屏幕
@@ -625,7 +656,7 @@ class FastVoiceBrain:
             planner=planner,
             mode=ExecutionMode.parse(self.config.desktop_mode),
             confirm=self.confirm_fn,
-            max_rounds=8, input_guard_ms=0,
+            max_rounds=20, max_history=24, input_guard_ms=0,   # 像人一样把一件多步的事做完；画面两次没动静就会停
             text_first="off" if self.config.desktop_always else "auto",
         )
         try:  # 系统媒体会话：播放/暂停幂等、点开视频后按真实播放状态立即完成（非 Windows 自动停用）
@@ -788,6 +819,175 @@ class FastVoiceBrain:
         """用户插话了（text 是他新说的话，None 表示刚打断还没听完）：正在说的、正在想的都停下。"""
         if text is None or text.strip() not in self._hearing:  # 服务会把连着的几句合成一句交过来，那几句不算插话
             self._stop_talk.set()
+            if text and self._acting and (_HALT.fullmatch(text.strip()) or _CHANGE.search(text)):
+                cancel = getattr(self._desktop_runner, "cancel", None)
+                if cancel is not None:
+                    self._halted = self.clock()
+                    cancel.set()
+
+    # ------------------------------------------------------------ 硬盘里的文件夹和文件：直接找，找不准就问
+
+    def _on_screen(self, name: str) -> bool:
+        """屏幕上就有叫这个名字的东西（网页里的、软件里的）：那多半说的是它，不是硬盘里的。"""
+        try:
+            _, elements = self._get_desktop_runner().observe()
+            return any(finder.likeness(name, e.name) >= finder.SURE for e in elements)
+        except Exception:
+            return False
+
+    def _known_app(self, name: str) -> bool:
+        """是装着的软件 / 常用网站，或者开着的窗口、标签页的名字：那就不是在说硬盘里的文件夹。"""
+        try:
+            from desktop import apps
+            app, key = apps.default_index().resolve(name), apps.norm_key(name)
+            if app.kind not in ("raw", "app_name") and (key in apps.APP_ALIAS_TABLE or key in apps.SITE_ALIASES or app.kind == "url"
+                                                        or finder.likeness(name, app.label) >= 0.9):
+                return True
+            scene = self._get_desktop_runner()._scene()
+            return scene is not None and any(finder.likeness(name, p) >= 0.9 for _, n in scene.names() for p in [n, *re.split(r"\s[-–—|·]\s", n)])
+        except Exception:
+            return False
+
+    def _front_folder(self) -> str:
+        """正开着的文件夹：刚打开的那个，或者最前面的文件夹窗口。"""
+        at, path = self._folder_now
+        try:
+            from desktop import explorer
+            w = self._front_window()
+            if w and (explorer.is_explorer_window(w) or explorer.is_arke_window(w)):
+                if self.clock() - at < 30 and os.path.basename(path.rstrip("\\/")).lower() in str(w.get("title") or "").lower():
+                    return path
+                got = self._opened_folders(str(w.get("title") or ""))
+                return str(got[0]["path"]) if got else ""
+        except Exception as e:  # noqa: BLE001
+            print(f"看前台文件夹失败：{type(e).__name__}", flush=True)
+        return ""
+
+    def _files(self, text: str, say_fn, record_fn, t0: float):
+        """这句话是在找 / 打开硬盘里的东西、或者在回答刚才的问题时，就地办了。
+        返回结果；("go", 剩下的要求, 给规划器的说明) 表示打开了、还有后续；None 表示跟这个无关。"""
+        if self.finder is None or not self.config.desktop_enabled or not ExecutionMode.parse(self.config.desktop_mode).executes:
+            return None
+        ask, self._ask = self._ask, None
+        sure, self._sure = self._sure, None
+        what = power.parse(text)
+        if sure is not None and self.clock() - sure[0] < 20 and (_YES_DO.match(text.strip()) or what == sure[1]):
+            what = sure[1]
+        elif what in power.NAMES:   # 没保存的会丢，听错了也麻烦：先问
+            self._sure = (self.clock(), what)
+            return self._answered(text, f"要{power.NAMES[what]}吗？没保存的东西会丢。", say_fn, record_fn, t0)
+        elif sure is not None and re.match(r"^(?:不|别|算了|取消)", text.strip()):
+            return self._answered(text, "好，不动它。", say_fn, record_fn, t0)
+        if what:
+            try:
+                reply = self.power_fn(what)
+            except Exception as e:  # noqa: BLE001
+                print(f"电源操作失败：{type(e).__name__}", flush=True)
+                reply = None
+            return self._answered(text, "这个没弄成。" if reply is None else reply, say_fn, record_fn, t0)
+        want = hit = None
+        rest_of: List[finder.Hit] = []
+        if ask is not None and self.clock() - ask.at <= finder.ASK_TTL_S:
+            got = finder.answer(ask, text, self.finder)
+            if got == "":
+                return self._answered(text, "好，不找了。", say_fn, record_fn, t0)
+            if isinstance(got, finder.Ask):
+                return self._ask_back(text, got, say_fn, record_fn, t0)
+            if got is not None:
+                hit, want, rest_of = got, ask.want, ask.options
+        last = self._opened
+        if hit is None and last is not None and self.clock() - last[0] < WRONG_ONE_S and len(text) <= 24 and _WRONG_ONE.search(text) \
+                and finder.parse(text, asked=True) is None:
+            self._opened = None
+            others = finder.others(last[3], last[2])
+            if not others:
+                return self._ask_back(text, finder.Ask(replace(last[1], drive=""), [], tries=2), say_fn, record_fn, t0)
+            if len(others) > 1:
+                return self._ask_back(text, finder.Ask(last[1], others), say_fn, record_fn, t0)
+            hit, want, rest_of = others[0], last[1], last[3]
+        recent = last is not None and self.clock() - last[0] < WRONG_ONE_S
+        if hit is None and recent and len(last) < 5 and len(text) <= 14 and _NOT_THERE.search(text):   # “没看见”：再把它拿到最前面，看看到底成没成
+            self._opened = (self.clock(), *last[1:4], True)   # 又说一遍就换规划器看着屏幕查
+            hit, want, rest_of = last[2], last[1], last[3]
+            try:
+                front = self.opener(hit)
+            except Exception:  # noqa: BLE001
+                front = False
+            reply = f"{hit.where()} 在最前面了，你看。" if front else f"{hit.where()} 开着，可我没能把它弄到最前面，你看看任务栏。"
+            self._log_steps(text, reply, f'open "{hit.path}"')
+            return self._answered(text, reply, say_fn, record_fn, t0)
+        if hit is None:
+            want = finder.parse(text, asked=ask is not None or recent)
+            if want is None:
+                want = finder.parse_bare(text)
+                if want is not None and (self._known_app(want.name) or self._on_screen(want.name)):
+                    want = None
+            if want is None:
+                near = self._front_folder() if finder.OPEN.match(text) else ""
+                hit = finder.children(near, text) if near else None
+                if hit is None:
+                    return None
+                want = finder.Want(name=hit.name, folder=hit.folder)
+            elif not want.name:
+                root = f"{want.drive}:\\"
+                have = [d[0].upper() for d in finder.drives()]
+                if have and want.drive not in have:
+                    return self._answered(text, f"这台电脑没有 {want.drive} 盘，有 {'、'.join(have)}。", say_fn, record_fn, t0)
+                hit = finder.Hit(root, 1.0, 0)
+            else:
+                timer = threading.Timer(1.2, lambda: say_fn("我找找。", False, False))
+                timer.daemon = True
+                timer.start()
+                try:
+                    bare = not want.sure and want.folder is None
+                    found = self.finder(want, near=self._folder_now[1], **({"depth": finder.DEPTH} if bare else {}))
+                    if bare:
+                        found = [h for h in found if h.score >= 0.95]
+                finally:
+                    timer.cancel()
+                hit, options = finder.choose(found)
+                rest_of = found
+                if hit is None:
+                    if not want.sure or self._on_screen(want.name):
+                        return None   # 说的可能是屏幕上、网页里的东西：交给看屏幕的那一路
+                    return self._ask_back(text, finder.Ask(want, options), say_fn, record_fn, t0)
+        try:
+            front = self.opener(hit)
+        except Exception as e:  # noqa: BLE001
+            print(f"打开失败：{type(e).__name__}: {e}", flush=True)
+            return self._answered(text, f"{hit.where()}找到了，但是打不开。", say_fn, record_fn, t0)
+        self._opened = (self.clock(), want, hit, rest_of)
+        self._folder_now = (self.clock(), hit.path if hit.folder else os.path.dirname(hit.path))
+        self._folders = (-1e9, "", [])
+        reply = f"{'找到了，' if want.find else ''}{hit.where()} 打开了{'。' if front else '，不过没弹到最前面。'}"
+        if hit.folder is False and os.path.splitext(hit.path)[1].lower() in finder.RISKY:
+            reply = f"{hit.where()}找到了，是个程序，要运行你说一声。"
+        self._log_steps(text, reply, f'open "{hit.path}"')
+        if want.rest and (converse.tell_after(text) or converse.route(want.rest) == "talk"):
+            res = self._talk(text, say_fn, record_fn, t0, after=True)
+            return res if "act" not in res else self._answered(text, reply, say_fn, record_fn, t0)
+        if want.rest:
+            path = hit.path.replace("\\", "/")
+            return "go", want.rest, f'[程序已经替用户打开了 {path}，不要再打开一遍。用户的原话是“{text[:80]}”，现在接着做后面的：{want.rest[:80]}]'
+        return self._answered(text, reply, say_fn, record_fn, t0)
+
+    def _ask_back(self, text: str, ask: "finder.Ask", say_fn, record_fn, t0: float) -> dict:
+        ask.at, self._ask = self.clock(), ask
+        return self._answered(text, ask.question(), say_fn, record_fn, t0)
+
+    def _answered(self, text: str, reply: str, say_fn, record_fn, t0: float) -> dict:
+        if reply:
+            say_fn(reply, False, False)
+        self._remember(text, reply or "（照做了）")
+        self._dialogue = (self._dialogue + [(self.clock(), text, reply)])[-DIALOGUE_TURNS * 2:]
+        self._last_desktop_task = (text, self.clock())
+        if record_fn is not None and reply:
+            record_fn(reply)
+        ms = round((self.clock() - t0) * 1000.0, 1)
+        return {"reply": reply, "instant": True, "files": True, "first_token_ms": ms, "first_clause_ms": ms, "total_ms": ms, "clauses": [reply] if reply else []}
+
+    def _log_steps(self, text: str, reply: str, steps: str) -> None:
+        self._attempts = [{"at": self.clock(), "user": text, "reply": reply, "steps": steps}]
 
     def _model(self, payload: dict, stop: Optional[threading.Event] = None) -> Iterator[str]:
         """按给定内容问一次模型，流式给出正文；stop 置位就立刻断开。"""
@@ -867,7 +1067,7 @@ class FastVoiceBrain:
         try:
             w = self._front_window()
             front = f"{w.get('process') or ''} {w.get('title') or ''}".strip()
-            path = folders.named(text)
+            path = self._folder_now[1] if self.clock() - self._folder_now[0] < 20 else folders.named(text)   # 刚替他打开的，说的就是它
             is_folder = bool(w) and (explorer.is_explorer_window(w) or explorer.is_arke_window(w))
             if path is None and converse.about_files(text, is_folder):
                 opened = self._opened_folders(str(w.get("title") or ""))
@@ -1091,6 +1291,12 @@ class FastVoiceBrain:
         """先试秒通道，默认用截图规划，显式关闭后可走纯文本流式回复。"""
         t0 = self.clock()
         self._last_instant_error = ""
+        text_in = user_text
+        user_text = finder.join_letters(user_text) if not _DICTATE.search(user_text) else user_text
+        self._hearing = text_in
+        if self.clock() - self._halted < 8 and _HALT.fullmatch(user_text.strip()):
+            self._halted = -1e9
+            return self._answered(user_text, "好，停了。", say_fn, record_fn, t0)
         last_task = self._last_desktop_task
         short_text = user_text.strip().rstrip("。.!！?？~～").rstrip()
         follow = bool(
@@ -1098,7 +1304,13 @@ class FastVoiceBrain:
             and len(short_text) <= 24
             and (_COURTESY_HELLO.fullmatch(short_text) or _DESKTOP_FOLLOW_RE.search(short_text))
         )
-        retry = self._retry_note(user_text, t0)
+        done = self._files(user_text, say_fn, record_fn, t0)
+        if isinstance(done, dict):
+            return done
+        opened_note = ""
+        if done is not None:
+            _, user_text, opened_note = done
+        retry = "" if opened_note else self._retry_note(user_text, t0)
         self._instant_report = None
         chat_ok = self.config.desktop_always and bool(self.config.base_url and self.config.api_key)
         kind = converse.route(user_text, t0 - self._talked[0], self._talked[1]) if chat_ok and not retry else ""
@@ -1147,12 +1359,21 @@ class FastVoiceBrain:
                 else:
                     say_fn(ack, False, False)
             first_ms = round((self.clock() - t0) * 1000.0, 1)
+            teller = _Teller(say_fn)
             try:
                 runner = self._get_desktop_runner()
                 runner.dialogue = self._recent_dialogue()
                 runner.retry = retry
                 runner.can_talk = chat_ok
                 runner.memory = self.memory.lines() if self.memory is not None else ""
+                still = threading.Timer(STILL_AT_IT_S, teller.still)
+                still.daemon = True
+                if self.finder is not None:   # 真实对话
+                    runner.voice = teller
+                    runner.cancel.clear()
+                    runner.finder = finder.lookup
+                    still.start()
+                self._acting = True
                 mode = ExecutionMode.parse(self.config.desktop_mode)
                 router = getattr(runner, "router", None)
                 use_planner = follow or bool(
@@ -1162,11 +1383,11 @@ class FastVoiceBrain:
                     if use_planner and hasattr(runner, "router"):
                         runner.router = None
                     kwargs = {"mode": mode}
-                    if self._last_instant_error:
+                    if self._last_instant_error or opened_note:
                         params = inspect.signature(runner.run).parameters
                         accepts_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
                         if accepts_kwargs or "initial_history" in params:
-                            kwargs["initial_history"] = [self._last_instant_error]
+                            kwargs["initial_history"] = [x for x in (opened_note, self._last_instant_error) if x]
                         if accepts_kwargs or "use_instant" in params:
                             kwargs["use_instant"] = False
                         elif hasattr(runner, "router"):
@@ -1174,10 +1395,16 @@ class FastVoiceBrain:
                             use_planner = True
                     report = runner.run(target, **kwargs)
                 finally:
+                    self._acting = False
+                    still.cancel()
                     runner.retry = ""
                     if use_planner and hasattr(runner, "router"):
                         runner.router = router
                 reply = "" if _silent_report(report) else _report_text(report, "弄好了。")
+                if getattr(report, "stopped", False) and self.clock() - self._halted < 60:
+                    reply = ""     # 用户叫停或改口了，他那句话马上就轮到：不抢着说
+                elif teller.said and (reply.strip("。.!！ ") in ("", teller.said[-1].strip("。.!！ ")) or not getattr(report, "done", "")):
+                    reply = ""     # 已经边做边说过了，不重复
             except Exception:
                 report = None
                 reply = "刚才没弄成，你再说一遍？"
@@ -1197,8 +1424,8 @@ class FastVoiceBrain:
                 reply = self._say_warm(reply)
             if self.trace:
                 _trace_desktop(user_text, target, report, reply)
-            self._note_dialogue(user_text, reply, report)
-            if reply or not retry:
+            self._note_dialogue(user_text, reply or "".join(teller.said), report)
+            if reply or teller.said or not retry:
                 self._log_attempt(user_text, reply, report, bool(retry))
             self._previous_desktop_task = last_task if follow else None
             self._last_desktop_task = (user_text, self.clock())
@@ -1262,6 +1489,24 @@ class FastVoiceBrain:
             "total_ms": total_ms,
             "clauses": clauses,
         }
+
+
+class _Teller:
+    """动手过程中要说的话（规划器的 say）：当场说出来，最多两句；做得久了应一声。"""
+
+    def __init__(self, say_fn: Callable[[str, bool, bool], dict]):
+        self.say_fn = say_fn
+        self.said: List[str] = []
+
+    def say(self, text: str, wait: bool = False) -> None:
+        text = str(text or "").strip()
+        if text and len(self.said) < 2 and text not in self.said:
+            self.said.append(text)
+            self.say_fn(text, False, True)
+
+    def still(self) -> None:
+        if not self.said:
+            self.say_fn("还在弄，稍等。", False, False)
 
 
 class ScreenWords:
@@ -1431,6 +1676,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         confirm_fn=confirm_fn if cfg.require_confirm else lambda cmd, reason: True,
     )
     brain.trace = True
+    brain.finder = finder.search
     brain.memory = mem.Memory()
     try:  # 接上最近半天聊过的，重启不至于失忆
         for t in [t for t in mem.recent_turns(days=2) if t["reply"] and time.time() - t["ts"] < 12 * 3600][-6:]:

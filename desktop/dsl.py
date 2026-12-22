@@ -9,7 +9,9 @@
   type "文本"                     type #N "文本"（先聚焦 #N 再输入）
   press ctrl+f                    press #N（按下元素，等同 click #N）
   focus #N                        wait 秒
-  open "应用名或网址"             say "要对用户说的话"
+  click … ctrl|shift              （按住再点：多选、连选）
+  open "应用名、网址或路径"       say "要对用户说的话"
+  find "名字"                     find "名字" E（在本机硬盘里找文件夹 / 文件，结果下一轮给模型看）
   done ["总结"]
 
 坐标默认按 norm1000（0–1000）解释并转成屏幕像素；coordinate_space 还支持 norm1 / pixel(px) / image_pixel / box_yx，
@@ -73,13 +75,22 @@ class DSLError(ValueError):
 
 def _unquote(s: str) -> str:
     s = s.strip()
+    if re.match(r'"\s*(?:[A-Za-z]:|\\\\)', s) and "\\" in s.replace("\\\\", ""):
+        # Windows 路径照字面写的（"E:\Opc"、"D:\"、"E:\new"）：不是转义，按原样取
+        return re.sub(r"\\{2,}", r"\\", s.strip('"').strip())
     m = _STR.fullmatch(s)
     if not m:
-        raise DSLError(f"需要用双引号括起的字符串：{s!r}")
-    try:
-        return json.loads('"' + m.group(1) + '"')
-    except ValueError as e:
-        raise DSLError(f"字符串转义无效：{s!r}") from e
+        if not (len(s) >= 2 and s[0] == s[-1] == '"'):
+            raise DSLError(f"需要用双引号括起的字符串：{s!r}")
+        body = re.sub(r'(?<!\\)"', r'\\"', s[1:-1])   # 句子里自己带了双引号
+    else:
+        body = m.group(1)
+    for raw in (body, re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", body)):   # 第二遍：不认识的 \x 当成普通反斜杠
+        try:
+            return json.loads('"' + raw + '"')
+        except ValueError:
+            continue
+    raise DSLError(f"字符串转义无效：{s!r}")
 
 
 def _nums(tokens: List[str], n: int, line: str) -> List[float]:
@@ -199,6 +210,9 @@ class LineParser:
             if m and m.start() > 0:
                 label, rest = m.group(1).strip(), rest[:m.start()].strip()
         toks = rest.split()
+        held: Tuple[str, ...] = ()
+        if verb == "click" and len(toks) > 1 and toks[-1].lower() in ("ctrl", "shift", "cmd"):
+            held = (toks.pop().lower(),)
 
         if verb in ("click", "double", "move"):
             if not toks:
@@ -207,18 +221,19 @@ class LineParser:
                 return mk(verb=verb)
             eid = _elem_ref(toks[0])
             if eid is not None:
+                side = toks.pop().lower() if verb == "click" and len(toks) == 2 and toks[-1].lower() in ("left", "right", "middle") else "left"
                 if len(toks) != 1:
                     raise DSLError(f"多余参数：{line!r}")
                 x, y = self._element_center(eid, line)
-                return mk(verb=verb, x=x, y=y, element_id=eid, label=label)
+                return mk(verb=verb, x=x, y=y, element_id=eid, label=label, button=side, keys=held)
             button = "left"
             if verb == "click" and len(toks) in (3, 5) and toks[-1].lower() in ("left", "right", "middle"):
                 button = toks.pop().lower()
             if len(toks) == 4:  # 框：box_yx 下是 ymin xmin ymax xmax，其余是 x1 y1 x2 y2，取中心
                 x, y = self.mapper.box_to_px(*_nums(toks, 4, line))
-                return mk(verb=verb, x=x, y=y, button=button, label=label)
+                return mk(verb=verb, x=x, y=y, button=button, label=label, keys=held)
             x, y = self._pt(*_nums(toks, 2, line))
-            return mk(verb=verb, x=x, y=y, button=button, label=label)
+            return mk(verb=verb, x=x, y=y, button=button, label=label, keys=held)
 
         if verb == "drag":
             a = _nums(toks, 4, line)
@@ -291,6 +306,12 @@ class LineParser:
             if not target:
                 raise DSLError("open 需要目标")
             return mk(verb="open", text=target)
+
+        if verb == "find":
+            m = re.fullmatch(r'"(.+?)"(?:\s+"?([A-Za-z])(?::[\\/]?|盘)?"?)?', rest)
+            if not m:
+                raise DSLError(f'find 需要名字：find "名字" 或 find "名字" E：{line!r}')
+            return mk(verb="find", text=m.group(1).strip(), label=(m.group(2) or "").upper())
 
         if verb in SCENE_VERBS:
             ref = toks[0].lstrip("#").upper() if toks else ""
