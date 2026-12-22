@@ -9,6 +9,7 @@ import shutil
 import struct
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Optional, Tuple
 
 import numpy as np
@@ -234,13 +235,23 @@ def downscale_rgb(pixels, max_side: int = OBSERVE_MAX_SIDE) -> Tuple[np.ndarray,
     c0 = np.minimum((np.arange(tw) * sw / tw).astype(np.intp), sw - 1)
     r1, c1 = np.minimum(r0 + 1, sh - 1), np.minimum(c0 + 1, sw - 1)
     out = np.empty((th, tw, 3), np.uint8)
-    for i in range(0, th, 16):  # 先加上下两行、再加左右两列，一次 16 行（留在 CPU 缓存里）：结果逐像素相同，约快 3 倍
-        rows = src[r0[i:i + 16]].astype(np.uint16)
-        rows += src[r1[i:i + 16]]
-        acc = np.take(rows, c0, axis=1)
-        acc += np.take(rows, c1, axis=1)
-        acc >>= 2
-        out[i:i + 16] = acc
+
+    def part(lo: int, hi: int) -> None:
+        for i in range(lo, hi, 16):  # 先加上下两行、再加左右两列，一次 16 行（留在 CPU 缓存里）：结果逐像素相同，约快 3 倍
+            j = min(i + 16, hi)
+            rows = src[r0[i:j]].astype(np.uint16)
+            rows += src[r1[i:j]]
+            acc = np.take(rows, c0, axis=1)
+            acc += np.take(rows, c1, axis=1)
+            acc >>= 2
+            out[i:j] = acc
+
+    if th < 400:
+        part(0, th)
+    else:
+        cut = [th * k // 3 for k in range(4)]
+        with ThreadPoolExecutor(3) as pool:  # 大图分三条同时缩，再快约一倍
+            list(pool.map(part, cut[:-1], cut[1:]))
     return out, tw / float(w)
 
 
@@ -278,15 +289,11 @@ def _text_mask(text: str, scale: int) -> np.ndarray:
     return row.repeat(scale, axis=0).repeat(scale, axis=1)
 
 
-def _box_overlap(a, b) -> int:
-    ix = min(a[2], b[2]) - max(a[0], b[0])
-    iy = min(a[3], b[3]) - max(a[1], b[1])
-    return ix * iy if ix > 0 and iy > 0 else 0
-
-
-def _box_contains(outer, inner, slack: int = 2) -> bool:
-    return (inner[0] >= outer[0] - slack and inner[1] >= outer[1] - slack
-            and inner[2] <= outer[2] + slack and inner[3] <= outer[3] + slack)
+def _overlaps(box, boxes: np.ndarray) -> np.ndarray:
+    """一个框和许多框（N×4）各自重叠多少面积。一次算完，比逐个比快一个数量级。"""
+    ix = np.minimum(box[2], boxes[:, 2]) - np.maximum(box[0], boxes[:, 0])
+    iy = np.minimum(box[3], boxes[:, 3]) - np.maximum(box[1], boxes[:, 1])
+    return np.where((ix > 0) & (iy > 0), ix * iy, 0)
 
 
 SOM_DEDUP_IOU = 0.85
@@ -310,6 +317,7 @@ def annotate_som(img: np.ndarray, elements, scale: float = 1.0, max_marks: int =
     glyph_scale = 2 if max(H, W) >= 900 else 1
     cap = max(0, int(max_marks))
     cand = []
+    kept = np.zeros((cap, 4), np.int64)
     for e in elements:
         if len(cand) >= cap:
             break
@@ -324,23 +332,22 @@ def annotate_som(img: np.ndarray, elements, scale: float = 1.0, max_marks: int =
             continue
         box = (x0, y0, x1 + 1, y1 + 1)
         area = (box[2] - box[0]) * (box[3] - box[1])
-        dup = False
-        for _e, b in cand:
-            inter = _box_overlap(box, b)
-            if inter and inter / float(area + (b[2] - b[0]) * (b[3] - b[1]) - inter) >= SOM_DEDUP_IOU:
-                dup = True
-                break
-        if not dup:
+        others = kept[:len(cand)]
+        inter = _overlaps(box, others)
+        union = area + (others[:, 2] - others[:, 0]) * (others[:, 3] - others[:, 1]) - inter
+        if not (inter >= SOM_DEDUP_IOU * union).any():
+            kept[len(cand)] = box
             cand.append((e, box))
-    boxes = [b for _e, b in cand]
+    boxes = kept[:len(cand)]
     chosen = []
     for i, (e, box) in enumerate(cand):
         if getattr(e, "role", "") not in ("edit", "combobox"):
-            inside = sum(1 for j, b in enumerate(boxes) if j != i and _box_contains(box, b))
+            inside = int(((boxes[:, 0] >= box[0] - 2) & (boxes[:, 1] >= box[1] - 2)
+                          & (boxes[:, 2] <= box[2] + 2) & (boxes[:, 3] <= box[3] + 2)).sum()) - 1  # 减去它自己
             if inside >= 2:
                 continue
         chosen.append((e, box))
-    sel_boxes = [b for _e, b in chosen]
+    sel_boxes = np.array([b for _e, b in chosen], np.int64).reshape(-1, 4)
     # 1) 边框
     for e, (x0, y0, x2, y2) in chosen:
         color = np.array(SOM_COLORS[e.id % len(SOM_COLORS)], dtype=np.uint8)
@@ -354,7 +361,7 @@ def annotate_som(img: np.ndarray, elements, scale: float = 1.0, max_marks: int =
     placed = []
     marks = []
     pad = glyph_scale
-    for idx, (e, box) in enumerate(chosen):
+    for e, box in chosen:
         x0, y0, x2, y2 = box
         mask = _text_mask(str(e.id), glyph_scale)
         mh, mw = mask.shape
@@ -366,16 +373,16 @@ def annotate_som(img: np.ndarray, elements, scale: float = 1.0, max_marks: int =
             (x0, y0 - lh, 0), (x0, y0, own_area // 3), (x0 - lw, y0, 0),
             (x2 - lw, y0 - lh, 0), (x0, y2, 0), (x2 - lw, y0, own_area // 3),
         )
+        # 自己和父容器不算遮挡
+        others = sel_boxes[~((box[0] >= sel_boxes[:, 0] - 2) & (box[1] >= sel_boxes[:, 1] - 2)
+                             & (box[2] <= sel_boxes[:, 2] + 2) & (box[3] <= sel_boxes[:, 3] + 2))]
+        taken = np.array(placed, np.int64).reshape(-1, 4)
         best = None
         for lx, ly, base_pen in options:
             lx, ly = max(0, min(W - lw, lx)), max(0, min(H - lh, ly))
             lab = (lx, ly, lx + lw, ly + lh)
-            clash = sum(_box_overlap(lab, p) for p in placed)
-            pen = base_pen
-            for j, b in enumerate(sel_boxes):
-                if j == idx or _box_contains(b, box):
-                    continue  # 自己 / 父容器
-                pen += _box_overlap(lab, b)
+            clash = int(_overlaps(lab, taken).sum())
+            pen = base_pen + int(_overlaps(lab, others).sum())
             key = (clash, pen)
             if best is None or key < best[0]:
                 best = (key, lx, ly)

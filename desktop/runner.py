@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -451,6 +452,8 @@ class DesktopRunner:
         self.media = None
         self.audible = None   # callable(进程名) → 是否真在出声（desktop.media.audible）；只作“在播”的正面证据
         self.media_poll_s = MEDIA_POLL_S
+        self._scene_lock = threading.Lock()
+        self._scene_kept: Optional[tuple] = None  # (清单, 代际, 读取时刻, 当时的前台窗口)
         self._minimized = 0  # 刚按用户的话收起来的窗口：接着说“恢复窗口”时指的是它
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.dialogue: List[Tuple[str, str]] = []  # 最近几轮 (用户原话, 助手回复)，由语音大脑在每次 run 前更新
@@ -837,13 +840,26 @@ class DesktopRunner:
         return None
 
     def _scene(self) -> Optional[Scene]:
-        """全部窗口和标签页的清单；后端不支持或出错时返回 None。"""
-        try:
-            sc = self.backend.scene()
-        except Exception as e:
-            self.log(f"窗口清单读取失败：{type(e).__name__}: {e}")
-            return None
-        return sc if isinstance(sc, Scene) else None
+        """全部窗口和标签页的清单；后端不支持或出错时返回 None。
+        读一次要 0.02~0.1 秒，一句话里会用到两三次：什么都没动过就复用，规则和热帧缓存一样（动作之后必重读）。"""
+        with self._scene_lock:
+            kept, gen = self._scene_kept, self.frame_cache.generation
+            if kept is not None and self.frame_cache.enabled and kept[1] == gen:
+                age = time.monotonic() - kept[2]
+                if age * 1000 <= self.frame_cache.ttl_ms and self._frame_still_valid(kept[3], age):
+                    return kept[0]
+            self._scene_kept = None
+            at, front = time.monotonic(), self._foreground_fast()
+            try:
+                sc = self.backend.scene()
+            except Exception as e:
+                self.log(f"窗口清单读取失败：{type(e).__name__}: {e}")
+                return None
+            if not isinstance(sc, Scene):
+                return None
+            if front is not None:
+                self._scene_kept = (sc, gen, at, ScreenFrame(1, 1, window_title=front[0], process_name=front[1]))
+            return sc
 
     def _whats_open(self, text: str, rep: RunReport) -> bool:
         """“现在开着哪些窗口 / 标签页”：清单里就有答案，直接说，不用看图。"""

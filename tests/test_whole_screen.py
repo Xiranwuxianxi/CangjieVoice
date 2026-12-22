@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import sys
 import unittest
 from pathlib import Path
@@ -298,6 +299,46 @@ class EverydayQuestionTests(unittest.TestCase):
         self.assertEqual(self.close_case("把字幕打开一下", bar), (False, True))
         self.assertEqual(self.close_case("把右上角那个叉点掉", bar), (True, False))
         self.assertFalse(self.close_case("把字幕打开一下", UIElement(1, "button", "关闭", (500, 500, 40, 20), popup=True))[1])
+
+
+class SceneReuseTests(unittest.TestCase):
+    """窗口清单短时复用：没动过才复用，动过、换了窗口、用户碰了键鼠都要重读。"""
+
+    def setUp(self):
+        self.b = DeskFake()
+        self.reads = 0
+        plain = self.b.scene
+
+        def scene():
+            self.reads += 1
+            return plain()
+        self.b.scene = scene
+        self.front, self.idle = ("作业.docx - Word", "WINWORD.EXE"), 60000
+        self.b.foreground_info = lambda: self.front
+        self.b.user_idle_ms = lambda: self.idle
+        self.r = DesktopRunner(self.b, planner=FakePlanner(['done "?"\n']), mode="drive", input_guard_ms=0)
+        self.r.frame_cache.ttl_ms = 1200
+
+    def test_reused_until_something_happens(self):
+        self.r._scene()
+        self.r._scene()
+        self.assertEqual(self.reads, 1)
+        self.r.invalidate_frame()               # 做过动作
+        self.r._scene()
+        self.assertEqual(self.reads, 2)
+        self.front = ("语雀", "语雀.exe")        # 前台换了
+        self.r._scene()
+        self.assertEqual(self.reads, 3)
+        time.sleep(0.06)
+        self.idle = 0                           # 用户刚碰过键鼠
+        self.r._scene()
+        self.assertEqual(self.reads, 4)
+
+    def test_off_when_frames_are_not_cached(self):
+        self.r.frame_cache.ttl_ms = 0
+        self.r._scene()
+        self.r._scene()
+        self.assertEqual(self.reads, 2)
 
 
 class NewPageTests(unittest.TestCase):

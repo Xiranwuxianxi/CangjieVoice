@@ -62,6 +62,11 @@ class FrameCache:
         self.last_age_ms: Optional[float] = None
 
     @property
+    def generation(self) -> int:
+        """每次标脏加一：跟着画面一起失效的东西（窗口清单）拿它判断。"""
+        return self._gen
+
+    @property
     def enabled(self) -> bool:
         return self.ttl_ms > 0
 
