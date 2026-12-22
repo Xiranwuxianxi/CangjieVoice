@@ -39,7 +39,7 @@ from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
 from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
 from .instant import InstantRouter, _is_browser
-from .media import media_intent, playing_session
+from .media import clock_words, leaving, media_intent, playing_session, seek_intent
 from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
 from .safety import ConfirmFn, SafetyGate
@@ -190,6 +190,10 @@ _THIS_DOC = re.compile(r"这[个份篇里页]|当前|光标|接着|继续|后面
 _PATH = re.compile(r"^\s*[A-Za-z]:[\\/]")
 _WINDOW_BUTTON = re.compile(r"\s*(?:最小化|最大化|还原|向下还原|minimi[sz]e|maximi[sz]e|restore)", re.I)
 _OPEN_ITEM = re.compile(r"(?:点开|打开|点一?下|点击|进|看).{0,12}(?:第.{1,3}[个条篇]|结果|链接)|(?:第.{1,3}[个条篇]|结果|链接).{0,6}(?:点开|打开|点一?下|点进去)")
+# 点了会换一页的东西：点完得等新页面出来，才知道点没点中
+_GOES_IN = re.compile(r"视频|文章|帖子|笔记|链接|结果|商品|直播|电影|电视剧|番|节目|新闻|歌|作品|课|第.{1,3}[个条篇集]|点开|点进|进去|想看|要看|想听|要听")
+_WRITING = re.compile(r"文档|表格|编辑|写文章|草稿|邮箱|邮件|mail|docs|sheets|会议|meet|问卷|考试", re.I)     # 关掉可能丢东西的网页：不顺手关
+PAGE_WAIT_S, LOOK_WAIT_S = 3.0, 1.2      # 等换页 / 等画面有动静，最多这么久
 _ONLY_OPEN = re.compile(r"(?:请|麻烦|帮我|给我)*(?:点开|打开|点一?下|点击|点)(?:一下)?(?:那个|这个|搜索)?(?:的)?第.{1,3}[个条篇](?:搜索)?(?:结果|链接|网页|文章|视频)?(?:吧|看看)?[。.!！]?")
 _ONLY_GO = re.compile(r"(?:请|麻烦|帮我|给我)*(?:切到|切换到|切回|回到)(?!.*(?:然后|再|点|搜|打开|看|写|输入|关|播))[^，,。；;]{1,30}[。.!！]?")
 _TURN_PAGE = {"back": "退不了，前面没有页面了。", "forward": "后面没有页面了。"}   # 按了却没动静时照实说
@@ -496,6 +500,7 @@ class DesktopRunner:
         self.media = None
         self.audible = None   # callable(进程名) → 是否真在出声（desktop.media.audible）；只作“在播”的正面证据
         self.media_poll_s = MEDIA_POLL_S
+        self.page_wait_s, self.look_wait_s = PAGE_WAIT_S, LOOK_WAIT_S
         self._scene_lock = threading.Lock()
         self._scene_kept: Optional[tuple] = None  # (清单, 代际, 读取时刻, 当时的前台窗口)
         self._opener = ""    # 上次点开链接之前，浏览器停在哪一页（窗口标题）
@@ -723,7 +728,7 @@ class DesktopRunner:
         rep = RunReport(text=text, mode=mode.value)
         t0 = time.perf_counter()
         m = None
-        fast, skip_toggle = (None, False) if self.retry else self._media_fast(text, rep, mode, t0)
+        fast, skip_toggle = (None, False) if self.retry and not leaving(text) else self._media_fast(text, rep, mode, t0)
         if self.retry:
             use_instant = False
         if fast is not None:
@@ -827,12 +832,18 @@ class DesktopRunner:
         """“播放 / 继续播放 / 暂停”这类不带目标的口令 → (报告或 None, 是否跳过空格快通道)。
         状态已知且 SMTC 命令真的生效 → 直接完成；SMTC 命令被网页忽略（实测 Tabbit 返回成功却不动）→
         不盲按空格，交给规划器点播放键，并在点完后按真实状态立刻完成。状态未知 → 原路径。"""
+        jump = seek_intent(text) if mode.executes and self.media is not None else None
+        if jump is not None:
+            return self._media_jump(jump, rep, t0)
         intent = media_intent(text)
         if intent not in ("resume", "pause") or not mode.executes or self.media is None:
             return None, False
+        leave = leaving(text)
         fg = self._foreground_fast()
         proc = fg[1] if fg else ""
         state, _p = self._media_state(proc)
+        if leave and (state is not True or "关" in text) and self._leave_page(rep, t0):
+            return rep, False
         if state is None:
             # 前台应用没有媒体（用户停在聊天窗口里说“继续播放 / 暂停”）：改对系统里正在播 / 最近的媒体会话操作
             sessions = self._media_sessions() or []
@@ -864,6 +875,64 @@ class DesktopRunner:
             return None, True
         rep.done = done
         return rep, False
+
+    def _leave_page(self, rep: RunReport, t0: float) -> bool:
+        """“不看了”而且已经停着（或本来就不是视频）：把正在看的这一页关掉。只关浏览器里的网页；在写的东西不动。"""
+        fg = self._foreground_fast()
+        sc = self._scene() if fg is not None and _is_browser(fg[1], fg[0]) and not _WRITING.search(fg[0]) else None
+        w = next((w for w in sc.windows if w.foreground), None) if sc is not None else None
+        if w is None or not any(t.hwnd == w.hwnd for t in sc.tabs):
+            return False
+        ctx = _Ctx(self, rep, ExecutionMode.DRIVE, ScreenFrame(1, 1, platform=getattr(self.backend, "platform", None) or Platform.current(),
+                                                               window_title=fg[0], process_name=fg[1]), ElementTable(), t0)
+        ctx.scene = sc
+        ctx.handle(ActionCommand(verb="press", keys=("ctrl", "w"), raw="press ctrl+w", source="instant"))
+        if not rep.results or rep.results[-1].status != "executed":
+            return False
+        self.invalidate_frame()
+        rep.route = "media"
+        rep.done = "这页关掉了，要找回来就说恢复标签页。"
+        rep.timing["media_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        return True
+
+    def _media_jump(self, jump, rep: RunReport, t0: float):
+        """“第十六分钟”“快进三十秒”“下一首”：直接告诉播放器，再读一次进度核对；播放器不理就交给规划器。"""
+        what, n = jump
+        fg = self._foreground_fast()
+        sessions = self._media_sessions() or []
+        hint = _media_hint(fg[1]) if fg else ""
+        mine = [x for x in sessions if hint and hint in x.app.lower()] or [x for x in sessions if x.playing] or sessions
+        now = next((x for x in mine if x.playing), mine[0] if mine else None)
+        done = ""
+        if now is not None:
+            if what in ("next", "prev"):
+                if self.media.skip(what, now.app) and self._until(lambda: any(x.app == now.app and x.title and x.title != now.title
+                                                                             for x in self._media_sessions() or []), 2.5):
+                    done = "换下一首了。" if what == "next" else "回到上一首了。"
+            elif what == "to" or now.pos >= 0:
+                at = n if what == "to" else max(0.0, now.pos + n)
+                if now.length > 1 and at >= now.length:
+                    rep.route, rep.done = "media", f"它一共才 {clock_words(now.length)}。"
+                    return rep, False
+                if self.media.seek(at, now.app) and (now.playing or self.media.play(now.app)) and self._until(   # 停着的时候播放器不报新进度
+                        lambda: any(x.app == now.app and -2 <= x.pos - at <= 6
+                                                                           for x in self._media_sessions() or []), 2.0):
+                    done = f"到 {clock_words(at)}了。"
+        rep.timing["media_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        if done:
+            rep.route, rep.done = "media", done
+            return rep, False
+        rep.extra["media_hint"] = "[系统的播放指令没起作用：在画面里操作播放器（拖进度条、点上一首 / 下一首；网页视频里 左右方向键一次跳 5 秒左右）。没有在放的东西就直说]"
+        return None, True
+
+    @staticmethod
+    def _until(ok, timeout: float) -> bool:
+        end = time.perf_counter() + timeout
+        while not ok():
+            if time.perf_counter() >= end:
+                return False
+            time.sleep(MEDIA_POLL_STEP)
+        return True
 
     def _wait_state(self, proc: str, want: bool, timeout: float) -> bool:
         deadline = time.perf_counter() + max(0.0, timeout)
@@ -1008,6 +1077,16 @@ class DesktopRunner:
             res.status = "executed"
             rep.done = "还没关上，看看它是不是在问保存。"
         return rep
+
+    def force_quit(self, name: str) -> str:
+        """强制结束一个开着的程序（用户已经确认过）→ 结束了的那个的名字；没找到唯一一个返回空串。"""
+        sc = self._scene()
+        if sc is None or not hasattr(self.backend, "force_quit"):
+            return ""
+        hits = [w for w in sc.windows if (_runs(name, w.process) or _names_it(name, _app_part(w.title)) if name else w.foreground)]
+        if not hits or len({w.process for w in hits}) != 1:
+            return ""
+        return (name or _app_part(hits[0].title)[:16]) if self.backend.force_quit(hits[0].hwnd) else ""
 
     def _close_same_tabs(self, rep: RunReport, t0: float) -> bool:
         """关掉重复的标签页，每样留一页。名字一样、网址不一样的（两个不同的 Gemini 对话）留着，并告诉用户。"""
@@ -1162,8 +1241,52 @@ class DesktopRunner:
         rep.extra["tab_hint"] = f"[程序试过直接切到标签页 {tab.ref}「{tab.name[:40]}」但没成功，换个办法]"
         return True, None
 
+    def _settle(self, ctx: "_Ctx", cmd: Optional[ActionCommand], text: str) -> str:
+        """点完等结果出来再看：网页开得慢时，马上截图还是旧的，会以为没点中又点一次——结果开了两份，
+        或者点在刚打开的播放器上把它停了。返回要告诉规划器的话。"""
+        if cmd is None or cmd.verb not in ("click", "double") and not (cmd.verb == "press" and cmd.keys and cmd.keys[-1] == "enter"):
+            return ""
+        before = ctx.frame
+        browser = _is_browser(before.process_name, before.window_title or "")
+        page = browser and cmd.button == "left" and not cmd.keys and bool(_GOES_IN.search(text))
+        t0, calm, last = time.perf_counter(), 0, None
+        base = thumbnail_gray(before.pixels) if before.pixels is not None else None
+        while time.perf_counter() - t0 < (self.page_wait_s if page else self.look_wait_s):
+            if self.cancel.is_set():
+                return ""
+            fg = self._foreground_fast()
+            if fg is None:
+                return ""
+            if fg[0] != (before.window_title or ""):
+                time.sleep(min(0.5, self.look_wait_s))     # 标题先变，内容还要一会儿才画出来
+                self.invalidate_frame()
+                return ""
+            if not page:
+                if base is None:
+                    return ""
+                self.invalidate_frame()
+                try:
+                    now = thumbnail_gray(self.observe()[0].pixels)
+                except Exception:
+                    return ""
+                # 有一块明显变了（弹出了菜单、面板），而且停下来了
+                moved = float(np.mean(np.abs(now - base) > 8)) >= 0.01
+                calm = calm + 1 if moved and last is not None and float(np.mean(np.abs(now - last))) < 1.0 else 0
+                last = now
+                if calm:
+                    return ""
+            time.sleep(0.1)
+        self.invalidate_frame()
+        if page and cmd.verb != "press":
+            return ("[点完等了几秒，浏览器还是原来那一页，没点进去。看新截图里目标现在的位置（页面可能动过了），"
+                    "点它的封面正中间；被挡着、没露全就先滚一下]")
+        return ""
+
     def _media_goal(self, text: str, proc: str) -> Optional[_MediaGoal]:
         intent = media_intent(text)
+        if intent is None and "当前用户要求：" in text and re.search(r"点|看|放|播|开", text.rsplit("当前用户要求：", 1)[-1]):
+            before = text.split("当前用户要求：", 1)[0]     # “我想看那个视频”“快点呀”：说的还是要播它
+            intent = "play" if media_intent(re.split(r"[；。]", before.split("：", 1)[-1])[0]) == "play" else None
         if intent is None or self.media is None:
             return None
         state, p = self._media_state(proc)
@@ -1603,7 +1726,10 @@ class DesktopRunner:
             except _Stop:
                 rep.stopped = True
             except PlannerError as e:
-                rep.errors.append(str(e))
+                if self.cancel.is_set():      # 等不到回应时用户又说了别的：连接是我们自己断的，不算出错
+                    rep.stopped = True
+                else:
+                    rep.errors.append(str(e))
             finally:
                 if stream is not None:
                     stream.close()
@@ -1689,6 +1815,10 @@ class DesktopRunner:
             if _ONLY_GO.fullmatch(text.rsplit("当前用户要求：", 1)[-1].strip()) and executed[-1].command.verb == "go" and not ctx.round_failed:
                 rep.done = "切过去了。"     # go 自己核对过
                 break
+            if mode.executes and executed[-1].command.source == "model":
+                note = self._settle(ctx, next((r.command for r in reversed(executed) if r.command.verb != "wait"), None), text)
+                if note:
+                    self.remember(history, note, NOTE_CHARS)
             try:
                 ctx.frame, ctx.elements = self.observe()
             except Exception as e:
@@ -1798,7 +1928,9 @@ class _Ctx:
             self.unsaved = self.unsaved + 1 if self.can_look else 3
             if self.unsaved <= 2:
                 return "[硬盘上还没有这个文件，没存上，没有采信。看截图：保存窗口出来了没有、路径打到哪去了；打进正文里的先 ctrl+z 撤掉，再从菜单 文件→另存为 弄]"
-        if wrote and _OPEN_ITEM.search(said) and not self._new_page():
+        opens = _OPEN_ITEM.search(said) or (_GOES_IN.search(self.rep.text) and re.search(r"点开|打开了|进去了|在播", text)
+                                            and wrote and wrote[-1].command.verb in ("click", "double"))
+        if wrote and opens and not self._new_page(self.r.page_wait_s if self.r.page_wait_s < 1.5 else 1.5):
             self.unopened = self.unopened + 1 if self.can_look else 3
             if self.unopened <= 2:
                 return "[网页还是原来那一页，没点开，没有采信。看新截图：目标没露全就先往下滚，再点它的标题文字；弹窗挡着就先关掉弹窗]"

@@ -275,6 +275,8 @@ def near_miss(utterance: str, name: str) -> bool:
             hits = [bool(same(q[i], n[i - off])) for i in range(max(0, off), min(len(q), off + len(n)))]
             if len(hits) < 3 or len(hits) < short - 1:
                 continue
+            if len(hits) >= 6 and hits.count(False) == 1 and not hits[-1] and not q[-1].isdigit() and len(n) + off - len(q) >= 3:
+                continue   # 只有最后一个字不同、名字后面还有一长串：“人民大会堂吃饭（的视频）”说的就是“人民大会堂吃一顿多少钱”
             if sum(hits) / len(hits) >= 0.6:
                 suspicious = True
     return suspicious

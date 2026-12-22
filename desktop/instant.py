@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
+from . import everyday, sites
 from .protocol import Platform
 
 REPEAT_WINDOW_S = 15.0
@@ -93,6 +94,14 @@ class InstantRouter:
         mac = plat is Platform.MACOS
         browser = _is_browser(proc, title)
 
+        # 日常动作表（整句就是一个动作，先认它：“最后一个标签页”“改成斜体”不能被下面的规则当成别的）
+        if not mac and len(raw) <= MAX_LEN:
+            spot = everyday.place(proc, browser, _is_file_manager(proc, title))
+            said = _PREFIX.sub("", raw)
+            move = everyday.find(re.sub(r"[\s。.!！?？~～]+$", "", said).lower(), spot) or everyday.find(_SUFFIX.sub("", said).strip().lower(), spot)
+            if move is not None:
+                return InstantMatch(move.label, move.dsl)
+
         # ---- 极速语音打字 / 替换输入框（允许较长文本，优先于 MAX_LEN 与 _MULTI_STEP 截断）
         tm = re.match(
             r"^(?:请|麻烦|帮我|给我|你|please|can you)?\s*"
@@ -121,6 +130,10 @@ class InstantRouter:
             return None
         low = s.lower()
 
+        # 上网搜：直接开搜索结果页，不去页面上找搜索框
+        hit = everyday.web_search(s, sites.of_title(title) if browser else None, browser)
+        if hit is not None:
+            return InstantMatch("web-search", [f"open {_q(hit[0])}"])
         if re.fullmatch(r"(?:最大化窗口|窗口最大化)", low):
             return InstantMatch("maximize-window", ["press win+up" if not mac else "press ctrl+cmd+f"])
         if re.fullmatch(r"(?:最小化窗口|窗口最小化)", low):
@@ -238,6 +251,8 @@ class InstantRouter:
             r"^(?:(?:请|麻烦|可以|能不能)?(?:帮我|给我|替我)?(?:在浏览器(?:里|中)?|在电脑(?:上|里)?|用浏览器)?\s*)+",
             "", s, flags=re.I,
         ).strip() or s
+        if re.match(r"^.{0,8}?(?:在|用)浏览器", s) and (web := re.match(r"(?:打开|进入|上|开)\s*(.+)$", s_open)) and sites.find(web.group(1)):
+            s_open = f"打开{web.group(1).strip()}网页版"     # 点名要在浏览器里开：别去开软件
         s_open = re.sub(r"^(打开)窗口(?:那个|这个)?\s*", r"\1", s_open)
         s_open = re.sub(r"^把我(?:之前)?打开的(?:那个|这个)?\s*(.+?)\s*(?:调出来|切出来)$", r"切到\1", s_open)
         m = re.fullmatch(

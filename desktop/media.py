@@ -7,7 +7,7 @@
 - 暂停 / 继续优先用 SMTC 的 TryPause / TryPlay（后台、不抢键鼠、不是切换）。
 
 实现：常驻一个隐藏的 PowerShell 子进程跑一个读写循环（冷启动约 0.5s，之后每次查询几毫秒），
-行协议：status / play [应用] / pause [应用] → 一行 JSON。非 Windows 或任何失败都返回 None（= 未知，调用方按原逻辑走）。
+行协议：status / play|pause|next|prev [应用] / seek 秒 [应用] → 一行 JSON。非 Windows 或任何失败都返回 None（= 未知，调用方按原逻辑走）。
 """
 from __future__ import annotations
 
@@ -19,7 +19,9 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Optional, Tuple
+
+from . import spoken
 
 IS_WINDOWS = sys.platform == "win32"
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -39,7 +41,13 @@ $mgr = W ($MT::RequestAsync()) $MT
 function Info($s) {
     $title = ''
     try { $p = W ($s.TryGetMediaPropertiesAsync()) $PT; if ($p) { $title = [string]$p.Title } } catch {}
-    return @{ app = [string]$s.SourceAppUserModelId; status = [string]$s.GetPlaybackInfo().PlaybackStatus; title = $title }
+    $st = [string]$s.GetPlaybackInfo().PlaybackStatus; $pos = -1; $len = -1
+    try {
+        $t = $s.GetTimelineProperties(); $len = [math]::Round($t.EndTime.TotalSeconds, 1); $pos = $t.Position.TotalSeconds
+        if ($st -eq 'Playing') { $gone = ([DateTimeOffset]::Now - $t.LastUpdatedTime).TotalSeconds; if ($gone -gt 0 -and $gone -lt 86400) { $pos += $gone } }
+        $pos = [math]::Round($pos, 1)
+    } catch {}
+    return @{ app = [string]$s.SourceAppUserModelId; status = $st; title = $title; pos = $pos; len = $len }
 }
 function Pick($hint, $want) {
     $all = @($mgr.GetSessions())
@@ -64,6 +72,15 @@ while ($true) {
             if ($s -eq $null) { [Console]::WriteLine('{"ok":false,"reason":"no-session"}'); continue }
             $r = $(if ($cmd -eq 'play') { W ($s.TryPlayAsync()) ([bool]) } else { W ($s.TryPauseAsync()) ([bool]) })
             [Console]::WriteLine((ConvertTo-Json -Compress -InputObject @{ ok = [bool]$r; app = [string]$s.SourceAppUserModelId }))
+        } elseif ($cmd -eq 'next' -or $cmd -eq 'prev' -or $cmd -eq 'seek') {
+            $at = 0.0
+            if ($cmd -eq 'seek') { $p2 = $hint.Split(' ', 2); $at = [double]::Parse($p2[0], [Globalization.CultureInfo]::InvariantCulture); $hint = $(if ($p2.Count -gt 1) { $p2[1] } else { '' }) }
+            $s = Pick $hint 'Playing'
+            if ($s -eq $null) { [Console]::WriteLine('{"ok":false,"reason":"no-session"}'); continue }
+            if ($cmd -eq 'next') { $r = W ($s.TrySkipNextAsync()) ([bool]) }
+            elseif ($cmd -eq 'prev') { $r = W ($s.TrySkipPreviousAsync()) ([bool]) }
+            else { $r = W ($s.TryChangePlaybackPositionAsync([int64]($at * 10000000))) ([bool]) }
+            [Console]::WriteLine((ConvertTo-Json -Compress -InputObject @{ ok = [bool]$r; app = [string]$s.SourceAppUserModelId }))
         } else { [Console]::WriteLine('{"ok":false,"reason":"bad-command"}') }
     } catch { [Console]::WriteLine((ConvertTo-Json -Compress -InputObject @{ ok = $false; reason = [string]$_ })) }
 }
@@ -75,6 +92,8 @@ class MediaSession:
     app: str
     status: str   # Playing / Paused / Stopped / Changing / Closed / Opened
     title: str = ""
+    pos: float = -1.0     # 放到第几秒；-1 = 播放器没报
+    length: float = -1.0
 
     @property
     def playing(self) -> bool:
@@ -173,7 +192,8 @@ class MediaControl:
         raw = out.get("sessions") or []
         if isinstance(raw, dict):  # PowerShell 单元素数组可能被压成对象
             raw = [raw]
-        return [MediaSession(str(s.get("app", "")), str(s.get("status", "")), str(s.get("title", "") or ""))
+        return [MediaSession(str(s.get("app", "")), str(s.get("status", "")), str(s.get("title", "") or ""),
+                             float(s.get("pos", -1) or 0), float(s.get("len", -1) or 0))
                 for s in raw if isinstance(s, dict)]
 
     def play(self, app_hint: str = "") -> Optional[bool]:
@@ -182,6 +202,15 @@ class MediaControl:
 
     def pause(self, app_hint: str = "") -> Optional[bool]:
         out = self._ask(("pause " + _hint(app_hint)).strip())
+        return None if out is None else bool(out.get("ok"))
+
+    def skip(self, which: str, app_hint: str = "") -> Optional[bool]:
+        """which：next / prev。"""
+        out = self._ask((which + " " + _hint(app_hint)).strip())
+        return None if out is None else bool(out.get("ok"))
+
+    def seek(self, at_s: float, app_hint: str = "") -> Optional[bool]:
+        out = self._ask(f"seek {max(0.0, at_s):.1f} {_hint(app_hint)}".strip())
         return None if out is None else bool(out.get("ok"))
 
     def close(self) -> None:
@@ -341,6 +370,8 @@ def playing_session(sessions: Optional[List[MediaSession]], app_hint: str = "") 
 
 _PUNCT = re.compile(r"[\s，,。.！!？?、；;：:“”\"'‘’（）()]+")
 _PAUSE = re.compile(r"暂停|停一下|停下(?:来)?|先停|别(?:播|放)了|停止播放|不要(?:播|放)了")
+# “不看了 / 不要听了 / 我不想看了”：先停下；已经停着还说，就是要关掉
+_LEAVE = re.compile(r"(?:那|好|行|嗯|算|了|啊|哎|我|就|先|都|这个|这|视频|歌|别|不|再|也|吧|的)*?(?:不要?|不想|别|懒得)(?:再|给我)?(?:看|听|放|播)(?:它|这个|视频|了|啊|呀|吧|嘛|啦|呗)*(?:关掉|关了|关|停|停了|停掉)?(?:吧|了)*")
 # 纯“播放 / 继续”类口令：没有说具体要播什么（ASR 同音错字如“继谢播放”也算）
 _PURE_PLAY = re.compile(r"^(?:请|帮我|给我)?(?:继.|接着|恢复|开始|重新)?(?:播放|播|放)(?:一下|吧|啊|呀|视频|音频|音乐|歌)?(?:吧)?$")
 # 带目标的播放：点开 / 打开 / 播放 某个视频、第 N 个……（需要先操作，再用播放状态确认完成）
@@ -360,10 +391,56 @@ def media_intent(text: str) -> Optional[str]:
     s = _core(text)
     if not s or len(s) > 40:
         return None
-    if _PAUSE.search(s) and not re.search(r"继续|接着|恢复", s):
+    if _PAUSE.search(s) and not re.search(r"继续|接着|恢复", s) or leaving(text):
         return "pause"
     if _PURE_PLAY.match(s):
         return "resume"
     if _TARGET_PLAY.search(s):
         return "play"
     return None
+
+
+def leaving(text: str) -> bool:
+    """“不看了”“不要看了”“我不想听了”“看完了”。"""
+    s = _core(text)
+    return len(s) <= 14 and bool(re.search(r"了|啊|呀|嘛|吧", s)) and bool(_LEAVE.fullmatch(s) or re.fullmatch(r"(?:我|都)?(?:看|听)完了", s)) \
+        and not re.search(r"(?:不|没)?(?:看|听)(?:见|到|清|懂|不)", s)
+
+
+_SPAN = spoken.SPAN
+_LEADS = r"(?:请|帮我|给我|把|视频|歌|进度条?|这个|直接|再|往|，|,)*"
+_TO = re.compile(rf"{_LEADS}(?:(?:快进|快退|跳|拖|拉|调|放|播|播放|看|切|定位|后退|倒)?(?:转)?(?:到|回|至|去)|从第?|(?:看|播放|放|播)(?:到第?|第))第?({_SPAN})(?:的?(?:地方|位置|那里|那儿|处|开始|那))*(?:看|放|播|播放)?(?:吧|去|啊|呀)?")
+_AT = re.compile(rf"第({spoken.NUM}(?:分钟|分)(?:{spoken.NUM}秒?钟?)?)(?:的?(?:地方|位置|那里|那儿|处|开始|那))*(?:看|放|播|播放)?")
+_BY = re.compile(rf"{_LEADS}(快进|前进|往后跳|向后跳|往后|跳过|后跳|快退|后退|倒退|倒回去?|退回去?|往前跳|向前跳|往前倒|往回倒|往回|回退)(?:了)?({_SPAN})(?:吧|啊|呀)?")
+_START = re.compile(rf"{_LEADS}(?:从头|重头|从开头|重新)(?:开始)?(?:放|播放?|看)(?:一遍|一下|起)?(?:吧)?|(?:回|跳|退|拖)到(?:最)?开头")
+_NEXT = re.compile(r"(?:请|帮我|给我)*(?:(?:切|换|放|播|听|来)?(?:到)?(?:下一?(?:首|曲)|下首歌)(?:歌|音乐)?|切歌|换(?:一?首|个)歌?|跳过这首歌?|不想听这首了?)(?:吧|啊|呀)?")
+_PREV = re.compile(r"(?:请|帮我|给我)*(?:切|换|放|播|听)?(?:到|回)?上一?(?:首|曲)(?:歌|音乐)?(?:吧|啊|呀)?")
+
+
+def seek_intent(text: str) -> Optional[Tuple[str, float]]:
+    """("to", 第几秒) / ("by", 往后几秒，负数是往回) / ("next", 0) / ("prev", 0) / None。"""
+    s = _core(text)
+    if not s or len(s) > 24:
+        return None
+    if _NEXT.fullmatch(s) and s not in ("换个", "换一首", "换首") or s in ("换一首", "换首歌"):
+        return "next", 0.0
+    if _PREV.fullmatch(s):
+        return "prev", 0.0
+    if _START.fullmatch(s):
+        return "to", 0.0
+    m = _BY.fullmatch(s)
+    if m:
+        n = spoken.seconds(m.group(2))
+        return None if n is None else ("by", n if re.match(r"快进|前进|往后|向后|跳过|后跳", m.group(1)) else -n)
+    m = _TO.fullmatch(s) or _AT.fullmatch(s)
+    if m:
+        n = spoken.seconds(m.group(1))
+        return None if n is None else ("to", n)
+    return None
+
+
+def clock_words(s: float) -> str:
+    """说给用户听的进度：“16 分 30 秒”。"""
+    s = int(round(s))
+    h, m, sec = s // 3600, s % 3600 // 60, s % 60
+    return " ".join(f"{v} {u}" for v, u in ((h, "小时"), (m, "分"), (sec, "秒")) if v) or "开头"

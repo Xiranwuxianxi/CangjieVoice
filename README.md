@@ -8,7 +8,7 @@
 
 纯 CPU、全本地、全机一份。麦克风一直在听（带回声消除，可随时插话），agent 通过 **MCP** 或 **`av` 命令**来“听”和“说”，桌面悬浮窗显示状态和字幕。对话记录自动落盘，agent 可用 `voice_history` 取回写进聊天正文。代码按 Windows / macOS / Linux 三端编写（目前只在 Windows 上实测，见下文“跨平台”）。
 
-**想了解原理、学习怎么实现：看 [技术架构文档](docs/ARCHITECTURE.md)。**
+**想了解原理、学习怎么实现：看 [技术架构文档](docs/ARCHITECTURE.md)。能替你做哪些事：看 [日常操作清单](docs/EVERYDAY.md)。**
 
 ## 安装
 

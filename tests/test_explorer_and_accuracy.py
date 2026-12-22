@@ -72,7 +72,7 @@ class TestExplorerAndInstantAccuracy(unittest.TestCase):
         router = InstantRouter()
         m1 = router.route("帮我在浏览器打开小红书", Platform.WINDOWS)
         self.assertIsNotNone(m1)
-        self.assertEqual(m1.dsl, ['open "小红书"'])
+        self.assertEqual(m1.dsl, ['open "小红书网页版"'])   # 点名要在浏览器里开：别去开软件
 
         m2 = router.route("请帮我打开小红书发布页", Platform.WINDOWS)
         self.assertIsNotNone(m2)

@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import sites
+
 CACHE_TTL_S = 300.0
 
 _URL_RE = re.compile(r"^(?:https?://|ms-settings:|ms-windows-store:|shell:)", re.I)
@@ -56,20 +58,8 @@ def norm_key(text: str) -> str:
     return re.sub(r"[\s_\-·.。\"'“”「」()（）]+", "", s)
 
 
-# 常用网站直达：说“打开 B站 / GitHub / 知乎”毫秒级直开
+# 直达某个站里具体一页的说法；网站本身在 sites.py
 SITE_ALIASES: Dict[str, str] = {
-    "x": "https://x.com", "twitter": "https://x.com", "推特": "https://x.com", "xcom": "https://x.com", "xco": "https://x.com",
-    "weibo": "https://weibo.com", "微博": "https://weibo.com",
-    "douyin": "https://www.douyin.com", "抖音": "https://www.douyin.com",
-    "taobao": "https://www.taobao.com", "淘宝": "https://www.taobao.com",
-    "jd": "https://www.jd.com", "京东": "https://www.jd.com",
-    "reddit": "https://www.reddit.com", "youtube首页": "https://www.youtube.com",
-    "bilibili": "https://www.bilibili.com", "b站": "https://www.bilibili.com", "哔哩哔哩": "https://www.bilibili.com",
-    "baidu": "https://www.baidu.com", "百度": "https://www.baidu.com",
-    "google": "https://www.google.com", "谷歌搜索": "https://www.google.com",
-    "github": "https://github.com",
-    "youtube": "https://www.youtube.com", "油管": "https://www.youtube.com",
-    "xiaohongshu": "https://www.xiaohongshu.com", "小红书": "https://www.xiaohongshu.com",
     "小红书创作平台": "https://creator.xiaohongshu.com/publish/publish",
     "小红书创作者": "https://creator.xiaohongshu.com/publish/publish",
     "小红书发布": "https://creator.xiaohongshu.com/publish/publish",
@@ -77,10 +67,6 @@ SITE_ALIASES: Dict[str, str] = {
     "小红书后台": "https://creator.xiaohongshu.com/publish/publish",
     "发小红书": "https://creator.xiaohongshu.com/publish/publish",
     "发布到小红书": "https://creator.xiaohongshu.com/publish/publish",
-    "zhihu": "https://www.zhihu.com", "知乎": "https://www.zhihu.com",
-    "chatgpt": "https://chatgpt.com",
-    "gemini": "https://gemini.google.com",
-    "deepseek": "https://chat.deepseek.com",
 }
 
 # 高频软件中英别名 → 候选程序/显示名（按平台优先顺序尝试）
@@ -168,6 +154,10 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
     "discord": {"any": ("Discord", "discord")},
     "slack": {"any": ("Slack", "slack")},
     "steam": {"any": ("Steam", "steam")},
+    "zoom": {"any": ("Zoom Workplace", "Zoom", "zoom")},
+    "qq邮箱": {"any": ("QQ邮箱", "Foxmail")},
+    "夸克": {"any": ("夸克", "夸克浏览器", "quark")},
+    "whatsapp": {"any": ("WhatsApp",)},
 }
 
 
@@ -245,6 +235,7 @@ class AppIndex:
         self._entries: List[Tuple[str, ResolvedApp]] = []
         self._built_at = 0.0
         self._uwp_loaded = False
+        self._uwp_pairs: List[Tuple[str, str]] = []
 
     def _stale(self) -> bool:
         return not self._entries or (time.monotonic() - self._built_at) > self.ttl
@@ -257,6 +248,7 @@ class AppIndex:
             entries.extend(self._scan_macos())
         else:
             entries.extend(self._scan_linux())
+        entries.extend(self._uwp_entries())     # 商店应用读一次要一两秒：重扫开始菜单时别把它们丢了
         self._entries = entries
         self._built_at = time.monotonic()
 
@@ -355,10 +347,31 @@ class AppIndex:
                 pairs = tmp
             except (OSError, subprocess.SubprocessError):
                 pairs = ()
-        for name, aid in pairs:
-            k = norm_key(name)
-            if k:
-                self._entries.append((k, ResolvedApp("uwp", f"shell:AppsFolder\\{aid}", name)))
+        self._uwp_pairs = list(pairs)
+        self._entries.extend(self._uwp_entries())
+
+    def _uwp_entries(self) -> List[Tuple[str, ResolvedApp]]:
+        return [(norm_key(name), ResolvedApp("uwp", f"shell:AppsFolder\\{aid}", name)) for name, aid in self._uwp_pairs
+                if norm_key(name) and not re.match(r"(?:uninstall|卸载)", name.strip(), re.I)]
+
+    def warm(self) -> None:
+        """启动时先把装了哪些软件读好，第一次说“打开 XX”就不用等。"""
+        if self._stale():
+            self.refresh()
+        if self.platform == "win32":
+            self._load_windows_uwp()
+
+    def installed(self, names: Sequence[str]) -> Optional[ResolvedApp]:
+        """这几个叫法里，电脑上真装了的那个软件；名字得对得上（“哔哩哔哩直播姬”不算“哔哩哔哩”）。"""
+        self.warm()
+        keys = [norm_key(n) for n in names if norm_key(n)]
+        tail = re.compile(r"(?:电脑版|桌面版|桌面端|客户端|官方版|pc版?|desktop|app|v?\d[\d.]*)*", re.I)
+        for k in keys:
+            hit = next((app for e, app in self._entries if e == k), None) \
+                or next((app for e, app in self._entries if e.startswith(k) and len(k) >= 2 and tail.fullmatch(e[len(k):])), None)
+            if hit is not None:
+                return hit
+        return None
 
     # -- macOS 扫描
     def _mac_roots(self) -> List[Path]:
@@ -443,6 +456,16 @@ class AppIndex:
             domain = "x.com"
         if _DOMAIN_RE.match(domain):
             return ResolvedApp("url", "https://" + domain, raw)
+        name, kind = sites.split(raw)
+        site = sites.find(name)
+        if site is not None:       # 先软件后网页；点名要网页就直接开网页
+            app = None if kind == "web" else self.installed([c for n in (name, *site.names) for c in candidate_names(n, self.platform)])
+            if app is not None:
+                return app
+            if kind != "app":
+                return ResolvedApp("url", site.home, raw)
+        if kind == "app":
+            raw = name
         key = norm_key(raw)
         if key in SITE_ALIASES:
             return ResolvedApp("url", SITE_ALIASES[key], raw)

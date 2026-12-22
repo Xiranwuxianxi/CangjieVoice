@@ -202,11 +202,11 @@ class RightTargetTests(unittest.TestCase):
     """屏幕上没有用户要的东西时：不拿名字相近的顶替，不谎报完成。"""
 
     def test_near_miss(self):
-        for said, name in (("打开雪季度报表", "冬季度报表"), ("打开毕业论文终稿", "毕业论文初稿.docx"), ("点第2集", "第3集")):
+        for said, name in (("打开雪季度报表", "冬季度报表"), ("打开毕业论文终稿", "毕业论文初稿.docx"), ("点第2集", "第3集"), ("打开哈利波特与魔法石2", "哈利波特与魔法石3：完整加长版")):
             self.assertTrue(phonetic.near_miss(said, name), (said, name))
         for said, name in (("点第二集", "第2集"), ("点一下打印机设置", "文件菜单"), ("打开课程资料文件夹", "课程资料"),
                            ("播放第一个视频", "洛九川：山海行 第12集"), ("对", "花旅行照片"),
-                           ("不是这个，我要的是形容词副词那个", "chapter 4形容词副词 · 屠鸭计划听力"), ("给他发消息说明天开会", "发送消息")):
+                           ("我想看那个人民大会堂吃饭的视频", "人民大会堂吃一顿多少钱"), ("我想看人民大会堂吃饭的视频", "人民大会堂吃一顿多少钱"), ("不是这个，我要的是形容词副词那个", "chapter 4形容词副词 · 屠鸭计划听力"), ("给他发消息说明天开会", "发送消息")):
             self.assertFalse(phonetic.near_miss(said, name), (said, name))
 
     def run_with(self, *rounds, text="打开雪季度报表", opens=""):

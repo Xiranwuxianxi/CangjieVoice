@@ -1,0 +1,191 @@
+"""定时提醒：“十分钟后提醒我喝水”“明天早上八点叫我起床”“每天九点提醒我打卡”。
+
+到点由助手念出来。存在和配置同一个目录的 reminders.json 里，重启不丢；
+关着的时候错过的，下次打开时说一声。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import threading
+import time
+from pathlib import Path
+from typing import Callable, List, Optional, Tuple
+
+import settings_store
+from desktop import spoken
+
+N = spoken.NUM
+_ASK = r"(?:提醒|叫|喊|通知|告诉)(?:一下)?我(?![妈爸们家老朋同])(?:一下|一声)?"
+_IN = re.compile(rf"(?:再)?(?:过|等)?(?P<span>{spoken.SPAN})(?:钟)?(?:之后|以后|后|过后)?")
+_DAY = r"(?P<day>今天|今晚|今早|明天|明早|明晚|后天|大后天|(?:下个?|这个?)?(?:周|星期|礼拜)[一二三四五六日天])?(?:的)?"
+_PART = r"(?P<part>凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|半夜)?(?:的)?"
+_CLOCK = re.compile(rf"(?P<every>每天|每日|天天|工作日|每个工作日)?(?:的)?{_DAY}{_PART}(?P<h>\d{{1,2}}|[零一二两三四五六七八九十]+)(?:点钟?|[:：时])(?P<m>半|一刻|三刻|整|\d{{1,2}}|[零一二三四五六七八九十]+)?分?")
+_LEAD = r"^(?:(?:那|好|嗯|你|请|麻烦|帮我|给我|记得|到时候|，|,|\s)*)"
+
+
+def path() -> Path:
+    return settings_store.default_config_path().with_name("reminders.json")
+
+
+def parse(text: str, now: Optional[float] = None) -> Optional[Tuple[float, str, str]]:
+    """→ (什么时候, 提醒什么, 重复："" / daily / workday)；不是定提醒返回 None；时间没说清返回 (0, 事, "")。"""
+    now = time.time() if now is None else now
+    s = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip())
+    if len(s) > 60:
+        return None
+    alarm = re.search(r"(?:(?:定|设|订)(?:一?个|好|置)?|(?:上|开|来)一?个).{0,16}?(?:的)?(?P<k>闹钟|倒计时|计时器?|定时器?|提醒)|倒计时|^计时", s)
+    ask = re.search(_ASK, s)
+    if not alarm and not ask:
+        return None
+    if ask and re.match(r"告诉", ask.group()) and not re.search(rf"{spoken.SPAN}(?:之后|以后|后)|点(?:钟|半|\b)?.{{0,4}}告诉", s):
+        return None       # “告诉我现在几点”不是定提醒
+    m = _CLOCK.search(s)
+    when, every, cut = 0.0, "", None
+    if m is not None and not (re.match(r"(?:过|再过)", s[max(0, m.start() - 2):m.start()])):
+        h = spoken.number(m.group("h"))
+        raw = m.group("m") or ""
+        mi = {"半": 30, "一刻": 15, "三刻": 45, "整": 0, "": 0}.get(raw, spoken.number(raw) if raw else 0)
+        if h is not None and mi is not None and h <= 24 and mi < 60:
+            when = _next(now, int(h), int(mi), m.group("day") or "", m.group("part") or "", bool(m.group("every")))
+            every = "" if not m.group("every") else "workday" if "工作日" in m.group("every") else "daily"
+            if every == "workday":
+                while dt.datetime.fromtimestamp(when).weekday() >= 5:
+                    when += 86400
+            cut = m.span()
+    if cut is None:
+        for m in _IN.finditer(s):
+            sec = spoken.seconds(m.group("span"))
+            if sec and sec > 0:
+                when, cut = now + sec, m.span()
+                break
+    rest = s if cut is None else s[:cut[0]] + " " + s[cut[1]:]
+    if ask:
+        rest = re.sub(_ASK, " ", rest, count=1)
+    if alarm:
+        rest = re.sub(r"(?:(?:定|设|订)(?:一?个|好|置)?|(?:上|开|来)一?个)\s*(?:的)?\s*(?:闹钟|倒计时|计时器?|定时器?|提醒)|(?:的)?(?:闹钟|倒计时|计时器?|定时器?)|^(?:.{0,6})?(?:定|设|订)(?:一?个|置)?(?=\s)", " ", rest)
+    what = re.sub(_LEAD + r"|^(?:要|去|来|一下|一声|的时候|，|,|\s)+|(?:\s|，|,|的|吧|啊|呀|哦|好吗|可以吗|行吗)+$", "", re.sub(r"\s+", " ", rest).strip()).strip(" ，,")
+    if cut is None and not (ask and what):
+        return None if not alarm else (0.0, what, "")
+    if cut is None and not re.match(_LEAD + r"(?:提醒(?:一下)?我|叫我起床)", s):      # 没说时间的，只认明摆着在定提醒的说法
+        return None
+    return when, what[:40], every
+
+
+def _next(now: float, h: int, mi: int, day: str, part: str, every: bool) -> float:
+    base = dt.datetime.fromtimestamp(now)
+    if day in ("今晚", "明晚"):
+        part = part or "晚上"
+    if day in ("今早", "明早"):
+        part = part or "早上"
+    if part in ("下午", "傍晚", "晚上") and h < 12 or part == "中午" and h < 11:
+        h += 12
+    if part in ("半夜", "夜里", "晚上") and h in (12, 24):
+        h = 24
+    add = {"明天": 1, "明早": 1, "明晚": 1, "后天": 2, "大后天": 3}.get(day, 0)
+    week = re.search(r"[一二三四五六日天]$", day) if re.search("周|星期|礼拜", day) else None
+    if week:
+        want = "一二三四五六日".index(week.group().replace("天", "日"))
+        add = (want - base.weekday()) % 7 if not day.startswith("下") else 7 - base.weekday() + want
+    t = base.replace(hour=0, minute=0, second=0, microsecond=0) + dt.timedelta(days=add, hours=h, minutes=mi)
+    if not part and 1 <= h <= 6:      # “两点一刻”没说凌晨，说的就是下午
+        t += dt.timedelta(hours=12)
+    if t <= base and week:
+        t += dt.timedelta(days=7)
+    elif t <= base and (not day or every):
+        # 没说上午下午：下午三点说“五点提醒我”是今天五点（17 点），不是明早
+        later = t + dt.timedelta(hours=12 if t.hour < 12 else 24)
+        t = later if not part and h <= 12 and later > base and not every else t + dt.timedelta(days=1)
+    return t.timestamp()
+
+
+def say_when(at: float, now: Optional[float] = None, every: str = "") -> str:
+    now = time.time() if now is None else now
+    d, n = dt.datetime.fromtimestamp(at), dt.datetime.fromtimestamp(now)
+    left = at - now
+    if not every and left < 3600 * 1.01 and left % 60 < 2 or left < 60:
+        return f"{round(left)} 秒后" if left < 60 else f"{round(left / 60)} 分钟后"
+    days = (d.date() - n.date()).days
+    day = {"daily": "每天", "workday": "工作日"}[every] if every else {0: "", 1: "明天", 2: "后天"}.get(days, f"{d.month} 月 {d.day} 号")
+    part = "凌晨" if d.hour < 6 else "上午" if d.hour < 12 else "中午" if d.hour < 13 else "下午" if d.hour < 18 else "晚上"
+    return f"{day}{part} {d.hour if d.hour <= 12 else d.hour - 12} 点" + (f" {d.minute} 分" if d.minute else "")
+
+
+class Reminders:
+    def __init__(self, file: Optional[Path] = None, clock: Callable[[], float] = time.time):
+        self.file, self.clock = Path(file) if file else path(), clock
+        self._lock = threading.Lock()
+        self.items: List[dict] = []
+        self.waiting: Optional[Tuple[float, str]] = None      # 问了“几点提醒你”，等他说时间
+        try:
+            self.items = [x for x in json.loads(self.file.read_text("utf-8")) if isinstance(x, dict) and x.get("at")]
+        except (OSError, ValueError):
+            pass
+
+    def _save(self) -> None:
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.items, ensure_ascii=False), "utf-8")
+        os.replace(tmp, self.file)
+
+    def handle(self, text: str) -> Optional[str]:
+        """这句话是在定 / 查 / 取消提醒时办了并返回要说的话；否则 None。"""
+        s, now = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip()), self.clock()
+        ask, self.waiting = self.waiting, None
+        if re.fullmatch(r"(?:我|你|现在|都|帮我|看看?|一下|查一?下|还|\s)*(?:有|定了|设了|记了)?(?:哪些|什么|几个|多少个?)?(?:的)?(?:提醒|闹钟|定时)(?:有哪些|有几个|列表|吗|没有)?", s) and re.search("哪些|什么|几个|多少|看|查|有", s):
+            with self._lock:
+                got = sorted(self.items, key=lambda x: x["at"])
+            if not got:
+                return "现在没有定提醒。"
+            return f"{len(got)} 个：" + "；".join(f"{say_when(x['at'], now, x.get('every') or '')}{x['what'] or '响铃'}" for x in got[:4]) + ("，后面还有。" if len(got) > 4 else "。")
+        m = re.fullmatch(r"(?:帮我|请|把|给我|\s)*(?:取消|删掉|删除|关掉|关闭|去掉|不要)(?P<a>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时|定时)(?:了|吧|都取消)?|(?:把)?(?P<b>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时)(?:都|全部?|给我)*(?:取消|删掉|删了|关掉|关了)(?:了|吧)?|(?:不用|别)(?:再)?(?:提醒|叫)我(?P<c>.{0,12}?)(?:了|吧)?", s)
+        if m:
+            return self._cancel(re.sub(r"^(?:那个|这个|刚才的?|所有的?|全部的?|的)+|(?:都|全部|所有|的)+$", "", (m.group("a") or m.group("b") or m.group("c") or "").strip()), bool(re.search("所有|全部|都", s)))
+        got = parse(s, now)
+        if got is None and ask is not None and now - ask[0] < 40:
+            t = parse(s + "提醒我", now)
+            got = (t[0], ask[1], t[2]) if t is not None and t[0] else None
+        if got is None:
+            return None
+        at, what, every = got
+        if not at:
+            self.waiting = (now, what)
+            return "什么时候提醒你？"
+        with self._lock:
+            self.items.append({"at": at, "what": what, "every": every})
+            self._save()
+        return f"好，{say_when(at, now, every)}{'提醒你' + what if what else '叫你'}。"
+
+    def _cancel(self, what: str, every: bool) -> str:
+        with self._lock:
+            if not self.items:
+                return "本来就没有提醒。"
+            hit = list(self.items) if every or not what and len(self.items) == 1 else \
+                [x for x in self.items if what and (what in x["what"] or x["what"] and x["what"] in what)] if what else self.items[-1:]
+            if not hit:
+                return f"没有找到{what}的提醒。"
+            self.items = [x for x in self.items if x not in hit]
+            self._save()
+        return f"{len(hit)} 个提醒都取消了。" if len(hit) > 1 else f"{hit[0]['what'] or '那个'}的提醒取消了。"
+
+    def due(self) -> List[str]:
+        """到点的（取出来，返回要念的话）。错过超过 5 分钟的说明是之前的。"""
+        now, out = self.clock(), []
+        with self._lock:
+            hit = [x for x in self.items if x["at"] <= now]
+            if not hit:
+                return []
+            keep = [x for x in self.items if x["at"] > now]
+            for x in hit:
+                late = now - x["at"] > 300
+                out.append(("我没开着的时候，" + say_when(x["at"], x["at"] - 7200) + "该提醒你：" if late else "时间到了，") + (x["what"] or "闹钟响了") + "。")
+                if x.get("every"):
+                    at = x["at"]
+                    while at <= now or x["every"] == "workday" and dt.datetime.fromtimestamp(at).weekday() >= 5:
+                        at += 86400
+                    keep.append({**x, "at": at})
+            self.items = keep
+            self._save()
+        return out

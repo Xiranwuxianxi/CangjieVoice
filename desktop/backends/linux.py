@@ -31,7 +31,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from .. import apps
+from .. import apps, sites
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from .base import (BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb,  # noqa: F401
                    has_modifier, is_sensitive_field, which)  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
@@ -628,7 +628,7 @@ class LinuxBackend(DesktopBackend):
         target = target.strip()
         if self.session != "x11" or not target or os.path.exists(target):
             return None
-        if apps._URL_RE.match(target) or apps._DOMAIN_RE.match(target) or apps.norm_key(target) in apps.SITE_ALIASES:
+        if apps._URL_RE.match(target) or apps._DOMAIN_RE.match(target) or apps.norm_key(target) in apps.SITE_ALIASES or sites.split(target)[1] == "web":
             return None
         names = apps.candidate_names(target, "linux")
         if not names:

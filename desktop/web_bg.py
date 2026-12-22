@@ -31,7 +31,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from . import apps, explorer, upload
+from . import apps, explorer, sites, upload
 
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -118,6 +118,9 @@ def resolve_web_url(raw: str) -> str:
     k = apps.norm_key(s)
     if k in apps.SITE_ALIASES:
         return apps.SITE_ALIASES[k]
+    site = sites.find(sites.split(s)[0])
+    if site is not None:
+        return site.home
     if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", s):
         return s
     if "." in s and " " not in s:

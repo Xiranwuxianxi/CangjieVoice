@@ -220,11 +220,12 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
 - done 是你亲口说给用户听的，像坐在旁边帮忙的朋友随口说一句，≤18 字，说清楚做成了什么：done "Opc 文件夹打开了。" / done "第二集在播了。" / done "姓名和电话都填上了。"。不要只说“好了”“搞定”“弄好了”。看到明显的问题（报错、没保存、选错了）就顺口提醒一句。不要系统腔：不用“已”字开头（已提交、已写入、已打开都不行）；最近对话里刚说过的那句别再说，换个说法。不念完整的长标题、序号、网址或过程，不提步数、级别、L1/L2/L3 或确认窗口；需要用户选择时只问一句（≤15 字）。做操作时不要用 say 播报过程。
 - 用户重复同一句话，或说“没打开”“没关掉”“没成功”“不是这个”，说明上次没做对：先对照截图想清楚哪里错了，换一个目标或办法，绝不再点同一个地方，也别再说一遍做好了；想不出别的办法就直说没弄成。
 - 你自己的悬浮窗（CangjieVoice）不会出现在截图里。用户要关“悬浮窗”“小窗”而截图里找不到时，说的多半就是它：什么都不要点，只输出 done "我的小窗点右上角叉就关了。"
-- 播放键、空格键是“切换”：点开视频/音频后不要再点播放键或按空格；画面已在播放（进度条在走、已进入播放页）就立刻 done，用户说“继续播放”而画面已在播时也直接 done。
+- 播放键、空格键是“切换”：点开视频/音频后不要再点播放键或按空格；画面已在播放（进度条在走、已进入播放页）就立刻 done；用户说“不看了”就是要暂停或关掉这一页，不是跟你聊天；用户说“继续播放”而画面已在播时也直接 done。
 - 点击视频、文章或商品卡片时，优先点击面积最大的封面图正中央，不点狭窄标题边缘、下方空白或作者名。
 - 网页顶上的通知、消息、头像、“更多”这类图标，常常是鼠标停上去才弹出面板，点它没用，鼠标一走就收起：点了没看到面板，就 move X Y "图标上的字" 停在上面，wait 0.8 看新截图；要点面板里的东西，直接去点，中间别移到别处。截图里真看到面板内容，才能说打开了。
 - 点击后若下一轮未跳转或播放，不要重复无效坐标，换策略；确认播放页或跳转成功之前，不得声称已点开或正在播放。
 - 其他目标优先用元素表里的 #N；元素表没有的目标再用坐标。
+- 要在网站里或网上搜东西，直接 open 搜索结果页最快，不用找搜索框：open "https://search.bilibili.com/all?keyword=词"、open "https://www.bing.com/search?q=词"。用户说“打开某某”：装了软件开软件，没装开网页（open "B站" 会自己判断）；说了“网页”就开网页。
 - 像人一样用快捷键省事：文件夹窗口里 新建文件夹 ctrl+shift+n、改名 f2、复制 ctrl+c、剪切 ctrl+x、粘贴 ctrl+v、删除 delete（进回收站）、上一级 alt+up、全选 ctrl+a；编辑时 撤销 ctrl+z、保存 ctrl+s、Word 另存为 f12、行首行尾 home/end、选到行首 shift+home；窗口左右分屏用 left W1、right W2（别按 win+left，弹出的贴靠助手会抢走焦点），开始菜单 win，截图 win+shift+s，虚拟桌面 win+tab。
 - 用户原有的文件不能毁：打开记事本、Word 时常会自动恢复上次的旧文件（标题是具体文件名），要写新东西先 ctrl+n 新开一页；没说要改就绝不全选重打、不保存；只让你写，写好就 done，别自己去存。新页第一次存按 ctrl+s 就会弹保存窗口；旧文件存成另一份才用菜单“文件→另存为”。别按 ctrl+shift+s（常被截图软件占用）。等保存窗口出来了，再在文件名框里打完整路径（如 type "D:/桌面/作业.txt"）并回车。
 - 改一处文字：先点到那里或选中它，再打字；整段重写才全选。打字前确认光标在对的输入框里，打完看一眼内容对不对。
@@ -457,7 +458,7 @@ IDLE_TRUST_S = 300.0  # 实测闲置 400 秒仍能用；旧连接上首字约 0.
 
 # 实测 24 次：首字最慢 1.3 秒，流中间最多停 0.2 秒。平时很快的服务几秒没动静，就是这条连接坏了：换新连接重发，不干等一分钟
 FAST_HOST_S = 3.0
-WAITS_FAST = (5.0, 8.0, 15.0)
+WAITS_FAST = (4.0, 6.0, 8.0)
 WAIT_UNKNOWN = 8.0
 STREAM_GAP_S = 10.0
 
@@ -481,6 +482,8 @@ class KeepAliveTransport:
         self.reconnects = 0
         self.stalls = 0        # 等不到回应、换新连接重发的次数
         self._took: Dict[Tuple[str, str, int], List[float]] = {}  # 各服务最近几次多久开始回应
+        self._waiting: Dict[int, Tuple[float, http.client.HTTPConnection]] = {}  # 发出去了、还没等到回应的
+        self._aborts = 0
 
     def _waits(self, key, timeout: float) -> Tuple[float, ...]:
         """每次尝试最多等多久。没用过或本来就慢的服务，最后一次给足 timeout。"""
@@ -489,6 +492,22 @@ class KeepAliveTransport:
             return tuple(min(w, timeout) for w in WAITS_FAST)
         first = max(WAIT_UNKNOWN, 3 * max(took)) if took else WAIT_UNKNOWN
         return (first, timeout) if first < timeout else (timeout,)
+
+    def waiting_s(self) -> float:
+        """眼下这次请求已经干等了多久（没有在等就是 0）。"""
+        with self._lock:
+            return max((time.monotonic() - at for at, _ in self._waiting.values()), default=0.0)
+
+    def abort(self) -> None:
+        """别等了：把还没回应的请求当场断开，不再重发。"""
+        with self._lock:
+            self._aborts += 1
+            conns = [c for _, c in self._waiting.values()]
+        for c in conns:
+            try:      # 只 shutdown 在 Windows 上叫不醒正在等的那一头，得真把它关掉
+                socket.close(c.sock.detach())
+            except (OSError, AttributeError, TypeError):
+                pass
 
     def _drop_idle(self, key) -> None:
         with self._lock:
@@ -608,14 +627,26 @@ class KeepAliveTransport:
         hdrs = dict(headers)
         hdrs.setdefault("Connection", "keep-alive")
         waits, tried, stale = self._waits(key, timeout), 0, False
+        me, began, aborts = threading.get_ident(), time.monotonic(), self._aborts
+        try:
+            return self._post(url, key, path, body, hdrs, timeout, waits, tried, stale, me, began, aborts)
+        finally:
+            with self._lock:
+                self._waiting.pop(me, None)
+
+    def _post(self, url, key, path, body, hdrs, timeout, waits, tried, stale, me, began, aborts) -> "_PooledResponse":
         while True:
             conn, reused = self._acquire(key, waits[tried])
+            with self._lock:
+                self._waiting[me] = (began, conn)
             t0 = time.monotonic()
             try:
                 conn.request("POST", path, body=body, headers=hdrs)
                 resp = conn.getresponse()
             except _RETRYABLE:
                 conn.close()
+                if self._aborts != aborts:
+                    raise
                 if reused and not stale:  # 池里的旧连接已被对端关闭：换新连接重发一次
                     stale = True
                     self.reconnects += 1
@@ -624,7 +655,7 @@ class KeepAliveTransport:
             except TimeoutError:
                 conn.close()
                 tried += 1
-                if tried >= len(waits):
+                if tried >= len(waits) or self._aborts != aborts:
                     raise
                 self.stalls += 1
                 self._drop_idle(key)  # 换过网络时，池里别的旧连接多半也坏了

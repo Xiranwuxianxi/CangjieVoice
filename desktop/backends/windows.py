@@ -29,7 +29,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .. import apps
+from .. import apps, sites
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, encode_png_rgb, has_modifier  # noqa: F401
@@ -1190,6 +1190,19 @@ class WindowsBackend(DesktopBackend):
         except Exception:
             return ElementTable()
 
+    def force_quit(self, hwnd: int) -> bool:
+        """强制结束这个窗口的程序，并确认它真没了。桌面外壳和自己不碰。"""
+        import psutil
+        pid = ctypes.c_ulong()
+        self.w.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        proc = self._process_name(pid.value).lower()
+        if not pid.value or pid.value == os.getpid() or proc in ("", "explorer.exe", "cangjievoice.exe", "dwm.exe", "applicationframehost.exe"):
+            return False
+        p = psutil.Process(pid.value)
+        p.kill()
+        psutil.wait_procs([p], timeout=3)
+        return not self.w.user32.IsWindow(hwnd) or not p.is_running()
+
     def activate_window(self, hwnd: int) -> bool:
         return bool(self._bring_to_front(hwnd))
 
@@ -1206,13 +1219,15 @@ class WindowsBackend(DesktopBackend):
         stem, ext = ntpath.splitext(target)
         if ext.lower() in APP_TARGET_EXTENSIONS:
             target = stem
-        cands = {apps.norm_key(c) for c in apps.candidate_names(target, "win32")}
+        name, kind = sites.split(target)
+        site = sites.find(name)
+        if kind == "web":
+            return None                   # 点名要网页，就别切到软件
+        if kind == "app":
+            target = name
+        cands = {apps.norm_key(c) for n in ((target,) if site is None else (target, *site.names)) for c in apps.candidate_names(n, "win32")}
         # 多词应用别名中的通用短词只允许精确匹配进程名，避免 code 命中 OpenCode。
         ambiguous = {"code"} if apps.norm_key(target) in {"vscode", "visualstudiocode"} else set()
-        site = apps.SITE_ALIASES.get(apps.norm_key(target))
-        if site:
-            from urllib.parse import urlsplit
-            cands.add(apps.norm_key(urlsplit(site).hostname.split(".")[-2]))
         cands.discard("")
         if not cands:
             return None
@@ -1234,6 +1249,12 @@ class WindowsBackend(DesktopBackend):
             if p_norm in cands:
                 found = hwnd, title
                 return False
+            if site is not None:
+                # 又是软件又是网站的：只认它自己的软件窗口。浏览器标题里带“bilibili”的可能是某个视频，切过去等于没打开
+                page = apps.norm_key(re.split(r"\s[-–—|]\s", title)[0])   # “YouTube - Chrome”：正停在它的首页，切过去就行
+                if not found and (page if any(b in p_norm for b in self.BROWSER_PROCS) else t_norm) in cands:
+                    found = hwnd, title
+                return True
             if not found and (t_norm in cands or any(len(ck) >= 3 and ck not in ambiguous and (ck in t_norm or ck in p_norm) for ck in cands)):
                 found = hwnd, title
             return True

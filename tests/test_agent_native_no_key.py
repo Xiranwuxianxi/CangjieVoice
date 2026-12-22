@@ -89,7 +89,7 @@ class TestRunHandoff(unittest.TestCase):
         self.assertEqual([c["id"] for c in cands], [1, 2, 3, 4, 5])
 
     def test_planner_still_used_when_configured(self):
-        rep = DesktopRunner(FakeBackend(platform="windows"), FakePlanner()).run("搜索 天气")
+        rep = DesktopRunner(FakeBackend(platform="windows"), FakePlanner()).run("search 天气")
         self.assertEqual(rep.route, "planner")
         self.assertNotIn("handoff", rep.extra)
 

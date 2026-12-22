@@ -406,7 +406,7 @@ def delta(content=None, finish=None, reasoning=None):
     return {"choices": [{"index": 0, "delta": d, "finish_reason": finish}]}
 
 
-def make_req(task="搜索 天气", history=None, backend=None):
+def make_req(task="search 天气", history=None, backend=None):
     b = backend or FakeBackend(platform="windows")
     f = b.capture()
     return PlanRequest(task=task, frame=f, elements=b.elements(f), history=history or [])
@@ -591,8 +591,8 @@ class TestDeepSeek(unittest.TestCase):
         self.assertEqual(st.timing.finish_reason, "stop")
 
     def test_fake_planner_deterministic(self):
-        a = "".join(c for _, c in FakePlanner().stream(make_req("搜索 天气")))
-        b = "".join(c for _, c in FakePlanner().stream(make_req("搜索 天气")))
+        a = "".join(c for _, c in FakePlanner().stream(make_req("search 天气")))
+        b = "".join(c for _, c in FakePlanner().stream(make_req("search 天气")))
         self.assertEqual(a, b)
         self.assertTrue(a.startswith("click #1\ntype \"天气\""))
         fp = FakePlanner(responses=["x\n", "y\n"])
@@ -831,7 +831,7 @@ class TestRunner(unittest.TestCase):
 
     def test_planner_drive_end_to_end_with_l3(self):
         r = self.runner(FakePlanner(), mode="drive")
-        rep = r.run("搜索 天气")
+        rep = r.run("search 天气")
         self.assertEqual(rep.route, "planner")
         self.assertEqual(self.b.typed, ["天气"])
         self.assertEqual(self.b.log, ["drive:click 400 100", 'drive:type "天气"', "drive:press enter"])
@@ -849,7 +849,7 @@ class TestRunner(unittest.TestCase):
 
     def test_duplicate_chunks_never_double_execute(self):
         r = self.runner(FakePlanner(duplicate=True, chunk_size=3), mode="drive")
-        r.run("搜索 天气")
+        r.run("search 天气")
         self.assertEqual(len(self.b.log), 3)
 
     def test_divergence_aborts(self):
@@ -897,7 +897,7 @@ class TestRunner(unittest.TestCase):
     def test_emergency_stop(self):
         r = self.runner(FakePlanner(), mode="drive")
         self.b.stop_requested = True
-        rep = r.run("搜索 天气")
+        rep = r.run("search 天气")
         self.assertTrue(rep.stopped)
         self.assertEqual(self.b.log, [])
         self.assertIn("急停", rep.summary())
@@ -970,7 +970,7 @@ class TestRunner(unittest.TestCase):
         self.assertEqual((rep_px.results[0].command.x, rep_px.results[0].command.y), (10, 10))
 
     def test_report_to_dict_is_json(self):
-        rep = self.runner(FakePlanner()).run("搜索 天气")
+        rep = self.runner(FakePlanner()).run("search 天气")
         d = json.loads(json.dumps(rep.to_dict(), ensure_ascii=False))
         self.assertEqual(d["route"], "planner")
         self.assertEqual(d["counts"]["dry-run"], 3)
@@ -1029,7 +1029,7 @@ class TestVoiceBridge(unittest.TestCase):
         self.assertEqual(CangjieVoiceBridge().base_url, "http://127.0.0.1:8765")
 
     def test_closed_loop_listen_act_speak(self):
-        stub = VoiceStub(["往下滚", "搜索 天气", "结束桌面控制"])
+        stub = VoiceStub(["往下滚", "search 天气", "结束桌面控制"])
         try:
             bridge = CangjieVoiceBridge(stub.url, agent="desktop", listen_timeout=1)
             self.assertTrue(bridge.alive())
@@ -1069,7 +1069,7 @@ class TestVoiceBridge(unittest.TestCase):
 # ======================================================================== CLI & MCP
 class TestCLIAndMCP(unittest.TestCase):
     def test_cli_run_fake_json(self):
-        r = run_cli("run", "--fake", "--json", "--text", "搜索 天气", "--mode", "drive")
+        r = run_cli("run", "--fake", "--json", "--text", "search 天气", "--mode", "drive")
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
         rep = json.loads(r.stdout.decode("utf-8"))
         self.assertEqual(rep["route"], "planner")
@@ -1099,7 +1099,7 @@ class TestCLIAndMCP(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "desktop_observe", "arguments": {"image": True}}},
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "desktop_act", "arguments": {"dsl": "click #1\npress alt+f4", "mode": "drive"}}},
-            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "desktop_run", "arguments": {"text": "搜索 天气"}}},
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "desktop_run", "arguments": {"text": "search 天气"}}},
             {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "desktop_status", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "nope", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 8, "method": "ping"},
