@@ -344,8 +344,8 @@ class LineParser:
         if verb in ("say", "think"):
             return mk(verb=verb, text=_unquote(rest) if rest.startswith('"') else rest)
 
-        if verb == "talk":
-            return mk(verb="talk")
+        if verb in ("talk", "look"):
+            return mk(verb=verb)
 
         if verb == "done":
             return mk(verb="done", text=_unquote(rest) if rest else "")

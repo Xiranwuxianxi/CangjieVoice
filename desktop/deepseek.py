@@ -110,6 +110,7 @@ class PlanRequest:
     scene: Optional[object] = None      # desktop.scene.Scene：全部窗口和标签页的清单
     can_talk: bool = False              # 该聊的话可以输出 talk 交回语音大脑
     memory: str = ""                    # 用户以前告诉助手的事
+    page: str = ""                      # 程序在本机把屏幕整理成的文字：条目、位置（desktop.page）
     retry: str = ""                     # 用户在重复 / 纠正时：上次做了什么、这次要注意什么（程序写的，可信）
     vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
 
@@ -248,6 +249,11 @@ TALK_RULE = """先判断这句话是要你动手，还是要跟你聊：
 - 屏幕上一眼就能答的小问题，可以用 done 直接答，要说出具体的名字、数字，最多两句。"""
 
 
+PAGE_RULE = """这一轮没有截图，屏幕上有什么看上面程序认出来的整页文字（个别字会认错，按意思理解）、元素表和清单。
+- 够用就照常直接做：要点的东西在上面列着，就 click 它的坐标并照抄它的字；闲聊、噪音、打开软件网页、切换、关闭、输入、快捷键也照常处理。
+- 要看图片、图标、颜色、状态才能定，或者上面没有他说的东西、拿不准指哪个：只输出一行 look，程序马上把截图给你。这时绝不要说没看到、没找到，也不要反问他。"""
+
+
 def _downscale(px: np.ndarray, max_side: int = MAX_IMAGE_SIDE) -> np.ndarray:
     """长边缩到 max_side（邻域均值采样：最近邻会让小字断笔缺画，实测明显拉低看图点击的命中率）。"""
     from .backends.base import downscale_rgb
@@ -363,6 +369,8 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
     shown = _without_listed_tabs(req.elements, req.scene)
     table = shown.to_prompt(f.width, f.height) if len(shown) else "（无：自绘界面，请按截图坐标操作）"
     ctx.append(fence_untrusted("元素表", table, nonce))
+    if req.page:
+        ctx.append(fence_untrusted("程序认出来的整页文字，@ 后面是 norm1000 坐标", req.page, nonce))
     sounds = _sound_hints(req)
     if sounds:
         ctx.append(fence_untrusted("读音接近用户这句话的控件（程序按拼音算的，仅供参考）", sounds, nonce))
@@ -379,6 +387,8 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
                + (f"\n（听写有同音错字，按读音还原，用户说的是：{restored}）" if restored else ""))
     if req.can_talk:
         ctx.append(TALK_RULE)
+    if req.page and req.vision is False:
+        ctx.append(PAGE_RULE)
     if req.retry:
         ctx.append(req.retry)
     if elements is not None:

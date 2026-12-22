@@ -15,8 +15,10 @@ L1 无图 UIA 通道（text_first）：前台窗口已有 UIA / AX / AT-SPI 元�
 from __future__ import annotations
 
 import json
+import copy
 import os
 import re
+import queue
 import threading
 import time
 import urllib.error
@@ -42,6 +44,7 @@ from .instant import InstantRouter, _is_browser
 from .aim import Aimer
 from .dropdown import Dropdown
 from . import spot
+from . import page as pages
 from .media import clock_words, leaving, media_intent, playing_session, seek_intent
 from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
@@ -53,7 +56,7 @@ DEFAULT_MAX_HISTORY = 6
 HISTORY_ITEM_CHARS = 160
 NOTE_CHARS = 600        # 程序查到的事实（硬盘里找到的路径等）不截断
 DEFAULT_INPUT_GUARD_MS = 1500  # 用户最近 1.5s 内有真实键鼠活动时，禁止 drive 抢占物理键鼠（AV_INPUT_GUARD_MS=0 可关闭）
-TEXT_FIRST_MODES = ("auto", "always", "off")
+TEXT_FIRST_MODES = ("auto", "always", "off", "page")     # page：发本机整理好的整页文字，不够用再给截图
 TEXT_FIRST_THRESHOLD = 0.75
 EXIT_PHRASES = re.compile(r"^(?:结束|退出|停止|关闭)(?:桌面)?(?:控制|操作|模式)?$|^(?:stop|exit|quit)(?: desktop)?$", re.I)
 YES = re.compile(r"^(?:确认|确定|是的?|好的?|可以|执行|对|没问题|yes|yeah|ok|okay|confirm|sure)", re.I)
@@ -203,6 +206,8 @@ _ONLY_GO = re.compile(r"(?:请|麻烦|帮我|给我)*(?:切到|切换到|切回|
 _TURN_PAGE = {"back": "退不了，前面没有页面了。", "forward": "后面没有页面了。"}   # 按了却没动静时照实说
 _LOADING = re.compile(r"(?:还在|正在|没)加载|还没(?:加载|打开|出来|显示)|没加载|加载中|空白|转圈")
 OPEN_SETTLE_S = 2.5            # 打开软件后，最多等它多久跑到最前面，才接着打字
+_CANT_SEE = re.compile(r"没看[到见]|看不[到见清]|没找[到着]|找不[到着]|没有看到|截图|画面里没|屏幕上没|你(?:说|指)的?(?:是)?(?:哪|什么)|是哪一?[个张款]|要哪一?[个张款]|哪个[？?]")
+_THAT_ONE = re.compile(r"(?:打开|点开|点进|进)(?:一下)?(?:.*(?:那个|这个|那条|这条)|最(?!近|新版|小化|大化))")
 RETRY_ON = "用户在说上次没做对。错在哪你已经想过了：不要再写 think，也不要重复上面做过的步骤，直接做下一步。"
 _SEARCHY = re.compile(r"搜|查找|地址|网址|提问|search|find|address|url|ask", re.I)     # 带联想词的搜索框也叫 combobox，但它是用来打字的
 WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|pick|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find|(?:left|right)\s+w\d)\b", re.I)
@@ -565,6 +570,9 @@ class DesktopRunner:
             prefetch = (not is_fake) and (os.environ.get("AV_FRAME_PREFETCH", "1").strip().lower()
                                           not in ("0", "false", "no", "off"))
         self.prefetch = bool(prefetch)
+        self._guess: Optional[_Guess] = None        # 提前问的那一份
+        self.page: Optional[pages.Page] = None      # 最近一次页面分析
+        self._page_lock = threading.Lock()
 
     # ------------------------------------------------------------ 虚拟光标偏好热生效
     def _cursor_signature(self):
@@ -627,8 +635,80 @@ class DesktopRunner:
         idle_fn = getattr(self.backend, "user_idle_ms", None)
         idle = idle_fn() if callable(idle_fn) else None
         if idle is not None and idle + 30 < age_s * 1000.0:
-            return False
+            return self._looks_same(frame)     # 动过键鼠：多半只是碰了下鼠标，画面没变就接着用，省下重读控件的 0.2–0.4 秒
         return True
+
+    def _looks_same(self, frame) -> bool:
+        grab = getattr(self.backend, "grab", None)
+        if grab is None or frame.pixels is None:
+            return False
+        try:
+            now = grab()
+        except Exception:
+            return False
+        if now.shape[:2] != frame.pixels.shape[:2]:
+            return False
+        a, b = now[::4, ::4, :3].astype(np.int16), frame.pixels[::4, ::4, :3].astype(np.int16)
+        return int((np.abs(a - b).max(axis=2) > 24).sum()) < 20      # 打了一个字也看得出来
+
+    # ------------------------------------------------------------ 页面分析：提前在本机算好
+    def look_ahead(self) -> None:
+        """用户刚开口：先把眼前这一屏认一遍。只截图、认字，不读控件，不动任何东西。"""
+        grab, fg = getattr(self.backend, "grab", None), self._foreground_fast()
+        if grab is None or fg is None or self.aimer.reader is None:
+            return
+        px = grab()
+        self.read_page(ScreenFrame(px.shape[1], px.shape[0], pixels=px, window_title=fg[0], process_name=fg[1]))
+
+    def read_page(self, frame) -> Optional[pages.Page]:
+        """这一屏的分析；已经分析过、画面没怎么变就直接用。"""
+        if self.aimer.reader is None or frame.pixels is None:
+            return None
+        with self._page_lock:
+            if self.page is not None and self.page.same(frame):
+                return self.page
+            t0 = time.perf_counter()
+            lines = self.aimer.reader.read(frame.pixels, None, 1)
+            if lines is None:
+                return None
+            self.page = pages.analyze(frame, lines, (time.perf_counter() - t0) * 1000)
+            return self.page
+
+    def foresee(self, text: str, dialogue, can_talk: bool, memory: str) -> bool:
+        """他话音刚停、还没确定说完：先按听到的去问模型（只发文字，不发截图，不动任何东西）。说完没变就直接用，变了就扔掉。"""
+        if self.text_first != "page" or self.planner is None:
+            return False
+        fg = self._foreground_fast()
+        try:      # 本机秒回的（打开软件、暂停、音量……）不用问；拿一份副本去试，不改它记着的状态
+            if fg is not None and self.router is not None and copy.copy(self.router).route(text, getattr(self.backend, "platform", None) or Platform.current(), fg[1], fg[0]) is not None:
+                return False
+        except Exception:
+            return False
+        frame, elements = self.observe()
+        page = self.page_now(frame, 0.6)
+        if page is None or page.nth(text) or page.named(text) or spot.named_button(text) or not self.text_first_decision(elements, text, page)[0]:
+            return False
+        req = PlanRequest(task=text, frame=frame, elements=elements, history=[], mode=self.mode, round=1, vision=False, dialogue=list(dialogue),
+                          scene=self._scene(), can_talk=can_talk, memory=memory, page=page.prompt())
+        self._guess = _Guess(req, page, self.planner.stream(req))
+        return True
+
+    def _take_guess(self, req: PlanRequest, page) -> Optional["_Guess"]:
+        g, self._guess = self._guess, None
+        same = lambda s: re.sub(r"[\W_]+", "", s.lower())
+        if g is None or req.round != 1 or req.retry or req.history or req.vision is not False or g.page is not page or same(g.req.task) != same(req.task) \
+                or g.req.dialogue != req.dialogue or g.req.can_talk != req.can_talk or g.failed or time.monotonic() - g.at > 4.0:
+            return None
+        return g
+
+    def page_now(self, frame, wait_s: float = 0.25) -> Optional[pages.Page]:
+        """已经算好的分析；正在算就等一小会儿，来不及就算了，绝不为它拖慢回答。"""
+        if not self._page_lock.acquire(timeout=max(0.0, wait_s)):
+            return None
+        try:
+            return self.page if self.page is not None and self.page.same(frame) else None
+        finally:
+            self._page_lock.release()
 
     def observe(self, force: bool = False):
         """(帧, 元素表)。热帧缓存新鲜时 < 5ms 直接返回；force=True 或缓存过期 / 被动作标脏时重新截屏。"""
@@ -637,6 +717,8 @@ class DesktopRunner:
     def prepare(self) -> None:
         """用户刚停顿、还没确定说完：先截屏、读控件、压好图。说完后这一帧还新鲜就直接用，不新鲜会照常重截。"""
         frame, elements = self.observe()
+        if self.text_first == "page":
+            threading.Thread(target=self.read_page, args=(frame,), name="read-page", daemon=True).start()
         ready = getattr(self.planner, "prepare", None)
         if ready is not None:
             ready(frame, elements, self._scene())
@@ -754,6 +836,8 @@ class DesktopRunner:
             initial_history = list(initial_history or []) + [rep.extra.get("media_hint", "")]
         if rep.extra.get("tab_hint"):
             initial_history = list(initial_history or []) + [rep.extra["tab_hint"]]
+        if self.text_first == "page" and _THAT_ONE.search(text.rsplit("当前用户要求：", 1)[-1]):
+            use_instant = False  # “打开那个手帕纸”“打开最便宜的”：说的是眼前的东西，不是软件名
         if tab_query(text) is not None and mode.executes:
             use_instant = False  # 说的是浏览器里的某个页面：快通道会把它当应用名去 open，交给规划器看图
         if self.router is not None and use_instant is not False:
@@ -804,7 +888,7 @@ class DesktopRunner:
             submit_req = bool(re.search(r"并提交|并发送|提交表单|and\s+submit", text, re.I))
             return self._run_form(ctx, parsed_fields, clear_first=True, submit=submit_req, fallback_to_planner=True)
 
-        if mode.executes and not self.retry and self._button_fast(ctx, text):
+        if mode.executes and not self.retry and (self._button_fast(ctx, text) or self._nth_fast(ctx, text)):
             return ctx.finish()
         if ctx.notes:
             initial_history, ctx.notes = list(initial_history or []) + ctx.notes, []
@@ -1628,6 +1712,31 @@ class DesktopRunner:
         return ctx.finish()
 
     # ------------------------------------------------------------ 念的就是按钮上的字：不问模型，直接点
+    def _nth_fast(self, ctx: "_Ctx", text: str) -> bool:
+        """“我要看第四个”：分析里已经数好了，直接点那一格，打开了才算数。"""
+        if self.text_first != "page" or not _is_browser(ctx.frame.process_name, ctx.frame.window_title or ""):
+            return False
+        page = self.page_now(ctx.frame)
+        got = page.nth(text) if page is not None else None
+        if got is None and page is not None:
+            item = page.named(text)
+            got = (0, item) if item is not None else None
+        if got is None:
+            return False
+        t0 = time.perf_counter()
+        n, item = got
+        ctx.handle(ActionCommand(verb="click", x=item.at[0], y=item.at[1], label=item.title, source="instant"))
+        last = ctx.rep.results[-1] if ctx.rep.results else None
+        if last is None or last.status != "executed":
+            ctx.round_failed = False
+            return False
+        if ctx._new_page(3.0):
+            ctx.rep.timing["button_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+            ctx.rep.done, ctx.rep.route, ctx.finished = (f"第{'一二三四五六七八九十'[n - 1] if n <= 10 else n}个打开了。" if n else "打开了。"), "nth", True
+            return True
+        ctx.notes.append(f"[已经替你点过「{item.title[:20]}」，网页还没变。先看新截图：弹窗挡着就关掉，没点上就点它的图片]")
+        return False
+
     def _button_fast(self, ctx: "_Ctx", text: str) -> bool:
         """屏幕上只有一个地方单独写着这几个字才点。点完没把握的不说做好了，记一笔交给看图的规划器接着做。"""
         name, reader = spot.named_button(text), self.aimer.reader
@@ -1668,13 +1777,19 @@ class DesktopRunner:
         if len(history) > self.max_history:
             del history[:-self.max_history]
 
-    def text_first_decision(self, elements: ElementTable, text: str):
+    def text_first_decision(self, elements: ElementTable, text: str, page=None):
         """L1 无图通道是否启用 → (启用?, 原因)。"""
         planner = self.planner
         if self.text_first == "off" or not getattr(planner, "supports_text_only", False):
             return False, "off"
         if getattr(planner, "vision", True) is False:
             return True, "vision=False"
+        if self.text_first == "page":
+            if self.retry:
+                return False, "retry"           # 上次没做对：给它看清楚
+            if pages.VISUAL.search(text.rsplit("当前用户要求：", 1)[-1]):
+                return False, "visual"
+            return (True, "page") if page is not None and len(page.segs) >= 3 else (False, "no-page")
         if not len(elements):
             return False, "no-elements"
         if self.text_first == "always":
@@ -1702,7 +1817,10 @@ class DesktopRunner:
         if initial_history:
             self.remember(history, _scene_hint(ctx.frame))
         reflect_errors = 0
-        text_only, why = self.text_first_decision(ctx.elements, text)
+        page = self.page_now(ctx.frame) if self.text_first == "page" and mode.executes else None
+        text_only, why = self.text_first_decision(ctx.elements, text, page)
+        if page is not None:
+            rep.timing["page_ms"] = round(page.ms, 1)
         rep.timing["text_first"] = why
         rnd = 0
         no_change_streak = 0
@@ -1727,10 +1845,12 @@ class DesktopRunner:
             ctx.mismatch = ""
             rep.rounds = rnd
             round_text_only = text_only
+            ctx.page, ctx.look = (page if round_text_only and self.text_first == "page" else None), False
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
                               dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON,
-                              can_talk=self.can_talk, memory=self.memory)
+                              can_talk=self.can_talk, memory=self.memory,
+                              page=page.prompt(full=round_text_only) if page is not None and rnd <= 2 and page.same(ctx.frame) else "")
             guard = StreamGuard()
             parser = None
             first_round_results = len(rep.results)
@@ -1739,7 +1859,11 @@ class DesktopRunner:
             try:
                 if self.cancel.is_set():
                     raise _Stop()
-                stream = self.planner.stream(req)
+                early = self._take_guess(req, page)
+                if early is not None:
+                    rep.timing["foreseen_ms"] = round((time.monotonic() - early.at) * 1000, 1)
+                    ctx.elements, ctx.scene = early.req.elements, early.req.scene      # 编号要对得上它看到的那份
+                stream = early or self.planner.stream(req)
                 space = getattr(stream, "coordinate_space", None) or getattr(self.planner, "coordinate_space", "norm1000")
                 parser = LineParser(ctx.frame.width, ctx.frame.height, space, ctx.elements, source="model",
                                     image_size=getattr(stream, "image_size", None), scene=ctx.scene)
@@ -1792,14 +1916,15 @@ class DesktopRunner:
                 rep.parse_errors += [list(e) for e in parser.errors]
             round_results = rep.results[first_round_results:]
             if round_text_only:
-                text_only = False  # 无图只用一轮，之后一律带截图
+                text_only, ctx.page = False, None  # 无图只用一轮，之后一律带截图
                 hit = ctx.finished or any(r.command.is_write and r.status in ("executed", "dry-run")
                                           for r in round_results)
                 failed_write = any(r.command.is_write and r.status in ("error", "denied", "blocked")
                                    for r in round_results)
                 if not hit and not failed_write and not (rep.errors or rep.stopped or rep.diverged):
-                    rep.timing["vision_upgrade"] = "no-hit"
-                    self.remember(history, "[无图规划没有可执行的动作，改用截图]")
+                    rep.timing["vision_upgrade"] = "look" if ctx.look else "no-hit"
+                    if not ctx.look:
+                        self.remember(history, "[无图规划没有可执行的动作，改用截图]")
                     budget += 1  # 升级轮不占原本的轮数
                     continue
             if ctx.finished or rep.errors or rep.stopped or not mode.executes:
@@ -1867,6 +1992,13 @@ class DesktopRunner:
                     and not ctx.round_failed and _is_browser(ctx.frame.process_name, prev_title) and ctx._new_page():
                 rep.done = "点开了。"      # 网页真的换了，这句话就办完了：不用再看一轮
                 break
+            said = text.rsplit("当前用户要求：", 1)[-1].strip()
+            into = next((r.command for r in reversed(executed) if r.command.verb != "wait"), None)
+            if self.text_first == "page" and not self.retry and into is not None and into.verb in ("click", "double") and into.label and not ctx.round_failed \
+                    and pages.OPENS_ITEM.fullmatch(said.rstrip("。.!！吧啊呀")) and (phonetic.related(said, into.label) or _THAT_ONE.search(said)) \
+                    and _is_browser(ctx.frame.process_name, prev_title) and ctx._new_page(1.0):
+                rep.done = "打开了。"      # 点的就是他说的那一条，新的一页也出来了
+                break
             if _ONLY_GO.fullmatch(text.rsplit("当前用户要求：", 1)[-1].strip()) and executed[-1].command.verb == "go" and not ctx.round_failed:
                 rep.done = "切过去了。"     # go 自己核对过
                 break
@@ -1925,6 +2057,46 @@ def _told(cmd: ActionCommand, parser: Optional[LineParser], elements: ElementTab
     return f"{cmd.verb} {at(cmd.x, cmd.y)}{tail}" + (f' "{name}"' if name else "")
 
 
+class _Guess:
+    """提前问模型的那一份：后台边收边存，用的时候跟普通的流一样读。"""
+
+    def __init__(self, req: PlanRequest, page, stream):
+        self.req, self.page, self.stream, self.at = req, page, stream, time.monotonic()
+        self.coordinate_space, self.image_size = getattr(stream, "coordinate_space", None), None
+        self.planner_name = getattr(stream, "planner_name", "")
+        self._q: "queue.Queue" = queue.Queue()
+        self.error: Optional[BaseException] = None
+        threading.Thread(target=self._pull, name="foresee", daemon=True).start()
+
+    @property
+    def timing(self):
+        return self.stream.timing
+
+    @property
+    def failed(self) -> bool:
+        return self.error is not None
+
+    def _pull(self) -> None:
+        try:
+            for piece in self.stream:
+                self._q.put(piece)
+        except Exception as e:  # noqa: BLE001 —— 用的那一头会当成普通的规划出错处理
+            self.error = e
+        self._q.put(None)
+
+    def __iter__(self):
+        while True:
+            piece = self._q.get(timeout=30)
+            if piece is None:
+                if self.error is not None:
+                    raise self.error if isinstance(self.error, PlannerError) else PlannerError(str(self.error))
+                return
+            yield piece
+
+    def close(self) -> None:
+        pass          # 后台那条线自己读完就放回连接池
+
+
 class _Ctx:
     """一次运行内的执行上下文：安全检查、焦点跟踪、say/done 处理。"""
 
@@ -1954,6 +2126,8 @@ class _Ctx:
         self.looked = False            # 已经为“打开 / 切换”多看过一眼
         self.first_title = frame.window_title or ""   # 这句话开始时最前面窗口的标题
         self.circles = 0               # 兜圈子被拦下的次数
+        self.page = None               # 这一轮没给截图、只给了这份页面分析
+        self.look = False              # 文字不够用，要看截图
         self.combo = None              # (下拉框, 点开前的画面)：这一轮刚点开的
         self.picked = False            # 这一轮刚选好一项
         self.unopened = 0              # 说点开了、网页却没变，已经打回几次
@@ -2042,6 +2216,16 @@ class _Ctx:
             return float(np.mean(np.abs(thumbnail_gray(frame.pixels) - thumbnail_gray(self.frame.pixels)))) >= 0.5
         except Exception:
             return False
+
+    def _needs_eyes(self, cmd: ActionCommand) -> bool:
+        """这一轮没给截图：它自己说要看、说没找到、问用户指哪个、或者点的地方并没有写着那几个字，都换成截图再来。"""
+        if self.look or cmd.verb == "look":
+            return True
+        if cmd.verb == "done":
+            return bool(_CANT_SEE.search(cmd.text or ""))
+        if cmd.verb in ("click", "double", "pick", "move", "drag") and cmd.has_point and cmd.element_id is None:
+            return not self.page.near(cmd.label or (cmd.text if cmd.verb == "pick" else "") or "", cmd.x, cmd.y)
+        return False
 
     def _on_dropdown(self, cmd: ActionCommand) -> bool:
         """刚点开一个下拉框就全选、打字、按 Tab：会把它关掉，等于白点。打的字当成要选的那项，去列表里选。"""
@@ -2479,6 +2663,13 @@ class _Ctx:
                 self.rep.done = ""
                 self.finished = True
             self._add(ActionResult(cmd, "done" if self.r.can_talk else "skipped", "", "L0"))
+            return
+        if self.page is not None and self._needs_eyes(cmd):
+            self.look = self.round_failed = True
+            self._add(ActionResult(cmd, "skipped", "光看文字定不了，换成截图", "L0"))
+            return
+        if cmd.verb == "look":
+            self._add(ActionResult(cmd, "skipped", "", "L0"))
             return
         if cmd.verb == "done":
             if self.mode.executes and self.round_failed:

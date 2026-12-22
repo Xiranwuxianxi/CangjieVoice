@@ -822,6 +822,9 @@ class VoiceService:
             if job[2] is self.early_job:  # 已经又接着说了：这份作废，不白算
                 job[2]["text"] = self.recognize(job[1])
                 job[2]["done"].set()
+                heard = settings_store.apply_hotwords(job[2]["text"], self.settings.get("hotwords")) if job[2]["text"] else ""
+                if job[2] is self.early_job and self._direct_routing_active() and self.meaningful(heard) and not self.looks_like_noise(heard):
+                    self.emit("hear", stage="guess", text=heard)      # 多半就是这句了：大脑可以先算着
         else:
             early = job[4] if len(job) > 4 else None
             ready = early["text"] if early is not None and early["done"].is_set() else None

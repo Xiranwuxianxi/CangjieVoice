@@ -616,7 +616,7 @@ class DirectIsolationRegression(unittest.TestCase):
             brain._get_desktop_runner()
         self.assertEqual(factory.call_args.kwargs["max_rounds"], 20)
         self.assertEqual(factory.call_args.kwargs["input_guard_ms"], 0)
-        self.assertEqual(factory.call_args.kwargs["text_first"], "off")
+        self.assertEqual(factory.call_args.kwargs["text_first"], "page")
 
     def test_default_routes_unmatched_utterances_with_screenshot(self):
         cfg = fast_chat.FastChatConfig()

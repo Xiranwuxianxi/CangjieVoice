@@ -273,6 +273,9 @@ def near_miss(utterance: str, name: str) -> bool:
     bare = lambda s: re.sub(r"[入到进的了\W_]", "", str(s or "").lower())
     if len(bare(name)) >= 3 and bare(name) in bare(utterance):
         return False      # “加购物车”就是“加入购物车”，“收藏的夹子”就是“收藏夹子”：只差个虚字
+    core = bare(re.sub(r"^(?:我|要|想|帮我|给我|就|看看?|看一?下|瞧瞧|进|那个|这个)+|(?:那个|这个|吧|啊|呀)+[。.!！]*$", "", str(utterance or "").strip().lower()))
+    if len(core) >= 3 and core in bare(name):
+        return False      # “看看洗洁精”说的就是“雕牌超效洗洁精”
     suspicious = False
     for seg in re.split(r"[\s，,。.！!？?；;：:、“”\"]+", _VERB.sub(" ", str(utterance or "").lower())):
         seg = re.sub(r"(?:弹窗|窗口|按钮|图标|链接|选项)$", "", seg)      # 说的是它是什么样的东西，不是名字

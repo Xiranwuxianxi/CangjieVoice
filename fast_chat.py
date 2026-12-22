@@ -682,7 +682,8 @@ class FastVoiceBrain:
             vision=True,
             annotate_som=True,
             # 实测（2520×1680 屏、看图点小字）：1280 命中约 1/3，1600 约 9 成，1800 约 97%，首字只多约 0.2 秒
-            image_format="auto", max_image_side=1800,
+            image_format="auto", max_image_side=1800, jpeg_quality=60,      # 60 比 80 小三分之一，字照样清楚，开口快约 0.4 秒
+           
         )
         return DeepSeekFlashPlanner(dcfg, transport=self.transport)
 
@@ -714,7 +715,7 @@ class FastVoiceBrain:
             mode=ExecutionMode.parse(self.config.desktop_mode),
             confirm=self.confirm_fn,
             max_rounds=20, max_history=24, input_guard_ms=0,   # 像人一样把一件多步的事做完；画面两次没动静就会停
-            text_first="off" if self.config.desktop_always else "auto",
+            text_first="page" if self.config.desktop_always else "auto",      # 先只发本机整理好的整页文字，不够用再给截图
         )
         try:  # 认字找按钮：本机的文字识别，提前启动好
             from desktop.ocr import ScreenReader
@@ -1413,6 +1414,17 @@ class FastVoiceBrain:
         self._said = (self._said + [text])[-2:]
         return text
 
+    def foresee(self, text: str) -> bool:
+        """话音刚停，按听到的先算着（简单的事常常他刚说完就有结果）。要先问一句、在纠错、在聊天的不预测。"""
+        c = self.config
+        if self.busy or not (c.desktop_enabled and c.desktop_always and c.base_url and c.api_key) or len(text.strip()) < 3 \
+                or self._ask is not None or self._sure is not None or self._sure_pc is not None or self._asked is not None:
+            return False
+        now = self.clock()
+        if self._stray(text) or self._retry_note(text, now) or converse.route(text, now - self._talked[0], self._talked[1]) not in ("act", ""):
+            return False
+        return self._get_desktop_runner().foresee(text, self._recent_dialogue(), True, self.memory.lines() if self.memory is not None else "")
+
     def _stray(self, text: str) -> bool:
         """他一直在说中文，突然冒出一句没头没脑的英文（“Taco was hell”“Turn on”）：是旁边的声音或听错了，不为它花几秒。"""
         s = text.strip()
@@ -1790,7 +1802,8 @@ class HeadStart:
     """用户还在说话时就先做准备，等他说完直接发请求。
 
     开口（hear/speech）→ 把到模型服务的连接建好；停顿（hear/pause）→ 截屏、读控件、压图。
-    都不发送任何内容，截图只在内存里；说完后屏幕变了会照常重截。大脑在干活时什么都不做。"""
+    听出大概（hear/guess）→ 简单的话先问着模型，只发文字和本机认出来的页面文字，不发截图。
+    截图只在内存里；说完后屏幕变了会照常重截。大脑在干活时什么都不做。"""
 
     GAP = 0.8   # 两次提前截图至少隔这么久；截了没用上（电视、旁人说话）间隔就翻倍，最多约 13 秒
 
@@ -1824,7 +1837,8 @@ class HeadStart:
                         if self._stop.is_set():
                             return
                         if line.startswith(b'data: {"type": "hear"'):
-                            self.on(json.loads(line[6:]).get("stage", ""))
+                            ev = json.loads(line[6:])
+                            self.on(ev.get("stage", ""), str(ev.get("text") or ""))
                         elif line.startswith(b'data: {"type": "interrupted"'):
                             self.brain.interrupted()
                         elif line.startswith(b'data: {"type": "user"'):
@@ -1845,11 +1859,16 @@ class HeadStart:
             apps.default_index().warm()      # 先把装了哪些软件认一遍（约 1.6 秒），第一次说“打开……”就不用等
         self.brain.warm()
 
-    def on(self, stage: str) -> None:
+    def on(self, stage: str, text: str = "") -> None:
         if self.brain.busy:
+            return
+        if stage == "guess" and text:
+            self._run("guess", lambda: self.brain.foresee(text))
             return
         if stage == "speech":
             self._run("warm", self.brain.warm)
+            if self.brain.config.desktop_enabled and self.brain.config.desktop_always:
+                self._run("page", lambda: self.brain._get_desktop_runner().look_ahead())     # 他说话的工夫把页面认一遍
         elif stage == "pause" and self.brain.config.desktop_enabled and self.brain.config.desktop_always \
                 and self.clock() - self._looked >= self.GAP * 2 ** min(self._wasted, 4):
             self._looked = self.clock()
