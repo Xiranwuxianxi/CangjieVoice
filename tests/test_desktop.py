@@ -926,16 +926,17 @@ class TestRunner(unittest.TestCase):
         self.assertTrue(any("窗口标题已切换" in h and "YouTube」→「视频标题 - YouTube" in h
                             for h in fp.requests[1].history))
 
-    def test_stops_after_two_unchanged_visual_rounds(self):
+    def test_same_dead_spot_is_clicked_only_once(self):
         from types import SimpleNamespace
         from unittest import mock
         gate = mock.Mock()
         gate.check.return_value = SimpleNamespace(changed=False, reason="static", mad=0.0)
         fp = FakePlanner(responses=["click 300 300\n"] * 8)
         rep = self.runner(fp, mode="drive", instant=False, max_rounds=8, gate=gate).run("点击页面目标")
-        self.assertEqual(rep.rounds, 2)
-        self.assertEqual(len(fp.requests), 2)
-        self.assertIn("连续两次操作后画面没有变化，已停止重试", rep.errors)
+        clicks = [r for r in rep.results if r.command.verb == "click" and r.status == "executed"]
+        self.assertEqual(len(clicks), 1)          # 点一次没反应，之后不再撞同一个地方
+        self.assertLessEqual(rep.rounds, 4)
+        self.assertIn("点了没反应", rep.done)
 
     def test_no_planner_and_capture_failure(self):
         rep = self.runner(None).run("把第三封邮件标为已读")

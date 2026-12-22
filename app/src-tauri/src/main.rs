@@ -13,7 +13,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WebviewWindow};
 
 const PORT: u16 = 8765;
 #[cfg(windows)]
@@ -153,6 +153,48 @@ fn stop_spawned_server() {
     }
 }
 
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+    fn GetAsyncKeyState(key: i32) -> i16;
+}
+
+/// 位置和大小一次改好（物理像素）：分两次改，光球会跳一下
+#[tauri::command]
+fn place(window: WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        const NO_ZORDER_NO_ACTIVATE: u32 = 0x0004 | 0x0010;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        // SAFETY: 句柄来自本进程自己的窗口，参数都是普通整数
+        if unsafe { SetWindowPos(hwnd, 0, x, y, w as i32, h as i32, NO_ZORDER_NO_ACTIVATE) } == 0 {
+            return Err("SetWindowPos 失败".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        window.set_size(tauri::PhysicalSize::new(w, h)).map_err(|e| e.to_string())?;
+        window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())
+    }
+}
+
+/// 鼠标是不是还在窗口上；按着左键（正在拖动、缩放）也算在
+#[tauri::command]
+fn pointer_inside(window: WebviewWindow) -> Result<bool, String> {
+    #[cfg(windows)]
+    // SAFETY: 只读按键状态
+    if unsafe { GetAsyncKeyState(0x01) } < 0 && window.is_focused().unwrap_or(false) {
+        return Ok(true);
+    }
+    let c = window.cursor_position().map_err(|e| e.to_string())?;
+    let p = window.outer_position().map_err(|e| e.to_string())?;
+    let s = window.outer_size().map_err(|e| e.to_string())?;
+    let (dx, dy) = (c.x - f64::from(p.x), c.y - f64::from(p.y));
+    Ok(dx >= 0.0 && dy >= 0.0 && dx < f64::from(s.width) && dy < f64::from(s.height))
+}
+
 fn main() {
     let app = tauri::Builder::default()
         // 全机只跑一份：再次启动时只把已有窗口调到前面
@@ -163,6 +205,7 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
+        .invoke_handler(tauri::generate_handler![place, pointer_inside])
         .setup(|_app| {
             std::thread::spawn(spawn_server);
             Ok(())

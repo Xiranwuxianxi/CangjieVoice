@@ -252,27 +252,39 @@ def related(utterance: str, name: str) -> bool:
     return bool(n) and align(q, n)[0] >= min(2, len(n))
 
 
+def _latin(t: str) -> bool:
+    return t.isascii() and t.isalpha()
+
+
 def near_miss(utterance: str, name: str) -> bool:
     """要点的名字跟用户说的是不是“只差一个关键字的另一个东西”（雪季度报表 / 冬季度报表，第2集 / 第3集）。
     同音、近音不算差异（那是听写错字）；一方完整包含另一方也不算（简称、多余的语气词）；完全不沾边返回 False
     （比如为了找目标先点“文件”菜单，或“第一个视频”这种描述性说法）。"""
     def toks(s: str) -> List[str]:
         t = table()
-        return [t.get(c, c) for c in _TOKEN.findall(_ORDINAL.sub(lambda m: _NUM[m.group()], s))]
+        return [t.get(c, c) for c in raw(s)]
 
-    n = toks(str(name or "").lower())[:40]
+    def raw(s: str) -> List[str]:
+        return _TOKEN.findall(_ORDINAL.sub(lambda m: _NUM[m.group()], s))
+
+    n, n_raw = toks(str(name or "").lower())[:40], raw(str(name or "").lower())[:40]
     if len(n) < 3:
         return False
     suspicious = False
     for seg in re.split(r"[\s，,。.！!？?；;：:、“”\"]+", _VERB.sub(" ", str(utterance or "").lower())):
-        q = toks(seg)
+        seg = re.sub(r"(?:弹窗|窗口|按钮|图标|链接|选项)$", "", seg)      # 说的是它是什么样的东西，不是名字
+        q, q_raw = toks(seg), raw(seg)
         if len(q) < 3:
             continue
         short = min(len(q), len(n))
         if align(q, n)[0] >= short:
             return False  # 有一段完整对上了
         for off in range(-(len(n) - 3), len(q) - 2):
-            hits = [bool(same(q[i], n[i - off])) for i in range(max(0, off), min(len(q), off + len(n)))]
+            at = range(max(0, off), min(len(q), off + len(n)))
+            pairs = [(q_raw[i], n_raw[i - off]) for i in at]
+            hits = [bool(same(q[i], n[i - off])) for i in at]
+            if all(ok or _latin(a) != _latin(b) for (a, b), ok in zip(pairs, hits)) and hits.count(False) and len(hits) >= 3 and sum(hits) >= 2:
+                continue   # 对不上的都是一边英文一边中文：英文名被听成了汉字（“排查拉 doc”＝“排查 Nano Dock”），不是另一个东西
             if len(hits) < 3 or len(hits) < short - 1:
                 continue
             if len(hits) >= 6 and hits.count(False) == 1 and not hits[-1] and not q[-1].isdigit() and len(n) + off - len(q) >= 3:

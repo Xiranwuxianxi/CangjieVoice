@@ -22,21 +22,27 @@
   svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
   :focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
 
-  .card { position: absolute; inset: 8px; border-radius: 24px; overflow: hidden; display: flex; flex-direction: column;
+  /* 平时窗口只有光球那么大，什么都不画；鼠标停上去，面板从光球这里展开 */
+  .card { position: absolute; inset: 0; border-radius: 32px; overflow: hidden; display: flex; flex-direction: column;
     background: linear-gradient(180deg, var(--bg-1), var(--bg-0));
-    box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 rgb(255 255 255 / .08), 0 2px 7px rgb(0 0 0 / .4); }
+    box-shadow: inset 0 0 0 1px var(--line), inset 0 1px 0 rgb(255 255 255 / .08); }
+  .card.flip-y { flex-direction: column-reverse; }
+  .card.rest { width: 64px; height: 64px; background: none; box-shadow: none; overflow: visible; }
+  .card.rest .mid, .card.rest .btns, .card.rest .ctrlbar, .card.rest .drawer, .card.rest ~ .rz { display: none; }
   /* 思考时，一道光沿着边缘走 */
   .card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.5px; pointer-events: none; opacity: 0;
     background: conic-gradient(from var(--a), transparent 0 42%, #5b8cff 58%, #c58bff 70%, #ffb59e 80%, transparent 94%);
-    -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); transition: opacity .4s; }
-  .card[data-state=thinking]::after { opacity: 1; animation: sweep 2.4s linear infinite; }
+    -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+  .card[data-state=thinking]:not(.rest)::after { opacity: 1; animation: sweep 2.4s linear infinite; }
   @keyframes sweep { to { --a: 360deg; } }
 
-  .bar { position: relative; flex: none; height: 80px; display: flex; align-items: center; gap: 13px; padding: 0 18px 0 14px; }
-  .card:not(.open):not(.ctrl-open) .bar { flex: 1; height: auto; min-height: 0; }
+  .bar { position: relative; flex: none; height: 64px; display: flex; align-items: center; gap: 12px; padding: 0 12px 0 8px; }
+  .flip-x .bar { flex-direction: row-reverse; padding: 0 8px 0 20px; }
+  .rest .bar, .rest.flip-x .bar { padding: 8px; }
 
   /* 光球：WebGL 画流动的光；没有 WebGL 时退回两团 CSS 色块。点它 = 静音 / 取消静音 */
-  .orb { position: relative; flex: none; width: 48px; height: 48px; border-radius: 50%; cursor: pointer; transition: transform .2s var(--ease); }
+  .orb { position: relative; flex: none; width: 48px; height: 48px; border-radius: 50%; cursor: pointer; transition: transform .2s var(--ease); touch-action: none; }
+  .rest .orb { filter: drop-shadow(0 1px 3px rgb(0 0 0 / .45)); }
   .orb:hover { transform: scale(1.05); } .orb:active { transform: scale(.96); }
   .orb canvas { position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px); }
   .ink { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; background: #2b5fe0; }
@@ -47,11 +53,13 @@
   .mic { position: absolute; inset: 0; margin: auto; width: 20px; height: 20px; color: #fff; opacity: 0; pointer-events: none; transition: opacity .18s;
     filter: drop-shadow(0 1px 2px rgb(0 0 0 / .5)); }
   .slash { display: none; }
-  .orb:hover .mic, .orb:focus-visible .mic, [data-state=muted] .mic { opacity: 1; } [data-state=muted] .slash { display: inline; }
+  .card:not(.rest) .orb:hover .mic, .orb:focus-visible .mic, [data-state=muted] .mic { opacity: 1; } [data-state=muted] .slash { display: inline; }
 
   /* 字幕是主角，状态退到第二行 */
-  .mid { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 4px; }
-  .cap { font-size: 14.5px; line-height: 20px; font-weight: 500; letter-spacing: .01em; overflow: hidden; word-break: break-word;
+  .mid { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+  .hist-open .cap { display: none; }          /* 下面就是对话，不重复写一遍 */
+  .hist-open .top { font-size: 13px; } .hist-open #status { color: var(--text); font-weight: 500; }
+  .cap { font-size: 13.5px; line-height: 18px; font-weight: 500; letter-spacing: .01em; overflow: hidden; word-break: break-word;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .cap.user, .cap.hint, .cap.ignored { color: var(--soft); font-weight: 400; }
   .cap.ignored { color: var(--dim); } .cap.ignored::before { content: "没有 agent 在听 · "; }
@@ -72,21 +80,16 @@
   .modecap button:hover { color: var(--text); }
   .modecap:hover button.on, .modecap:focus-within button.on { color: var(--text); background: var(--fill); }
 
-  /* 按钮平时收起，鼠标移到窗口上才浮出来 */
-  .btns { position: absolute; top: 0; right: 0; height: 44px; padding: 9px 11px 0 0; display: flex;
-    opacity: 0; pointer-events: none; transition: opacity .18s; }
-  .card:hover .btns, .card:focus-within .btns { opacity: 1; pointer-events: auto; }
-  .card:hover .cap, .card:focus-within .cap { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 172px), transparent calc(100% - 136px)); }
+  .btns { flex: none; display: flex; gap: 2px; }
   .btn { width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; color: var(--dim);
     transition: color .15s, background .15s; }
   .btn svg { width: 17px; height: 17px; }
   .btn:hover { color: var(--text); background: var(--fill); }
   .btn.on, .btn[aria-pressed=true] { color: var(--text); background: var(--fill); }
   #close:hover, #mute.on { color: var(--red); }
-  .mini-restore { display: none; }
 
-  .ctrlbar { display: none; flex: none; height: 34px; align-items: center; gap: 2px; padding: 0 12px 6px 14px; }
-  .card.ctrl-open .ctrlbar { display: flex; }
+  .ctrlbar { display: flex; flex: none; height: 44px; align-items: center; gap: 4px; padding: 0 16px 0 14px; border-top: 1px solid var(--line); }
+  .flip-y .ctrlbar { border-top: 0; border-bottom: 1px solid var(--line); }
   .volrow { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; margin-right: 8px; }
   .volbtn { flex: none; width: 24px; height: 24px; display: grid; place-items: center; color: var(--dim); border-radius: 8px; }
   .volbtn:hover { color: var(--text); } .volbtn.off { color: var(--red); }
@@ -97,17 +100,15 @@
   .volslider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 13px; height: 13px; margin-top: -5px;
     border-radius: 50%; background: var(--text); box-shadow: 0 1px 3px rgb(0 0 0 / .5); }
   .volpct { flex: none; min-width: 34px; text-align: right; font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
-  #mini { width: auto; padding: 0 8px; font-size: 12px; }
 
   /* 对话记录 + 打字 */
   .drawer { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .card:not(.open) .drawer { display: none; }
   .card:not(.hist-open) .dhead, .card:not(.hist-open) .log { display: none; }
   .card:not(.typing-open) .composer { display: none; }
-  .card.open .drawer { animation: rise .24s var(--ease); }
-  @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
   .dhead { flex: none; display: flex; align-items: center; gap: 8px; margin: 0 16px; padding: 8px 0 6px; font-size: 11.5px; color: var(--dim);
     border-top: 1px solid var(--line); }
+  .flip-y .dhead { border-top: 0; }
   .dhead .sid { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dhead .act { margin-left: auto; flex: none; display: flex; gap: 12px; }
   .dbtn { color: var(--soft); } .dbtn:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
@@ -123,7 +124,7 @@
   .msg.user .meta { justify-content: flex-end; }
   .msg .tag { color: #ffc37a; }
   .empty { color: var(--dim); padding: 24px 0; text-align: center; }
-  .composer { flex: none; margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 6px 14px 14px; }
+  .composer { flex: none; margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 6px 14px 10px; }
   .composer input { flex: 1; min-width: 0; height: 34px; padding: 0 12px; border: 0; border-radius: 11px; outline: none;
     font: inherit; font-size: 13.5px; color: var(--text); background: var(--fill);
     box-shadow: inset 0 0 0 1px var(--line); user-select: text; -webkit-user-select: text; transition: box-shadow .15s; }
@@ -144,26 +145,14 @@
   .rz-ne { top: 0; right: 0; width: 13px; height: 13px; cursor: nesw-resize; }
   .rz-sw { bottom: 0; left: 0; width: 13px; height: 13px; cursor: nesw-resize; }
   .rz-se { bottom: 0; right: 0; width: 15px; height: 15px; cursor: nwse-resize; }
-  .grip { display: none; }
 
-  @media (max-width: 300px), (max-height: 84px) {
-    .bar { gap: 10px; padding: 0 12px 0 9px; }
-    .orb { width: 36px; height: 36px; }
-    .cap { font-size: 13px; line-height: 18px; -webkit-line-clamp: 1; } .mid { gap: 1px; }
-  }
-  @media (max-width: 300px) {
-    .modecap, .badge, .ctrlbar, #chatbtn, #hist, #setbtn, #morebtn { display: none !important; }
-    .mini-restore { display: grid; }
-    .btns { padding: 5px 7px 0 0; height: 34px; }
-    .card:hover .cap, .card:focus-within .cap { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 80px), transparent calc(100% - 50px)); }
-  }
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
   }
 </style>
 </head>
 <body>
-<div class="card" id="card" data-state="offline">
+<div class="card rest" id="card" data-state="offline">
  <div class="bar" data-tauri-drag-region>
   <div class="orb" id="orb" role="button" tabindex="0" aria-label="静音或取消静音" title="静音 / 取消静音">
    <canvas id="orbgl" width="112" height="112" aria-hidden="true"></canvas><span class="ink"><i class="orbit orbit-a"></i><i class="orbit orbit-b"></i></span>
@@ -173,16 +162,8 @@
    <div class="cap hint" id="cap" data-tauri-drag-region>想做什么，直接说</div>
    <div class="top" data-tauri-drag-region><span class="who" id="who" hidden>CangjieVoice</span><span id="status">正在启动</span><div class="modecap" id="modecap" role="group" aria-label="大脑模式切换"><button type="button" data-v="direct" id="modeDirect">极速直连模式</button><button type="button" data-v="external" id="modeExternal">外部 Agent 模式</button></div><span class="badge" id="badge"></span></div>
   </div>
-  <div class="btns"><button class="btn mini-restore" id="restore" type="button" title="还原窗口大小" aria-label="还原窗口大小"><svg viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-6 6M10 19H5v-5M5 19l6-6"/></svg></button><button class="btn" id="morebtn" type="button" title="音量与快捷控制" aria-label="音量与快捷控制" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v4h3l4 3V7l-4 3H4zm10-1a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/></svg></button><button class="btn" id="chatbtn" type="button" title="打字开关" aria-label="打字开关" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 9h.01M11 9h.01M15 9h.01M18 9h.01M7 12h.01M11 12h.01M15 12h.01M7 15h10"/></svg></button><button class="btn" id="hist" type="button" title="对话记录" aria-label="对话记录" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5z"/></svg></button><button class="btn" id="setbtn" type="button" title="设置" aria-label="设置" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></svg></button><button class="btn" id="close" type="button" title="关闭" aria-label="关闭" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+  <div class="btns"><button class="btn" id="setbtn" type="button" title="设置" aria-label="设置" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></svg></button><button class="btn" id="close" type="button" title="关闭" aria-label="关闭" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
  </div>
- <div class="ctrlbar">      <div class="volrow" title="仅单独调节 CangjieVoice 播报音量（不影响电脑其他软件声音）">
-        <button class="volbtn" id="volmute" type="button" title="单独静音 / 恢复 CangjieVoice 播报声音">
-          <svg id="volico" viewBox="0 0 24 24"><path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/></svg>
-        </button>
-        <input class="volslider" id="vol" type="range" min="0" max="150" step="5" value="100" style="--pct:66.7%" aria-label="CangjieVoice 独立音量" />
-        <span class="volpct" id="volpct">100%</span>
-      </div>
-<button class="btn" id="mute" type="button" title="静音麦克风" aria-label="静音麦克风" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-3 0h6"/></svg></button><button class="btn" id="stop" type="button" title="停止播报" aria-label="停止播报" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button><button class="btn" id="mini" type="button" title="缩小或还原">缩小</button></div>
   <div class="drawer" id="drawer">
   <div class="dhead">
     <span class="sid" id="sid" title="">当前会话</span>
@@ -198,7 +179,17 @@
     <button id="chatclose" type="button" title="关闭打字输入 (Esc)" aria-label="关闭打字输入">×</button>
   </form>
  </div>
- <div class="grip" aria-hidden="true"></div>
+ <div class="ctrlbar">      <div class="volrow" title="仅单独调节 CangjieVoice 播报音量（不影响电脑其他软件声音）">
+        <button class="volbtn" id="volmute" type="button" title="单独静音 / 恢复 CangjieVoice 播报声音">
+          <svg id="volico" viewBox="0 0 24 24"><path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/></svg>
+        </button>
+        <input class="volslider" id="vol" type="range" min="0" max="150" step="5" value="100" style="--pct:66.7%" aria-label="CangjieVoice 独立音量" />
+        <span class="volpct" id="volpct">100%</span>
+      </div>
+<button class="btn" id="mute" type="button" title="静音麦克风" aria-label="静音麦克风" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-3 0h6"/></svg></button>
+<button class="btn" id="stop" type="button" title="停止播报" aria-label="停止播报" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
+<button class="btn" id="chatbtn" type="button" title="打字开关" aria-label="打字开关" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 9h.01M11 9h.01M15 9h.01M18 9h.01M7 12h.01M11 12h.01M15 12h.01M7 15h10"/></svg></button>
+<button class="btn" id="hist" type="button" title="对话记录" aria-label="对话记录" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5z"/></svg></button></div>
 </div>
 <div class="rz rz-n" data-dir="North"></div>
 <div class="rz rz-s" data-dir="South"></div>
@@ -210,16 +201,16 @@
 <div class="rz rz-se" data-dir="SouthEast"></div>
 <script>
 const API = "http://127.0.0.1:8765";
-const DEFAULT_W = 400, H_SMALL = 96, H_CHAT = 156, H_BIG = 432, MINI_W = 240, MINI_H = 68, H_CTRL = 130;
-const MIN_W = 236, MIN_H = 68;
-const SIZE_KEY = "agentvoice.winSize.v2";
+const BALL = 64, DEFAULT_W = 400, H_SMALL = 108, H_CHAT = 158, H_BIG = 360, MIN_W = 340;   // 收起时的光球窗口；展开后的宽和三种高度
+const DWELL = 140, LEAVE = 450;      // 停多久才展开（路过不算）、离开多久才收起
+const SIZE_KEY = "agentvoice.winSize.v3";
 const $ = (id) => document.getElementById(id);
 const card = $("card"), orb = $("orb");
 let st = { state: "offline", listening: [], speaking: "", pending: 0, muted: false, volume: 1.0, volume_pct: 100, brain_mode: "direct" };
 let thinkingAgent = "";   // 已把话交给 agent，还没开口
 let lastAgent = "";
 let draggingVol = false, volTimer = 0;
-let miniMode = false, preMiniSize = null, ctrlOpen = false;
+let expanded = false, moving = false;   // 展开着 / 正在变大变小
 
 function loadSavedSizes() {
   try { return JSON.parse(localStorage.getItem(SIZE_KEY) || "{}") || {}; } catch (_) { return {}; }
@@ -227,9 +218,6 @@ function loadSavedSizes() {
 function saveSizes(patch) {
   try { localStorage.setItem(SIZE_KEY, JSON.stringify({ ...loadSavedSizes(), ...patch })); } catch (_) {}
 }
-function curW() { return Math.max(MIN_W, Math.round(window.innerWidth || DEFAULT_W)); }
-function curH() { return Math.max(MIN_H, Math.round(window.innerHeight || H_SMALL)); }
-
 const VOL_SVG_ON = '<path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/>';
 const VOL_SVG_OFF = '<path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63Zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.8 8.8 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71ZM4.27 3 3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3ZM12 4 9.91 6.09 12 8.18V4Z"/>';
 
@@ -286,7 +274,7 @@ function caption(kind, text, who) {
 
 // ---------- 历史记录抽屉 + 独立打字开关 ----------
 let hist = { session_id: "", file_md: null, items: [] };
-let typingOpen = false, histOpen = false, resizing = 0;
+let typingOpen = false, histOpen = loadSavedSizes().hist !== false;
 
 function esc(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -305,7 +293,7 @@ function renderHist() {
     return `<div class="msg ${it.role === "user" ? "user" : "agent"}"><div class="txt">${esc(it.text)}</div>`
       + `<div class="meta">${who === "你" || who === "CangjieVoice" ? "" : `<b>${esc(who)}</b>`}${esc(it.time || "")}${src}${tag}</div></div>`;
   }).join("") : '<div class="empty">还没聊过，说句话试试。</div>';
-  if (atBottom || resizing) log.scrollTop = log.scrollHeight;
+  if (atBottom) log.scrollTop = log.scrollHeight;
 }
 
 // 同步卡片显隐类名与按钮开关状态
@@ -316,7 +304,7 @@ function applyOpenClasses() {
   const cb = $("chatbtn");
   cb.classList.toggle("on", typingOpen);
   cb.setAttribute("aria-pressed", typingOpen ? "true" : "false");
-  cb.title = typingOpen ? "关闭打字输入（再点一次或按 Esc）" : "展开窗口直接打字对话（与语音同一会话）";
+  cb.title = typingOpen ? "关闭打字输入（再点一次或按 Esc）" : "直接打字对话（与语音同一会话）";
   const hb = $("hist");
   hb.classList.toggle("on", histOpen);
 }
@@ -327,116 +315,120 @@ function focusInput() {
 
 function tauriWin() {
   const T = window.__TAURI__;
-  if (!T || !T.window) return null;
-  const Size = (T.dpi && T.dpi.LogicalSize) || T.window.LogicalSize;
-  return Size ? { win: T.window.getCurrentWindow(), Size } : null;
+  return T && T.window && T.core ? { win: T.window.getCurrentWindow(), T, call: T.core.invoke } : null;
 }
 
-// 平滑改变窗口尺寸（约 160ms，保留当前或目标宽度，支持自由手动缩放）
-function animateSize(fromW, fromH, toW, toH) {
+// 展开后该多大
+function wantSize() {
+  const saved = loadSavedSizes();
+  return { w: Math.max(MIN_W, Math.min(960, saved.w || DEFAULT_W)),
+    h: histOpen ? Math.max(260, Math.min(900, saved.hBig || H_BIG)) : typingOpen ? H_CHAT : H_SMALL };
+}
+
+// 改窗口大小时光球在屏幕上的位置不动：靠右边就往左展开，靠下边就往上展开
+let orbAt = null;     // 光球窗口左上角（物理像素）
+async function place(open) {
   const tw = tauriWin();
-  if (!tw) return Promise.resolve();
-  const id = ++resizing;
-  const t0 = performance.now(), dur = 160;
-  return new Promise((done) => {
-    const step = (now) => {
-      if (id !== resizing) return done();
-      const k = Math.min(1, (now - t0) / dur);
-      const e = 1 - Math.pow(1 - k, 3);
-      const w = Math.round(fromW + (toW - fromW) * e);
-      const h = Math.round(fromH + (toH - fromH) * e);
-      tw.win.setSize(new tw.Size(w, h)).catch(() => {});
-      if (k < 1) requestAnimationFrame(step); else { resizing = 0; done(); }
-    };
-    requestAnimationFrame(step);
-  });
-}
-
-function updateMiniBtn() {
-  const isSmall = miniMode || curW() <= 265;
-  $("mini").textContent = isSmall ? "还原" : "缩小";
-  $("mini").classList.toggle("on", isSmall);
-}
-
-async function toggleMini() {
-  const w = curW(), h = curH();
-  const saved = loadSavedSizes();
-  if (miniMode || w <= 265) {
-    miniMode = false;
-    const tw = (preMiniSize && preMiniSize.w) || saved.w || DEFAULT_W;
-    const th = (preMiniSize && preMiniSize.h) || saved.hSmall || H_SMALL;
-    await animateSize(w, h, Math.max(300, tw), Math.max(H_SMALL, th));
-  } else {
-    const wasOpen = typingOpen || histOpen;
-    preMiniSize = { w, h: (wasOpen || ctrlOpen) ? (saved.hSmall || H_SMALL) : h };
-    typingOpen = false;
-    histOpen = false;
-    applyOpenClasses();
-    ctrlOpen = false; card.classList.remove("ctrl-open"); $("morebtn").setAttribute("aria-pressed", "false");
-    miniMode = true;
-    await animateSize(w, h, MINI_W, MINI_H);
-  }
-  updateMiniBtn();
-}
-
-// 独立打字开关：关 → 开，开 → 再点关闭
-async function setTyping(open, focus = true) {
-  open = !!open;
-  if (typingOpen === open) {
-    if (open && focus) focusInput();
+  const { w, h } = open ? wantSize() : { w: BALL, h: BALL };
+  if (!tw) {
+    if (open) { card.style.width = w + "px"; card.style.height = h + "px"; } else card.removeAttribute("style");
+    card.classList.toggle("rest", !open);
     return;
   }
-  const saved = loadSavedSizes();
-  const w = curW(), h = curH();
-  typingOpen = open;
-  if (open) { ctrlOpen = false; card.classList.remove("ctrl-open"); $("morebtn").setAttribute("aria-pressed", "false"); }
-  applyOpenClasses();
-  if (!window.__TAURI__) {
-    if (open && focus) focusInput();
-    updateMiniBtn();
-    return;
-  }
+  const [pos, size, k] = await Promise.all([tw.win.outerPosition(), tw.win.innerSize(), tw.win.scaleFactor()]);
+  const o = Math.round(BALL * k), W = Math.round(w * k), H = Math.round(h * k);
+  const fx = card.classList.contains("flip-x"), fy = card.classList.contains("flip-y");
+  orbAt = { x: pos.x + (fx ? size.width - o : 0), y: pos.y + (fy ? size.height - o : 0) };
+  let toX = fx, toY = fy;
   if (open) {
-    miniMode = false;
-    if (!histOpen) {
-      const targetW = Math.max(w, 320);
-      await animateSize(w, h, targetW, H_CHAT);
+    const m = await tw.T.window.currentMonitor();
+    if (m) {
+      const a = m.workArea || m, l = a.position.x, t = a.position.y, r = l + a.size.width, b = t + a.size.height;
+      toX = orbAt.x + W > r && orbAt.x + o - W >= l;
+      toY = orbAt.y + H > b && orbAt.y + o - H >= t;
     }
-    if (focus) focusInput();
-  } else if (!histOpen) {
-    const targetH = Math.min(150, Math.max(MIN_H, saved.hSmall || H_SMALL));
-    await animateSize(w, h, w, targetH);
   }
-  updateMiniBtn();
+  moving = true;
+  await tw.call("place", { x: orbAt.x - (toX && open ? W - o : 0), y: orbAt.y - (toY && open ? H - o : 0), w: W, h: H }).catch(() => {});
+  card.classList.toggle("flip-x", toX && open);
+  card.classList.toggle("flip-y", toY && open);
+  card.classList.toggle("rest", !open);
+  setTimeout(() => { moving = false; }, 250);
 }
 
-function toggleTyping() {
-  return setTyping(!typingOpen, true);
+const calmMotion = matchMedia("(prefers-reduced-motion: reduce)");
+function unfold(open) {
+  if (!card.animate || calmMotion.matches) return Promise.resolve();
+  const x = `calc(100% - ${BALL}px)`, fx = card.classList.contains("flip-x"), fy = card.classList.contains("flip-y");
+  const small = { clipPath: `inset(${fy ? x : 0} ${fx ? 0 : x} ${fy ? 0 : x} ${fx ? x : 0} round 32px)` }, full = { clipPath: "inset(0 0 0 0 round 32px)" };
+  return card.animate(open ? [small, full] : [full, small], { duration: open ? 220 : 140, easing: "cubic-bezier(.16,1,.3,1)", fill: "none" }).finished.catch(() => {});
 }
 
-async function toggleHist() {
-  const saved = loadSavedSizes();
-  const w = curW(), h = curH();
-  histOpen = !histOpen;
-  if (histOpen) { ctrlOpen = false; card.classList.remove("ctrl-open"); $("morebtn").setAttribute("aria-pressed", "false"); }
-  applyOpenClasses();
-  if (!window.__TAURI__) {
-    if (histOpen) { renderHist(); $("log").scrollTop = $("log").scrollHeight; }
-    updateMiniBtn();
-    return;
-  }
-  if (histOpen) {
-    miniMode = false;
-    const targetW = Math.max(w, 320);
-    const targetH = Math.max(260, saved.hBig || H_BIG);
-    await animateSize(w, h, targetW, targetH);
+let busy = Promise.resolve(), dwell = 0, outSince = 0;
+const inTurn = (job) => (busy = busy.then(job, job));
+
+function expand() {
+  return inTurn(async () => {
+    if (expanded) return;
+    applyOpenClasses();
+    await place(true);
+    expanded = true; outSince = 0;
     renderHist();
     $("log").scrollTop = $("log").scrollHeight;
-  } else {
-    const targetH = typingOpen ? H_CHAT : Math.min(150, Math.max(MIN_H, saved.hSmall || H_SMALL));
-    await animateSize(w, h, w, targetH);
-  }
-  updateMiniBtn();
+    await unfold(true);
+  });
+}
+function collapse() {
+  return inTurn(async () => {
+    if (!expanded) return;
+    await unfold(false);
+    await place(false);
+    expanded = false;
+    if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+  });
+}
+const resize = () => inTurn(() => expanded && place(true));
+
+// 正在打字就不收，免得写一半没了
+const writing = () => typingOpen && document.hasFocus() && document.activeElement === $("txt");
+
+document.addEventListener("pointermove", (e) => {
+  if (expanded || e.buttons || dwell) return;
+  dwell = setTimeout(async () => { dwell = 0; if (await inside()) expand(); }, DWELL);
+});
+card.addEventListener("focusin", (e) => { if (!expanded && e.target.matches(":focus-visible")) expand(); });
+
+// 鼠标还在不在窗口上：问系统，比网页的 mouseleave 可靠（移得快时网页收不到）。按着键拖动、缩放时算在
+let over = false;
+card.addEventListener("pointerenter", () => { over = true; });
+card.addEventListener("pointerleave", () => { over = false; });
+async function inside() {
+  const tw = tauriWin();
+  return tw ? tw.call("pointer_inside").catch(() => over) : over;
+}
+setInterval(async () => {
+  if (!expanded) return;
+  if (await inside() || writing()) { outSince = 0; return; }
+  const now = performance.now();
+  if (!outSince) outSince = now;
+  else if (now - outSince >= LEAVE) { outSince = 0; collapse(); }
+}, 150);
+
+async function setTyping(open, focus = true) {
+  typingOpen = !!open;
+  applyOpenClasses();
+  await resize();
+  if (open && focus) focusInput();
+}
+function toggleTyping() { return setTyping(!typingOpen, true); }
+
+async function toggleHist() {
+  histOpen = !histOpen;
+  saveSizes({ hist: histOpen });
+  applyOpenClasses();
+  await resize();
+  renderHist();
+  $("log").scrollTop = $("log").scrollHeight;
 }
 
 async function copyHist() {
@@ -489,8 +481,17 @@ function connect() {
   es.onerror = () => { es.close(); st = { ...st, state: "offline", listening: [], speaking: "", pending: 0 }; thinkingAgent = ""; render(); setTimeout(connect, 1500); };
 }
 
-// 点状态球：静音 / 取消静音（默认一直在听）
-orb.onclick = () => post(st.muted ? "unmute" : "mute");
+// 点光球：静音 / 取消静音（默认一直在听）；按住拖：挪位置
+let grab = null, dragged = false;
+orb.addEventListener("pointerdown", (e) => { if (e.button === 0) { grab = [e.clientX, e.clientY]; dragged = false; } });
+orb.addEventListener("pointermove", (e) => {
+  if (!grab || !(e.buttons & 1) || Math.hypot(e.clientX - grab[0], e.clientY - grab[1]) < 4) return;
+  grab = null; dragged = true;
+  const tw = tauriWin();
+  if (tw) tw.win.startDragging().catch(() => {});
+});
+orb.addEventListener("pointerup", () => { grab = null; });
+orb.onclick = () => { if (!dragged) post(st.muted ? "unmute" : "mute"); dragged = false; };
 orb.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); orb.click(); } };
 
 async function sendText(e) {
@@ -542,13 +543,6 @@ document.querySelectorAll("#modecap button").forEach((b) => {
     post("brain_mode", v);
   };
 });
-$("morebtn").onclick = async () => {
-  ctrlOpen = !ctrlOpen; card.classList.toggle("ctrl-open", ctrlOpen);
-  $("morebtn").setAttribute("aria-pressed", String(ctrlOpen));
-  if (!typingOpen && !histOpen) await animateSize(curW(), curH(), curW(), ctrlOpen ? H_CTRL : H_SMALL);
-};
-$("mini").onclick = toggleMini;
-$("restore").onclick = toggleMini;
 $("chatbtn").onclick = toggleTyping;
 $("hist").onclick = toggleHist;
 $("chatclose").onclick = () => setTyping(false);
@@ -575,42 +569,19 @@ document.querySelectorAll(".rz").forEach((el) => {
   });
 });
 
-// 手动拖动改变窗口大小时：自动展开/收起记录区并记忆用户尺寸
+// 手动拉大拉小：记住尺寸
 let saveTimer = 0;
 window.addEventListener("resize", () => {
-  if (resizing) return;
-  const w = curW(), h = curH();
-  if (h > 210 && !histOpen) {
-    histOpen = true;
-    applyOpenClasses();
-    renderHist();
-    $("log").scrollTop = $("log").scrollHeight;
-  } else if (h <= 105 && (histOpen || typingOpen)) {
-    histOpen = false;
-    typingOpen = false;
-    applyOpenClasses();
-  }
-  miniMode = (w <= 265);
-  updateMiniBtn();
+  if (moving || !expanded) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    if (histOpen) saveSizes({ w, hBig: h });
-    else if (typingOpen) saveSizes({ w, hChat: h });
-    else if (!miniMode) saveSizes({ w, hSmall: h });
+    const w = Math.round(innerWidth), h = Math.round(innerHeight);
+    if (w < MIN_W || h < H_SMALL) return void resize();      // 拉得太小就弹回来
+    saveSizes(histOpen && h >= 260 ? { w, hBig: h } : { w });
+    if (!histOpen || h < 260) resize();
   }, 250);
 });
-
-// 启动时恢复上次记住的自定义尺寸（若之前调过）
-(() => {
-  const tw = tauriWin();
-  const saved = loadSavedSizes();
-  const savedH = saved.hSmall ? Math.max(H_SMALL, Math.min(200, saved.hSmall)) : null;
-  if (tw && saved.w && savedH && (saved.w !== DEFAULT_W || savedH !== H_SMALL)) {
-    tw.win.setSize(new tw.Size(Math.max(MIN_W, Math.min(960, saved.w)), savedH)).catch(() => {});
-  }
-  applyOpenClasses();
-  updateMiniBtn();
-})();
+applyOpenClasses();
 $("composer").onsubmit = sendText;
 $("txt").addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -689,6 +660,7 @@ let orbLevel = 0;
   requestAnimationFrame(frame);
 })();
 
+inTurn(() => place(false));      // 系统新建窗口有最小宽度，先收到光球那么大
 render();
 connect();
 </script>

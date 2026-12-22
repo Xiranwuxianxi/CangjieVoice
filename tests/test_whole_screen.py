@@ -152,10 +152,11 @@ class CloseTabsTests(unittest.TestCase):
     def test_what_people_say(self):
         from desktop.tab_words import wants_dedupe
         hist = "近期用户原话（仅作参考）：取消重复的标签页。重新查看真实屏幕。当前用户要求："
-        for said in ("取消重复的标签页", "把一样的标签页都关了", "让你直接关闭多的标签页， 同样的标签页关掉。", "重复的网页只留一个", "删掉重复的标签",
+        for said in ("取消重复的标签页", "把一样的标签页都关了", "让你直接关闭多的标签页， 同样的标签页关掉。", "重复的网页只留一个", "删掉重复的标签", "呃， 雅思解作评分标准打开了三个， 保佑一个就行了。",
+                     "浏览器是打开了三个同样的文件夹， 你只要保留了一个就行了。",
                      hist + "一样的全都删掉。", hist + "我说让你删标签页。", hist + "直接点叉关掉就行了呀， 为什么要那么麻烦呢？", hist + "同样的关掉， 不要点那么多出来。"):
             self.assertTrue(wants_dedupe(said), said)
-        for said in ("一样的全都删掉。", "关掉这个标签页", "别关重复的标签页", "有没有重复的标签页", "删掉重复的文件", "太多的标签页了", "关掉雅思那个标签页", "重复的标签页关了吗",
+        for said in ("一样的全都删掉。", "关掉这个标签页", "别关重复的标签页", "有没有重复的标签页", "删掉重复的文件", "太多的标签页了", "打开了三个文档，保留一个", "留一个给我", "关掉雅思那个标签页", "重复的标签页关了吗",
                      hist + "谁让你给我点那么多呀？", hist + "你点那个干嘛？", hist + "关掉记事本", hist + "打开 Gemini"):
             self.assertFalse(wants_dedupe(said), said)
 
@@ -166,6 +167,11 @@ class CloseTabsTests(unittest.TestCase):
             rep, planner = run(b, "取消重复的标签页")
             self.assertEqual(sorted(t[0] for t in b.open), sorted(set(self.NAMES)), selected)
             self.assertEqual((b.at[0], rep.done, planner.requests), (seen, "关掉了3个重复的。", []))
+
+    def test_only_the_named_one_when_named(self):
+        b = ManyTabs(self.NAMES)
+        run(b, "雅思打开了三个，保留一个就行了")
+        self.assertEqual(sorted(t[0] for t in b.open), sorted(["雅思", "Gemini", "新标签页", "作业", "新标签页"]))
 
     def test_complaint_does_not_send_it_back_to_clicking(self):
         b = ManyTabs(self.NAMES)

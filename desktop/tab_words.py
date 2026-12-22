@@ -8,8 +8,11 @@ import re
 from typing import Dict, List, Tuple
 
 _DUP = re.compile(r"重复|重样|一样的|一模一样|同样|相同|多余|多出来|(?<![太很好最更么])多的")
-_TAB = re.compile(r"标签|网页|页面|\btabs?\b", re.I)
+_TAB = re.compile(r"标签|网页|页面|浏览器|\btabs?\b", re.I)
 _CLOSE = re.compile(r"关|删|清|去掉|去重|取消|叉|合并|干掉|留一个|留一页")
+# “打开了三个，保留一个就行”（“保留”常被听成“保佑”）
+KEEP_ONE = re.compile(r"(?:只要?|就|要)?(?:保留|保佑|留下?|剩下?)了?一[个页张]")
+_MANY = re.compile(r"开了?(?:[两二三四五六七八九十几\d]|好几|好多|很多|多)+[个页张]")
 _NOT = re.compile(r"(?:别|不要|不用|不许|先不|没让你?|谁让你?)(?:给我|帮我|再|去)?(?:把.{0,8})?(?:关|删|清|叉)|[了过]吗|了没|有没有|干嘛|干什么")
 _OTHER = re.compile(r"文件(?!夹)|文档|图片|照片|视频|文字|内容|消息|窗口|软件|程序")
 # “我说让你删标签页”“直接点叉关掉就行了呀”：没有新的对象，说的还是上一句那件事
@@ -19,6 +22,8 @@ _BARE = re.compile(r"(?:我说|我是说|让你|叫你|直接|帮我|给我|请|
 
 def wants_dedupe(text: str) -> bool:
     before, _, said = str(text or "").rpartition("当前用户要求：")
+    if KEEP_ONE.search(said) and _MANY.search(said) and not _OTHER.search(said):
+        return True
     if not _CLOSE.search(said) or _NOT.search(said) or _OTHER.search(said):
         return False
     if _DUP.search(said):

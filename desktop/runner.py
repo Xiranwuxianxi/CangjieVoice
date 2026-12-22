@@ -39,6 +39,7 @@ from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
 from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
 from .instant import InstantRouter, _is_browser
+from .aim import Aimer
 from .media import clock_words, leaving, media_intent, playing_session, seek_intent
 from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
@@ -138,7 +139,7 @@ _ASK_OPEN = re.compile(r"(?:开着|打开了|开了|有)(?:哪些|哪几个|几�
 # 关窗口 / 关标签页的叉，和用户话里“确实想关”的说法
 _CLOSE_MARK = re.compile(r"[×✕✖xX]|关闭.{0,14}|close\b.{0,20}", re.I)
 _MAX_CLICK_RUN = 5     # 一轮里连着点这么多下，就得先看一眼结果
-_WANT_CLOSE = re.compile(r"关|叉|(?:删|清).{0,6}(?:标签|网页)|(?:标签|网页).{0,8}(?:删|清)|退出|去掉|取消|收起|不要了|close|quit|exit|dismiss", re.I)
+_WANT_CLOSE = re.compile(r"(?:保留|保佑|留下?|剩下?)了?一[个页张]|关|叉|(?:删|清).{0,6}(?:标签|网页)|(?:标签|网页).{0,8}(?:删|清)|退出|去掉|取消|收起|不要了|close|quit|exit|dismiss", re.I)
 
 
 def open_query(text: str) -> Optional[str]:
@@ -193,6 +194,7 @@ _OPEN_ITEM = re.compile(r"(?:点开|打开|点一?下|点击|进|看).{0,12}(?:�
 # 点了会换一页的东西：点完得等新页面出来，才知道点没点中
 _GOES_IN = re.compile(r"视频|文章|帖子|笔记|链接|结果|商品|直播|电影|电视剧|番|节目|新闻|歌|作品|课|第.{1,3}[个条篇集]|点开|点进|进去|想看|要看|想听|要听")
 _WRITING = re.compile(r"文档|表格|编辑|写文章|草稿|邮箱|邮件|mail|docs|sheets|会议|meet|问卷|考试", re.I)     # 关掉可能丢东西的网页：不顺手关
+STILL_ROUNDS = 4       # 连着这么多轮都没动静才放弃（中间每次都要换办法）
 PAGE_WAIT_S, LOOK_WAIT_S = 3.0, 1.2      # 等换页 / 等画面有动静，最多这么久
 _ONLY_OPEN = re.compile(r"(?:请|麻烦|帮我|给我)*(?:点开|打开|点一?下|点击|点)(?:一下)?(?:那个|这个|搜索)?(?:的)?第.{1,3}[个条篇](?:搜索)?(?:结果|链接|网页|文章|视频)?(?:吧|看看)?[。.!！]?")
 _ONLY_GO = re.compile(r"(?:请|麻烦|帮我|给我)*(?:切到|切换到|切回|回到)(?!.*(?:然后|再|点|搜|打开|看|写|输入|关|播))[^，,。；;]{1,30}[。.!！]?")
@@ -504,6 +506,7 @@ class DesktopRunner:
         self._scene_lock = threading.Lock()
         self._scene_kept: Optional[tuple] = None  # (清单, 代际, 读取时刻, 当时的前台窗口)
         self._opener = ""    # 上次点开链接之前，浏览器停在哪一页（窗口标题）
+        self.aimer = Aimer()   # 点之前找准位置，点完看有没有反应
         self._minimized = 0  # 刚按用户的话收起来的窗口：接着说“恢复窗口”时指的是它
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.can_talk = False  # 语音大脑有对话通道时设为真：规划器遇到该聊的话输出 talk 交回去
@@ -590,6 +593,7 @@ class DesktopRunner:
         return bool(ov)
 
     def close(self) -> None:
+        self.aimer.close()
         if self._owns_cursor and self.cursor is not None:
             self.cursor.close()
             self.cursor = None
@@ -1104,7 +1108,10 @@ class DesktopRunner:
         stay = {t.hwnd: t for t in sc.tabs if t.selected}
         b, closed, differ, failed, asking = self.backend, 0, 0, 0, False
         try:
-            for keep, same in tab_words.groups(sc.tabs):
+            pairs = tab_words.groups(sc.tabs)
+            if tab_words.KEEP_ONE.search(rep.text):       # “雅思评分标准打开了三个，留一个”：点了名就只管它
+                pairs = [p for p in pairs if phonetic.related(rep.text.rsplit("当前用户要求：", 1)[-1], p[0].name)] or pairs
+            for keep, same in pairs:
                 url = b.page_url(keep.hwnd) if b.select_tab(keep) else ""
                 for tab in reversed(same):
                     if self.cancel.is_set() or b.emergency_stop():
@@ -1785,6 +1792,8 @@ class DesktopRunner:
                 continue
             if (ctx.recheck or ctx.notes) and not executed and (ctx.recheck or not ctx.round_failed or reflect_errors < 3):
                 reflect_errors += bool(ctx.round_failed)
+                if ctx.circles:
+                    self._feedback(False)
                 for line in ctx.notes + [ctx.recheck]:
                     if line:
                         self.remember(history, line, NOTE_CHARS)
@@ -1829,14 +1838,17 @@ class DesktopRunner:
             decision = self.gate.check(ctx.frame)
             if round_text_only and not decision.changed:
                 rep.timing["vision_upgrade"] = "static"
-            self._feedback(decision.changed)
-            if decision.changed:
+            how, said_so = self.aimer.outcome(ctx.frame)
+            if said_so:
+                self.remember(history, said_so, NOTE_CHARS)
+            self._feedback(decision.changed or how == "changed")
+            if decision.changed or how == "changed":      # 按钮变了个颜色、换了两个字，整张图看不出来，但它就是成了
                 no_change_streak = 0
             elif not round_text_only:
                 no_change_streak += 1
-            if no_change_streak >= 2:
+            if no_change_streak >= STILL_ROUNDS:
                 if not rep.done and not rep.errors:
-                    rep.errors.append("连续两次操作后画面没有变化，已停止重试")
+                    rep.errors.append("换了几种办法画面都没有变化，已停止重试")
                 break
             self.remember(history, f"[屏幕{'有变化' if decision.changed else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
             for line in ctx.notes + [ctx.recheck]:
@@ -1974,17 +1986,24 @@ class _Ctx:
     def _going_round(self, cmd: ActionCommand) -> bool:
         """同一步已经做过两次还要再来：在兜圈子，拦下来让它照实说；再犯就替它收场。用户说了要点几下的不算。"""
         said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
+        if cmd.verb in ("click", "double") and cmd.has_point and not cmd.keys and cmd.button == "left" and not re.search(r"再点|多点|连点|[次遍]", said) \
+                and self.r.aimer.is_dead(self.frame, cmd.x, cmd.y):
+            return self._blocked(cmd, "这里点过、没反应，不再点同一个地方", self.r.aimer.advice(self.frame, cmd.x, cmd.y, cmd.label or ""))
         same = sum(1 for r in self.rep.results if r.status == "executed" and r.command.to_dsl() == cmd.to_dsl())
         if same < 2 or re.search(r"[次遍下]|一直|连续|不停", said) or re.search(r"[+＋－\-×÷*/=]|加|减|乘|除|算", said):
             return False
+        return self._blocked(cmd, "这一步已经做过两次了，别再来回弄；看截图，已经成了就 done，没成就换个完全不同的办法", "")
+
+    def _blocked(self, cmd: ActionCommand, why: str, note: str) -> bool:
+        """不做这一步，要它换办法；换了几次还是老样子，就照实说卡在哪。"""
         self.round_failed = True
         self.held += 1
         self.circles += 1
-        why = "这一步已经做过两次了，别再来回弄；看截图，已经成了就 done，没成就照实说"
-        self.notes.append(f"[{why}]")
+        self.notes.append(note or f"[{why}]")
         self._add(ActionResult(cmd, "skipped", why, "L0"))
-        if self.circles >= 2:
-            self.rep.done, self.finished = "来回试了几次都没弄成，你看看屏幕，告诉我点哪个？", True
+        if self.circles >= 3:
+            name = f"「{cmd.label[:12]}」" if cmd.label else "它"
+            self.rep.done, self.finished = f"{name}点了没反应，换了几种办法也没成，得你来点一下。", True
         return True
 
     def _new_page(self, timeout: float = 1.5) -> bool:
@@ -2323,6 +2342,11 @@ class _Ctx:
                 self.notes.append(f"[{why}；这一步和后面的都没做]")
                 self._add(ActionResult(cmd, "skipped", why, "L0"))
                 return
+        if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and cmd.element_id is None and not cmd.keys:
+            at = self.r.aimer.aim(self.frame, self.elements, cmd.x, cmd.y, cmd.label or "")
+            if at != (cmd.x, cmd.y):
+                self.rep.extra.setdefault("aimed", []).append([cmd.x, cmd.y, *at])
+                cmd.x, cmd.y = at
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double", "go", "open") and self._going_round(cmd):
             return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and self._clicks_blindly(cmd):
@@ -2389,6 +2413,8 @@ class _Ctx:
                     ))
                     return
             self._cursor_before(cmd)
+            if cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point:
+                self.r.aimer.clicked(self.frame, cmd.x, cmd.y, cmd.label or (target.name if target is not None else ""))
             res = self._scene_action(cmd) if cmd.verb in SCENE_VERBS else self.r.backend.execute(cmd, self.mode)
             if cmd.is_write:
                 self.r.invalidate_frame()  # 界面可能已变：标脏，后续 observe 必拿新帧

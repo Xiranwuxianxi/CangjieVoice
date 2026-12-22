@@ -1,0 +1,130 @@
+"""点得准，点不动就换办法。
+
+点之前：看图模型给的坐标常偏几个到几十个像素，用目标上的字（控件清单 → 文字识别 → 旁边最近的图标）找准真正的位置。
+点之后：比较点的那一块变没变、字变没变。没反应的位置记下来，这次和下一句话都不会再点它，并告诉规划器还有哪些办法、同样的字别处还有没有。
+"""
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import List, Optional, Tuple
+
+import numpy as np
+
+from . import ocr
+
+SAME_PX = 14          # 离得这么近算同一个地方
+DEAD_TTL_S = 180.0
+WAYS = (
+    "鼠标 move 到它上面停一下，看有没有弹出面板；或者先 scroll 让它到屏幕中间再点；上面有东西挡着就先关掉",
+    "换个入口：右键菜单、顶上的菜单栏、快捷键、点进详情页或主页里同名的按钮、直接 open 对应的网址",
+    "看截图找原因：是不是要先登录、先选中东西、先勾选同意、它是灰的不能点。缺什么先补上；要用户自己来的就直说缺什么",
+)
+
+
+@dataclass
+class _Dead:
+    x: int
+    y: int
+    title: str
+    patch: np.ndarray
+    at: float
+    label: str
+
+
+def _patch(px: np.ndarray, x: int, y: int, r: int = 24) -> np.ndarray:
+    return px[max(0, y - r):y + r, max(0, x - r):x + r, :3].astype(np.int16)
+
+
+class Aimer:
+    def __init__(self, clock=time.monotonic):
+        self.reader: Optional[ocr.ScreenReader] = None     # 没接上时只用控件清单和图标
+        self.clock = clock
+        self.dead: List[_Dead] = []
+        self._shot: Optional[tuple] = None
+
+    @staticmethod
+    def _pixels(frame) -> Optional[np.ndarray]:
+        px = getattr(frame, "pixels", None)
+        return px if px is not None and px.ndim == 3 and px.shape[:2] == (frame.height, frame.width) else None
+
+    def is_dead(self, frame, x: int, y: int) -> Optional[_Dead]:
+        """这里点过、没反应，而且样子没变。"""
+        px, now = self._pixels(frame), self.clock()
+        self.dead = [d for d in self.dead if now - d.at < DEAD_TTL_S]
+        for d in self.dead:
+            if abs(d.x - x) <= SAME_PX and abs(d.y - y) <= SAME_PX and d.title == (frame.window_title or ""):
+                p = None if px is None else _patch(px, d.x, d.y)
+                if p is None or p.shape != d.patch.shape or float(np.mean(np.abs(p - d.patch))) < 6:
+                    return d
+        return None
+
+    def aim(self, frame, elements, x: int, y: int, label: str) -> Tuple[int, int]:
+        """真正该点的位置；不用挪就原样返回。"""
+        px, name = self._pixels(frame), ocr._norm(ocr._KIND.sub("", (label or "").strip()))
+        hit = elements.hit(x, y)
+        if px is None or (hit is not None and hit.is_input) or (label or "").rstrip().endswith("框"):
+            return x, y
+        if hit is not None and len(name) >= 2 and name in ocr._norm(hit.name) and hit.bounds[3] <= 120:
+            return x, y           # 已经点在它身上
+        near = []
+        for e in elements:
+            n = ocr._norm(e.name)
+            if len(name) >= 2 and name in n and len(n) <= len(name) + 8 and not e.where:
+                l, t, w, h = e.bounds
+                dx, dy = ocr._gap((x, y), (l, t, l + w, t + h))
+                if dx <= 80 and dy <= 60:
+                    near.append((dx + dy, e.center))
+        if near:
+            return min(near)[1]
+        if self.reader is not None and len(name) >= 2:
+            box = (x - 300, y - 150, x + 300, y + 150)
+            for scale in (1, 2):
+                lines = self.reader.read(px, box, scale)
+                if lines and ocr.matches(lines, label):
+                    return ocr.locate(px, lines, label, x, y) or (x, y)
+        return ocr.off_target(px, x, y) or (x, y)
+
+    def clicked(self, frame, x: int, y: int, label: str) -> None:
+        self._shot = (frame, x, y, label or "")
+
+    def outcome(self, frame) -> Tuple[str, str]:
+        """上一下点击怎么样了：("dead" / "changed" / "", 要告诉规划器的话)。"""
+        shot, self._shot = self._shot, None
+        if shot is None:
+            return "", ""
+        old, x, y, label = shot
+        a, b = self._pixels(old), self._pixels(frame)
+        if a is None or b is None or a.shape != b.shape or (old.window_title or "") != (frame.window_title or ""):
+            return "", ""
+        box = (max(0, x - 260), max(0, y - 120), x + 260, y + 120)
+        cut = lambda p: p[box[1]:box[3], box[0]:box[2], :3].astype(np.int16)
+        diff = np.abs(cut(a) - cut(b)).max(axis=2) > 24
+        whole = np.abs(a[::8, ::8, :3].astype(np.int16) - b[::8, ::8, :3].astype(np.int16)).max(axis=2) > 24
+        if diff.sum() < 60 and whole.mean() < 0.002:
+            self.dead = self.dead[-11:] + [_Dead(x, y, frame.window_title or "", _patch(b, x, y), self.clock(), label)]
+            return "dead", self.advice(frame, x, y, label)
+        if self.reader is not None and diff.sum() >= 60:
+            gone, came = ocr.said_change(self.reader.read(a, box), self.reader.read(b, box))
+            gone = [g for g in gone if label and any(ocr._norm(p) and ocr._norm(p) in ocr._norm(g) for p in (label, label[:2]))]
+            if gone and came:
+                return "changed", f"[点完这里的字变了：原来是「{gone[0][:20]}」，现在有「{'」「'.join(c[:16] for c in came[:2])}」。成了就 done，再点一次可能就取消了]"
+        return "changed", ""
+
+    def advice(self, frame, x: int, y: int, label: str) -> str:
+        """同一个地方别再撞：给下一种办法，外加同样的字在别处的位置。"""
+        n = sum(1 for d in self.dead if d.title == (frame.window_title or "")) - 1
+        spots = []
+        px = self._pixels(frame)
+        if self.reader is not None and px is not None and label:
+            for box, _ in ocr.matches(self.reader.read(px) or [], label):
+                cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+                if self.is_dead(frame, cx, cy) is None:
+                    spots.append(f"{cx * 1000 // frame.width} {cy * 1000 // frame.height}")
+        name = f"「{label[:16]}」" if label else "那里"
+        return (f"[点了{name}没有任何反应，这个位置别再点了。先想为什么没反应，再换一种办法：{WAYS[min(max(n, 0), len(WAYS) - 1)]}"
+                + (f"。屏幕上别的地方也有这几个字，坐标：{'；'.join(spots[:4])}" if spots else "") + "]")
+
+    def close(self) -> None:
+        if self.reader is not None:
+            self.reader.close()

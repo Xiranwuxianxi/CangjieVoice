@@ -822,7 +822,7 @@ class TestSettingsHttp(unittest.TestCase):
     def test_index_has_settings_button(self):
         st, html = self.req("GET", "/")
         self.assertEqual(st, 200)
-        for el in ('id="setbtn"', 'id="mini"', 'id="chatbtn"', 'id="hist"', 'id="vol"', 'data-dir="SouthEast"',
+        for el in ('id="setbtn"', 'id="chatbtn"', 'id="hist"', 'id="vol"', 'data-dir="SouthEast"',
                    "open_settings"):
             self.assertIn(el, html)
 

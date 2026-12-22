@@ -70,7 +70,6 @@ class TauriConfTest(unittest.TestCase):
         self.assertIn("core:window:allow-start-resize-dragging", caps["permissions"])
         html = (ROOT / "app" / "ui" / "index.html").read_text("utf-8")
         self.assertIn("startResizeDragging", html)
-        self.assertIn('id="mini"', html)
 
 
 class MainRsTest(unittest.TestCase):

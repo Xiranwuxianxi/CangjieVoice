@@ -38,6 +38,7 @@ if str(ROOT) not in sys.path:
 import asr_names  # noqa: E402
 import memory as mem  # noqa: E402
 import settings_store  # noqa: E402
+import coder  # noqa: E402
 import converse  # noqa: E402
 import finder  # noqa: E402
 import pc  # noqa: E402
@@ -266,7 +267,7 @@ def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
                 "steps": [[r.command.to_dsl(), r.status, str(getattr(r, "detail", "") or "")[:160]]
                           for r in (getattr(report, "results", None) or [])][:30],
                 "thought": next((r.command.text for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
-                "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint")},
+                "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint", "aimed")},
                 "timing": {k: v for k, v in (getattr(report, "timing", {}) or {}).items()
                            if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "media_verified", "media_fallback")},
             })
@@ -617,6 +618,7 @@ class FastVoiceBrain:
         self.power_fn: Callable = power.run             # 锁屏、关机
         self.pc = None                                  # 音量、亮度、蓝牙……（pc.py）；只有真实对话才接上
         self.reminders = None                           # 定时提醒；同上
+        self.coder = None                               # 后台写代码（coder.py）；同上
         self._sure_pc: Optional[tuple] = None           # (时刻, 要做的事)：清空回收站这类，等他点头
         self._asked: Optional[tuple] = None             # (时刻, 我问的, 他原来的要求)
         self._dropped: Tuple[float, str] = (-1e9, "")   # 卡在网络上、被下一句顶掉的那句
@@ -691,6 +693,14 @@ class FastVoiceBrain:
             max_rounds=20, max_history=24, input_guard_ms=0,   # 像人一样把一件多步的事做完；画面两次没动静就会停
             text_first="off" if self.config.desktop_always else "auto",
         )
+        try:  # 认字找按钮：本机的文字识别，提前启动好
+            from desktop.ocr import ScreenReader
+            reader = ScreenReader()
+            if not reader.disabled:
+                reader.warm()
+                self._desktop_runner.aimer.reader = reader
+        except Exception:
+            pass
         try:  # 系统媒体会话：播放/暂停幂等、点开视频后按真实播放状态立即完成（非 Windows 自动停用）
             from desktop.media import MediaControl, audible
             media = MediaControl()
@@ -903,6 +913,32 @@ class FastVoiceBrain:
         except Exception as e:  # noqa: BLE001
             print(f"看前台文件夹失败：{type(e).__name__}", flush=True)
         return ""
+
+    def _code(self, text: str, say_fn, record_fn, t0: float, force: bool = False) -> Optional[dict]:
+        """写代码、问写得怎么样、叫它停：交给后台，马上答一句，接着能聊别的。"""
+        if self.coder is None or self._ask is not None or self._sure is not None or self._sure_pc is not None:
+            return None
+        try:
+            got = self.coder.handle(text, force=force)
+        except Exception as e:  # noqa: BLE001
+            print(f"写代码那边出错：{type(e).__name__}: {str(e)[:120]}", flush=True)
+            got = "写代码那边出了点问题，没弄成。"
+        return None if got is None else self._answered(text, got, say_fn, record_fn, t0)
+
+    def _here(self) -> str:
+        """最前面的文件夹窗口是哪个。"""
+        got = self._opened_folders(str(self._front_window().get("title") or ""))
+        return got[0]["path"] if got else ""
+
+    def coding_news(self) -> List[str]:
+        """后台写完了要说的话；正在答他的话时先压着，免得抢话。"""
+        if self.coder is None or self.busy:
+            return []
+        out = self.coder.due()
+        for line in out:
+            self._dialogue = (self._dialogue + [(self.clock(), "（后台写代码有结果了）", line)])[-DIALOGUE_TURNS * 2:]
+            self._remember("（程序说明：后台写代码有结果了，把结果告诉我）", line)
+        return out
 
     def _pc_jobs(self, text: str, say_fn, record_fn, t0: float) -> Optional[dict]:
         """音量、亮度、蓝牙、几点了、还有多少电、定提醒：本机直接办，不看屏幕也不问模型。"""
@@ -1286,7 +1322,9 @@ class FastVoiceBrain:
                     got = self._hear_out({**{k: v for k, v in payload.items() if k != "thinking_budget"}, **self._thinking(False)}, full, speak)
             finally:
                 timer.cancel()
-            if got is not None:   # [做] 或 [静]
+            if got is not None:   # [做]、[写] 或 [静]
+                if got.startswith("[写]"):
+                    return self._code(got[3:] or text, say_fn, record_fn, t0, force=True) or self._answered(text, "这边没接上写代码的工具，写不了。", say_fn, record_fn, t0)
                 if got:
                     return {"act": got}
                 return {"reply": "", "instant": False, "aborted": False, "first_token_ms": 0.0, "first_clause_ms": 0.0,
@@ -1319,8 +1357,10 @@ class FastVoiceBrain:
             for clause in splitter.feed(delta):
                 speak(clause)
         if not opened and held.strip():
-            m = re.match(r"\s*[\[［【]\s*(做|静)\s*[\]］】]\s*[:：]?\s*(.*)", held, re.S)
+            m = re.match(r"\s*[\[［【]\s*(做|写|静)\s*[\]］】]\s*[:：]?\s*(.*)", held, re.S)
             if m:
+                if m.group(1) == "写":
+                    return "[写]" + m.group(2).strip()
                 return (m.group(2).strip() or "照用户说的做") if m.group(1) == "做" else ""
             full.append(held)
             for clause in splitter.feed(held):
@@ -1415,7 +1455,7 @@ class FastVoiceBrain:
         if agreed:
             user_text = agreed
             follow = False
-        done = None if agreed else self._pc_jobs(user_text, say_fn, record_fn, t0) or self._files(user_text, say_fn, record_fn, t0)
+        done = None if agreed else self._code(user_text, say_fn, record_fn, t0) or self._pc_jobs(user_text, say_fn, record_fn, t0) or self._files(user_text, say_fn, record_fn, t0)
         if isinstance(done, dict):
             return done
         opened_note = ""
@@ -1798,6 +1838,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     brain.memory = mem.Memory()
     brain.pc = pc
     brain.reminders = reminders.Reminders()
+    if cfg.desktop_enabled:
+        brain.coder = coder.Coder(find=finder.lookup, here=brain._here)
     try:  # 接上最近半天聊过的，重启不至于失忆
         for t in [t for t in mem.recent_turns(days=2) if t["reply"] and time.time() - t["ts"] < 12 * 3600][-6:]:
             brain._remember(t["user"], t["reply"])
@@ -1814,11 +1856,11 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     def keep_time() -> None:
         own = LocalAVClient(av_url)      # 主循环正占着自己那条连接等用户说话
         while not done.wait(1.0):
-            for line in brain.reminders.due():
+            for line in brain.reminders.due() + brain.coding_news():
                 try:
                     own.call("/say", {"agent": agent, "text": line, "wait": False, "record": True}, timeout=10.0)
                 except Exception as e:  # noqa: BLE001
-                    print(f"提醒没念出来：{type(e).__name__}：{line}", flush=True)
+                    print(f"没念出来：{type(e).__name__}：{line}", flush=True)
         own.close()
 
     threading.Thread(target=keep_time, name="reminders", daemon=True).start()
@@ -1866,6 +1908,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         brain.learn_when_idle(0.0)
         if words is not None:
             words.stop()
+        if brain.coder is not None:
+            brain.coder.close()
         brain.close()
         client.close()
 

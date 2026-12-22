@@ -30,7 +30,7 @@ class FloatingUiHooksTest(unittest.TestCase):
 
     def test_required_ids_preserved(self):
         ids = [
-            "setbtn", "mini", "chatbtn", "hist", "vol", "card", "orb", "who", "status", "badge",
+            "setbtn", "chatbtn", "hist", "vol", "card", "orb", "who", "status", "badge",
             "cap", "volmute", "volico", "volpct", "modecap", "modeDirect", "modeExternal",
             "mute", "stop", "close", "drawer", "sid", "copy", "newsess", "log", "composer",
             "txt", "send", "chatclose",
@@ -51,14 +51,23 @@ class FloatingUiHooksTest(unittest.TestCase):
         for cls in ("rz rz-n", "rz rz-s", "rz rz-e", "rz rz-w", "rz rz-nw", "rz rz-ne", "rz rz-sw", "rz rz-se"):
             self.assertIn(cls, self.html)
 
-    def test_capsule_controls_and_size_version(self):
-        for fragment in ('id="morebtn"', 'class="ctrlbar"',
-                         'MIN_W = 236, MIN_H = 68', 'agentvoice.winSize.v2',
-                         'id="restore"', 'class="orbit orbit-a"', 'class="orbit orbit-b"'):
-            with self.subTest(fragment=fragment):
-                self.assertIn(fragment, self.html)
-        self.assertIn('ctrlOpen = !ctrlOpen', self.html)
-        self.assertIn('ctrlOpen ? H_CTRL : H_SMALL', self.html)
+    def test_rests_as_a_bare_orb(self):
+        self.assertIn('<div class="card rest" id="card"', self.html)      # 一打开就只有光球
+        rule = re.search(r"\.card\.rest \.mid,[^{]*\{ display: none; \}", self.html)
+        self.assertIsNotNone(rule)
+        for part in (".mid", ".btns", ".ctrlbar", ".drawer", ".rz"):
+            self.assertIn(part, rule.group(0))
+        self.assertIn(".card.rest { width: 64px; height: 64px; background: none;", self.html)
+        self.assertIn("inTurn(() => place(false))", self.html)
+
+    def test_opens_on_hover_and_closes_after_leaving(self):
+        script = extract_script(self.html)
+        self.assertIn('document.addEventListener("pointermove"', script)
+        self.assertIn("setTimeout(async () => { dwell = 0; if (await inside()) expand(); }, DWELL)", script)
+        self.assertIn('tw.call("pointer_inside")', script)
+        self.assertIn("|| writing()", script)                              # 正在打字不收
+        src = (ROOT / "app" / "src-tauri" / "src" / "main.rs").read_text("utf-8")
+        self.assertIn("generate_handler![place, pointer_inside]", src)
 
     def test_mode_names_without_parenthetical_annotation(self):
         self.assertIn("极速直连模式", self.html)
@@ -73,10 +82,7 @@ class FloatingUiHooksTest(unittest.TestCase):
         self.assertNotRegex(self.html, r"url\(\s*['\"]?https?://")
 
     def test_dimension_constants(self):
-        for fragment in (
-            "const DEFAULT_W = 400", "H_SMALL = 96", "H_CHAT = 156", "H_BIG = 432",
-            "H_CTRL = 130", "MINI_W = 240", "MINI_H = 68",
-        ):
+        for fragment in ("BALL = 64", "DEFAULT_W = 400", "agentvoice.winSize.v3"):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, self.html)
 
@@ -87,7 +93,7 @@ class TypingToggleTest(unittest.TestCase):
         self.script = extract_script(self.html)
 
     def test_independent_state_and_toggle_functions(self):
-        self.assertIn("let typingOpen = false, histOpen = false", self.script)
+        self.assertIn("let typingOpen = false, histOpen = ", self.script)
         self.assertIn("function setTyping(open", self.script)
         self.assertIn("function toggleTyping()", self.script)
         self.assertIn("setTyping(!typingOpen, true)", self.script)
@@ -116,15 +122,8 @@ class TypingToggleTest(unittest.TestCase):
         self.assertIn('if (e.key === "Escape")', self.script)
         self.assertIn("setTyping(false)", self.script)
 
-    def test_mini_and_resize_linkage(self):
-        self.assertIn("typingOpen = false;", self.script)
-        self.assertIn("histOpen = false;", self.script)
-        self.assertIn("if (h > 210 && !histOpen)", self.script)
-        self.assertIn("h <= 105 && (histOpen || typingOpen)", self.script)
-        self.assertIn("typingOpen ? H_CHAT", self.script)
-
-    def test_browser_preview_toggles_classes_without_tauri(self):
-        self.assertIn("if (!window.__TAURI__) {", self.script)
+    def test_browser_preview_works_without_tauri(self):
+        self.assertIn("if (!tw) {", self.script)
         self.assertIn("applyOpenClasses();", self.script)
 
     def test_js_syntax_with_node(self):
@@ -149,7 +148,7 @@ class TauriConfTest(unittest.TestCase):
         self.assertTrue(self.win["transparent"])
         self.assertFalse(self.win["decorations"])
         self.assertTrue(self.win["alwaysOnTop"])
-        self.assertEqual((self.win["width"], self.win["height"]), (400, 96))
+        self.assertEqual((self.win["width"], self.win["height"]), (64, 64))
 
 
 if __name__ == "__main__":
