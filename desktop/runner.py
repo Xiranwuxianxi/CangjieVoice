@@ -29,7 +29,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from . import forms
+from . import office, forms
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
@@ -49,7 +49,7 @@ from . import page as pages
 from .media import clock_words, leaving, media_intent, playing_session, seek_intent
 from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
-from .safety import ConfirmFn, SafetyGate
+from .safety import ConfirmFn, SafetyDecision, SafetyGate
 from .scene import Scene, tab_title
 
 VOICE_URL = "http://127.0.0.1:8765"
@@ -149,6 +149,11 @@ _BRING = re.compile(r"^(?:请|麻烦|你)?(?:帮我|帮忙|给我)?把(?:那个|
 _ASK_OPEN = re.compile(r"(?:开着|打开了|开了|有)(?:哪些|哪几个|几个|多少个?|什么)(窗口|标签页?|网页|软件|程序|应用)|(?:哪些|哪几个|什么)(窗口|标签页?|网页|软件|程序|应用)(?:是)?(?:还)?(?:开着|打开着?)")
 # 关窗口 / 关标签页的叉，和用户话里“确实想关”的说法
 _CLOSE_MARK = re.compile(r"[×✕✖xX]|关闭.{0,14}|close\b.{0,20}", re.I)
+# 网页中间那层挡路的东西（登录框、广告、提示）上的叉：关掉它什么都不会丢
+_OVERLAY_CLOSE = re.compile(r"[×✕✖xX]|(?:关闭|close)(?:此|这个|当前)?(?:视图|弹窗|弹框|弹层|对话框|广告|提示|登录框?|浮层| ?dialog| ?modal| ?popup)?(?:按钮)?|dismiss", re.I)
+# 登录框上的字：出现两样以上才算（页面角上写着“登录”两个字的不算）
+_LOGIN_WALL = re.compile(r"(?:扫码|扫描二维码|二维码|密码|短信|验证码|手机号?|微信|QQ|微博|账号|其他方式)[^。]{0,3}登[录陆]|忘记密码|请输入(?:账号|密码|手机号|验证码)|登[录陆]后|(?:log|sign) ?in (?:with|to)|forgot password", re.I)
+_NAMELESS = re.compile(r"^(?:帮我|请|麻烦)?(?:点开|打开|点一下|点击|点|按一下|按|进入?|看看|找到?)|(?:按钮|图标|一下)$")
 _MAX_CLICK_RUN = 5     # 一轮里连着点这么多下，就得先看一眼结果
 _WANT_CLOSE = re.compile(r"(?:保留|保佑|留下?|剩下?)了?一[个页张]|关|叉|(?:删|清).{0,6}(?:标签|网页)|(?:标签|网页).{0,8}(?:删|清)|退出|去掉|取消|收起|不要了|close|quit|exit|dismiss", re.I)
 
@@ -309,7 +314,7 @@ class RunReport:
         if self.done:
             parts.insert(0, self.done)
         if not parts:
-            parts.append("没有需要执行的操作" if not self.spoken else "")
+            parts.append("这个没弄成，换个说法再试试" if writes and self.mode != ExecutionMode.DRY_RUN.value else "没有需要执行的操作" if not self.spoken else "")
         return "，".join(p for p in parts if p) + ("。" if parts and parts[-1] else "")
 
     def to_dict(self) -> dict:
@@ -495,6 +500,18 @@ HANDOFF_HINT = ("interactive 里已是当前窗口前 8 个可交互控件（#�
                 "不要盲猜像素坐标")
 
 
+_TO_COMMENTS = re.compile(r"(?:帮我|给我|我想|我要)?(?:往下|向下|下面)?(?:滚|翻|拉|滑|划|去|跳|到)*(?:到|去)?(?:看看?|看一?下|瞧瞧)?(?:下面)?(?:的)?评论(?:区|部分)?(?:那里|那儿)?(?:看看|看一?下)?")
+_COMMENT_HEAD = re.compile(r"(?:全部|精选|热门|最新)?评论(?:区)?\s*[（(]?\s*[\d.,万+]*\s*[）)]?|[\d.,万+]+\s*条?评论")
+_COMMENT_BOX = re.compile(r"善语结善缘|发表(?:你的)?评论|写(?:下|条)?(?:你的)?评论|说点什么|留下你的(?:精彩)?评论|登录后(?:查看|发表).{0,10}评论|友善(?:的)?评论|发一?条(?:友善的)?评论")
+
+
+def _said_now(text: str) -> str:
+    return text.rsplit("当前用户要求：", 1)[-1].strip()
+
+
+STOP_HOLD_S = 10.0     # 别的 agent 连着发指令时，急停要管住紧跟着的几步；用户自己又开口说话，立刻就不算了
+
+
 class _Stop(Exception):
     """急停：中止本次运行余下的全部动作。"""
 
@@ -538,6 +555,7 @@ class DesktopRunner:
         self.can_talk = False  # 语音大脑有对话通道时设为真：规划器遇到该聊的话输出 talk 交回去
         self.memory = ""       # 用户以前告诉它的事，供规划器参考
         self.finder = None     # callable(名字, 盘符) → [(路径, 是不是文件夹), …]：在硬盘里找，find 命令用
+        self.office_run = office.run
         self.cancel = threading.Event()  # 用户说“停”或改口了：做到一半也马上停手，后面的不再做
         self.dialogue: List[Tuple[str, str]] = []  # 最近几轮 (用户原话, 助手回复)，由语音大脑在每次 run 前更新
         self.max_rounds = max_rounds
@@ -840,6 +858,9 @@ class DesktopRunner:
             use_instant = False
         if fast is not None:
             return fast
+        native = None if self.retry else self._office_fast(text, rep, mode, t0)
+        if native is not None:
+            return native
         win = None if self.retry else self._window_fast(text, rep, mode, t0)
         if win is not None:
             return win
@@ -851,6 +872,8 @@ class DesktopRunner:
         if skip_toggle:
             use_instant = False  # 状态已知是“需要切换”，但别盲按空格：让规划器看图点播放键，点完按真实状态确认
             initial_history = list(initial_history or []) + [rep.extra.get("media_hint", "")]
+        if rep.extra.get("office_hint"):
+            initial_history = list(initial_history or []) + [rep.extra["office_hint"]]
         if rep.extra.get("tab_hint"):
             initial_history = list(initial_history or []) + [rep.extra["tab_hint"]]
         if self.text_first == "page" and _THAT_ONE.search(text.rsplit("当前用户要求：", 1)[-1]):
@@ -905,7 +928,7 @@ class DesktopRunner:
             submit_req = bool(re.search(r"并提交|并发送|提交表单|and\s+submit", text, re.I))
             return self._run_form(ctx, parsed_fields, clear_first=True, submit=submit_req, fallback_to_planner=True)
 
-        if mode.executes and not self.retry and (self._sort_fast(ctx, text) or self._button_fast(ctx, text) or self._nth_fast(ctx, text)):
+        if mode.executes and not self.retry and (self._comments_fast(ctx, text) or self._sort_fast(ctx, text) or self._button_fast(ctx, text) or self._nth_fast(ctx, text)):
             return ctx.finish()
         if ctx.notes:
             initial_history, ctx.notes = list(initial_history or []) + ctx.notes, []
@@ -1159,6 +1182,46 @@ class DesktopRunner:
         rep.route = "scene"
         rep.done = f"没看到开着的{kind}。" if not short else f"开着{len(names)}个{kind}：" + "、".join(short[:4]) + ("，还有别的。" if len(short) > 4 else "。")
         return True
+
+    # ------------------------------------------------------------ Word / Excel / PPT：直接下指令
+    def office_do(self, text: str, mode: ExecutionMode, proc: str, sure: bool = False) -> Tuple[Optional[office.Job], Optional[office.Done]]:
+        """(听懂了什么, 做得怎样)。第二个是 None：正弹着窗口之类，接口用不上。"""
+        job = office.parse(text, office.kind_of(proc), sure)
+        hwnd = self.backend.front_hwnd() if job is not None and mode.executes else 0
+        if not hwnd:
+            return job, None
+
+        def keys(verb: str, what: str) -> None:
+            if self.cancel.is_set() or self.backend.emergency_stop():
+                raise OSError("用户喊停了")
+            cmd = ActionCommand(verb=verb, text=what, source="office") if verb == "type" else \
+                ActionCommand(verb=verb, keys=tuple(what.split("+")), source="office")
+            res = self.backend.execute(cmd, mode)
+            if res.status != "executed":
+                raise OSError(res.detail)
+
+        done = self.office_run(job, hwnd, keys)
+        self.invalidate_frame()
+        return job, done
+
+    def _office_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
+        """“字号改成小四”“冻结首行”：不截图、不问大模型，做完读回来核对。没把握的返回 None，照常看屏幕。"""
+        fg = self._foreground_fast() if mode.executes else None
+        if fg is None or not office.kind_of(fg[1]):
+            return None
+        job, done = self.office_do(text, mode, fg[1])
+        if done is None:
+            return None
+        if not done.ok:
+            rep.extra["office_hint"] = f"[已经用 office 试过这句，没成：{done.say or '做完核对对不上'}。换个对象、换种说法，或者看屏幕点]"
+            return None
+        said = _said_now(text)
+        rep.results.append(ActionResult(ActionCommand(verb="office", text=said, source="office"), "executed", done.say, "L0"))
+        rep.route, rep.done = "office", done.say
+        rep.timing["total_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        if self.prefetch:
+            self.frame_cache.prefetch(DEFAULT_PREFETCH_MS / 1000.0)
+        return rep
 
     def _window_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
         """“把当前窗口最小化”“关掉记事本”：窗口对得上唯一一个就直接做并核对，不截图、不问大模型。"""
@@ -1757,6 +1820,32 @@ class DesktopRunner:
         ctx.notes.append(f"[已经替你点过「{item.title[:20]}」，网页还没变。先看新截图：弹窗挡着就关掉，没点上就点它的图片]")
         return False
 
+    def _comments_fast(self, ctx: "_Ctx", text: str) -> bool:
+        """“往下看看评论”：边滚边在本机认字，看到评论区的标题就停。让大模型一屏一屏地滚，要绕六七轮还会滚过头。"""
+        if not _TO_COMMENTS.fullmatch(_said_now(text).rstrip("。.!！吧啊呀呗")) or not _is_browser(ctx.frame.process_name, ctx.frame.window_title or ""):
+            return False
+        w, h = ctx.frame.width, ctx.frame.height
+        page = self.page_now(ctx.frame, 0.6) or self.read_page(ctx.frame)
+        for go in range(9):
+            if page is None:
+                return False
+            words = [(s.text.strip(), s.center[1]) for s in page.segs if s.center[1] > h * 0.1]
+            heads = [y for t, y in words if _COMMENT_HEAD.fullmatch(t)]
+            if any(t in ("最新", "最热", "按热度", "按时间") for t, _ in words) and heads or any(_COMMENT_BOX.search(t) for t, _ in words):
+                if not heads or min(heads) < h * 0.7:
+                    ctx.rep.done, ctx.rep.route, ctx.finished = "到评论了。", "comments", True
+                    return True
+            if go == 8:
+                break
+            ctx.handle(ActionCommand(verb="scroll", x=int(w * 0.35), y=int(h * 0.55), direction="down", amount=6, source="comments"))
+            if not ctx.rep.results or ctx.rep.results[-1].status != "executed":
+                return False
+            time.sleep(0.35)
+            ctx.frame, ctx.elements = self.observe(force=True)
+            page = self.read_page(ctx.frame, fresh=True)
+        ctx.notes.append("[已经替你往下滚了好几屏，没认出评论区的标题。看截图：已经在评论里就 done]")
+        return False
+
     def _sort_fast(self, ctx: "_Ctx", text: str) -> bool:
         """“按销量排一下”“价格从低到高”：点一次，看条目的顺序真的变了才算。价格这类再点一次会反过来，所以自己核对方向，不靠再点一下试。"""
         want = spot.sort_key(text)
@@ -1910,7 +1999,7 @@ class DesktopRunner:
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
                               dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON,
-                              can_talk=self.can_talk, memory=self.memory,
+                              can_talk=self.can_talk, memory=self.memory, direct=not ctx.no_office,
                               page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "")
             guard = StreamGuard()
             parser = None
@@ -2043,6 +2132,11 @@ class DesktopRunner:
                     continue
                 break
             reflect_errors = 0
+            said = text.rsplit("当前用户要求：", 1)[-1].strip()
+            if ctx.office_said and not ctx.round_failed and all(r.command.verb == "office" for r in executed) \
+                    and not re.search(r"[，,；;。]|然后|再|并|顺便", said.rstrip("。.!！吧啊呀")):
+                rep.done = "".join(ctx.office_said)      # 只说了一件事，也核对过了：不用再看一轮
+                break
             for r in round_results:
                 self.remember(history, f"{r.command.told or r.command.to_dsl()} → {r.status}{('：' + r.detail) if r.detail else ''}")
             if goal is not None and any(r.command.verb in ("click", "double", "press") for r in executed) \
@@ -2196,6 +2290,7 @@ class _Ctx:
         self.elements = elements
         self.t0 = t0
         self.safety = SafetyGate(frame.platform, mode, runner.confirm)
+        runner.backend.clear_stop(older_than=STOP_HOLD_S)
         self.focused: Optional[UIElement] = None
         self.finished = False
         self.round_failed = False
@@ -2226,6 +2321,82 @@ class _Ctx:
         self.empty_claim = False       # 一步没做却说做成了，已经让它重来过一次
         self.doubted = False           # 已经让模型重新想过一次“已经开着了”
         self.round_start = 0
+        self.peeked = 0                  # 放大窗口找图标，一件事最多两次
+        self.no_office = False             # 直接下指令用不了，这件事改成看屏幕点
+        self.office_jobs: List[office.Job] = []
+        self.office_said: List[str] = []   # 直接在 Office 里办成的，核对过的结果
+
+    def _office(self, cmd: ActionCommand) -> None:
+        if not self.mode.executes:
+            self._add(ActionResult(cmd, "dry-run" if self.mode is ExecutionMode.DRY_RUN else "denied", "", "L0"))
+            return
+        if self.round_failed:
+            self._add(ActionResult(cmd, "skipped", "前一步没成功，这一步不做", "L0"))
+            return
+        proc = (self.r._foreground_fast() or ("", ""))[1]
+        again = office.parse(cmd.text or "", office.kind_of(proc), True)
+        if again is not None and again in self.office_jobs:      # 换了一轮又写同一件事：已经办成了，再来一次就画两张图了
+            self.rep.done, self.finished = "".join(self.office_said), True
+            self._add(ActionResult(cmd, "skipped", "刚才已经办成了，不再做一遍", "L0"))
+            return
+        job, done = self.r.office_do(cmd.text or "", self.mode, proc, True)
+        if done is not None and done.ok:
+            self.office_said.append(done.say)
+            self.office_jobs.append(job)
+            self.wrote = True
+            self._add(ActionResult(cmd, "executed", done.say, "L0"))
+            return
+        why = f"这句不在清单里：{(cmd.text or '')[:40]}。照清单上的说法写，或者看屏幕去点" if job is None else \
+            "现在直接下指令用不了（多半正弹着窗口或在改单元格），别再写 office，看屏幕去点" if done is None else done.say or "做完核对对不上，换个办法"
+        self.no_office = self.no_office or (job is not None and done is None)
+        self.round_failed = True
+        self.notes.append(f"[office 没做成：{why}]")
+        self._add(ActionResult(cmd, "skipped", why, "L0"))
+
+    def _second_look(self, cmd: ActionCommand) -> None:
+        """小窗口里没写字的图标：整屏缩图里只有几个点大，容易点到旁边那个。单把这个窗口放大再问一次位置；没答上来就照原来的点。"""
+        point, box = getattr(self.r.planner, "point", None), self.r.backend.front_box()
+        if point is None or box is None or self.frame.pixels is None or self.peeked >= 2:
+            return
+        l, t, r, b = box
+        small = 200 <= r - l and 200 <= b - t and (r - l) * (b - t) <= 0.5 * self.frame.width * self.frame.height
+        if not small or not (l <= cmd.x < r and t <= cmd.y < b):
+            return
+        name = _NAMELESS.sub("", (cmd.label or spot.said_now(self.rep.text)).strip(" 。，！？"))
+        if not 1 < len(name) <= 8:
+            return
+        self.peeked += 1
+        at = point(np.asarray(self.frame.pixels)[t:b, l:r], name)
+        if at is None or self.r.cancel.is_set():
+            return
+        x, y = int(l + at[0] * (r - l)), int(t + at[1] * (b - t))
+        if abs(x - cmd.x) + abs(y - cmd.y) > 12:
+            self.rep.extra.setdefault("aimed", []).append([cmd.x, cmd.y, x, y])
+            cmd.x, cmd.y = x, y
+        cmd.label = cmd.label or name
+
+    def _login_wall(self) -> bool:
+        """点完那一下，网页中间冒出来一个登录框：事情没做成，不能说做好了。只在画面中间真的变了时才认字。"""
+        now = [r for r in self.rep.results[self.round_start:] if r.status == "executed" and r.command.is_write]
+        if not now or now[-1].command.verb not in ("click", "double") or self.r.aimer.reader is None or self.frame.pixels is None \
+                or re.search(r"登[录陆]|注册|log ?in|sign ?in", spot.said_now(self.rep.text), re.I) \
+                or not _is_browser(self.frame.process_name, self.frame.window_title or ""):
+            return False
+        time.sleep(0.25)            # 登录框是淡入的
+        grab = getattr(self.r.backend, "grab", None)
+        try:
+            new = grab() if grab is not None else self.r.backend.capture().pixels
+        except Exception:
+            return False
+        old, (h, w) = self.frame.pixels, new.shape[:2]
+        if old.shape != new.shape:
+            return False
+        box = (int(w * 0.2), int(h * 0.15), int(w * 0.8), int(h * 0.85))
+        cut = (slice(box[1], box[3], 16), slice(box[0], box[2], 16), slice(0, 3))
+        if (abs(new[cut].astype("int16") - old[cut]).max(axis=2) > 24).mean() < 0.12:
+            return False
+        words = " ".join(str(getattr(x, "text", x)) for x in self._read(box))
+        return len({m.group(0) for m in _LOGIN_WALL.finditer(words)}) >= 2
 
     def _done_check(self, text: str) -> str:
         """模型说做好了，信不信 → 空串表示可信；否则是要它下一轮先核对的话。"""
@@ -2703,6 +2874,15 @@ class _Ctx:
                        or (_WINDOW_BUTTON.match(e.name or "") and abs(e.center[0] - cmd.x) <= 0.08 * self.frame.width))
                    for e in self.elements)
 
+    def _overlay_close(self, cmd: ActionCommand, target: Optional[UIElement]) -> bool:
+        """点的是网页里挡路那层的小叉。只认小方块：写着“关闭”两个字的长按钮可能是关订单、关账号，照样要问。"""
+        if cmd.verb != "click" or target is None or target.popup or target.where or not _OVERLAY_CLOSE.fullmatch(target.name.strip()):
+            return False
+        w, h = target.bounds[2], target.bounds[3]
+        return (0 < w <= 0.05 * self.frame.height and 0 < h <= 0.05 * self.frame.height and max(w, h) <= 1.6 * min(w, h)
+                and _is_browser(self.frame.process_name, self.frame.window_title or "")
+                and not self._closes_something_else(cmd, target, target.name, ""))
+
     def _add(self, res: ActionResult) -> None:
         if res.command.is_write and res.status in ("blocked", "denied", "error"):
             self.round_failed = True
@@ -2806,6 +2986,11 @@ class _Ctx:
             if self.mode.executes and self.round_failed:
                 self._add(ActionResult(cmd, "skipped", "本轮存在未成功操作，忽略提前 done", "L0"))
                 return
+            if self.office_said and all(r.command.verb == "office" for r in self.rep.results if r.status == "executed" and r.command.is_write):
+                cmd.text = "".join(self.office_said)      # 每一步都读回来核对过：说核对到的，不说它猜的
+                self.rep.done, self.finished = cmd.text, True
+                self._add(ActionResult(cmd, "done", cmd.text, "L0"))
+                return
             if self.mode.executes and cmd.source == "model" and not (cmd.text or "").strip() and self.round_explored:
                 # 这一轮只是点开了跟用户的话无关的东西（为找“打印机设置”先点“文件”），还没到目标：再看一眼，别悄悄收工。
                 # 输入 / 回车 / 点到目标本身之后的空 done 照常结束，免得重复发送
@@ -2816,6 +3001,11 @@ class _Ctx:
                     cmd.text = "我看着是开着的，你要的是哪一个？"
                 else:
                     again = self.empty_claim
+                    if cmd.text and not _NOT_CLAIM.search(cmd.text) and self._login_wall():
+                        cmd.text = "这个要先登录才行，登录框弹出来了，你登一下我再接着弄。"
+                        self.rep.done, self.finished = cmd.text, True
+                        self._add(ActionResult(cmd, "done", cmd.text, "L0"))
+                        return
                     self.recheck = self._done_check(cmd.text or "")
                     if not self.recheck and self.unsaved > 2:
                         cmd.text = "没存上，文件还没到硬盘里。"
@@ -2833,6 +3023,9 @@ class _Ctx:
 
         if cmd.verb == "find":
             self._find(cmd)
+            return
+        if cmd.verb == "office":
+            self._office(cmd)
             return
         if cmd.source == "model" and cmd.verb == "type" and _PATH.match(cmd.text or "") and "\n" not in cmd.text:
             cmd.text = cmd.text.replace("/", "\\")     # 保存 / 打开窗口不认 D:/x/y，会报“文件名无效”
@@ -2871,6 +3064,8 @@ class _Ctx:
             if at != (cmd.x, cmd.y):
                 self.rep.extra.setdefault("aimed", []).append([cmd.x, cmd.y, *at])
                 cmd.x, cmd.y = at
+            if not self.r.aimer.sure:
+                self._second_look(cmd)
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and self._would_buy(cmd):
             return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double", "go", "open") and self._going_round(cmd):
@@ -2922,7 +3117,9 @@ class _Ctx:
                 res.detail += f"（实际执行时需确认：{d.reason}）"
             res.level = d.level
         else:
-            d = self.safety.evaluate(cmd, target, self.elements, interactive=True)
+            harmless = self._overlay_close(cmd, target) and self.safety.check(cmd, target, self.elements).level == "L4"
+            d = SafetyDecision("allow", "L4", "网页里挡路的弹层", allowed=True) if harmless else \
+                self.safety.evaluate(cmd, target, self.elements, interactive=True)
             if not d.allowed:
                 self._add(ActionResult(cmd, "denied" if d.verdict == "deny" else "blocked", d.reason, d.level))
                 return

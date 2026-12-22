@@ -40,6 +40,7 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 
 import numpy as np
 
+from . import office
 from .protocol import ElementTable, ExecutionMode, Platform, ScreenFrame
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
@@ -111,6 +112,7 @@ class PlanRequest:
     can_talk: bool = False              # 该聊的话可以输出 talk 交回语音大脑
     memory: str = ""                    # 用户以前告诉助手的事
     page: str = ""                      # 程序在本机把屏幕整理成的文字：条目、位置（desktop.page）
+    direct: bool = True                 # office 指令能用；弹着窗口之类用不了时别再教它写
     retry: str = ""                     # 用户在重复 / 纠正时：上次做了什么、这次要注意什么（程序写的，可信）
     vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
 
@@ -255,6 +257,9 @@ PAGE_RULE = """这一轮没有截图，屏幕上有什么看上面程序认出�
 
 
 OFFICE_RULE = """这是办公软件。没直接列出来的功能在上面一排选项卡里，先点选项卡，下一轮再点里面的：表格、图片、页码、图表、文本框、超链接在「插入」；目录、脚注在「引用」；纸张方向、页边距、分栏在「布局」；冻结窗格在「视图」；升序降序、筛选、删除重复项在「数据」；字数在「审阅」；表格按某一列排序要先点那一列里的一格，再去点升序 / 降序；导出 PDF 在「文件」。选项卡列在上面就直接点它，不用 look。只点开选项卡不算做完。"""
+OFFICE_DIRECT = """这个软件可以直接下指令，又快又准，优先用它，不要去点功能区的小按钮，也不要用 alt 组合键：office "标准说法"，一行办一件事，要办几件就写几行。能说的只有这些（XX 换成用户说的内容）：
+%s
+做成了程序会自己核对，写完 office 就接着写 done "一句话结果"。用户要的事清单里没有，才去点选项卡。"""
 CHAT_RULE = """这是聊天软件。右上角的图标：听筒是语音通话，摄像机是视频通话，别弄混；输入框上面一排依次是表情、发送文件、截图。回话要先点右下方那块空白的输入框再打字，点消息气泡没有用；上面没列出输入框在哪就 look。"""
 _CHAT = re.compile(r"weixin|wechat|wxwork|^qq\.|^tim\.|dingtalk|feishu|lark|telegram", re.I)
 _OFFICE = re.compile(r"winword|excel|powerpnt|^wps|^et\.|^wpp", re.I)
@@ -396,6 +401,9 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
     if req.page and req.vision is False:
         ctx.append(PAGE_RULE)
     if _OFFICE.search(f.process_name or ""):
+        kind = office.kind_of(f.process_name) if f.platform is Platform.WINDOWS and req.direct else ""
+        if kind:
+            ctx.append(OFFICE_DIRECT % office.MENU[kind])
         ctx.append(OFFICE_RULE)
     if _CHAT.search(f.process_name or ""):
         ctx.append(CHAT_RULE)
@@ -803,6 +811,29 @@ class DeepSeekFlashPlanner:
         payload = self.build_payload(req)
         self.last_payload = payload
         return PlanStream(self._run(payload, timing), timing)
+
+    def point(self, pixels: np.ndarray, name: str) -> Optional[Tuple[float, float]]:
+        """只看这一小块图，「name」在哪 → (0-1 的横, 纵)；没有或没答上来 → None。没写字的小图标在整屏缩图里看不清，单看窗口就准（约 0.8 秒）。"""
+        from .backends.base import encode_jpeg_rgb
+        c = self.config
+        if not c.vision or not c.api_key:
+            return None
+        k = 2 if max(pixels.shape[:2]) <= 1300 else 1
+        big = np.ascontiguousarray(pixels[:, :, :3].repeat(k, 0).repeat(k, 1))
+        url = "data:image/jpeg;base64," + base64.b64encode(encode_jpeg_rgb(big, 80)).decode("ascii")
+        payload = {"model": c.model, "stream": True, "max_tokens": 20, "temperature": 0, "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": url}},
+            {"type": "text", "text": f"这是一个软件窗口。要点「{name}」（可能是没写字的图标）。只回它中心的坐标 x y（0-1000，左上角是 0 0）；没有就只回 无"}]}]}
+        if c.thinking:
+            payload["thinking"] = {"type": c.thinking}
+        try:
+            text = "".join(t for _, t in self._run(payload, PlanTiming(model=c.model)))
+        except PlannerError:
+            return None
+        m = re.fullmatch(r"\D{0,6}(\d{1,4})\D{1,6}(\d{1,4})\D{0,6}", text.strip())
+        if m is None or max(int(m.group(1)), int(m.group(2))) > 1000:
+            return None
+        return int(m.group(1)) / 1000.0, int(m.group(2)) / 1000.0
 
     def _open(self, payload: dict):
         c = self.config

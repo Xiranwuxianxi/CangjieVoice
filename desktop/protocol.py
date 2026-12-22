@@ -339,7 +339,7 @@ class ElementTable:
 
 # ---------------------------------------------------------------- 动作
 
-WRITE_VERBS = frozenset({"pick", "click", "double", "move", "drag", "scroll", "type", "press", "open", "focus",
+WRITE_VERBS = frozenset({"office", "pick", "click", "double", "move", "drag", "scroll", "type", "press", "open", "focus",
                          "go", "minimize", "maximize", "restore", "left", "right", "close"})  # 后七个作用于窗口 W2 / 标签页 T5
 SCENE_VERBS = frozenset({"go", "minimize", "maximize", "restore", "left", "right", "close"})
 ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think", "talk", "find", "look"}  # talk：这句不用动手，交给语音大脑好好聊；find：在硬盘里找，只读
@@ -405,7 +405,7 @@ class ActionCommand:
             return f"find {q(self.text)}" + (f" {self.label}" if self.label else "")
         if v in SCENE_VERBS:
             return f"{v} {self.text}" + (f" {q(self.label)}" if self.label else "")
-        if v in ("say", "think"):
+        if v in ("say", "think", "office"):
             return f"{v} {q(self.text)}"
         if v == "done":
             return f"done {q(self.text)}" if self.text else "done"

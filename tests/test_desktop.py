@@ -707,6 +707,28 @@ class TestBackends(unittest.TestCase):
         d2.feed(False, 0.1)
         self.assertFalse(d2.feed(True, 1.0))
 
+    def test_a_stop_ends_with_the_task_it_stopped(self):
+        d = bbase.DoubleTapDetector(0.6)
+        for pressed, now in ((True, 0.0), (False, 0.1), (True, 0.3), (False, 0.4)):
+            d.feed(pressed, now)
+        self.assertTrue(d.triggered)
+        d.clear(5.0, older_than=10)       # 别的 agent 紧跟着发的下一步，还拦着
+        self.assertTrue(d.triggered)
+        d.clear(5.0)                      # 用户又开口了
+        self.assertFalse(d.triggered)
+        self.assertFalse(d.feed(True, 5.1))
+
+    def test_its_own_escape_is_not_a_stop(self):
+        d = bbase.DoubleTapDetector(0.6)
+        for now in (0.0, 0.3):            # 助手自己关菜单，连按两下
+            d.ours(now)
+            d.feed(True, now + 0.01)
+            d.feed(False, now + 0.05)
+        self.assertFalse(d.triggered)
+        d.feed(True, 1.0)
+        d.feed(False, 1.1)
+        self.assertTrue(d.feed(True, 1.3))   # 用户自己按的照样管用
+
     def test_windows_pure_helpers(self):
         self.assertEqual(bwin.vk_for("a"), 0x41)
         self.assertEqual(bwin.vk_for("F5"), 0x74)

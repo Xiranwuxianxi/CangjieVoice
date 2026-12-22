@@ -407,12 +407,27 @@ class DoubleTapDetector:
         self.window = window
         self._down = False
         self._last_press = -1e9
+        self._ours_until = -1e9
+        self.at = -1e9
         self.triggered = False
 
+    def ours(self, now: float, hold: float = 0.2) -> None:
+        """这一下是助手自己按的（关菜单、关弹窗），不算用户喊停。"""
+        self._ours_until = now + hold
+
+    def clear(self, now: float, older_than: float = 0.0) -> None:
+        """急停只停当时那件事。平时关弹窗也常连按两下 Esc，一直记着的话，之后每句话都会被拦下。"""
+        if self.triggered and now - self.at >= older_than:
+            self.triggered = False
+            self._last_press = -1e9
+
     def feed(self, pressed: bool, now: float) -> bool:
+        if now < self._ours_until:
+            self._down = pressed
+            return self.triggered
         if pressed and not self._down:
             if now - self._last_press <= self.window:
-                self.triggered = True
+                self.triggered, self.at = True, now
             self._last_press = now
         self._down = pressed
         return self.triggered
@@ -505,6 +520,14 @@ class DesktopBackend(abc.ABC):
     def cursor_position(self) -> Optional[Tuple[int, int]]:
         return None
 
+    def front_box(self) -> Optional[Tuple[int, int, int, int]]:
+        """最前面那个窗口在屏幕上的位置（左, 上, 右, 下）；不知道就 None。"""
+        return None
+
+    def front_hwnd(self) -> int:
+        """最前面那个窗口的句柄；没有这回事的平台返回 0。"""
+        return 0
+
     def user_idle_ms(self) -> Optional[int]:
         """距离用户最近一次真实键鼠操作的毫秒数；不支持或离线假后端返回 None。"""
         return None
@@ -512,6 +535,12 @@ class DesktopBackend(abc.ABC):
     def emergency_stop(self) -> bool:
         """用户触发了急停（如双击 Esc）时返回 True。"""
         return False
+
+    def clear_stop(self, older_than: float = 0.0) -> None:
+        """用户又交代了新的事：之前那次急停（至少过了 older_than 秒的）不再算数。"""
+        esc = getattr(self, "_esc", None)
+        if esc is not None:
+            esc.clear(time.monotonic(), older_than)
 
     def available(self) -> bool:
         return True

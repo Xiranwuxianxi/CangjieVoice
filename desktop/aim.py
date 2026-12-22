@@ -42,6 +42,7 @@ class Aimer:
         self.clock = clock
         self.dead: List[_Dead] = []
         self._shot: Optional[tuple] = None
+        self.sure = True          # 上一次 aim 有没有凭据（控件名、屏幕上的字）；没有就是全凭模型看图
 
     @staticmethod
     def _pixels(frame) -> Optional[np.ndarray]:
@@ -61,6 +62,7 @@ class Aimer:
 
     def aim(self, frame, elements, x: int, y: int, label: str) -> Tuple[int, int]:
         """真正该点的位置；不用挪就原样返回。"""
+        self.sure = True
         px, name = self._pixels(frame), ocr._norm(ocr._KIND.sub("", (label or "").strip()))
         hit = elements.hit(x, y)
         if px is None or (hit is not None and hit.is_input) or (label or "").rstrip().endswith("框"):
@@ -83,6 +85,7 @@ class Aimer:
                 lines = self.reader.read(px, box, scale)
                 if lines and ocr.matches(lines, label):
                     return ocr.locate(px, lines, label, x, y) or (x, y)
+        self.sure = False
         return ocr.off_target(px, x, y) or (x, y)
 
     def clicked(self, frame, x: int, y: int, label: str) -> None:

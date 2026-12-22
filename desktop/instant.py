@@ -153,7 +153,7 @@ class InstantRouter:
             return InstantMatch("show-desktop", ["press win+d" if not mac else "press f11"])
 
         # 整台电脑的音量（说明了是“电脑 / 系统”的；没说明的是调助手自己的声音）
-        m = re.fullmatch(r"(?:把)?(?:电脑|系统|windows)(?:的)?(?:(?:声音|音量)(?:给我)?(?:调|开|弄)?(?:得)?(大|高|小|低)(?:一?点�?|一些)?|(取消静音|静音))", low)
+        m = re.fullmatch(r"(?:把)?(?:电脑|系统|windows)(?:的)?(?:(?:声音|音量)(?:给我)?(?:调|开|弄)?(?:得)?(大|高|小|低)(?:一?点儿?|一些)?|(取消静音|静音))", low)
         if m and not mac:
             if m.group(2):
                 return InstantMatch("system-mute", ["press volumemute"])

@@ -315,10 +315,13 @@ def _report_text(report, fallback: str) -> str:
     if not getattr(report, "ok", True) and errors:
         return _trouble(errors[0])
     text = str(getattr(report, "done", "") or "")
-    if text and getattr(report, "route", "") == "scene":
-        return text  # “开着哪些窗口”问的就是这串名字，不能截短
+    if text and (getattr(report, "route", "") in ("scene", "office")
+                 or any(getattr(getattr(r, "command", None), "verb", "") == "office" and getattr(r, "status", "") == "executed" for r in results)):
+        return text  # “开着哪些窗口”问的就是这串名字，不能截短；Office 里核对到的结果也照原话说（“二级标题”别被当成内部用语删掉）
     if text and not executed and getattr(report, "route", "") == "planner" and not errors:
         return _whole(text)  # 没动手，这句就是回答
+    if not text and failed:
+        return _trouble(getattr(failed[-1], "detail", ""))      # 前面几步做了，最后要点头的那步没做
     if not text and getattr(report, "route", "") == "planner" and executed and (getattr(report, "rounds", 0) or 0) > 1:
         return "试了几步，不确定成没成。"  # 轮数用完也没给出结果：不能说“处理好了”
     if not text:
@@ -1509,6 +1512,9 @@ class FastVoiceBrain:
         t0 = self.clock()
         self._last_instant_error = ""
         text_in = user_text
+        acting = self._desktop_runner or self._runner
+        if acting is not None and hasattr(getattr(acting, "backend", None), "clear_stop"):
+            acting.backend.clear_stop()     # 上次连按两下 Esc 停的是上次那件事
         user_text = finder.join_letters(user_text) if not _DICTATE.search(user_text) else user_text
         self._hearing = text_in
         if self.clock() - self._halted < 8 and _HALT.fullmatch(user_text.strip()):

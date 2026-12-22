@@ -11,6 +11,7 @@
   focus #N                        wait 秒
   click … ctrl|shift              （按住再点：多选、连选）
   open "应用名、网址或路径"       say "要对用户说的话"
+  office "第二段字号改成小四"      （Word / Excel / PPT 里直接办，标准说法见 desktop.office.MENU）
   find "名字"                     find "名字" E（在本机硬盘里找文件夹 / 文件，结果下一轮给模型看）
   done ["总结"]
 
@@ -41,7 +42,7 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
         return name
     verb, inline = m.group(1).lower(), (m.group(2) or "").strip()
     if inline:
-        if verb not in ("type", "open", "say", "done"):
+        if verb not in ("type", "open", "say", "done", "office"):
             inline = inline.replace('"', " ").strip()
         return f"{verb} {inline}".strip()
     p = {k.lower(): v.strip() for k, v in params.items()}
@@ -53,7 +54,7 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
         if not eid and verb in ("click", "double", "focus") and len(p) == 1 and next(iter(p.values())).isdigit():
             eid = "#" + next(iter(p.values()))  # 只有一个数字参数：num="2"
     text = first("text", "content", "message", "value", "summary", "name", "app", "url", "target")
-    if verb in ("type", "open", "say", "done"):
+    if verb in ("type", "open", "say", "done", "office"):
         q = json.dumps(text, ensure_ascii=False)
         return " ".join(x for x in (verb, eid if verb == "type" else "", q) if x)
     if verb == "press":
@@ -341,7 +342,7 @@ class LineParser:
                 raise DSLError(f"清单里没有 {ref}：{line!r}")
             return mk(verb=verb, text=ref, label=item.name[:60])
 
-        if verb in ("say", "think"):
+        if verb in ("say", "think", "office"):
             return mk(verb=verb, text=_unquote(rest) if rest.startswith('"') else rest)
 
         if verb in ("talk", "look"):

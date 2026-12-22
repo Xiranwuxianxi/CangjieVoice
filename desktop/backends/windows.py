@@ -73,6 +73,7 @@ SELF_TITLES = {"cangjievoice", "agentvoice"}  # 自己的悬浮窗（含改名�
 def _is_self_title(title: str) -> bool:
     return (title or "").strip().casefold() in SELF_TITLES
 APP_TARGET_EXTENSIONS = {".exe", ".lnk", ".cmd", ".bat"}
+ORB_MARGIN = 48        # 系统留的黑块比悬浮球大一圈（实测每边 40）
 OPEN_FOCUS_TIMEOUT, OPEN_FOCUS_INTERVAL = 1.2, 0.08
 
 VK: Dict[str, int] = {
@@ -338,6 +339,9 @@ class WindowsBackend(DesktopBackend):
         self._uia_pending: Optional[dict] = None
         self._gdi: Optional[dict] = None
         self._gdi_lock = threading.Lock()
+        self._orb: Optional[int] = None      # 自己的悬浮球
+        self._orb_at = 0.0
+        self._patch: Optional[tuple] = None  # (位置和窗口, 什么时候, 底下的画面)
         self._proc_cache: Dict[int, Tuple[float, str]] = {}
         self.last_elements_source = ""
         self._last_bounds: Dict[int, Tuple[int, int, int, int]] = {}
@@ -488,9 +492,121 @@ class WindowsBackend(DesktopBackend):
         gd.DeleteObject(g["bmp"])
         gd.DeleteDC(g["mem"])
 
+    # 悬浮球不进截图，但系统在它的位置留一块黑（比它自己还大一圈），正好盖住“文件”这类左上角的按钮。
+    # 把底下那个窗口单独画一份，剪这一小块补回来。整窗画一次约 50 毫秒，和截屏同时做，0.7 秒内重复用
+    def _orb_rect(self) -> Optional[Tuple[int, int, int, int]]:
+        u = self._place
+        now = time.monotonic()
+        if self._orb is None or now - self._orb_at > 5 and not (self._orb and u.IsWindow(ctypes.c_void_p(self._orb))):
+            found = []
+
+            def visit(hwnd, _):
+                if u.IsWindowVisible(ctypes.c_void_p(hwnd)) and _is_self_title(self._window_text(hwnd)):
+                    found.append(hwnd)
+                    return 0
+                return 1
+            self.w.user32.EnumWindows(self.w.EnumProc(visit), 0)
+            self._orb, self._orb_at = (found[0] if found else 0), now
+        r = RECT()
+        if not self._orb or not u.IsWindowVisible(ctypes.c_void_p(self._orb)) or not u.GetWindowRect(ctypes.c_void_p(self._orb), ctypes.byref(r)):
+            return None
+        return r.left, r.top, r.right, r.bottom
+
+    def _window_under(self, box: Tuple[int, int, int, int], r) -> int:
+        """悬浮球正下方是哪个窗口（不一定是最前面那个：前台可能是旁边的小窗）。r 里填好它的位置；没有一整个盖住这块的返回 0。"""
+        u, dwm = self._place, ctypes.WinDLL("dwmapi")
+        x0, y0, x1, y1 = box
+        hwnd = u.GetForegroundWindow()
+        for _ in range(60):
+            if not hwnd:
+                return 0
+            p = ctypes.c_void_p(hwnd)
+            hidden = ctypes.c_int(0)
+            if hwnd != self._orb and u.IsWindowVisible(p) and not u.IsIconic(p) and u.GetWindowRect(p, ctypes.byref(r)) \
+                    and r.left < x1 and r.right > x0 and r.top < y1 and r.bottom > y0:
+                dwm.DwmGetWindowAttribute(p, 14, ctypes.byref(hidden), 4)      # 别的桌面上的、挂起的应用：看不见但自称可见
+                if not hidden.value and not u.GetWindowLongW(p, -20) & 0x20:   # 鼠标能穿过去的透明罩子不算
+                    return hwnd if r.left <= x0 and r.top <= y0 and r.right >= x1 and r.bottom >= y1 else 0
+            hwnd = u.GetWindow(p, 2)
+        return 0
+
+    def _paint_under(self, box: Tuple[int, int, int, int]) -> Optional[np.ndarray]:
+        """悬浮球底下那个窗口在 box 这块屏幕上的样子（自己画的，不经过屏幕）。"""
+        u, g = self._place, ctypes.WinDLL("gdi32")
+        for f in (u.GetForegroundWindow, u.GetWindow, u.GetDC, g.CreateCompatibleDC, g.CreateDIBSection, g.SelectObject):
+            f.restype = ctypes.c_void_p
+        x0, y0, x1, y1 = box
+        r = RECT()
+        hwnd = self._window_under(box, r)
+        if not hwnd:
+            return None
+        w, h = r.right - r.left, r.bottom - r.top
+        screen = u.GetDC(None)
+        mem = g.CreateCompatibleDC(ctypes.c_void_p(screen))
+        bi = BITMAPINFO()
+        bi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
+        bi.bmiHeader.biWidth, bi.bmiHeader.biHeight = w, -h
+        bi.bmiHeader.biPlanes, bi.bmiHeader.biBitCount = 1, 32
+        bits = ctypes.c_void_p()
+        bmp = g.CreateDIBSection(ctypes.c_void_p(screen), ctypes.byref(bi), DIB_RGB_COLORS, ctypes.byref(bits), None, 0)
+        old = g.SelectObject(ctypes.c_void_p(mem), ctypes.c_void_p(bmp))
+        try:
+            if not bits.value or not u.PrintWindow(ctypes.c_void_p(hwnd), ctypes.c_void_p(mem), 2):
+                return None
+            g.GdiFlush()
+            view = np.ctypeslib.as_array((ctypes.c_ubyte * (w * h * 4)).from_address(bits.value)).reshape(h, w, 4)
+            return view[y0 - r.top:y1 - r.top, x0 - r.left:x1 - r.left, 2::-1].copy()
+        finally:
+            g.SelectObject(ctypes.c_void_p(mem), ctypes.c_void_p(old))
+            g.DeleteObject(ctypes.c_void_p(bmp))
+            g.DeleteDC(ctypes.c_void_p(mem))
+            u.ReleaseDC(None, ctypes.c_void_p(screen))
+
+    def _start_patch(self, width: int, height: int):
+        """→ 收工函数 fix(图)；没有悬浮球、底下不是一整个窗口时什么都不做。"""
+        try:
+            r = self._orb_rect()
+            if r is None:
+                return lambda out: None
+            box = max(0, r[0] - ORB_MARGIN), max(0, r[1] - ORB_MARGIN), min(width, r[2] + ORB_MARGIN), min(height, r[3] + ORB_MARGIN)
+            if box[2] <= box[0] or box[3] <= box[1]:
+                return lambda out: None
+            key, now = (box, self.w.user32.GetForegroundWindow()), time.monotonic()
+            if self._patch is not None and self._patch[0] == key and now - self._patch[1] < 0.7:
+                job, got = None, [self._patch[2]]
+            else:
+                got: list = []
+
+                def paint():
+                    try:
+                        got.append(self._paint_under(box))
+                    except Exception:
+                        got.append(None)
+                job = threading.Thread(target=paint, name="desktop-orb-patch", daemon=True)
+                job.start()
+        except Exception:
+            return lambda out: None
+
+        def fix(out: np.ndarray) -> None:
+            if job is not None:
+                job.join(0.15)               # 底下那个窗口卡住了就不等，黑着也比停着强
+            if not got or got[0] is None:
+                return
+            self._patch = (key, now, got[0])
+            hole = out[box[1]:box[3], box[0]:box[2]]
+            black = ~hole.any(axis=2)
+            hole[black] = got[0][black]
+        return fix
+
     def grab(self) -> np.ndarray:
-        u, g = self.w.user32, self.w.gdi32
         width, height = self.screen_size()
+        fix = self._start_patch(width, height)
+        out = self._grab_screen(width, height)
+        fix(out)
+        return out
+
+    def _grab_screen(self, width: int, height: int) -> np.ndarray:
+        u, g = self.w.user32, self.w.gdi32
         with self._gdi_lock:
             st = self._ensure_gdi(width, height)
             hdc = u.GetDC(None)
@@ -863,8 +979,20 @@ class WindowsBackend(DesktopBackend):
         except Exception:
             pass
 
+    def front_box(self) -> Optional[Tuple[int, int, int, int]]:
+        hwnd, r = self.front_hwnd(), RECT()
+        if not hwnd or not self._place.GetWindowRect(ctypes.c_void_p(int(hwnd)), ctypes.byref(r)):
+            return None
+        w, h = self.screen_size()
+        return max(0, r.left), max(0, r.top), min(w, r.right), min(h, r.bottom)
+
+    def front_hwnd(self) -> int:
+        return self.w.user32.GetForegroundWindow() or 0
+
     # -- drive：SendInput
     def _send(self, inputs: List[INPUT]):
+        if any(i.type == INPUT_KEYBOARD and i.u.ki.wVk == VK_ESCAPE for i in inputs):
+            self._esc.ours(time.monotonic())
         arr = (INPUT * len(inputs))(*inputs)
         sent = self.w.user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
         if sent != len(inputs):
