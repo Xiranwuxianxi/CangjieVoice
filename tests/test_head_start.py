@@ -132,10 +132,19 @@ class HeadStartTests(unittest.TestCase):
         h.on("pause")           # 刚看过，不连着截
         self.settle(h)
         self.assertEqual(runner.prepare.call_count, 1)
+        h.used()
         now[0] += 1
         h.on("pause")
         self.settle(h)
         self.assertEqual(runner.prepare.call_count, 2)
+
+    def test_backs_off_when_nobody_is_talking_to_it(self):
+        h, _, runner, now = self.make()
+        for _ in range(120):    # 两分钟的电视声，每秒停顿一次
+            h.on("pause")
+            self.settle(h)
+            now[0] += 1
+        self.assertLess(runner.prepare.call_count, 15)
 
     def test_nothing_while_working_or_when_only_chatting(self):
         h, brain, runner, _ = self.make()

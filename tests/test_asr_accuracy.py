@@ -6,6 +6,7 @@ import re
 import struct
 import sys
 import tempfile
+import time
 import threading
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 import asr_homophone  # noqa: E402
 import asr_names  # noqa: E402
+import asr_sound  # noqa: E402
 import engine  # noqa: E402
 os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))  # 测试不写进真实对话记录
 import fast_chat  # noqa: E402
@@ -281,6 +283,47 @@ class Vad:
 
     def pop(self):
         self.q.pop(0)
+
+
+class CommandWordTests(unittest.TestCase):
+    def test_opening_words(self):
+        for heard, want in (("大开微信", "打开微信"), ("帮我大开 cloud。", "帮我打开 cloud。"), ("窃到语雀那一页", "切到语雀那一页"), ("店一下保存", "点一下保存"),
+                            ("扳回上一页", "返回上一页"), ("搜一下 deep sea 哪个好", "搜一下 DeepSeek 哪个好")):
+            self.assertEqual(asr_names.fix_commands(heard), want)
+
+    def test_real_words_stay(self):
+        for s in ("大开眼界", "脑洞大开", "大门大开着", "便利店一下就关门了", "大开大合", "The deep sea is dark", "停电一下午", "他把门大开"):
+            self.assertEqual(asr_names.fix_commands(s), s)
+
+
+@unittest.skipUnless(asr_sound._lexicon().count(b"\n") > 10000, "需要 models/ 里的英文发音词典")
+class SoundAlikeTests(unittest.TestCase):
+    """拼写差得远、读起来差不多的英文名字。"""
+
+    def fix(self, s, **kw):
+        return asr_sound.fix(s, asr_names.COMMON_NAMES, **kw)
+
+    def test_names_come_back(self):
+        for heard, want in (("启动 clock code。", "启动 Claude Code。"), ("切到 lift code 那一页", "切到 LeetCode 那一页"),
+                            ("打开 word body", "打开 WorkBuddy"), ("启动 Jupiter。", "启动 Jupyter。"), ("看 sorry 的视频", "看 Sora 的视频"),
+                            ("试试 quinn。", "试试 Qwen。"), ("打开 Sano 写歌", "打开 Suno 写歌")):
+            self.assertEqual(self.fix(heard), want)
+
+    def test_ordinary_words_stay(self):
+        for s in ("打开 settings", "打开 links", "打开 camera", "用 low code 平台", "打开 table 那一页", "看 panda 的视频", "打开 ocean",
+                  "打开 light 模式", "我说了 sorry", "Jupiter 是木星", "sorry, I am late", "打开 source code", "打开 Medium", "点 A 选项",
+                  "用 hash table 做", "用 unit test 跑", "看 live code", "打开 new code", "打开 cloud folder", "用 big data 做", "看 power tool"):
+            self.assertEqual(self.fix(s), s)
+
+    def test_words_on_screen_win(self):
+        self.assertEqual(self.fix("打开 Jupiter", leave=("Jupiter Notes",)), "打开 Jupiter")
+
+    def test_fast_enough(self):
+        self.fix("打开 cloth coat")
+        t = time.perf_counter()
+        for w in ("cloth pole", "word bunny", "light coat", "deep sleep", "hugging bear"):
+            self.fix("打开 " + w)
+        self.assertLess((time.perf_counter() - t) / 5, 0.1)
 
 
 class EarlyRecognitionTests(unittest.TestCase):

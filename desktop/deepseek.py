@@ -426,7 +426,7 @@ _RETRYABLE = (http.client.RemoteDisconnected, http.client.CannotSendRequest, htt
               http.client.BadStatusLine, BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
-IDLE_TRUST_S = 45.0  # 闲置更久的连接可能已被中间设备悄悄断开，提前换一条
+IDLE_TRUST_S = 300.0  # 实测闲置 400 秒仍能用；旧连接上首字约 0.8 秒，新建的要 1.8 秒，所以尽量留着
 
 
 class KeepAliveTransport:

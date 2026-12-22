@@ -160,6 +160,27 @@ def _nearest(w: str, names: dict, need: float, pair: bool = False) -> Optional[s
     return names[scored[0][1]]
 
 
+# ---------------------------------------------------------------- 句首的指令词
+# “打开”听歪一个声调，整句就没法执行。只看一句话的开头（和“帮我 / 请”之后），成语之类的真词除外。
+_HEAD = r"(^|[。，,；;]\s*)((?:请|麻烦|你|帮我|给我|再|先|然后)*)"
+_COMMANDS = [(re.compile(_HEAD + a), rf"\1\2{b}") for a, b in (
+    (r"大开(?!眼界|大合|杀戒|脑洞|眼戒|绿灯|方便|中门|门|口|的|着|了)(?=\s*\S)", "打开"),
+    (r"[窃且怯妾]到(?=\s*\S)|切道(?=\s*\S)", "切到"),
+    (r"[店电垫殿]一下(?=\s*\S)", "点一下"),
+    (r"(?:扳|犯|翻|反)回上一", "返回上一"),
+    (r"[官管]闭(?=\s*\S)", "关闭"),
+    (r"发布道(?=\s*\S)", "发布到"),
+)]
+_DEEPSEEK = re.compile(r"\bdeep\s?(?:sea|seat|seeker?|sick)\b", re.I)
+
+
+def fix_commands(text: str) -> str:
+    """“大开微信”→“打开微信”，“店一下保存”→“点一下保存”；中文句子里的 deep sea → DeepSeek。"""
+    for pat, to in _COMMANDS:
+        text = pat.sub(to, text)
+    return _DEEPSEEK.sub("DeepSeek", text) if _HAN.search(text) else text
+
+
 # ---------------------------------------------------------------- 中文数字 → 阿拉伯数字
 _D = {c: i for i, c in enumerate("零一二三四五六七八九")}
 _D.update({"幺": 1, "两": 2, "〇": 0})

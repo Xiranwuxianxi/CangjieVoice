@@ -1017,13 +1017,18 @@ class HeadStart:
     开口（hear/speech）→ 把到模型服务的连接建好；停顿（hear/pause）→ 截屏、读控件、压图。
     都不发送任何内容，截图只在内存里；说完后屏幕变了会照常重截。大脑在干活时什么都不做。"""
 
-    GAP = 0.8   # 两次提前截图至少隔这么久（一直有人声的环境里不能一直截）
+    GAP = 0.8   # 两次提前截图至少隔这么久；截了没用上（电视、旁人说话）间隔就翻倍，最多约 13 秒
 
     def __init__(self, brain: "FastVoiceBrain", url: str, clock: Callable[[], float] = time.monotonic):
         self.brain, self.url, self.clock = brain, url.rstrip("/"), clock
         self._stop = threading.Event()
         self._jobs: Dict[str, threading.Thread] = {}
         self._looked = -1e9
+        self._wasted = 0
+
+    def used(self) -> None:
+        """真有一句话交过来了：刚才的准备没白做。"""
+        self._wasted = 0
 
     def start(self) -> "HeadStart":
         threading.Thread(target=self._loop, name="head-start", daemon=True).start()
@@ -1063,8 +1068,9 @@ class HeadStart:
         if stage == "speech":
             self._run("warm", self.brain.warm)
         elif stage == "pause" and self.brain.config.desktop_enabled and self.brain.config.desktop_always \
-                and self.clock() - self._looked >= self.GAP:
+                and self.clock() - self._looked >= self.GAP * 2 ** min(self._wasted, 4):
             self._looked = self.clock()
+            self._wasted += 1
             self._run("look", lambda: self.brain._get_desktop_runner().prepare())
 
     def _run(self, name: str, job: Callable[[], object]) -> None:
@@ -1127,6 +1133,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             if not text:
                 continue
             print(f"你：{text}", flush=True)
+            head.used()
             if EXIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):
                 say_fn("好的，回头聊。", True, True)
                 break

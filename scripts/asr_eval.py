@@ -77,13 +77,15 @@ def make(out: Path, items):
         raise SystemExit("合成失败：需要 Windows 自带的中文语音")
 
 
-def make_matcha(out: Path, items, part: str):
-    """用本项目自带的语音合成录音，相当于换一个说话人。"""
+def make_local(out: Path, items, part: str, voice: str):
+    """用本机的语音合成录音。matcha 是一个固定嗓音；kokoro 每句换一个说话人（100 个中文嗓音轮着来）。"""
     from talk import Voice
     out.mkdir(parents=True, exist_ok=True)
-    v, (k, n) = Voice("matcha-zh-en", 2, None), map(int, part.split("/"))
+    v, (k, n) = Voice("matcha-zh-en" if voice == "matcha" else voice, 2, None), map(int, part.split("/"))
     for i, (_, text, _) in enumerate(items):
         for r, speed in ((0, 1.0), (3, 1.25)) if i % n == k else ():
+            if voice == "kokoro":
+                v.sid[voice] = 3 + (i * 7 + r) % 100
             x = v.say(text, speed)
             x = np.interp(np.arange(0, len(x), v.sr / 16000), np.arange(len(x)), x)
             x = np.concatenate([np.zeros(3200), x, np.zeros(3200)])
@@ -95,7 +97,7 @@ def make_matcha(out: Path, items, part: str):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--make", action="store_true")
-    ap.add_argument("--voice", default="system", choices=["system", "matcha"], help="录音用哪个嗓音")
+    ap.add_argument("--voice", default="system", choices=["system", "matcha", "kokoro"], help="录音用哪个嗓音")
     ap.add_argument("--wav", default="")
     ap.add_argument("--engine", default="")
     ap.add_argument("--threads", type=int, default=4)
@@ -105,9 +107,9 @@ def main():
     ap.add_argument("--words", default="", help="模拟屏幕上的名字：每行一个词的文件")
     ap.add_argument("--json", default="")
     a = ap.parse_args()
-    items, out = phrases(), Path(a.wav or ROOT / "scratch" / ("asr_eval" if a.voice == "system" else "asr_eval_matcha"))
+    items, out = phrases(), Path(a.wav or ROOT / "scratch" / ("asr_eval" if a.voice == "system" else "asr_eval_" + a.voice))
     if a.make:
-        make(out, items) if a.voice == "system" else make_matcha(out, items, a.part)
+        make(out, items) if a.voice == "system" else make_local(out, items, a.part, a.voice)
         print(f"已合成 {len(items)} 句 × 2 种语速 → {out}")
         return
     import engine

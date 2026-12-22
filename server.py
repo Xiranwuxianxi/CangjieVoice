@@ -57,6 +57,7 @@ import threading
 import time
 import subprocess
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -363,9 +364,11 @@ class VoiceService:
     def __init__(self, a):
         self.init_state(a, realtime=not a.out)
         t = time.perf_counter()
-        self.vad, self.rec = engine.make_vad(), engine.make_asr(a.threads)
-        self.early_vad = engine.make_vad(EARLY_SILENCE) if EARLY_SILENCE < engine.MIN_SILENCE else None
-        self.voice = Voice(a.tts, a.threads, None)
+        with ThreadPoolExecutor(2) as pool:  # 听和说的模型同时载入：实测 8~10 秒 → 4.5 秒
+            rec, voice = pool.submit(self._load_asr, a.threads), pool.submit(Voice, a.tts, a.threads, None)
+            self.vad = engine.make_vad()
+            self.early_vad = engine.make_vad(EARLY_SILENCE) if EARLY_SILENCE < engine.MIN_SILENCE else None
+            self.rec, self.voice = rec.result(), voice.result()
         self.load_s = time.perf_counter() - t
         if not a.no_aec and not a.out:
             from aec import EchoCanceller
@@ -373,6 +376,13 @@ class VoiceService:
         self.player = Player(self.voice.sr, a.out, on_played=self._played if self.aec else None, volume=self.volume)
         if not a.out:
             threading.Thread(target=self._prewarm_cache, name="tts-prewarm", daemon=True).start()
+
+    @staticmethod
+    def _load_asr(threads: int):
+        rec = engine.make_asr(threads)
+        if str(getattr(rec, "name", "")).startswith("local_"):  # 先空跑一次，第一句话不用多等；云端识别不发
+            engine.transcribe(rec, np.zeros(engine.SR // 2, np.float32))
+        return rec
 
     def _prewarm_cache(self):
         """后台预热礼貌与思考过渡短语缓存，命中时 0ms 即时出声，不拖慢启动时间。"""

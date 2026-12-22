@@ -75,6 +75,11 @@ class SoundTests(unittest.TestCase):
         hits = phonetic.similar("打开左边浏览器的谷歌ja妹奶。", DeskFake().scene().names())
         self.assertEqual(hits[0][0], "T6")
 
+    def test_sound_decides_between_google_tabs(self):
+        b = DeskFake()
+        _, planner = run(b, "打开左边浏览器的谷歌jam栏。")
+        self.assertEqual((b.switched, planner.requests), (["模型路由器解析 - Google Gemini"], []))
+
     def test_misheard_gemini_tab_opens_without_model(self):
         b = DeskFake()
         rep, planner = run(b, "打开左边浏览器的谷歌ja妹奶。")
@@ -295,6 +300,27 @@ class EverydayQuestionTests(unittest.TestCase):
         self.assertFalse(self.close_case("把字幕打开一下", UIElement(1, "button", "关闭", (500, 500, 40, 20), popup=True))[1])
 
 
+class NewPageTests(unittest.TestCase):
+    """去新网址不能冲掉用户正看着的网页。"""
+
+    def pressed(self, text, *rounds, proc="Tabbit Browser.exe", title="提示词精修 - 页问"):
+        b = DeskFake()
+        b.process_name, b.window_title = proc, title
+        b.foreground_info = lambda: (title, proc)
+        rep, _ = run(b, text, *rounds)
+        return ["+".join(r.command.keys) for r in rep.results if r.command.verb == "press"]
+
+    def test_opens_its_own_tab(self):
+        go = 'press ctrl+l\ntype "gemini.google.com"\npress enter\ndone "开了。"\n'
+        self.assertEqual(self.pressed("帮我上网看一下 Gemini 官网", go)[:1], ["ctrl+t"])
+        self.assertEqual(self.pressed("帮我上网看一下 Gemini 官网", "press ctrl+t\n" + go)[:2], ["ctrl+t", "ctrl+l"])
+
+    def test_leaves_other_cases(self):
+        go = 'press ctrl+l\ndone "好了。"\n'
+        self.assertEqual(self.pressed("把当前这页的网址改成百度", go)[:1], ["ctrl+l"])
+        self.assertEqual(self.pressed("帮我去下载目录", go, proc="Arke.exe", title="下载 - Arke")[:1], ["ctrl+l"])
+
+
 class WindowWordTests(unittest.TestCase):
     """收放窗口的话：听懂就直接做；不是说窗口的绝不能碰。"""
 
@@ -316,6 +342,16 @@ class WindowWordTests(unittest.TestCase):
             b = DeskFake()
             rep, planner = run(b, said)
             self.assertEqual((b.ops, planner.requests, rep.route), ([op], [], "window"), said)
+
+    def test_window_found_by_its_program(self):
+        """语雀窗口的标题是文档名，不带“语雀”。"""
+        b = DeskFake()
+        plain = b.scene
+        b.scene = lambda: Scene([WindowInfo(w.id, w.hwnd, "提示词提升" if w.process == "语雀.exe" else w.title, w.process, w.minimized, w.foreground)
+                                 for w in plain().windows], plain().tabs)
+        _, planner = run(b, "把语雀调出来")
+        run(b, "把语雀最小化")
+        self.assertEqual((b.ops, planner.requests), ([("go", "提示词提升"), ("minimize", "提示词提升")], []))
 
     def test_page_name_never_closes_the_browser(self):
         b = DeskFake()

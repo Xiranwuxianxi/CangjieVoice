@@ -13,6 +13,7 @@ import sherpa_onnx
 
 import asr_homophone
 import asr_names
+import asr_sound
 
 ROOT = Path(__file__).resolve().parent
 M = ROOT / "models"
@@ -127,6 +128,7 @@ class XAsr(_SherpaOffline):
         self._homo = asr_homophone.shared()
         self._words: tuple = ()
         self._set(())
+        asr_sound.fix("打开 x y z", asr_names.COMMON_NAMES)  # 先把音标表载好
 
     @staticmethod
     def available() -> bool:
@@ -148,7 +150,8 @@ class XAsr(_SherpaOffline):
         s = self.rec.create_stream(hotwords=self._hot)
         s.accept_waveform(sr, np.asarray(samples, np.float32))
         self.rec.decode_stream(s)
-        return asr_names.digits(self._homo.fix(asr_names.fix_names(s.result.text.strip())))
+        text = asr_sound.fix(asr_names.fix_names(asr_names.fix_commands(s.result.text.strip())), asr_names.COMMON_NAMES, leave=self._words)
+        return asr_names.digits(self._homo.fix(text))
 
     def describe(self) -> dict:
         return {"engine": self.name, "lang": self.lang}
@@ -345,7 +348,7 @@ DEFAULT_FIXES = {
     "sky dive": "skydive", "skydive": "skydive",
     "open ai": "OpenAI", "openai": "OpenAI", "open a i": "OpenAI",
     "deep seek": "DeepSeek", "deepseek": "DeepSeek", "deep sick": "DeepSeek",
-    "claude": "Claude", "lead code": "LeetCode", "leet code": "LeetCode", "lit code": "LeetCode", "lift code": "LeetCode", "clock code": "Claude Code", "cock code": "Claude Code",
+    "claude": "Claude", "lead code": "LeetCode", "leet code": "LeetCode", "lit code": "LeetCode", "lift code": "LeetCode", "lead coach": "LeetCode", "clock code": "Claude Code", "cock code": "Claude Code",
     "text script": "TypeScript", "word body": "WorkBuddy", "versal": "Vercel", "super base": "Supabase", "work buddy": "WorkBuddy", "work body": "WorkBuddy",
     "workbody": "WorkBuddy", "model scope": "ModelScope", "bili bili": "Bilibili", "hugging face": "Hugging Face", "v s code": "VS Code",
     "v s 口": "VS Code", "vs 口": "VS Code", "卡勾": "Kaggle", "卡高": "Kaggle", "keygo": "Kaggle", "kego": "Kaggle", "kiago": "Kaggle", "keigo": "Kaggle",
@@ -357,6 +360,8 @@ DEFAULT_FIXES = {
     "github": "GitHub", "git hub": "GitHub", "chat gpt": "ChatGPT", "chatgpt": "ChatGPT", "gpt": "GPT",
     "gemini": "Gemini", "javascript": "JavaScript", "typescript": "TypeScript", "json": "JSON", "api": "API",
     "vs code": "VS Code", "vscode": "VS Code", "linux": "Linux", "mac os": "macOS", "macos": "macOS",
+    "角的差点": "角的叉点", "角的插点": "角的叉点", "角那个差": "角那个叉", "角那个插": "角那个叉", "打开元神": "打开原神", "启动元神": "启动原神",
+    "尊都假都": "尊嘟假嘟", "尊督甲都": "尊嘟假嘟", "那么阿弥陀佛": "南无阿弥陀佛", "h r o": "H2O", "c o r": "CO2",
     "windows": "Windows", "ollama": "Ollama", "qwen": "Qwen", "whisper": "Whisper", "sense voice": "SenseVoice",
 }
 

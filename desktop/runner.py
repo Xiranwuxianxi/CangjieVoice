@@ -37,7 +37,7 @@ from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
 from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
 from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
-from .instant import InstantRouter
+from .instant import InstantRouter, _is_browser
 from .media import media_intent, playing_session
 from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
@@ -134,6 +134,12 @@ def open_query(text: str) -> Optional[str]:
 def _app_part(title: str) -> str:
     """窗口标题里的程序名（“作业.docx - Word”的 Word）；没有分隔就是整个标题。"""
     return re.split(r"\s+[-–—|·]\s+", str(title or "").strip())[-1]
+
+
+def _runs(name: str, process: str) -> bool:
+    """窗口是不是这个程序开的（语雀的窗口标题是文档名，不带“语雀”两个字）。"""
+    proc = norm_key(re.sub(r"\.exe$", "", str(process or ""), flags=re.I))
+    return bool(proc) and proc in {norm_key(n) for n in candidate_names(name)}
 
 
 def _names_it(query: str, name: str) -> bool:
@@ -870,9 +876,7 @@ class DesktopRunner:
         elif re.fullmatch(r"(?:那个)?浏览器", name):
             hits = [w for w in sc.windows if any(t.hwnd == w.hwnd for t in sc.tabs)]
         else:
-            alias = {norm_key(n) for n in candidate_names(name)}
-            hits = [w for w in sc.windows if norm_key(re.sub(r"\.exe$", "", w.process, flags=re.I)) in alias
-                    or _names_it(name, _app_part(w.title))]
+            hits = [w for w in sc.windows if _runs(name, w.process) or _names_it(name, _app_part(w.title))]
             if op == "close" and any(_names_it(name, t.name) for t in sc.tabs):
                 return None  # 说的更像浏览器里的某一页：别把整个浏览器关了
         if len(hits) != 1:
@@ -896,7 +900,7 @@ class DesktopRunner:
 
     def _bring_window(self, name: str, sc: Scene, rep: RunReport, t0: float) -> bool:
         """“把语雀调出来”：名字确实对上唯一一个窗口时直接切过去。"""
-        hits = [w for w in sc.windows if _names_it(name, w.title)]
+        hits = [w for w in sc.windows if _names_it(name, w.title)] or [w for w in sc.windows if _runs(name, w.process)]
         if len(hits) != 1:
             return False
         w = hits[0]
@@ -940,6 +944,12 @@ class DesktopRunner:
                 t2, tab2, s2 = rank(rest)
                 if t2 - s2 >= TAB_MARGIN:
                     top, tab, second = t2, tab2, s2
+        if (top < TAB_MIN_SCORE or top - second < TAB_MARGIN) and q is not None:
+            # 字面分不出，但英文名听成中文的读音只跟其中一个对得上（“谷歌jam栏” = Google Gemini）
+            x = sorted(((phonetic.cross_score(said, t.name), t.id, t) for t in sc.tabs), key=lambda v: -v[0])
+            s2 = next((s for s, _, t in x[1:] if t.name != x[0][2].name), 0.0)
+            if x[0][0] >= 0.8 and x[0][0] - s2 >= 0.25:
+                top, tab, second = x[0][0], x[0][2], s2
         if top < TAB_MIN_SCORE or top - second < TAB_MARGIN:
             if q is not None:
                 near = sorted(((tab_score(x, t.name), t) for t in sc.tabs for x in {said, rest or said}), key=lambda x: -x[0])
@@ -1596,6 +1606,21 @@ class _Ctx:
             return self.focused
         return None
 
+    def _own_tab(self, cmd: ActionCommand) -> None:
+        """要去新网址时另开一页：在浏览器里直接按 ctrl+l 输网址，会把用户正看着的那页冲掉。"""
+        if cmd.source != "model" or cmd.verb != "press" or list(cmd.keys or ()) not in (["ctrl", "l"], ["cmd", "l"]):
+            return
+        said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
+        if re.search(r"这一?[页个]|当前|本页|地址栏|网址", said) or re.search(r"新标签页|new tab", self.frame.window_title or "", re.I):
+            return
+        if any(r.command.verb == "press" and list(r.command.keys or ()) in (["ctrl", "t"], ["cmd", "t"]) for r in self.rep.results):
+            return  # 已经开过新的一页
+        fg = self.r._foreground_fast()
+        if fg is None or not _is_browser(fg[1], fg[0]):
+            return
+        cmd.keys = type(cmd.keys)([cmd.keys[0], "t"])
+        cmd.raw = "press " + "+".join(cmd.keys)
+
     def _closes_something_else(self, cmd: ActionCommand, target: Optional[UIElement], name: str, said: str) -> bool:
         """用户没说要关，却要点窗口 / 标签页上的叉（标题栏那一条，或别的窗口里的）。网页中间挡路的弹窗不算。"""
         if cmd.verb == "go" or not _CLOSE_MARK.fullmatch(str(name or "").strip()) or _WANT_CLOSE.search(said):
@@ -1709,6 +1734,7 @@ class _Ctx:
             self._add(ActionResult(cmd, "done", cmd.text or "", "L0"))
             return
 
+        self._own_tab(cmd)
         target = self._target(cmd)
         explored = False
         if self.mismatch:
