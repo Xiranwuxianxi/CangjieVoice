@@ -146,6 +146,8 @@ python -m desktop mcp                                      # stdio MCP：desktop
 
 - 模式：`dry-run`（默认，不碰鼠标键盘）· `background`（不抢焦点：Windows PostMessageW；Linux X11 仅 type/无修饰键 press；macOS 不支持）· `drive`（真实注入）· `guide`（只说不做）。
 - 确认：命令行在交互式终端里问 `[y/N]`；`--voice` 时用语音确认（说“确认”才执行）；MCP 没有确认通道，需要确认的动作一律拒绝。L1（下载执行、提权、格式化等）任何情况都不放行。
+- 看清再点：用坐标点击时模型必须抄下目标上的字，程序拿它跟用户的话比对。只差关键字的（冬季度报表 / 雪季度报表）不点，找过一轮仍没有就问用户；同音错字不算差异。
+- 悬浮窗设了 `contentProtected`：不会出现在任何截图和录屏里，所以不挡规划器的视线；目标正好在它下面时，点击前会先让开再恢复。
 - 急停：Windows / macOS / Linux X11 下 0.6 秒内连按两次 Esc。
 - 实测（本机 Windows，2520×1680，dry-run）：截屏 + PNG 编码约 210 ms，快通道路由约 1 ms。**未实测**：可选内置规划器的真实接口调用与首字延迟（需要自备 API Key）、drive/background 模式下的真实注入、macOS 与 Linux 后端（只做了跨平台导入和纯函数的离线测试）。
 

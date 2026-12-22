@@ -129,8 +129,8 @@ class TestWindowsFront(unittest.TestCase):
             self.u.WindowFromPoint.reset_mock()
             self.backend.auto_front = False
             self.backend._drive(cmd)
-            self.assertEqual(calls.mock_calls, [mock.call.click(12, 23, "left", 1)])
-            self.u.WindowFromPoint.assert_not_called()
+            self.assertEqual(calls.mock_calls, [mock.call.click(12, 23, "left", 1)])  # 不抢前台
+            self.u.ShowWindow.assert_not_called()  # 目标不在自己的悬浮窗下面：不动任何窗口
 
     def test_background_click_does_not_activate(self):
         with mock.patch.object(self.backend, "_ensure_watch"), \

@@ -103,6 +103,7 @@ class ToolFormatTests(unittest.TestCase):
         cases = [('<｜DSML｜ invoke name="click #2</｜DSML｜ parameter>', ("click", 2, None)),
                  ('<｜DSML｜ invoke name="click" #3</｜DSML｜ parameter>', ("click", 3, None)),
                  ('<｜DSML｜ invoke name="click">\n' + param.format("url", "#1"), ("click", 1, None)),
+                 ('<｜DSML｜ invoke name="click">\n' + param.format("num", "2"), ("click", 2, None)),
                  ('<｜DSML｜ invoke name="type">\n' + param.format("element", "2") + "\n" + param.format("text", '他说"好"'),
                   ("type", 2, '他说"好"')),
                  ('<｜DSML｜ invoke name="open">\n' + param.format("name", "微信"), ("open", None, "微信"))]
@@ -194,6 +195,91 @@ class HalfSentenceTests(unittest.TestCase):
         svc.utter.put((time.time(), "然后"))
         with mock.patch.object(server, "UNFINISHED_WAIT_S", 0.2):
             self.assertEqual(svc.listen("a", 5), "然后")
+
+
+class RightTargetTests(unittest.TestCase):
+    """屏幕上没有用户要的东西时：不拿名字相近的顶替，不谎报完成。"""
+
+    def test_near_miss(self):
+        for said, name in (("打开雪季度报表", "冬季度报表"), ("打开毕业论文终稿", "毕业论文初稿.docx"), ("点第2集", "第3集")):
+            self.assertTrue(phonetic.near_miss(said, name), (said, name))
+        for said, name in (("点第二集", "第2集"), ("点一下打印机设置", "文件菜单"), ("打开课程资料文件夹", "课程资料"),
+                           ("播放第一个视频", "洛九川：山海行 第12集"), ("对", "花旅行照片"), ("给他发消息说明天开会", "发送消息")):
+            self.assertFalse(phonetic.near_miss(said, name), (said, name))
+
+    def run_with(self, *rounds, text="打开雪季度报表"):
+        b = FakeBackend()
+        r = DesktopRunner(b, planner=FakePlanner(list(rounds)), mode="drive", instant=False, max_rounds=5,
+                          input_guard_ms=0, text_first="off")
+        rep = r.run(text)
+        return rep, [x for x in rep.results if x.status == "executed" and x.command.verb == "click"]
+
+    def test_wrong_name_is_not_clicked_and_user_is_asked(self):
+        wrong = 'click 100 100 "冬季度报表"\ndone "打开了。"'
+        rep, clicks = self.run_with(wrong, wrong)
+        self.assertEqual(clicks, [])
+        self.assertEqual(rep.done, "没看到，要点「冬季度报表」吗？")
+        self.assertEqual(fast_chat._report_text(rep, "好的，已经处理好了。"), "没看到，要点「冬季度报表」吗？")
+
+    def test_right_name_is_clicked_at_once(self):
+        rep, clicks = self.run_with('click 100 100 "雪季度报表"\ndone "打开了。"')
+        self.assertEqual((len(clicks), rep.done, rep.rounds), (1, "打开了。", 1))
+
+    def test_empty_done_after_click_looks_again(self):
+        rep, clicks = self.run_with('click 20 10 "文件"\ndone ""', 'done "没看到打印机设置。"', text="点一下打印机设置")
+        self.assertEqual((len(clicks), rep.rounds, rep.done), (1, 2, "没看到打印机设置。"))
+
+    def test_typing_or_target_click_is_never_repeated(self):
+        for out, said in (('type "你好"\npress enter\ndone ""', "发个你好"), ('click 20 10 "发送"\ndone ""', "点发送按钮")):
+            rep, _ = self.run_with(out, out, text=said)
+            self.assertEqual(rep.rounds, 1, said)
+
+    def test_running_out_of_rounds_is_not_reported_as_done(self):
+        rep = SimpleNamespace(ok=True, results=[], executed=3, done=None, errors=[], stopped=False, route="planner", rounds=5)
+        self.assertEqual(fast_chat._report_text(rep, "好的，已经处理好了。"), "试了几步，没确认做成。")
+
+    def test_click_label_syntax(self):
+        p = LineParser(1000, 1000, "norm1000", table("甲"))
+        cmds = p.parse_all('click 100 200 "下一集"\nclick 100 200 right "菜单"\nclick #1\ndouble 10 20')
+        self.assertEqual([(c.verb, c.label, c.button) for c in cmds],
+                         [("click", "下一集", "left"), ("click", "菜单", "right"), ("click", "", "left"), ("double", "", "left")])
+        self.assertEqual(p.errors, [])
+
+
+class FloatingWindowTests(unittest.TestCase):
+    """自己的悬浮窗不挡视线（截图里排除），也不挡点击（目标在它下面时先让开）。"""
+
+    def backend(self, title):
+        from desktop.backends import windows
+        b = windows.WindowsBackend(uia=False)
+        win = mock.Mock()
+        win.user32.GetAncestor.return_value = 7
+        for target, name, value in ((windows, "_WIN", win), (b, "_window_text", mock.Mock(return_value=title))):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return b, win.user32
+
+    def test_moves_aside_and_comes_back_even_on_error(self):
+        from desktop.protocol import ActionCommand
+        b, u = self.backend("CangjieVoice")
+        with self.assertRaises(OSError):
+            with b._self_window_aside(ActionCommand(verb="click", x=5, y=5)):
+                self.assertEqual(u.ShowWindow.call_args_list, [mock.call(7, 0)])
+                raise OSError("x")
+        self.assertEqual(u.ShowWindow.call_args_list, [mock.call(7, 0), mock.call(7, 4)])
+
+    def test_other_windows_untouched(self):
+        from desktop.protocol import ActionCommand
+        b, u = self.backend("记事本")
+        with b._self_window_aside(ActionCommand(verb="click", x=5, y=5)):
+            pass
+        u.ShowWindow.assert_not_called()
+
+    def test_window_excluded_from_capture(self):
+        import json
+        conf = json.loads((Path(__file__).resolve().parents[1] / "app/src-tauri/tauri.conf.json").read_text("utf-8"))
+        self.assertTrue(conf["app"]["windows"][0]["contentProtected"])
 
 
 class ScreenshotTests(unittest.TestCase):

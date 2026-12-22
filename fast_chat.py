@@ -142,6 +142,8 @@ def _report_text(report, fallback: str) -> str:
     if not getattr(report, "ok", True) and errors:
         return "没做完：" + _brief(str(errors[0]), 20)
     text = str(getattr(report, "done", "") or "")
+    if not text and getattr(report, "route", "") == "planner" and executed and (getattr(report, "rounds", 0) or 0) > 1:
+        return "试了几步，没确认做成。"  # 轮数用完也没给出结果：不能说“处理好了”
     if not text:
         summary = getattr(report, "summary", None)
         text = str(summary() if callable(summary) else summary or "")

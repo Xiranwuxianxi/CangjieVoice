@@ -2,7 +2,7 @@
 
 模型每输出一整行就解析出一条命令立即执行，不等整段回复结束。语法（每行一条）：
 
-  click X Y [left|right|middle]   click #N      click（原地）
+  click X Y [left|right|middle]   click #N      click（原地）；click / double 末尾可带目标上的字 "…"
   double X Y                      double #N     double（原地）
   move X Y                        drag X1 Y1 X2 Y2
   scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]
@@ -48,6 +48,8 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
     eid = "#" + eid.lstrip("#") if re.fullmatch(r"#?\d+", eid) else ""
     if not eid and verb in ("click", "double", "focus", "type", "press"):  # 编号被塞进别的参数名里：url="#10"
         eid = next((v for v in p.values() if re.fullmatch(r"#\d+", v)), "")
+        if not eid and verb in ("click", "double", "focus") and len(p) == 1 and next(iter(p.values())).isdigit():
+            eid = "#" + next(iter(p.values()))  # 只有一个数字参数：num="2"
     text = first("text", "content", "message", "value", "summary", "name", "app", "url", "target")
     if verb in ("type", "open", "say", "done"):
         q = json.dumps(text, ensure_ascii=False)
@@ -190,6 +192,11 @@ class LineParser:
         verb = verb.lower()
         rest = rest.strip()
         mk = lambda **kw: ActionCommand(raw=line, source=self.source, **kw)  # noqa: E731
+        label = ""
+        if verb in ("click", "double", "move"):  # 末尾可带目标上的字：click 250 80 "下一集"
+            m = re.search(r'\s*"((?:[^"\\]|\\.)*)"?\s*$', rest)
+            if m and m.start() > 0:
+                label, rest = m.group(1).strip(), rest[:m.start()].strip()
         toks = rest.split()
 
         if verb in ("click", "double", "move"):
@@ -202,15 +209,15 @@ class LineParser:
                 if len(toks) != 1:
                     raise DSLError(f"多余参数：{line!r}")
                 x, y = self._element_center(eid, line)
-                return mk(verb=verb, x=x, y=y, element_id=eid)
+                return mk(verb=verb, x=x, y=y, element_id=eid, label=label)
             button = "left"
             if verb == "click" and len(toks) in (3, 5) and toks[-1].lower() in ("left", "right", "middle"):
                 button = toks.pop().lower()
             if len(toks) == 4:  # 框：box_yx 下是 ymin xmin ymax xmax，其余是 x1 y1 x2 y2，取中心
                 x, y = self.mapper.box_to_px(*_nums(toks, 4, line))
-                return mk(verb=verb, x=x, y=y, button=button)
+                return mk(verb=verb, x=x, y=y, button=button, label=label)
             x, y = self._pt(*_nums(toks, 2, line))
-            return mk(verb=verb, x=x, y=y, button=button)
+            return mk(verb=verb, x=x, y=y, button=button, label=label)
 
         if verb == "drag":
             a = _nums(toks, 4, line)

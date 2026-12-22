@@ -355,6 +355,7 @@ class ActionCommand:
     button: str = "left"
     element_id: Optional[int] = None
     seconds: float = 0.0
+    label: str = ""                   # 点击目标上的字（模型照着截图抄的），执行前用来核对有没有点错对象
     raw: str = ""
     source: str = "model"             # model / instant / mcp
 

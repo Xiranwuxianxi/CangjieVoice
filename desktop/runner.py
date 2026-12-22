@@ -1137,6 +1137,8 @@ class DesktopRunner:
                 break
             rnd += 1
             ctx.round_failed = False
+            ctx.round_explored = False
+            ctx.mismatch = ""
             rep.rounds = rnd
             round_text_only = text_only
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
@@ -1220,6 +1222,15 @@ class DesktopRunner:
                     self.remember(history, _scene_hint(ctx.frame))
                     continue
                 break
+            if ctx.mismatch and rnd < budget:
+                # 要点的东西跟用户说的只差关键字：没有点下去，让它重新判断（同一个目标再次坚持则放行）
+                for r in executed:
+                    self.remember(history, f"{r.command.to_dsl()} → {r.status}")
+                self.remember(history, f"[没有点：你要点的是「{ctx.mismatch}」，跟用户说的不是同一个名字。先滚动 / 展开 / 搜索找真正的目标；"
+                                       f"确实没有就 done \"没看到，要点「{ctx.mismatch[:14]}」吗？\"]")
+                if executed:
+                    ctx.frame, ctx.elements = self.observe()
+                continue
             if not executed:
                 self._feedback(False)
                 if parser is not None and parser.errors and not round_results and reflect_errors < 2 and rnd < budget:
@@ -1279,6 +1290,9 @@ class _Ctx:
         self.focused: Optional[UIElement] = None
         self.finished = False
         self.round_failed = False
+        self.round_explored = False
+        self.mismatch = ""             # 本轮因名字对不上而没点的目标
+        self.challenged: set = set()   # 已经让模型重新判断过的目标：再要点它就改成问用户
         self.wrote = False
 
     def _target(self, cmd: ActionCommand) -> Optional[UIElement]:
@@ -1374,12 +1388,36 @@ class _Ctx:
             if self.mode.executes and self.round_failed:
                 self._add(ActionResult(cmd, "skipped", "本轮存在未成功操作，忽略提前 done", "L0"))
                 return
+            if self.mode.executes and cmd.source == "model" and not (cmd.text or "").strip() and self.round_explored:
+                # 这一轮只是点开了跟用户的话无关的东西（为找“打印机设置”先点“文件”），还没到目标：再看一眼，别悄悄收工。
+                # 输入 / 回车 / 点到目标本身之后的空 done 照常结束，免得重复发送
+                self._add(ActionResult(cmd, "skipped", "只是打开了菜单，还没到目标，忽略空 done", "L0"))
+                return
             self.rep.done = cmd.text or ""
             self.finished = True
             self._add(ActionResult(cmd, "done", cmd.text or "", "L0"))
             return
 
         target = self._target(cmd)
+        explored = False
+        if self.mismatch:
+            self._add(ActionResult(cmd, "skipped", "目标名字待核对，本轮后续操作不执行", "L0"))
+            return
+        if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double"):
+            name = target.name if (cmd.element_id is not None and target is not None) else cmd.label
+            said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
+            explored = bool(name) and not phonetic.related(said, name)
+            if name and phonetic.near_miss(said, name):
+                if name in self.challenged:  # 找过一轮还是只有它：不替用户做主，问一句（用户答“对”时不会再拦）
+                    self.rep.done = f"没看到，要点「{name[:14]}」吗？"
+                    self.finished = True
+                    self._add(ActionResult(cmd, "skipped", "名字对不上，改为询问用户", "L0"))
+                    return
+                self.challenged.add(name)
+                self.mismatch = name[:40]
+                self.round_failed = True  # 同一轮后面的 done 不算数
+                self._add(ActionResult(cmd, "skipped", f"「{name[:30]}」跟用户说的名字对不上，先核对", "L0"))
+                return
         if self.mode is ExecutionMode.DRY_RUN:
             d = self.safety.check(cmd, target, self.elements)
             if d.verdict == "deny":
@@ -1417,6 +1455,10 @@ class _Ctx:
             res.level = d.level
             if d.fast_path:
                 res.detail += "（L3 快路径）"
+        if cmd.is_write:
+            # 高危 / 弹窗按钮绝不多点
+            self.round_explored = (explored and res.status == "executed"
+                                   and self.safety.check(cmd, target, self.elements).verdict != "confirm")
         if cmd.is_write and target is not None and cmd.verb in ("click", "focus", "type", "double"):
             self.focused = target
         self._add(res)

@@ -23,6 +23,7 @@
         "transparent": true,
         "shadow": false,
         "alwaysOnTop": true,
+        "contentProtected": true,
         "skipTaskbar": false,
         "center": false,
         "x": 60,

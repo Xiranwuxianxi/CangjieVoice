@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ntpath
 import os
@@ -50,6 +51,7 @@ SRCCOPY, CAPTUREBLT, DIB_RGB_COLORS = 0x00CC0020, 0x40000000, 0
 GWL_STYLE = -16
 ES_MULTILINE, ES_PASSWORD = 0x4, 0x20
 GA_ROOT, SW_RESTORE, ASFW_ANY = 2, 9, 0xFFFFFFFF
+SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
 SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x0001, 0x0002, 0x0010, 0x0040
 OCCLUSION_TIMEOUT = 0.2  # 元素表遮挡过滤（最多 24 个可疑元素）的总上限
@@ -718,7 +720,36 @@ class WindowsBackend(DesktopBackend):
         if events:
             self._send(events)
 
+    @contextlib.contextmanager
+    def _self_window_aside(self, cmd: ActionCommand):
+        """目标点正好压在自己的悬浮窗下面：先把悬浮窗藏起来，操作完再放回（不抢焦点）。
+        悬浮窗不出现在截图里（contentProtected），所以模型会正常点它下面的东西，这里保证点击真的落到下面。"""
+        root = None
+        if cmd.has_point and cmd.verb in ("click", "double", "focus", "type", "scroll", "drag"):
+            u = self.w.user32
+            try:
+                hwnd = u.WindowFromPoint(POINT(int(cmd.x), int(cmd.y)))
+                top = u.GetAncestor(hwnd, GA_ROOT) if hwnd else None
+                if top and _is_self_title(self._window_text(top)):
+                    root = top
+            except Exception:
+                root = None
+        if root is None:
+            yield
+            return
+        u.ShowWindow(root, SW_HIDE)
+        time.sleep(0.03)
+        try:
+            yield
+        finally:
+            time.sleep(0.03)
+            u.ShowWindow(root, SW_SHOWNOACTIVATE)
+
     def _drive(self, cmd: ActionCommand) -> str:
+        with self._self_window_aside(cmd):
+            return self._drive_now(cmd)
+
+    def _drive_now(self, cmd: ActionCommand) -> str:
         self._ensure_watch()
         v = cmd.verb
         px, py = self._precise_point(cmd) if (cmd.has_point and v in ("click", "double", "focus", "type")) \
@@ -984,6 +1015,10 @@ class WindowsBackend(DesktopBackend):
         return fg
 
     def _background(self, cmd: ActionCommand) -> str:
+        with self._self_window_aside(cmd):
+            return self._background_now(cmd)
+
+    def _background_now(self, cmd: ActionCommand) -> str:
         v = cmd.verb
         if v == "press" and has_modifier(cmd):
             raise BackendUnavailable("background 模式不支持带修饰键的组合键（" + "+".join(cmd.keys)

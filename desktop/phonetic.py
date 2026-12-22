@@ -154,3 +154,43 @@ def restore(utterance: str, names: Iterable[str]) -> str:
         return ""
     a, b = found[best[0]]
     return text[:a] + best[0] + text[b:]
+
+
+_NUM = {"一": "1", "二": "2", "两": "2", "三": "3", "四": "4", "五": "5", "六": "6", "七": "7", "八": "8", "九": "9"}
+_ORDINAL = re.compile(r"(?<=第)[一二两三四五六七八九]|[一二两三四五六七八九](?=[集章页部季期课节号])")  # 名字里的“九”（洛九川）不是编号
+_VERB = re.compile(r"帮我|帮忙|给我|麻烦|请你?|我想要?|我要|打开|点开|点一下|点个?击?|播放|切换到|切换|切到|切回|换成|换到|回到|找一?下|找到|"
+                   r"看一下|进入|一下|那个|这个|里面|的|吧|呗|啊|呀|了|把|去")
+
+
+def related(utterance: str, name: str) -> bool:
+    """要点的名字跟用户的话有没有关系（字面或读音有一段对得上）。"""
+    q, n = syllables(utterance), syllables(name)
+    return bool(n) and align(q, n)[0] >= min(2, len(n))
+
+
+def near_miss(utterance: str, name: str) -> bool:
+    """要点的名字跟用户说的是不是“只差一个关键字的另一个东西”（雪季度报表 / 冬季度报表，第2集 / 第3集）。
+    同音、近音不算差异（那是听写错字）；一方完整包含另一方也不算（简称、多余的语气词）；完全不沾边返回 False
+    （比如为了找目标先点“文件”菜单，或“第一个视频”这种描述性说法）。"""
+    def toks(s: str) -> List[str]:
+        t = table()
+        return [t.get(c, c) for c in _TOKEN.findall(_ORDINAL.sub(lambda m: _NUM[m.group()], s))]
+
+    n = toks(str(name or "").lower())[:40]
+    if len(n) < 3:
+        return False
+    suspicious = False
+    for seg in re.split(r"[\s，,。.！!？?；;：:、“”\"]+", _VERB.sub(" ", str(utterance or "").lower())):
+        q = toks(seg)
+        if len(q) < 3:
+            continue
+        short = min(len(q), len(n))
+        if align(q, n)[0] >= short:
+            return False  # 有一段完整对上了
+        for off in range(-(len(n) - 3), len(q) - 2):
+            hits = [bool(same(q[i], n[i - off])) for i in range(max(0, off), min(len(q), off + len(n)))]
+            if len(hits) < 3 or len(hits) < short - 1:
+                continue
+            if sum(hits) / len(hits) >= 0.6:
+                suspicious = True
+    return suspicious
