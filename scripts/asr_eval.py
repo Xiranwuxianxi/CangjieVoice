@@ -55,7 +55,7 @@ def phrases():
 def norm(s: str) -> str:
     s = re.sub(r"control", "ctrl", s.lower())
     s = asr_names.digits(s.replace("第", " 第 "))
-    for a, b in (("贝塔", "beta"), ("阿尔法", "alpha"), ("西格玛", "sigma"), ("德尔塔", "delta"), ("西塔", "theta"), ("兰姆达", "lambda")):
+    for a, b in (("贝塔", "beta"), ("阿尔法", "alpha"), ("西格玛", "sigma"), ("德尔塔", "delta"), ("西塔", "theta"), ("兰姆达", "lambda"), ("哔哩哔哩", "bilibili")):
         s = s.replace(a, b)
     s = re.sub(r"[零一二三四五六七八九两幺]", lambda m: str(asr_names._D[m.group()]), s)
     s = re.sub(r"(\d)点(\d)", r"\1.\2", s)
@@ -77,10 +77,26 @@ def make(out: Path, items):
         raise SystemExit("合成失败：需要 Windows 自带的中文语音")
 
 
+def make_matcha(out: Path, items, part: str):
+    """用本项目自带的语音合成录音，相当于换一个说话人。"""
+    from talk import Voice
+    out.mkdir(parents=True, exist_ok=True)
+    v, (k, n) = Voice("matcha-zh-en", 2, None), map(int, part.split("/"))
+    for i, (_, text, _) in enumerate(items):
+        for r, speed in ((0, 1.0), (3, 1.25)) if i % n == k else ():
+            x = v.say(text, speed)
+            x = np.interp(np.arange(0, len(x), v.sr / 16000), np.arange(len(x)), x)
+            x = np.concatenate([np.zeros(3200), x, np.zeros(3200)])
+            with wave.open(str(out / f"{i:03d}_{r}.wav"), "wb") as w:
+                w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+                w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--make", action="store_true")
-    ap.add_argument("--wav", default=str(ROOT / "scratch" / "asr_eval"))
+    ap.add_argument("--voice", default="system", choices=["system", "matcha"], help="录音用哪个嗓音")
+    ap.add_argument("--wav", default="")
     ap.add_argument("--engine", default="")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--noise", type=float, default=0.0, help="叠加白噪声的强度，如 0.01")
@@ -89,9 +105,9 @@ def main():
     ap.add_argument("--words", default="", help="模拟屏幕上的名字：每行一个词的文件")
     ap.add_argument("--json", default="")
     a = ap.parse_args()
-    items, out = phrases(), Path(a.wav)
+    items, out = phrases(), Path(a.wav or ROOT / "scratch" / ("asr_eval" if a.voice == "system" else "asr_eval_matcha"))
     if a.make:
-        make(out, items)
+        make(out, items) if a.voice == "system" else make_matcha(out, items, a.part)
         print(f"已合成 {len(items)} 句 × 2 种语速 → {out}")
         return
     import engine

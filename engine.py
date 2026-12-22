@@ -16,6 +16,7 @@ import asr_names
 
 ROOT = Path(__file__).resolve().parent
 M = ROOT / "models"
+NAMES_LEXICON = ROOT / "assets" / "lexicon-names.txt"  # 常用产品名的读音（音标与 matcha-zh-en 自带词典一致）
 SR = 16000  # ASR / VAD 采样率
 
 
@@ -344,7 +345,8 @@ DEFAULT_FIXES = {
     "sky dive": "skydive", "skydive": "skydive",
     "open ai": "OpenAI", "openai": "OpenAI", "open a i": "OpenAI",
     "deep seek": "DeepSeek", "deepseek": "DeepSeek", "deep sick": "DeepSeek",
-    "claude": "Claude", "lead code": "LeetCode", "leet code": "LeetCode", "lit code": "LeetCode", "work buddy": "WorkBuddy", "work body": "WorkBuddy",
+    "claude": "Claude", "lead code": "LeetCode", "leet code": "LeetCode", "lit code": "LeetCode", "lift code": "LeetCode", "clock code": "Claude Code", "cock code": "Claude Code",
+    "text script": "TypeScript", "word body": "WorkBuddy", "versal": "Vercel", "super base": "Supabase", "work buddy": "WorkBuddy", "work body": "WorkBuddy",
     "workbody": "WorkBuddy", "model scope": "ModelScope", "bili bili": "Bilibili", "hugging face": "Hugging Face", "v s code": "VS Code",
     "v s 口": "VS Code", "vs 口": "VS Code", "卡勾": "Kaggle", "卡高": "Kaggle", "keygo": "Kaggle", "kego": "Kaggle", "kiago": "Kaggle", "keigo": "Kaggle",
     "cool sera": "Coursera", "trailo": "Trello", "grock": "Grok", "奥拉玛": "Ollama", "欧拉玛": "Ollama", "拉玛": "Llama", "吉塔布": "GitHub",
@@ -481,6 +483,8 @@ def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.Offlin
         en_lex = M / d / "lexicon-us-en.txt"
         if en_lex.is_file():
             lex = lex + "," + str(en_lex)
+            if NAMES_LEXICON.is_file():  # Kaggle、Microsoft 这些词典里没有的名字：不补上会被直接跳过不念
+                lex = lex + "," + str(NAMES_LEXICON)
         model = sherpa_onnx.OfflineTtsModelConfig(
             matcha=sherpa_onnx.OfflineTtsMatchaModelConfig(
                 acoustic_model=_p(d, "model-steps-3.onnx"),

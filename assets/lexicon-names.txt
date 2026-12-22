@@ -1,0 +1,60 @@
+kaggle k ˈ æ ɡ ᵊ l
+bilibili b ˈ i l i b ˌ i l i
+spotify s p ˈ ɑ ɾ ə f ˌ I
+tabbit t ˈ æ b ɪ t
+whatsapp w ˈ ʌ t s ˌ æ p
+tiktok t ˈ ɪ k t ˌ ɑ k
+reddit ɹ ˈ ɛ d ɪ t
+microsoft m ˈ I k ɹ ə s ˌ ɔ f t
+ollama O l ˈ ɑ m ə
+jupyter ʤ ˈ u p ɪ t ə ɹ
+pycharm p ˈ I ʧ ˌ ɑ ɹ m
+kubernetes k ˌ u b ə ɹ n ˈ ɛ ɾ i z
+vercel v ə ɹ s ˈ ɛ l
+bitbucket b ˈ ɪ t b ˌ ʌ k ɪ t
+webpack w ˈ ɛ b p ˌ æ k
+django ʤ ˈ æ ŋ ɡ O
+postgresql p ˈ O s t ɡ ɹ ɛ s k j ˌ u ˈ ɛ l
+sqlite ˌ ɛ s k j ˌ u l ˈ I t
+grafana ɡ ɹ ə f ˈ ɑ n ə
+jenkins ʤ ˈ ɛ ŋ k ɪ n z
+debian d ˈ ɛ b i ə n
+firefox f ˈ I ɹ f ˌ ɑ k s
+zotero z O t ˈ ɛ ɹ O
+mendeley m ˈ ɛ n d ə l i
+grammarly ɡ ɹ ˈ æ m ə ɹ l i
+coursera k ɔ ɹ s ˈ ɛ ɹ ə
+wikipedia w ˌ ɪ k i p ˈ i d i ə
+substack s ˈ ʌ b s t ˌ æ k
+pinterest p ˈ ɪ n t ɹ ə s t
+patreon p ˈ A t ɹ i ɑ n
+trello t ɹ ˈ ɛ l O
+airtable ˈ ɛ ɹ t ˌ A b ᵊ l
+dropbox d ɹ ˈ ɑ p b ˌ ɑ k s
+evernote ˈ ɛ v ə ɹ n ˌ O t
+matlab m ˈ æ t l ˌ æ b
+midjourney m ˈ ɪ d ʤ ˌ ɜ ɹ n i
+langchain l ˈ æ ŋ ʧ ˌ A n
+wireshark w ˈ I ɹ ʃ ˌ ɑ ɹ k
+cloudflare k l ˈ W d f l ˌ ɛ ɹ
+netlify n ˈ ɛ t l ɪ f ˌ I
+supabase s ˈ u p ə b ˌ A s
+shopify ʃ ˈ ɑ p ɪ f ˌ I
+softmax s ˈ ɔ f t m ˌ æ k s
+pytorch p ˈ I t ˌ ɔ ɹ ʧ
+numpy n ˈ ʌ m p ˌ I
+github ɡ ˈ ɪ t h ˌ ʌ b
+gitlab ɡ ˈ ɪ t l ˌ æ b
+leetcode l ˈ i t k ˌ O d
+qwen k w ˈ ɛ n
+nginx ˈ ɛ n ʤ ɪ n ˌ ɛ k s
+vue v j ˈ u
+khazix k ˈ ɑ z ɪ k s
+sglang ˌ ɛ s ʤ ˌ i l ˈ æ ŋ
+vscode v ˌ i ˌ ɛ s k ˈ O d
+chatgpt ʧ ˈ æ t ʤ ˌ i p ˌ i t ˈ i
+deepseek d ˈ i p s ˌ i k
+openai ˈ O p ə n ˌ A ˈ I
+modelscope m ˈ ɑ d ə l s k ˌ O p
+workbuddy w ˈ ɜ ɹ k b ˌ ʌ d i
+opencode ˈ O p ə n k ˌ O d

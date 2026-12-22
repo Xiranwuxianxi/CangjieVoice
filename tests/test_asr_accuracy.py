@@ -21,6 +21,7 @@ import asr_names  # noqa: E402
 import engine  # noqa: E402
 import fast_chat  # noqa: E402
 import server  # noqa: E402
+import talk  # noqa: E402
 
 LEXICON = """
 打 da3
@@ -72,11 +73,12 @@ class NameTests(unittest.TestCase):
 
     def test_misheard_names_are_restored(self):
         for said, want in (("打开 Litcode", "打开 LeetCode"), ("打开 gitub", "打开 GitHub"), ("切到 workbody", "切到 WorkBuddy"),
-                           ("打开 Chat GP", "打开 ChatGPT"), ("youtub 视频", "YouTube 视频")):
+                           ("打开 Chat GP", "打开 ChatGPT"), ("youtub 视频", "YouTube 视频"),
+                           ("打开 cloud。", "打开 Claude。"), ("打开 whatsapp", "打开 WhatsApp")):
             self.assertEqual(asr_names.fix_names(said), want)
 
     def test_real_words_and_unrelated_words_are_untouched(self):
-        for t in ("open code review", "打开 the cloud library", "khazix 仓库", "把它关掉", "打开 GitHub 看看", ""):
+        for t in ("open code review", "打开 cloud library", "the cloud", "打开 the cloud library", "khazix 仓库", "把它关掉", "打开 GitHub 看看", ""):
             self.assertEqual(asr_names.fix_names(t), t)
 
     def test_without_lexicon_single_words_are_never_guessed(self):
@@ -115,7 +117,8 @@ class DigitTests(unittest.TestCase):
     def test_numbers(self):
         for said, want in (("音量调到百分之五十", "音量调到50%"), ("百分之三点五", "3.5%"), ("百分之百", "100%"), ("百分之十", "10%"),
                            ("声音调到三十", "声音调到30"), ("热题一百", "热题100"), ("二零二六年", "2026年"), ("一千零二十四", "1024"),
-                           ("一百五", "150"), ("两百零三", "203"), ("幺零零八六", "10086"), ("十五分钟", "15分钟")):
+                           ("一百五", "150"), ("两百零三", "203"), ("幺零零八六", "10086"), ("十五分钟", "15分钟"), ("考了五百八十六分", "考了586分"),
+                           ("三百分之一", "三百分之一")):
             self.assertEqual(asr_names.digits(said), want)
 
     def test_words_that_only_look_like_numbers(self):
@@ -174,6 +177,50 @@ class HomophoneTests(unittest.TestCase):
         for k in ("", "a", "zzz", "da kai le"):
             self.assertEqual(self.h._lookup(k), [])
         self.assertTrue(all(math.isfinite(p) for k in keys for _, p in self.h._lookup(k)))
+
+
+class SpeechOutputTests(unittest.TestCase):
+    def test_faster_without_changing_pitch(self):
+        sr = 16000
+        x = (0.3 * np.sin(2 * np.pi * 220 * np.arange(2 * sr) / sr)).astype(np.float32)
+        for speed in (0.8, 1.15, 1.5):
+            y = talk.stretch(x, sr, speed)
+            self.assertAlmostEqual(len(y) / len(x), 1 / speed, delta=0.03)
+            self.assertAlmostEqual(np.argmax(np.abs(np.fft.rfft(y))) * sr / len(y), 220, delta=3)
+            self.assertLess(float(np.abs(y).max()), 0.32)
+        self.assertIs(talk.stretch(x, sr, 1.0), x)
+        self.assertEqual(len(talk.stretch(np.zeros(0, np.float32), sr, 1.2)), 0)
+        self.assertTrue(np.isfinite(talk.stretch(np.zeros(sr, np.float32), sr, 1.3)).all())
+
+    def test_bilingual_voice_is_synthesized_at_native_speed_with_full_stop(self):
+        v = talk.Voice.__new__(talk.Voice)
+        tts = mock.Mock()
+        tts.generate.return_value = argparse.Namespace(samples=np.ones(16000, np.float32) * 0.1, sample_rate=16000)
+        v.tts, v.sid, v.sr, v.auto = {"matcha-zh-en": tts}, {"matcha-zh-en": 0}, 16000, False
+        with mock.patch.object(talk.Voice, "_en", {"open"}):
+            out = v.say("打开了", 1.25)
+            tts.generate.assert_called_once_with("打开了。", sid=0, speed=1.0)
+            self.assertLess(len(out), 14000)
+            v.say("打开了，", 1.0)
+            self.assertEqual(tts.generate.call_args[0][0], "打开了，")
+        v.tts, v.sid = {"kokoro": tts}, {"kokoro": 50}
+        with mock.patch.object(talk.Voice, "_en", {"open"}):
+            v.say("好。", 1.25)
+        self.assertEqual(tts.generate.call_args[1]["speed"], 1.25)
+
+    def test_unknown_english_words_are_never_silent(self):
+        words = {"web", "hook", "box", "drop"}
+        self.assertEqual(talk.Voice.pronounceable("webhook", words), "web hook")
+        self.assertEqual(talk.Voice.pronounceable("Khazix", words), "K H A Z I X")
+
+    def test_name_pronunciations_are_well_formed(self):
+        seen = set()
+        for ln in engine.NAMES_LEXICON.read_text(encoding="utf-8").splitlines():
+            w, *ph = ln.split(" ")
+            self.assertRegex(w, r"^[a-z]+$")
+            self.assertTrue(ph and all(ph) and "ˈ" in ph, ln)
+            self.assertNotIn(w, seen)
+            seen.add(w)
 
 
 class EngineChoiceTests(unittest.TestCase):

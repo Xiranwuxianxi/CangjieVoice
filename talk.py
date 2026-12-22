@@ -166,6 +166,29 @@ class Player:
             sf.write(self.out_path, np.concatenate(self.rec), self.sr)
 
 
+def stretch(x: np.ndarray, sr: int, speed: float) -> np.ndarray:
+    """变速不变调（WSOLA）：每次取一小段，在附近找和上一段接得最顺的位置再叠上去。2 秒的句子约 5 毫秒。"""
+    win, hop, seek = int(sr * 0.032) // 2 * 2, int(sr * 0.016), int(sr * 0.008)
+    if abs(speed - 1.0) < 0.02 or len(x) < 3 * win:
+        return x
+    w = np.hanning(win + 1)[:win].astype(np.float32)
+    n = int((len(x) - win - 2 * seek) / speed) // hop
+    pad = np.concatenate([x, np.zeros(win + 2 * seek, np.float32)])
+    out, norm = np.zeros(n * hop + win, np.float32), np.zeros(n * hop + win, np.float32)
+    at = 0
+    for k in range(n):
+        if k:
+            want = pad[at + hop:at + hop + win]  # 原声里紧接着上一段的样子
+            lo = max(0, int(k * hop * speed) - seek)
+            area = pad[lo:lo + win + 2 * seek]
+            corr = np.correlate(area, want, "valid")
+            power = np.cumsum(np.concatenate([[0.0], area.astype(np.float64) ** 2]))
+            at = lo + int(np.argmax(corr / np.sqrt(power[win:] - power[:-win] + 1e-6)[:len(corr)]))
+        out[k * hop:k * hop + win] += w * pad[at:at + win]
+        norm[k * hop:k * hop + win] += w
+    return out / np.maximum(norm, 1e-3)
+
+
 class Voice:
     """语音合成封装：默认使用单一固定中英音色（如 kokoro），音色恒定不精分；
     仅在显式指定 name="auto" 时才按句是否含英文字母在 matcha / kokoro 之间切换。"""
@@ -197,6 +220,8 @@ class Voice:
                 f = engine.M.joinpath(*rel)
                 if f.exists():
                     cls._en = {l.split(" ", 1)[0].lower() for l in f.read_text("utf-8").splitlines() if l.strip()}
+                    if rel[0] == "matcha-icefall-zh-en" and engine.NAMES_LEXICON.is_file():
+                        cls._en |= {l.split(" ", 1)[0] for l in engine.NAMES_LEXICON.read_text("utf-8").splitlines() if l.strip()}
                     break
             else:
                 cls._en = set()
@@ -247,20 +272,41 @@ class Voice:
                     return w
                 split = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", w)
                 if split != w:
-                    return split
-                return w if len(w) > 5 else " ".join(w.upper())
+                    return " ".join(p if p.lower() in words else cls.pronounceable(p, words) for p in split.split())
+                return cls.pronounceable(w, words)
             s = re.sub(r"[A-Za-z]+", _fix_word, s)
         return s.strip()
 
+    @staticmethod
+    def pronounceable(w: str, words: set) -> str:
+        """词典里没有的英文词会被合成器直接跳过。拆成几个认识的词来念（webhook → web hook），拆不开就逐个字母念。"""
+        low, n = w.lower(), len(w)
+        if n > 5:
+            best = [(0, [])] + [None] * n  # 段数最少的拆法；每段至少 3 个字母
+            for i in range(n):
+                if best[i] is None:
+                    continue
+                for j in range(i + 3, n + 1):
+                    if low[i:j] in words and (best[j] is None or best[i][0] + 1 < best[j][0]):
+                        best[j] = (best[i][0] + 1, best[i][1] + [low[i:j]])
+            if best[n] is not None and best[n][0] <= 3:
+                return " ".join(best[n][1])
+        return " ".join(w.upper())
+
     def say(self, s: str, speed: float) -> np.ndarray:
         s = self.clean(s)
+        if s and not re.search(r"[，,。.！!？?；;：:、…]$", s):
+            s += "。"  # 句尾没有标点时，最后几个字会念糊
         n = self.pick(s)
-        au = self.tts[n].generate(s, sid=self.sid[n], speed=speed)
+        # matcha 中英嗓音只有按原速合成才清楚（实测 1.15 倍速听错 14%，原速 4%）：原速合成，再变速不变调
+        native = n == "matcha-zh-en"
+        au = self.tts[n].generate(s, sid=self.sid[n], speed=1.0 if native else speed)
         x = np.asarray(au.samples, np.float32)
         if au.sample_rate != self.sr:  # 统一采样率，线性插值足够用于语音
             t = np.arange(int(len(x) * self.sr / au.sample_rate)) * au.sample_rate / self.sr
             x = np.interp(t, np.arange(len(x)), x).astype(np.float32)
-        return self.trim_edge_silence(x, self.sr)
+        x = self.trim_edge_silence(x, self.sr)
+        return stretch(x, self.sr, speed) if native else x
 
 
 def wav_source(path: str, q: queue.Queue, done: threading.Event):

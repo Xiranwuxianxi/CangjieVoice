@@ -46,6 +46,8 @@ COMMON_ZH = tuple("""
 _ORDINARY = {"medium", "unity", "unreal", "edge", "opera", "safari", "terminal", "settings", "prompt", "agent", "commit", "branch", "merge",
              "debug", "bug", "demo", "email", "deadline", "dashboard", "transformer", "runway", "canva", "react", "flask", "submit", "download", "sign in", "token", "word", "excel", "windows", "zoom", "steam", "cursor", "slack", "discord"}
 _TOKEN = re.compile(r"[A-Za-z]+")
+_CLAUDE = re.compile(r"((?:打开|切到|切换到|启动|关掉|问一?下?|用)\s*)cloud(?=[\s。，,.!！?？]*$)", re.I)  # 单说“打开 cloud”，指的是 Claude
+_HAN = re.compile(r"[\u4e00-\u9fff]")
 NEAR = 0.8  # 和名字的相似度至少这么高才改
 
 
@@ -122,6 +124,7 @@ def fix_names(text: str, extra: Iterable[str] = ()) -> str:
     """把一个（或相邻两个连起来的）英文词改回名单里的名字。只在它不是真单词、并且明显最像某一个名字时才改。"""
     if not _TOKEN.search(text or ""):
         return text
+    text = _CLAUDE.sub(r"\1Claude", text)
     names = dict(_NAMES, **{_key(n): n for n in extra if len(_key(n)) >= 5})
     toks = [(m.start(), m.end(), m.group()) for m in _TOKEN.finditer(text)]
     out, pos, i = [], 0, 0
@@ -133,7 +136,9 @@ def fix_names(text: str, extra: Iterable[str] = ()) -> str:
             hit = _nearest(w + toks[i + 1][2], names, 0.85, pair=True)
         if hit:
             e, i = toks[i + 1][1], i + 1
-        elif _key(w) not in names and len(w) >= 5 and not is_word(w):
+        elif _key(w) in names:  # 名字本身没错，只统一大小写（whatsapp → WhatsApp）；也是普通单词的只在中文句子里改
+            hit = names[_key(w)] if " " not in names[_key(w)] and (_HAN.search(text) or not is_word(w)) else None
+        elif len(w) >= 5 and not is_word(w):
             hit = _nearest(w, names, NEAR)
         if hit:
             out += [text[pos:s], hit]
@@ -160,9 +165,9 @@ _D = {c: i for i, c in enumerate("零一二三四五六七八九")}
 _D.update({"幺": 1, "两": 2, "〇": 0})
 _U = {"十": 10, "百": 100, "千": 1000}
 _NUM = "零〇一二两三四五六七八九十百千"
-_PCT = re.compile(rf"百分之([{_NUM}]+)(?:点([零〇一二三四五六七八九]+))?")
+_PCT = re.compile(rf"(?<![{_NUM}])百分之([{_NUM}]+)(?:点([零〇一二三四五六七八九]+))?")
 _SEQ = re.compile(r"(?<![零〇幺一二三四五六七八九十百千万亿])[零〇幺一二三四五六七八九]{3,}(?![零〇幺一二三四五六七八九十百千万亿])")
-_INT = re.compile(rf"(?<![{_NUM}万亿第几])[{_NUM}]{{2,}}(?![{_NUM}万亿几]|分(?!钟))")
+_INT = re.compile(rf"(?<![{_NUM}万亿第几])[{_NUM}]{{2,}}(?![{_NUM}万亿几]|分之)")
 
 
 def _parse(s: str) -> Optional[int]:
