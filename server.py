@@ -427,6 +427,7 @@ class VoiceService:
         self.interrupt = threading.Event()
         self.heard_during_say: str | None = None
         self.last_user_end = 0.0
+        self.turn_at = time.perf_counter()      # 他这句话说完的时刻，步骤用时从这儿算
         self.last_listen = 0.0
         self.say_text, self.say_end, self.say_start = "", 0.0, 0.0
         self.played_s = 0.0  # 累计播放秒数（回声消除收敛前放宽打断判定）
@@ -611,6 +612,8 @@ class VoiceService:
 
     # ---------- 事件 ----------
     def emit(self, type_: str, **kw):
+        if type_ == "user":
+            self.turn_at = time.perf_counter()
         ev = {"type": type_, "t": time.time(), **kw}
         for q in list(self.subs):
             offer(q, ev)
@@ -1154,7 +1157,7 @@ class VoiceService:
             return  # 没有 agent 在对话：不排队，免得把环境里的说话声交给下一个 agent
         self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True)
         self._cancel_think_ack()
-        self.last_user_end = ended_at if ended_at is not None else t0 - waited  # 只对真正交给 agent 的话计算“说完→开口”
+        self.last_user_end = ended_at if ended_at is not None else t0 - waited; self.turn_at = self.last_user_end  # 只对真正交给 agent 的话计算“说完→开口”
         listeners = sorted(self.listeners)
         self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (listeners[0] if len(listeners) == 1 else (self.last_agent or "agent")),
                          asr_ms=asr_ms)
@@ -1554,6 +1557,12 @@ class VoiceService:
         elif action == "clear_history":
             n = self.history.clear_memory()
             return {**self.state(), "ok": True, "cleared": n}
+        elif action == "step":      # 直连大脑每做一步报一声，悬浮窗显示做到哪了、花了几秒
+            v = value if isinstance(value, dict) else {}
+            text = str(v.get("text") or "").strip()[:24]
+            if text:
+                self.emit("step", text=text, live=bool(v.get("live")), s=round(max(0.0, time.perf_counter() - self.turn_at), 1))
+            return {"ok": True}
         elif action == "quit":      # 用户说“把你自己关掉”：让悬浮窗自己关，它关的时候会把服务一起停掉
             self.emit("quit")
             return {**self.state(), "ok": True}

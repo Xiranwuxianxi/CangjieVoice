@@ -257,8 +257,9 @@ class Chat:
     """在已经切到最前面的聊天窗口里发一条。do(动作, x, y, 内容) 返回做没做成；look(区域, 放大) 返回那一块的字；shot() 返回当前画面。"""
 
     def __init__(self, box: Box, look: Callable[[Optional[Box], int], Sequence[ocr.Line]], do: Callable[..., bool], shot: Callable[[], Optional[np.ndarray]] = lambda: None,
-                 sleep: Callable[[float], None] = time.sleep, stop: Callable[[], bool] = lambda: False):
-        self.box, self._look, self.do, self.shot, self.sleep, self.stop = box, look, do, shot, sleep, stop
+                 sleep: Callable[[float], None] = time.sleep, stop: Callable[[], bool] = lambda: False,
+                 note: Callable[[str], None] = lambda text: None):
+        self.box, self._look, self.do, self.shot, self.sleep, self.stop, self.note = box, look, do, shot, sleep, stop, note
         self.edge = 0
         self.others: List[str] = []          # 列表里其他人的名字
 
@@ -311,6 +312,8 @@ class Chat:
                     return Sent(False, "点开了，但没看清是谁，我先没发。你看下是不是他，是的话说“跟他说……”。", want=replace(msg, nth=0))
             elif not self.is_open(name):
                 return Sent(False, f"点开的好像不是{short(name)}，我先没发。你点开他，再跟我说“跟他说……”就行。")
+        if name:
+            self.note(f"找到{short(name)}")
         if msg.only:
             return Sent(True, f"{short(name)}的聊天打开了。", name)
         if not msg.what:
@@ -440,6 +443,7 @@ class Chat:
                 for _ in range(len(what)):
                     self.do("press", 0, 0, "backspace")
                 return Sent(False, f"输入框里还有没发的字：“{spot.text[:max(4, extra)]}”。你先处理一下，我怕把它弄没了。", name)
+        self.note("打字")
         for how in ("enter", "button"):
             if how == "button":
                 at = button.center if button is not None else self.send_button(low)
@@ -451,6 +455,7 @@ class Chat:
                 self.sleep(0.2)
                 still = [s for s in self.see(low) if abs(s.center[1] - spot.center[1]) <= 1.5 * h and not _SEND.fullmatch(s.text.strip())]
                 if self.gone(what, still, spot):
+                    self.note("已送出")
                     return Sent(True, f"{to}发了：{what}。" if to else f"发了：{what}。", name)
         return Sent(False, "字打进去了，但没发出去，你看看是不是要按别的键发送。", name)
 

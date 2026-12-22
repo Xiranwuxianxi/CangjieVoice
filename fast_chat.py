@@ -20,6 +20,7 @@ import http.client
 import inspect
 import json
 import os
+import queue
 import re
 import sys
 import threading
@@ -642,6 +643,7 @@ class FastVoiceBrain:
         self.history: List[Dict[str, str]] = []
         self._runner = None
         self._desktop_runner = desktop_runner
+        self.on_step = lambda text, live=False: None      # 每做一步报一声，悬浮窗用
         self._instant_router = None
         self._last_desktop_task = None
         self._previous_desktop_task = None
@@ -736,6 +738,7 @@ class FastVoiceBrain:
             max_rounds=20, max_history=24, input_guard_ms=0,   # 像人一样把一件多步的事做完；画面两次没动静就会停
             text_first="page" if self.config.desktop_always else "auto",      # 先只发本机整理好的整页文字，不够用再给截图
         )
+        self._desktop_runner.on_step = lambda text, live=False: self.on_step(text, live)
         try:  # 认字找按钮：本机的文字识别，提前启动好
             from desktop.ocr import ScreenReader
             reader = ScreenReader()
@@ -1995,6 +1998,20 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         own.close()
 
     threading.Thread(target=keep_time, name="reminders", daemon=True).start()
+    if cfg.desktop_enabled:
+        todo: "queue.Queue[tuple]" = queue.Queue()
+
+        def report() -> None:       # 单独一条连接、单独一个线程：报进度不能拖慢干活
+            own = LocalAVClient(av_url)
+            while True:
+                text, live = todo.get()
+                try:
+                    own.call("/control", {"action": "step", "value": {"text": text, "live": live}}, timeout=2.0)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        threading.Thread(target=report, name="steps", daemon=True).start()
+        brain.on_step = lambda text, live=False: todo.put((text, live))
     words = ScreenWords(brain, lambda w: client.call("/control", {"action": "words", "value": w}, timeout=5.0)) if cfg.desktop_enabled else None
     if words is not None:
         words.start()

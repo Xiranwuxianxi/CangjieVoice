@@ -29,7 +29,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from . import chat, office, forms
+from . import chat, office, forms, steps
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
@@ -558,6 +558,7 @@ class DesktopRunner:
         self.memory = ""       # 用户以前告诉它的事，供规划器参考
         self.finder = None     # callable(名字, 盘符) → [(路径, 是不是文件夹), …]：在硬盘里找，find 命令用
         self.office_run = office.run
+        self.on_step: Optional[Callable[[str, bool], None]] = None   # 每做一步报一声（几个字, 是不是还在进行），悬浮窗用；不设就不报
         self.cancel = threading.Event()  # 用户说“停”或改口了：做到一半也马上停手，后面的不再做
         self.dialogue: List[Tuple[str, str]] = []  # 最近几轮 (用户原话, 助手回复)，由语音大脑在每次 run 前更新
         self.max_rounds = max_rounds
@@ -1343,8 +1344,16 @@ class DesktopRunner:
                 time.sleep(0.12)
             return len(ctx.rep.results) > before and ctx.rep.results[-1].status == "executed"
 
-        c = chat.Chat(box, lambda b, k: self.aimer.reader.read(grab(), b, k), do, grab, stop=lambda: self.cancel.is_set() or self.backend.emergency_stop())
+        c = chat.Chat(box, lambda b, k: self.aimer.reader.read(grab(), b, k), do, grab, stop=lambda: self.cancel.is_set() or self.backend.emergency_stop(), note=self.step)
         return c.send(want, again)
+
+    def step(self, text: str, live: bool = False) -> None:
+        if self.on_step is None or not text:
+            return
+        try:
+            self.on_step(text, live)
+        except Exception:  # noqa: BLE001 展示用的，出错不能耽误干活
+            pass
 
     def _window_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
         """“把当前窗口最小化”“关掉记事本”：窗口对得上唯一一个就直接做并核对，不截图、不问大模型。"""
@@ -2136,6 +2145,7 @@ class DesktopRunner:
                 if early is not None:
                     rep.timing["foreseen_ms"] = round((time.monotonic() - early.at) * 1000, 1)
                     ctx.elements, ctx.scene = early.req.elements, early.req.scene      # 编号要对得上它看到的那份
+                self.step(steps.LOOK, True)
                 stream = early or self.planner.stream(req)
                 space = getattr(stream, "coordinate_space", None) or getattr(self.planner, "coordinate_space", "norm1000")
                 parser = LineParser(ctx.frame.width, ctx.frame.height, space, ctx.elements, source="model",
@@ -3014,6 +3024,8 @@ class _Ctx:
         if self.told is not None and res.command.source == "model":
             res.command.told = self.told(res.command)
         self.rep.results.append(res)
+        if res.status == "executed" and res.command.source != "chat":       # 发消息那一套自己报
+            self.r.step(steps.words(res.command))
         self.r.log(f"[{res.status}] {res.command.to_dsl()} {res.level} {res.detail}")
 
     def _cursor_before(self, cmd: ActionCommand) -> None:
