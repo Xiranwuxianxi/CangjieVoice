@@ -474,6 +474,8 @@ class DesktopRunner:
         self._scene_kept: Optional[tuple] = None  # (清单, 代际, 读取时刻, 当时的前台窗口)
         self._minimized = 0  # 刚按用户的话收起来的窗口：接着说“恢复窗口”时指的是它
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
+        self.can_talk = False  # 语音大脑有对话通道时设为真：规划器遇到该聊的话输出 talk 交回去
+        self.memory = ""       # 用户以前告诉它的事，供规划器参考
         self.dialogue: List[Tuple[str, str]] = []  # 最近几轮 (用户原话, 助手回复)，由语音大脑在每次 run 前更新
         self.max_rounds = max_rounds
         self.gate = gate or ChangeGate()
@@ -1409,7 +1411,8 @@ class DesktopRunner:
             round_text_only = text_only
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
-                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry)
+                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry,
+                              can_talk=self.can_talk, memory=self.memory)
             guard = StreamGuard()
             parser = None
             first_round_results = len(rep.results)
@@ -1745,6 +1748,13 @@ class _Ctx:
             return
         if cmd.verb == "think":  # 模型写给自己看的一句判断，不念出来，留在轨迹里
             self._add(ActionResult(cmd, "skipped", "", "L0"))
+            return
+        if cmd.verb == "talk":
+            if self.r.can_talk:
+                self.rep.extra["talk"] = True
+                self.rep.done = ""
+                self.finished = True
+            self._add(ActionResult(cmd, "done" if self.r.can_talk else "skipped", "", "L0"))
             return
         if cmd.verb == "done":
             if self.mode.executes and self.round_failed:

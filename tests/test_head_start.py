@@ -204,7 +204,7 @@ class HeadStartTests(unittest.TestCase):
         c = dict(desktop_enabled=True, desktop_always=True)
         c.update(cfg)
         runner = mock.Mock()
-        brain = SimpleNamespace(busy=False, warm=mock.Mock(), _get_desktop_runner=lambda: runner, config=SimpleNamespace(**c))
+        brain = SimpleNamespace(busy=False, look_folder=mock.Mock(), warm=mock.Mock(), _get_desktop_runner=lambda: runner, config=SimpleNamespace(**c))
         now = [100.0]
         return fast_chat.HeadStart(brain, "http://127.0.0.1:1", clock=lambda: now[0]), brain, runner, now
 

@@ -84,6 +84,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 - **全机一份**：悬浮窗单实例；服务独立于 agent 的进程树（Windows 经 WMI 启动，macOS / Linux 用新会话 `start_new_session`），agent 退出不会把它带走。关闭悬浮窗会同时关闭它拉起的服务（Windows `taskkill /T`，macOS / Linux 向服务所在进程组发 `SIGTERM`）。
 - **对话记录（持久化）**：真正进入对话的用户发言（含打断）和 agent 回复存到 `history/YYYY-MM-DD.jsonl`（结构化）和 `history/YYYY-MM-DD.md`（按会话分节），服务启动时回载当天记录。接口 `GET /history?limit=&agent=&session=current&format=json|md`，`POST /control` 的 `new_session` / `clear_history`（只清内存视图，不删文件）。悬浮窗点“记录 ▾”展开本次会话，可复制或开新会话。`server.py --no-history` 不落盘，`--history-dir` 换目录。`history/` 已加入 `.gitignore`。MCP 工具 `voice_history` / 命令 `av history` 返回 Markdown 纪要和当天 `.md` 文件路径；服务没在运行时直接读当天的 JSONL，不会把服务拉起来。
 - **隐私**：识别全部在本机，结果只交给正在语音对话的 agent，不上传；除上面的对话记录文件外不写盘（不存录音）。
+- **极速直连模式会思考、有记性**：要动手的马上做，要主意的想好再说；记得你告诉过它的事（存在本机 `memory.json`，说“忘掉……”就删）。这个模式下，你的话、需要时的截图、文件夹里的名字，以及你点名要它读的文件内容，会发给你自己配置的模型服务。
 
 ## 实测（i5-13500H，16G，电源方案“静音办公/限制睿频”）
 

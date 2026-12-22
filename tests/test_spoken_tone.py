@@ -45,7 +45,7 @@ class WarmTests(unittest.TestCase):
 
 class HonestTests(unittest.TestCase):
     def test_failure_part_survives_shortening(self):
-        self.assertEqual(fast_chat._brief("那是页面的侧边栏，我这边关不掉。"), "我这边关不掉。")
+        self.assertIn("我这边关不掉", fast_chat._brief("那是页面的侧边栏，我这边关不掉。"))
         self.assertEqual(fast_chat._brief("没看到浏览器窗口，当前前台是 WorkBuddy。"), "没看到浏览器窗口。")
         long = "刚才点了右上角那个很小很小的按钮不过浏览器窗口一直没有任何反应可能要手动处理一下，打开了菜单"
         self.assertEqual(fast_chat._brief(long), "这个没弄成。")

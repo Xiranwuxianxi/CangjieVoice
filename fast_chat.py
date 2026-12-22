@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import http.client
 import inspect
 import json
@@ -35,8 +36,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import asr_names  # noqa: E402
+import memory as mem  # noqa: E402
 import settings_store  # noqa: E402
-from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, iter_sse  # noqa: E402
+import converse  # noqa: E402
+from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
 
@@ -55,7 +58,7 @@ NEXT_CLAUSE_BREAK = re.compile(r"[。！？!?；;\n]")
 SOFT_CLAUSE_BREAK = re.compile(r"[，,、：:]")
 _COURTESY_THANKS = re.compile(
     r"^(?:(?:好的?|行|不用了?|没事了?|算了|不需要了?|可以了?)\s*[，,、。]?\s*)?"
-    r"(?:谢谢(?:你|啦|哈|啊|哦|了)?|多谢(?:啦|了)?|非常感谢|太感谢了?|感谢(?:你|啦)?|辛苦了?|麻烦(?:你)?了?|"
+    r"(?:谢谢(?:你|您)?(?:啦|哈|啊|哦|了|呀)?|多谢(?:啦|了)?|非常感谢|太感谢了?|感谢(?:你|啦)?|辛苦了?|麻烦(?:你)?了?|"
     r"thanks?(?:\s+a\s+lot|\s+so\s+much)?|thank\s+you(?:\s+very\s+much|\s+so\s+much)?|thx|appreciate\s+it)$",
     re.I,
 )
@@ -63,7 +66,8 @@ _COURTESY_HELLO = re.compile(r"^(?:你好(?:呀|啊|吗)?|哈喽|嗨|在吗|在�
 _COURTESY_BYE = re.compile(r"^(?:拜拜|再见|回头聊|先这样(?:吧|了)?|bye(?:\s*bye)?|goodbye|see\s+you)$", re.I)
 
 
-BRIEF_MAX = 14      # 操作完成后的播报上限（字）：用户只想知道“做好了”，不想听复述
+BRIEF_MAX = 20      # 动手之后的播报上限（字）：说清做成了什么就行
+ANSWER_MAX = 160    # 没动手、是在回答问题：完整说出来，绝不能压成一句“好了”
 DIALOGUE_TURNS = 6      # 给桌面规划器看的最近对话轮数
 DIALOGUE_TTL_S = 300    # 超过多久的对话不再参考
 FRAGMENT_TTL_S = 15     # 没有回应的半句话 / 噪音只参考这么久
@@ -143,9 +147,32 @@ def _brief(text: str, limit: int = BRIEF_MAX) -> str:
         return clause + "。"
     if re.search(r"播|放", t):
         return "在播了。"
+    if len(clause) <= limit * 2:
+        return clause + "。"
     if re.search(r"打开|切到|切回|跳转|进入", t):
         return "打开了。"
     return "好了。"
+
+
+_GENERIC = re.compile(r"(?:好的?，?)?(?:都|已经?|帮你|给你)*(?:弄|处理|搞|做|操作)?(?:好|定|完成|完)(?:了|啦)?")
+
+
+def _did(report) -> str:
+    """刚才到底做成了什么（照着真实执行的步骤说）：用来代替一句空的“好了”。说不清就返回空串。"""
+    cmd = next((r.command for r in reversed(getattr(report, "results", None) or [])
+                if getattr(r, "status", "") == "executed" and getattr(getattr(r, "command", None), "is_write", False)), None)
+    if cmd is None:
+        return ""
+    verb = getattr(cmd, "verb", "")
+    if verb == "scroll":
+        return {"up": "往上翻了。", "down": "往下翻了。", "left": "往左翻了。", "right": "往右翻了。"}.get(cmd.direction or "", "")
+    name = str(getattr(cmd, "text" if verb == "open" else "label", "") or "").strip()
+    name = re.split(r"\s[-–—|·]\s", name)[0].strip()
+    if not name or len(name) > 16 or re.search(r"://|[\\/]|\.(?:com|cn|net|org)", name):
+        return ""
+    say = {"open": "{}打开了。", "go": "切到{}了。", "minimize": "{}收起来了。", "maximize": "{}放大了。", "close": "{}关掉了。",
+           "restore": "{}还原了。", "click": "点了{}。", "double": "{}点开了。"}.get(verb)
+    return say.format(name) if say else ""
 
 
 RETRY_WINDOW_S = 90     # 多久之内的重复 / 抱怨算在说上一件事
@@ -223,13 +250,25 @@ def _report_text(report, fallback: str) -> str:
     text = str(getattr(report, "done", "") or "")
     if text and getattr(report, "route", "") == "scene":
         return text  # “开着哪些窗口”问的就是这串名字，不能截短
+    if text and not executed and getattr(report, "route", "") == "planner" and not errors:
+        return _whole(text)  # 没动手，这句就是回答
     if not text and getattr(report, "route", "") == "planner" and executed and (getattr(report, "rounds", 0) or 0) > 1:
         return "试了几步，不确定成没成。"  # 轮数用完也没给出结果：不能说“处理好了”
     if not text:
         summary = getattr(report, "summary", None)
         text = str(summary() if callable(summary) else summary or "")
     text = re.sub(r"[，,]?已执行\s*\d+\s*步|[（(]?L[0-4]\s*快路径[）)]?|(?:一|二|三|四|第[一二三四\d]+)级(?:反射|直连|规划|安全|闸门)?|等待确认窗口状态", "", text, flags=re.I)
-    return _brief(text) if text.strip(" \t\r\n，,。.!！?？；;：:（）()") else fallback
+    said = _brief(text) if text.strip(" \t\r\n，,。.!！?？；;：:（）()") else fallback
+    return _did(report) or said if _GENERIC.fullmatch(said.strip("。.!！ ")) else said
+
+
+def _whole(text: str, limit: int = ANSWER_MAX) -> str:
+    """完整的回答；太长时在句子边界收住。"""
+    t = re.sub(r"\s+", " ", text).strip()
+    if len(t) <= limit:
+        return t
+    cut = max(t.rfind(c, 0, limit) for c in "。！？!?；")
+    return t[:cut + 1] if cut > 20 else t[:limit] + "。"
 
 
 def _friendly_error(exc: BaseException) -> str:
@@ -524,6 +563,12 @@ class FastVoiceBrain:
         self._dialogue: List[Tuple[float, str, str]] = []  # (时间, 用户原话, 回复)：给桌面规划器理解指代 / 纠正
         self._attempts: List[dict] = []  # 同一件事最近几次怎么做的：用户重复 / 纠正时拿来反省，换个办法
         self._instant_report = None
+        self.memory: Optional[mem.Memory] = None   # 长期记忆；只有真实对话（run_loop）才接上
+        self._talked: Tuple[float, str] = (-1e9, "")  # 上次聊天的时间和我说的话
+        self._to_learn: List[Tuple[str, str]] = []
+        self._folders: Tuple[float, str, list] = (-1e9, "", [])
+        self._stop_talk = threading.Event()   # 用户插话：立刻停下，不再往下说
+        self._hearing = ""                    # 正在回答的这句话
         self.busy = False   # 正在处理一句话（run_loop 设置）：后台的 ScreenWords 这时不读屏幕
         self.trace = False  # 执行轨迹只在真实对话（run_loop）里写盘，测试不污染用户的记录
 
@@ -737,6 +782,250 @@ class FastVoiceBrain:
             else:
                 stream.close()
 
+    # ------------------------------------------------------------ 对话：思考、看资料、记忆
+
+    def interrupted(self, text: Optional[str] = None) -> None:
+        """用户插话了（text 是他新说的话，None 表示刚打断还没听完）：正在说的、正在想的都停下。"""
+        if text is None or text.strip() not in self._hearing:  # 服务会把连着的几句合成一句交过来，那几句不算插话
+            self._stop_talk.set()
+
+    def _model(self, payload: dict, stop: Optional[threading.Event] = None) -> Iterator[str]:
+        """按给定内容问一次模型，流式给出正文；stop 置位就立刻断开。"""
+        c = self.config
+        if not (c.base_url and c.api_key):
+            raise RuntimeError("未配置模型 API（请在 http://127.0.0.1:8765/settings 配置）")
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {c.api_key}",
+                   **{str(k): str(v) for k, v in (c.extra_headers or {}).items()}}
+        if KeepAliveTransport.proxied(c.endpoint):
+            stream = urllib.request.urlopen(urllib.request.Request(c.endpoint, data=body, headers=headers), timeout=c.timeout)
+        else:
+            stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
+        finished, think_filter = False, ThinkTagFilter()
+        try:
+            for data in iter_sse(stream):
+                if stop is not None and stop.is_set():
+                    return
+                if data.strip() == "[DONE]":
+                    finished = True
+                    break
+                try:
+                    choices = json.loads(data).get("choices") or []
+                except (ValueError, AttributeError):
+                    continue
+                piece = ((choices[0].get("delta") or {}).get("content") or "") if choices else ""
+                clean = think_filter.feed(piece) if piece else ""
+                if clean:
+                    yield clean
+            tail = think_filter.flush()
+            if tail:
+                yield tail
+        finally:
+            if hasattr(stream, "finish"):
+                stream.finish(drain=finished)
+            else:
+                stream.close()
+
+    def _thinking(self, on: bool) -> dict:
+        """开 / 关思考的请求参数。思考长度封顶：实测首句 1.2–2.2 秒，不封顶偶尔会想很久。"""
+        if not on:
+            return {"enable_thinking": False, "thinking": {"type": "disabled"}}
+        p: dict = {"enable_thinking": True, "thinking": {"type": "enabled"}}
+        if "aliyuncs.com" in self.config.base_url:
+            p["thinking_budget"] = 400
+        return p
+
+    def _front_window(self) -> dict:
+        from desktop import explorer
+        try:
+            return next((w for w in explorer._enum_windows_win32() if str(w.get("title") or "").strip()
+                         and "cangjievoice" not in str(w.get("process") or "").lower()), {})
+        except Exception:
+            return {}
+
+    def _opened_folders(self, key: str) -> list:
+        """开着的文件夹窗口，最前面的排第一。查一次要近 1 秒，所以停顿时先查好（HeadStart），短时间内复用。"""
+        from desktop import explorer
+        at, k, got = self._folders
+        if k == key and self.clock() - at < 20:
+            return got
+        got = sorted(explorer.list_open_folders(), key=lambda w: w.get("z", 0))
+        self._folders = (self.clock(), key, got)
+        return got
+
+    def look_folder(self) -> None:
+        """提前准备：前台就是文件夹窗口时，先查好它的路径。"""
+        from desktop import explorer
+        w = self._front_window()
+        if w and (explorer.is_explorer_window(w) or explorer.is_arke_window(w)):
+            self._opened_folders(str(w.get("title")))
+
+    def open_folder(self, text: str):
+        """(这句话说的是哪个文件夹, 前台窗口说明)；跟文件夹无关时路径为 None。"""
+        import folders
+        from desktop import explorer
+        try:
+            w = self._front_window()
+            front = f"{w.get('process') or ''} {w.get('title') or ''}".strip()
+            path = folders.named(text)
+            is_folder = bool(w) and (explorer.is_explorer_window(w) or explorer.is_arke_window(w))
+            if path is None and converse.about_files(text, is_folder):
+                opened = self._opened_folders(str(w.get("title") or ""))
+                path = opened[0]["path"] if opened else None
+            return path, front
+        except Exception as e:  # noqa: BLE001 —— 资料拿不到就不带，照样回答
+            print(f"读文件夹失败：{type(e).__name__}", flush=True)
+            return None, ""
+
+    def look(self):
+        """(截图, 前台窗口说明)：问的是屏幕上的东西时才用。"""
+        try:
+            frame, _ = self._get_desktop_runner().observe()
+            return frame_image(frame, 1600), f"{frame.process_name} {frame.window_title}".strip()
+        except Exception as e:  # noqa: BLE001
+            print(f"看屏幕失败：{type(e).__name__}", flush=True)
+            return None, ""
+
+    def _memory_command(self, text: str) -> Tuple[str, str]:
+        """“记住…”“忘掉…”先真的办了，再让它说。返回 (直接要说的话, 给模型的说明)。"""
+        if self.memory is None:
+            return "", ""
+        if mem.wants_wipe(text):
+            n = self.memory.wipe()
+            self._to_learn = []
+            return (f"关于你的 {n} 条都清掉了。" if n else "我这儿本来就没记什么。"), ""
+        what = mem.wants_keep(text)
+        if what:
+            if mem.SECRET.search(what):
+                return "", "程序没有记：像是密码、证件或卡号这类，不存。"
+            return "", f"程序已记下：{what}" if self.memory.add([what]) else "这条早就记着了。"
+        what = mem.wants_forget(text)
+        if what:
+            gone = self._learn(forget=what)
+            return "", f"程序已删除：{'；'.join(gone)}" if gone else "程序没找到相关的记忆，什么都没删。"
+        return "", ""
+
+    def _learn(self, forget: str = "") -> List[str]:
+        """从刚聊的内容里挑出值得长期记的（或按要求删掉）；返回删掉的条目。"""
+        store, turns = self.memory, self._to_learn
+        if store is None or not (turns or forget) or (forget and not store.facts):
+            return []
+        if not forget:
+            self._to_learn = []
+        payload = {"model": self.config.model, "stream": True, "max_tokens": 400, "temperature": 0.1,
+                   "messages": [{"role": "system", "content": converse.LEARN_SYSTEM},
+                                {"role": "user", "content": converse.learn_prompt(store, turns, forget)}], **self._thinking(False)}
+        add, rm = converse.parse_learned("".join(self._model(payload)))
+        gone = store.remove(rm)
+        if not forget:
+            store.add(add)
+        return gone
+
+    def learn_when_idle(self, idle_s: float = 20.0) -> None:
+        """聊完安静一会儿再整理记忆，不占用正在进行的对话。"""
+        if self.memory is None or not self._to_learn or self.busy or self.clock() - self._talked[0] < idle_s:
+            return
+        try:
+            self._learn()
+        except Exception as e:  # noqa: BLE001
+            print(f"整理记忆失败：{type(e).__name__}", flush=True)
+
+    def _talk(self, text: str, say_fn, record_fn, t0: float, after: bool = False) -> dict:
+        """好好回答一句。返回和 handle_turn 一样的结果；其实该动手时返回 {"act": 要做的事}。"""
+        self._stop_talk.clear()
+        self._hearing = text
+        direct, note = self._memory_command(text)
+        if after:
+            note += "\n程序说明：这句话里要动手的部分已经处理过了，现在只需要回答或讲解，不要输出“[做]”。"
+        think, spoken, lock = converse.deep(text), [], threading.Lock()
+        first: List[float] = []
+
+        def speak(s: str) -> None:
+            with lock:
+                if self._stop_talk.is_set():
+                    return
+                if not first:
+                    first.append(round((self.clock() - t0) * 1000.0, 1))
+                spoken.append(s)
+                say_fn(s, False, False)
+
+        def filler() -> None:
+            with lock:
+                if not first and not self._stop_talk.is_set():
+                    say_fn(converse.FILLERS[len(self.history) // 2 % len(converse.FILLERS)], False, False)
+
+        full: List[str] = []
+        timer = threading.Timer(converse.FILLER_AFTER_S, filler)
+        timer.daemon = True
+        if direct:
+            full.append(direct)
+            speak(direct)
+        else:
+            if think:
+                timer.start()
+            try:
+                info, image = converse.materials(text, self)
+                if note:
+                    info += "\n\n" + note
+                ask: object = f"{info}\n\n用户说：{text}"
+                if image:
+                    ask = [{"type": "text", "text": ask},
+                           {"type": "image_url", "image_url": {"url": f"data:{image[0]};base64," + base64.b64encode(image[1]).decode("ascii")}}]
+                payload = {"model": self.config.model, "stream": True, "max_tokens": 1200 if think else 500, "temperature": 0.6,
+                           "messages": [{"role": "system", "content": converse.SYSTEM}, *self.history[-16:], {"role": "user", "content": ask}],
+                           **self._thinking(think), **(self.config.extra_body or {})}
+                try:
+                    got = self._hear_out(payload, full, speak)
+                except urllib.error.HTTPError as e:
+                    if e.code != 400 or not think or full:
+                        raise
+                    got = self._hear_out({**{k: v for k, v in payload.items() if k != "thinking_budget"}, **self._thinking(False)}, full, speak)
+            finally:
+                timer.cancel()
+            if got is not None:   # [做] 或 [静]
+                if got:
+                    return {"act": got}
+                return {"reply": "", "instant": False, "aborted": False, "first_token_ms": 0.0, "first_clause_ms": 0.0,
+                        "total_ms": round((self.clock() - t0) * 1000.0, 1), "clauses": [], "silent": True}
+        cut = self._stop_talk.is_set()
+        reply = ("".join(spoken) if cut else "".join(full)).strip()
+        if reply:
+            self._remember(text, reply + ("……（说到这里被用户打断）" if cut else ""))
+            self._note_dialogue(text, reply)
+            self._to_learn = (self._to_learn + [(text, reply)])[-12:]
+            if record_fn is not None:
+                record_fn(reply)
+        self._attempts = []
+        self._last_desktop_task = None
+        self._talked = (self.clock(), reply)
+        ms = round((self.clock() - t0) * 1000.0, 1)
+        return {"reply": reply, "instant": False, "talk": True, "aborted": cut, "first_token_ms": first[0] if first else ms,
+                "first_clause_ms": first[0] if first else ms, "total_ms": ms, "clauses": spoken}
+
+    def _hear_out(self, payload: dict, full: List[str], speak: Callable[[str], None]) -> Optional[str]:
+        """边收边说。开头是“[做] …”时返回要做的事，“[静]”返回空串；正常说完返回 None。"""
+        splitter, held, opened = ClauseStreamSplitter(first_min=6, next_max=60), "", False
+        for delta in self._model(payload, self._stop_talk):
+            if not opened:
+                held += delta
+                if held.lstrip()[:1] in ("", "[", "［", "【") and len(held) < 200:
+                    continue
+                opened, delta = True, held
+            full.append(delta)
+            for clause in splitter.feed(delta):
+                speak(clause)
+        if not opened and held.strip():
+            m = re.match(r"\s*[\[［【]\s*(做|静)\s*[\]］】]\s*[:：]?\s*(.*)", held, re.S)
+            if m:
+                return (m.group(2).strip() or "照用户说的做") if m.group(1) == "做" else ""
+            full.append(held)
+            for clause in splitter.feed(held):
+                speak(clause)
+        tail = splitter.flush()
+        if tail:
+            speak(tail)
+        return None
+
     def _remember(self, user_text: str, reply_text: str) -> None:
         self.history.append({"role": "user", "content": user_text})
         self.history.append({"role": "assistant", "content": reply_text})
@@ -811,7 +1100,17 @@ class FastVoiceBrain:
         )
         retry = self._retry_note(user_text, t0)
         self._instant_report = None
-        instant = self.try_instant(user_text, desktop_follow=follow or bool(retry))
+        chat_ok = self.config.desktop_always and bool(self.config.base_url and self.config.api_key)
+        kind = converse.route(user_text, t0 - self._talked[0], self._talked[1]) if chat_ok and not retry else ""
+        if kind == "talk":
+            instant = self._try_volume(user_text) or _fast_courtesy(user_text) or None
+        else:
+            instant = self.try_instant(user_text, desktop_follow=(follow and kind != "follow") or bool(retry))
+        if instant is None and kind in ("talk", "follow"):
+            res = self._talk(user_text, say_fn, record_fn, t0)
+            if "act" not in res:
+                return res
+            chat_ok = False   # 它说这句是要动手：直接去做，不再绕回来聊
         if instant is not None:
             instant = self._say_warm(instant)
             dt_ms = round((self.clock() - t0) * 1000.0, 1)
@@ -852,6 +1151,8 @@ class FastVoiceBrain:
                 runner = self._get_desktop_runner()
                 runner.dialogue = self._recent_dialogue()
                 runner.retry = retry
+                runner.can_talk = chat_ok
+                runner.memory = self.memory.lines() if self.memory is not None else ""
                 mode = ExecutionMode.parse(self.config.desktop_mode)
                 router = getattr(runner, "router", None)
                 use_planner = follow or bool(
@@ -880,6 +1181,18 @@ class FastVoiceBrain:
             except Exception:
                 report = None
                 reply = "刚才没弄成，你再说一遍？"
+            handed = getattr(report, "extra", None)
+            handed = isinstance(handed, dict) and handed.get("talk") is True
+            if not handed and chat_ok and report is not None and getattr(report, "ok", False) is True and converse.tell_after(user_text) \
+                    and any(getattr(r, "status", "") == "executed" for r in getattr(report, "results", None) or []):
+                handed = True
+            if handed:   # 规划器看过了：这句是要聊的（或做完了要接着讲）
+                if self.trace:
+                    _trace_desktop(user_text, target, report, "（转去回答）")
+                res = self._talk(user_text, say_fn, record_fn, t0, after=True)
+                if "act" not in res:
+                    return res
+                reply = "这个我没太明白，你再说具体点？"
             if reply:
                 reply = self._say_warm(reply)
             if self.trace:
@@ -1050,6 +1363,12 @@ class HeadStart:
                             return
                         if line.startswith(b'data: {"type": "hear"'):
                             self.on(json.loads(line[6:]).get("stage", ""))
+                        elif line.startswith(b'data: {"type": "interrupted"'):
+                            self.brain.interrupted()
+                        elif line.startswith(b'data: {"type": "user"'):
+                            ev = json.loads(line[6:])
+                            if ev.get("queued"):
+                                self.brain.interrupted(str(ev.get("text") or ""))
                 finally:
                     conn.close()
             except (OSError, ValueError, http.client.HTTPException):
@@ -1072,6 +1391,7 @@ class HeadStart:
             self._looked = self.clock()
             self._wasted += 1
             self._run("look", lambda: self.brain._get_desktop_runner().prepare())
+            self._run("folder", self.brain.look_folder)
 
     def _run(self, name: str, job: Callable[[], object]) -> None:
         t = self._jobs.get(name)
@@ -1111,6 +1431,19 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         confirm_fn=confirm_fn if cfg.require_confirm else lambda cmd, reason: True,
     )
     brain.trace = True
+    brain.memory = mem.Memory()
+    try:  # 接上最近半天聊过的，重启不至于失忆
+        for t in [t for t in mem.recent_turns(days=2) if t["reply"] and time.time() - t["ts"] < 12 * 3600][-6:]:
+            brain._remember(t["user"], t["reply"])
+    except Exception as e:  # noqa: BLE001
+        print(f"读旧对话失败：{type(e).__name__}", flush=True)
+    done = threading.Event()
+
+    def keep_learning() -> None:
+        while not done.wait(5.0):
+            brain.learn_when_idle()
+
+    threading.Thread(target=keep_learning, name="learn", daemon=True).start()
     words = ScreenWords(brain, lambda w: client.call("/control", {"action": "words", "value": w}, timeout=5.0)) if cfg.desktop_enabled else None
     if words is not None:
         words.start()
@@ -1150,7 +1483,9 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     except KeyboardInterrupt:
         pass
     finally:
+        done.set()
         head.stop()
+        brain.learn_when_idle(0.0)
         if words is not None:
             words.stop()
         brain.close()
