@@ -160,7 +160,7 @@ class SafetyGate:
                 return SafetyDecision("confirm", "L2", "打开可执行文件/脚本")
 
         # L3：普通具名输入框快路径
-        if (cmd.verb in ("type", "focus", "click") and target is not None and target.is_input
+        if (cmd.verb in ("type", "focus", "click", "pick") and target is not None and target.is_input
                 and target.name.strip() and not target.sensitive and not target.popup and not target.multiline
                 and target.enabled and not risky_name(target.name)):
             return SafetyDecision("allow", "L3", f"普通输入框“{target.name}”快路径", fast_path=True)

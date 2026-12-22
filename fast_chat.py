@@ -214,6 +214,7 @@ RETRY_WINDOW_S = 90     # 多久之内的重复 / 抱怨算在说上一件事
 _COMPLAIN = re.compile(
     r"没有?(?:给我|帮我)?(?:真的?)?(?:打开|点开|开|切|关|成功|反应|动静|弄|点[到中]|点|变|生效|用|搜|发|播|看[到见])|(?<!是)不是(?!吗|吧|很|太)|不对|"
     r"(?:打|点|开|搞|弄|又|都)错|错了|还是(?:没|不|那)|还没|根本|我说的?是|我是说|我要的是|说了.{0,3}遍|假的|骗")
+_HINT = re.compile(r"(?:这|那)(?:里|儿)?是|是(?:一)?个|下拉|要先|得先|应该|你(?:得|要|先)|点开|往[上下]|滚")
 # 本来就会连着说好几遍的话（一直往下翻、下一个、再大声点）：重复不代表没做对
 _DICTATE = re.compile(r"^(?:帮我|请|再|然后|,|，)*(?:输入|写上|写|打字|打上|填上|填|键入|记下|搜索?|发送?)")
 _AGAIN_OK = re.compile(r"翻|滚|滑|下一|上一|下个|上个|再|继续|快进|快退|后退|前进|音量|声音|大一?点|小一?点|放大|缩小|刷新|撤销|往[上下左右]|退格|删|"
@@ -1403,14 +1404,15 @@ class FastVoiceBrain:
         if last is None or now - last["at"] > RETRY_WINDOW_S or not self.config.desktop_enabled:
             return ""
         s = text.strip()
+        hint = now - last["at"] < 60 and re.search(r"没反应|没成|没弄成|没选成|得你来", last["reply"] or "") and _HINT.search(s)      # 刚说没弄成，他告诉你该怎么弄
         again = not _AGAIN_OK.search(s) and any(_same_ask(s, a["user"]) for a in self._attempts)
-        if not again and not _COMPLAIN.search(s):
+        if not again and not hint and not _COMPLAIN.search(s):
             return ""
         tried = "\n".join(
             f"- {max(1, round(now - a['at']))} 秒前用户说「{a['user'][:60]}」；你做了：{a['steps'] or '什么都没做'}；你回答「{a['reply'] or '（没回应）'}」"
             for a in self._attempts[-3:])
         n = len(self._attempts)
-        return (f"注意：用户{'又说了一遍' if again else '在说上次没做对'}，说明他看到的结果不是他要的（也可能还要再做一次，看截图判断）。之前是这样做的：\n{tried}\n"
+        return (f"注意：用户{'又说了一遍' if again else '在告诉你该怎么弄' if hint else '在说上次没做对'}，说明他看到的结果不是他要的（也可能还要再做一次，看截图判断）。之前是这样做的：\n{tried}\n"
                 "第一行先输出 think \"上次实际发生了什么；用户真正要的是什么；这次换什么办法\"，然后按新的判断去做：\n"
                 "- 不要再做一遍上次那几步，也不要用“已经开着了”“打开了”应付；\n"
                 "- 上次可能认错了目标（英文名常被听成中文、说的是另一个窗口或标签页），重新对照窗口清单、标签页清单和截图；\n"

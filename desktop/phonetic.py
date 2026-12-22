@@ -283,6 +283,8 @@ def near_miss(utterance: str, name: str) -> bool:
             at = range(max(0, off), min(len(q), off + len(n)))
             pairs = [(q_raw[i], n_raw[i - off]) for i in at]
             hits = [bool(same(q[i], n[i - off])) for i in at]
+            if len(hits) == 3 < len(n) and not (pairs[-1][0].isdigit() and pairs[-1][1].isdigit()) and not hits[-1] and hits[0] and hits[1] and off <= 0:
+                continue   # “预定两（点呢）”碰上“预定会议”：只有动词一样，后面说的是时间，不是在叫一个相近的名字
             if all(ok or _latin(a) != _latin(b) for (a, b), ok in zip(pairs, hits)) and hits.count(False) and len(hits) >= 3 and sum(hits) >= 2:
                 continue   # 对不上的都是一边英文一边中文：英文名被听成了汉字（“排查拉 doc”＝“排查 Nano Dock”），不是另一个东西
             if len(hits) < 3 or len(hits) < short - 1:

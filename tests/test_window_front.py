@@ -27,6 +27,7 @@ class TestWindowsFront(unittest.TestCase):
         self.u.SetForegroundWindow.side_effect = self._set_foreground
         self.u.SwitchToThisWindow.side_effect = lambda hwnd, _: self._set_foreground(hwnd)
         self._patch(windows, "_WIN", self.win)
+        self.popup = self._patch(self.backend, "_is_popup_of", return_value=False)
         self._patch(self.backend, "_window_text", return_value="Editor")
         self._patch(self.backend, "_class_name", return_value="EditorClass")
 
@@ -51,6 +52,29 @@ class TestWindowsFront(unittest.TestCase):
             mock.call.AttachThreadInput(10, 30, False), mock.call.AttachThreadInput(10, 20, False),
             mock.call.GetForegroundWindow(),
         ])
+
+    def test_popup_list_of_the_front_app_is_not_raised(self):
+        """下拉列表是单独的小窗口：去把它拉到前台，它就关了。"""
+        self.popup.return_value = True
+        self.assertTrue(self.backend._bring_to_front(201))
+        self.u.SetForegroundWindow.assert_not_called()
+        self.u.BringWindowToTop.assert_not_called()
+
+    def test_what_counts_as_a_popup(self):
+        size = {100: (1200, 900), 200: (200, 300)}
+        style, owner = {200: 0x80000000}, {100: 7, 200: 7}
+        self.u.GetWindowLongW.side_effect = lambda h, _: style[h]
+        def pid(h, p):
+            p._obj.value = owner[h]
+        def rect(h, p):
+            p._obj.right, p._obj.bottom = size[h]
+        self.u.GetWindowThreadProcessId.side_effect, self.u.GetWindowRect.side_effect = pid, rect
+        real = lambda: windows.WindowsBackend._is_popup_of(self.backend, 200, 100)
+        self.assertTrue(real())
+        owner[200] = 8                       # 别的软件的窗口：照样要拉到前台
+        self.assertFalse(real())
+        owner[200], style[200] = 7, 0x00C00000      # 有标题栏：是正经窗口
+        self.assertFalse(real())
 
     def test_detaches_if_foreground_call_raises(self):
         self.u.SetForegroundWindow.side_effect = OSError("target closed")

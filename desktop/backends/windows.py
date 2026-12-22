@@ -51,6 +51,7 @@ WM_BUTTONS = {"left": (0x201, 0x202, 0x203, 0x1), "right": (0x204, 0x205, 0x206,
 VK_ESCAPE = 0x1B
 SRCCOPY, CAPTUREBLT, DIB_RGB_COLORS = 0x00CC0020, 0x40000000, 0
 GWL_STYLE = -16
+WS_CAPTION = 0x00C00000
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x80
 WM_CLOSE = 0x0010
@@ -1095,6 +1096,24 @@ class WindowsBackend(DesktopBackend):
     def _is_work_window(self, hwnd, title: str) -> bool:
         return not _is_self_title(title) and self._class_name(hwnd).casefold() not in SHELL_CLASSES
 
+    def _is_popup_of(self, root, foreground) -> bool:
+        """前台软件自己弹出来的下拉列表、菜单：没有标题栏的小窗口。它已经在最上面，去“拉到前台”反而会把它关掉。"""
+        u = self.w.user32
+        try:
+            if not foreground or int(u.GetWindowLongW(root, GWL_STYLE)) & WS_CAPTION == WS_CAPTION:
+                return False
+            a, b = ctypes.c_ulong(0), ctypes.c_ulong(0)
+            u.GetWindowThreadProcessId(root, ctypes.byref(a))
+            u.GetWindowThreadProcessId(foreground, ctypes.byref(b))
+            if not a.value or a.value != b.value:
+                return False
+            r, f = RECT(), RECT()
+            u.GetWindowRect(root, ctypes.byref(r))
+            u.GetWindowRect(foreground, ctypes.byref(f))
+            return (r.right - r.left) * (r.bottom - r.top) < (f.right - f.left) * (f.bottom - f.top)
+        except (TypeError, ValueError, AttributeError, OSError):
+            return False
+
     def _bring_to_front(self, hwnd) -> bool:
         u = self.w.user32
         root = u.GetAncestor(hwnd, GA_ROOT) if hwnd else None
@@ -1103,7 +1122,7 @@ class WindowsBackend(DesktopBackend):
         if u.IsIconic(root):
             u.ShowWindow(root, SW_RESTORE)
         foreground = u.GetForegroundWindow()
-        if foreground == root:
+        if foreground == root or self._is_popup_of(root, foreground):
             return True
 
         u.AllowSetForegroundWindow(ASFW_ANY)

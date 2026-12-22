@@ -280,6 +280,14 @@ class LineParser:
                 return mk(verb="type", text=text, element_id=eid, x=x, y=y)
             return mk(verb="type", text=text)
 
+        if verb == "pick":       # 选下拉框里的一项：pick #7 "14:00" / pick 560 270 "14:00"
+            m = re.fullmatch(rf'(?:#(\d+)|({_NUM})[\s,，]+({_NUM}))\s*(?:"[^"]*"\s*)??"([^"]+)"', rest)
+            if not m:
+                raise DSLError(f'pick 需要下拉框和选项：pick #N "选项" 或 pick X Y "选项"：{line!r}')
+            eid = int(m.group(1)) if m.group(1) else None
+            x, y = self._element_center(eid, line) if eid is not None else self._pt(float(m.group(2)), float(m.group(3)))
+            return mk(verb="pick", x=x, y=y, element_id=eid, text=m.group(4).strip())
+
         if verb == "press":
             if not toks:
                 raise DSLError("press 需要按键或元素")

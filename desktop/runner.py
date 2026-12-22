@@ -40,6 +40,7 @@ from .dsl import LineParser, StreamGuard
 from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
 from .instant import InstantRouter, _is_browser
 from .aim import Aimer
+from .dropdown import Dropdown
 from .media import clock_words, leaving, media_intent, playing_session, seek_intent
 from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
@@ -201,7 +202,8 @@ _ONLY_GO = re.compile(r"(?:请|麻烦|帮我|给我)*(?:切到|切换到|切回|
 _TURN_PAGE = {"back": "退不了，前面没有页面了。", "forward": "后面没有页面了。"}   # 按了却没动静时照实说
 _LOADING = re.compile(r"(?:还在|正在|没)加载|还没(?:加载|打开|出来|显示)|没加载|加载中|空白|转圈")
 OPEN_SETTLE_S = 2.5            # 打开软件后，最多等它多久跑到最前面，才接着打字
-WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find|(?:left|right)\s+w\d)\b", re.I)
+_SEARCHY = re.compile(r"搜|查找|地址|网址|提问|search|find|address|url|ask", re.I)     # 带联想词的搜索框也叫 combobox，但它是用来打字的
+WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|pick|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find|(?:left|right)\s+w\d)\b", re.I)
 
 TAB_MIN_SCORE = 0.5
 TAB_MARGIN = 0.12
@@ -1670,6 +1672,7 @@ class DesktopRunner:
                 break
             rnd += 1
             ctx.round_failed = False
+            ctx.combo, ctx.picked = None, False
             ctx.round_explored = False
             ctx.recheck = ""
             ctx.notes = []
@@ -1864,13 +1867,15 @@ class DesktopRunner:
 def _told(cmd: ActionCommand, parser: Optional[LineParser], elements: ElementTable) -> str:
     """把做过的一步写给规划器看。坐标用它自己那套坐标系（写屏幕像素它会照抄，再点就偏到别处去），
     并带上点的是什么；元素编号每轮都变，不写。"""
-    if not cmd.has_point or cmd.verb not in ("click", "double", "move", "type", "drag"):
+    if not cmd.has_point or cmd.verb not in ("click", "double", "move", "type", "drag", "pick"):
         return cmd.to_dsl()
     el = elements.get(cmd.element_id) if cmd.element_id is not None else None
     name = ((el.name if el is not None else "") or cmd.label or "").strip().replace('"', "'")[:24]
     if cmd.verb == "type":
         return f'type "{cmd.text}"' + (f"（打在「{name}」里）" if name else "")
     at = (lambda x, y: "{} {}".format(*(parser.mapper.from_px(x, y) if parser is not None else (x, y))))
+    if cmd.verb == "pick":
+        return f'pick {at(cmd.x, cmd.y)} "{cmd.text}"' + (f"（「{name}」这个下拉框）" if name else "")
     if cmd.verb == "drag":
         return f"drag {at(cmd.x, cmd.y)} {at(cmd.x2, cmd.y2)}"
     tail = (f" {cmd.button}" if cmd.button != "left" else "") + "".join(f" {k}" for k in cmd.keys) if cmd.verb == "click" else ""
@@ -1906,6 +1911,8 @@ class _Ctx:
         self.looked = False            # 已经为“打开 / 切换”多看过一眼
         self.first_title = frame.window_title or ""   # 这句话开始时最前面窗口的标题
         self.circles = 0               # 兜圈子被拦下的次数
+        self.combo = None              # (下拉框, 点开前的画面)：这一轮刚点开的
+        self.picked = False            # 这一轮刚选好一项
         self.unopened = 0              # 说点开了、网页却没变，已经打回几次
         self.loading = 0               # 因为页面还在加载，已经等过几次
         self.unsaved = 0               # 说存好了、硬盘上却没有，已经打回几次
@@ -1983,6 +1990,74 @@ class _Ctx:
         except Exception:
             return False
 
+    def _on_dropdown(self, cmd: ActionCommand) -> bool:
+        """刚点开一个下拉框就全选、打字、按 Tab：会把它关掉，等于白点。打的字当成要选的那项，去列表里选。"""
+        if self.picked and cmd.verb == "press" and list(cmd.keys) in (["tab"], ["enter"]):
+            self._add(ActionResult(cmd, "skipped", "已经选好了，不用再按", "L0"))
+            return True
+        if cmd.verb != "wait":
+            self.picked = False
+        if self.combo is None or cmd.verb == "wait":
+            return False
+        target, before = self.combo
+        if cmd.verb == "press" and list(cmd.keys) in (["ctrl", "a"], ["cmd", "a"]):
+            self._add(ActionResult(cmd, "skipped", "这是下拉框，不用全选", "L0"))
+            return True
+        self.combo = None
+        if cmd.verb in ("click", "double") and cmd.element_id is None:
+            self.round_failed = True
+            self.held += 1
+            self.notes.append("[下拉框刚点开，选项还没看到，后面的没做。看新截图里的选项，用 pick 选]")
+            self._add(ActionResult(cmd, "skipped", "选项还没看到，先看一眼再点", "L0"))
+            return True
+        if cmd.verb != "type" or not (cmd.text or "").strip() or len(cmd.text) > 24 or self.r.aimer.reader is None:
+            return False
+        l, t, w, h = target.bounds
+        alt = ActionCommand(verb="pick", x=target.center[0], y=target.center[1], text=cmd.text.strip(), label=target.name, raw=cmd.raw, source=cmd.source)
+        got = self._dropdown().pick((l, t, l + w, t + h), alt.text, before, self._may_choose)
+        self.r.invalidate_frame()
+        if not got.options:           # 点开没有列表：是能直接打字的那种（或者名字里看不出来的搜索框）
+            self.r.backend.execute(ActionCommand(verb="press", keys=("cmd" if self.r.backend.platform is Platform.MACOS else "ctrl", "a"), source="pick"), self.mode)
+            return False
+        self._picked(alt, got)
+        return True
+
+    def _dropdown(self) -> Dropdown:
+        b = self.r.backend
+        return Dropdown(getattr(b, "grab", None) or (lambda: b.capture().pixels), lambda c: b.execute(c, self.mode).status == "executed", self.r.aimer.reader,
+                        stop=lambda: self.r.cancel.is_set() or b.emergency_stop())
+
+    def _may_choose(self, x: int, y: int, name: str) -> bool:
+        c = ActionCommand(verb="click", x=x, y=y, label=name, source="model")
+        return self.safety.evaluate(c, UIElement(0, "listitem", name, (x - 1, y - 1, 2, 2)), self.elements, interactive=True).allowed
+
+    def _pick(self, cmd: ActionCommand, target: Optional[UIElement]) -> ActionResult:
+        if self.r.aimer.reader is None:      # 这台电脑认不了字：只点开，让规划器看着截图选
+            res = self.r.backend.execute(ActionCommand(verb="click", x=cmd.x, y=cmd.y, source="pick"), self.mode)
+            self.round_failed = True
+            self.notes.append("[下拉框点开了，看新截图，用 click 点要的那一项；没看到就在列表上 scroll]")
+            return ActionResult(cmd, res.status, res.detail)
+        if target is not None and target.bounds[3] <= 120:
+            l, t, w, h = target.bounds
+            box = (l, t, l + w, t + h)
+        else:
+            box = (cmd.x - 110, cmd.y - 22, cmd.x + 110, cmd.y + 22)
+        got = self._dropdown().pick(box, cmd.text or "", None, self._may_choose)
+        if got.ok:
+            self.picked = True
+            return ActionResult(cmd, "executed", got.say)
+        self.round_failed = True
+        self.notes.append(f"[下拉框没选成：{got.say}]")
+        return ActionResult(cmd, "executed" if got.acted else "skipped", "没选成：" + got.say)
+
+    def _picked(self, cmd: ActionCommand, got) -> None:
+        self.wrote, self.picked = True, got.ok
+        if not got.ok:
+            self.round_failed = True
+            self.held += 1
+            self.notes.append(f"[下拉框没选成：{got.say}]")
+        self._add(ActionResult(cmd, "executed", got.say if got.ok else "没选成：" + got.say, "L4"))
+
     def _going_round(self, cmd: ActionCommand) -> bool:
         """同一步已经做过两次还要再来：在兜圈子，拦下来让它照实说；再犯就替它收场。用户说了要点几下的不算。"""
         said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
@@ -2002,7 +2077,9 @@ class _Ctx:
         self.notes.append(note or f"[{why}]")
         self._add(ActionResult(cmd, "skipped", why, "L0"))
         if self.circles >= 3:
-            name = f"「{cmd.label[:12]}」" if cmd.label else "它"
+            target = self._target(cmd)
+            name = cmd.label or (target.name if target is not None else "")
+            name = f"「{name[:12]}」" if name else "它"
             self.rep.done, self.finished = f"{name}点了没反应，换了几种办法也没成，得你来点一下。", True
         return True
 
@@ -2331,6 +2408,8 @@ class _Ctx:
                 self.notes.append(f"[{why}；这一步和后面的都没做，看新截图再接着做]")
                 self._add(ActionResult(cmd, "skipped", why, "L0"))
                 return
+        if self.mode.executes and cmd.source == "model" and self._on_dropdown(cmd):
+            return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("type", "press"):
             why = self._would_ruin(cmd)
             if not why and list(cmd.keys) == ["alt", "tab"] and self.scene is not None and self.scene.windows \
@@ -2413,9 +2492,18 @@ class _Ctx:
                     ))
                     return
             self._cursor_before(cmd)
-            if cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point:
+            if cmd.is_write:
+                self.r.aimer.forget()
+            box_like = target is not None and target.is_input or (cmd.label or "").rstrip().endswith("框")
+            if cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and not box_like:     # 点输入框只多一条光标，看不出变化
                 self.r.aimer.clicked(self.frame, cmd.x, cmd.y, cmd.label or (target.name if target is not None else ""))
-            res = self._scene_action(cmd) if cmd.verb in SCENE_VERBS else self.r.backend.execute(cmd, self.mode)
+            if cmd.verb == "pick":
+                res = self._pick(cmd, target)
+            else:
+                res = self._scene_action(cmd) if cmd.verb in SCENE_VERBS else self.r.backend.execute(cmd, self.mode)
+            if cmd.verb == "click" and cmd.source == "model" and res.status == "executed" and target is not None \
+                    and (target.role.lower() == "combobox" or "下拉" in target.name) and not _SEARCHY.search(target.name):
+                self.combo = (target, self.frame.pixels)
             if cmd.is_write:
                 self.r.invalidate_frame()  # 界面可能已变：标脏，后续 observe 必拿新帧
                 self.wrote = True

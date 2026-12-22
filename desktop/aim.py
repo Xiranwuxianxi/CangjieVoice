@@ -88,6 +88,10 @@ class Aimer:
     def clicked(self, frame, x: int, y: int, label: str) -> None:
         self._shot = (frame, x, y, label or "")
 
+    def forget(self) -> None:
+        """点完接着又打字、按键了：前后画面一样说明不了那一下点没点中。"""
+        self._shot = None
+
     def outcome(self, frame) -> Tuple[str, str]:
         """上一下点击怎么样了：("dead" / "changed" / "", 要告诉规划器的话)。"""
         shot, self._shot = self._shot, None
