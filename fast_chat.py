@@ -661,8 +661,12 @@ class FastVoiceBrain:
         planner = self.desktop_planner if self.desktop_planner is not None else self._build_desktop_planner()
         from desktop.backends import create_backend
         from desktop.runner import DesktopRunner
+        backend = create_backend()
+        if os.environ.get("AV_RESTORE_CURSOR") is None:
+            # 像人一样，点完鼠标就停在那儿。送回原位的话，靠鼠标停着才显示的面板（抖音的通知、消息）一闪就收，怎么点都“打不开”
+            backend.restore_cursor = False
         self._desktop_runner = DesktopRunner(
-            backend=create_backend(),
+            backend=backend,
             planner=planner,
             mode=ExecutionMode.parse(self.config.desktop_mode),
             confirm=self.confirm_fn,
@@ -1285,6 +1289,7 @@ class FastVoiceBrain:
                 "第一行先输出 think \"上次实际发生了什么；用户真正要的是什么；这次换什么办法\"，然后按新的判断去做：\n"
                 "- 不要再做一遍上次那几步，也不要用“已经开着了”“打开了”应付；\n"
                 "- 上次可能认错了目标（英文名常被听成中文、说的是另一个窗口或标签页），重新对照窗口清单、标签页清单和截图；\n"
+                "- 图标点了没反应、面板没出来：可能要鼠标停在上面才显示，用 move X Y 停上去看；\n"
                 "- 实在分不清就问一句具体的，把候选说出来。"
                 + (f"\n已经连续 {n} 次没让用户满意，必须走完全不同的路。" if n >= 2 else ""))
 

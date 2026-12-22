@@ -107,6 +107,21 @@ class TestVirtualCursor(unittest.TestCase):
         self.assertEqual(ov.moves, [])
         self.assertEqual(ov.pulses, [])
 
+    def test_voice_assistant_leaves_mouse_where_it_clicked(self):
+        """抖音的通知面板要鼠标停在图标上才显示：点完把鼠标送回原位，面板就收了。"""
+        import os
+        import fast_chat
+        for env, want in ((None, False), ("1", True)):
+            with mock.patch.dict(os.environ):
+                os.environ.pop("AV_RESTORE_CURSOR", None)
+                if env is not None:
+                    os.environ["AV_RESTORE_CURSOR"] = env
+                wb = WindowsBackend(cursor_glide_ms=0.0, uia=False)
+                self.assertTrue(wb.restore_cursor)      # 别的 agent 当后台助理用时，照旧送回去
+                brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(api_key="t"))
+                with mock.patch("desktop.backends.create_backend", return_value=wb):
+                    self.assertIs(brain._get_desktop_runner().backend.restore_cursor, want)
+
     def test_windows_atomic_click_restores_user_cursor(self):
         wb = WindowsBackend(cursor_glide_ms=0.0, uia=False, restore_cursor=True, click_settle_ms=0.0)
         sent_batches: list[list] = []
