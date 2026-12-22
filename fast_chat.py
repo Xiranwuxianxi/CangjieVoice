@@ -214,6 +214,10 @@ RETRY_WINDOW_S = 90     # 多久之内的重复 / 抱怨算在说上一件事
 _COMPLAIN = re.compile(
     r"没有?(?:给我|帮我)?(?:真的?)?(?:打开|点开|开|切|关|成功|反应|动静|弄|点[到中]|点|变|生效|用|搜|发|播|看[到见])|(?<!是)不是(?!吗|吧|很|太)|不对|"
     r"(?:打|点|开|搞|弄|又|都)错|错了|还是(?:没|不|那)|还没|根本|我说的?是|我是说|我要的是|说了.{0,3}遍|假的|骗")
+# 正在动手时听到这种话：手上做的就是错的，马上停，别做完再说
+_WRONG_NOW = re.compile(r"谁让你|谁叫你|没让你|没叫你|我(?:都|又|可)?没(?:说|让|叫|要)|不是这个|不要这个|别点|别买|不是购买|点错|弄错|搞错|怎么(?:又|点进)|关掉(?:这个|它)|我要(?:看|的)?就是|回去|退回去")
+LONG_RUN_S = 6.0         # 一件事做了这么久还没完，他又说了件明确的事：先听新的
+_EN_PLAIN = re.compile(r"\b(?:open|close|play|pause|resume|next|previous|search|find|show|go|click|type|scroll|please|what|why|how|who|where|when|which|can|could|would|is|are|do|does|hello|hi|hey|thanks?|thank|volume|mute|louder|help|tell|write|read|translate|start)\b", re.I)
 _HINT = re.compile(r"(?:这|那)(?:里|儿)?是|是(?:一)?个|下拉|要先|得先|应该|你(?:得|要|先)|点开|往[上下]|滚")
 # 本来就会连着说好几遍的话（一直往下翻、下一个、再大声点）：重复不代表没做对
 _DICTATE = re.compile(r"^(?:帮我|请|再|然后|,|，)*(?:输入|写上|写|打字|打上|填上|填|键入|记下|搜索?|发送?)")
@@ -250,6 +254,22 @@ def _silent_report(report) -> bool:
     return not any(getattr(getattr(r, "command", None), "is_write", False) for r in (getattr(report, "results", None) or []))
 
 
+_AGAIN_SAY = ("好了，你看看对不对。", "这回呢？", "又弄了一遍，你看一眼。")
+
+
+def _gist(s: str) -> str:
+    return re.sub(r"重新|再次|已经|已|又|正|再|了|的|呢|啦|吧|都|\W", "", s)
+
+
+def _same_gist(a: str, b: str) -> bool:
+    """两句说的是不是一回事：一句是另一句的缩写也算（“已加入购物车” / “重新加购了”）；差一个字的（第二个 / 第三个）不算。"""
+    a, b = sorted((a, b), key=len)
+    if len(a) < 4 or len(a) < 0.6 * len(b):
+        return False
+    it = iter(b)
+    return all(c in it for c in a)
+
+
 def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
     """每次桌面操作写一行执行轨迹（history/desktop-YYYY-MM-DD.jsonl，随对话记录一起按天清理）：
     出了“说做了其实没做 / 点错了”能复盘到每一步。失败静默。"""
@@ -265,12 +285,12 @@ def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
             rec.update({
                 "route": getattr(report, "route", ""), "rounds": getattr(report, "rounds", 0),
                 "done": getattr(report, "done", None), "errors": list(getattr(report, "errors", []) or [])[:5],
-                "steps": [[r.command.to_dsl(), r.status, str(getattr(r, "detail", "") or "")[:160]]
+                "steps": [[r.command.to_dsl() + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, str(getattr(r, "detail", "") or "")[:160]]
                           for r in (getattr(report, "results", None) or [])][:30],
                 "thought": next((r.command.text for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
                 "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint", "aimed")},
                 "timing": {k: v for k, v in (getattr(report, "timing", {}) or {}).items()
-                           if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "media_verified", "media_fallback")},
+                           if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "button_ms", "media_verified", "media_fallback")},
             })
         with open(d / time.strftime("desktop-%Y-%m-%d.jsonl"), "a", encoding="utf-8") as f:
             f.write(_json.dumps(rec, ensure_ascii=False, default=str) + "\n")
@@ -628,6 +648,8 @@ class FastVoiceBrain:
         self._opened: Optional[tuple] = None            # (时刻, 要找的, 打开的, 其余同名的)
         self._folder_now: Tuple[float, str] = (-1e9, "")  # 刚替用户打开的文件夹
         self._acting = False                            # 正在动手（规划器在跑）
+        self._acting_at = -1e9
+        self._spoken: List[Tuple[float, str]] = []           # 最近说过的话，用来不重复
         self._halted = -1e9                             # 上次被用户叫停的时刻
         self._stop_talk = threading.Event()   # 用户插话：立刻停下，不再往下说
         self._hearing = ""                    # 正在回答的这句话
@@ -868,9 +890,12 @@ class FastVoiceBrain:
             # 上一句卡在网络上等回应，他又说了件明确的事：别让新的这句排队干等，马上换它
             stuck = not halt and self.transport.waiting_s() >= STUCK_S and converse.route(text) == "act"
             cancel = getattr(self._desktop_runner, "cancel", None)
-            if (halt or stuck) and cancel is not None:
+            wrong = not halt and bool(_WRONG_NOW.search(text))
+            late = not halt and not wrong and self._acting_at > 0 and self.clock() - self._acting_at >= LONG_RUN_S and converse.route(text) == "act"
+            stuck = stuck and not wrong
+            if (halt or stuck or wrong or late) and cancel is not None:
                 self._halted = self.clock()
-                if stuck:
+                if stuck or late:
                     self._dropped = (self.clock(), self._hearing)
                 cancel.set()
                 self.transport.abort()
@@ -1388,6 +1413,37 @@ class FastVoiceBrain:
         self._said = (self._said + [text])[-2:]
         return text
 
+    def _stray(self, text: str) -> bool:
+        """他一直在说中文，突然冒出一句没头没脑的英文（“Taco was hell”“Turn on”）：是旁边的声音或听错了，不为它花几秒。"""
+        s = text.strip()
+        words = re.findall(r"[A-Za-z][A-Za-z']*", s)
+        if re.search(r"[\u4e00-\u9fff\d]", s) or len(words) < 2 or len(words) > 8 or _EN_PLAIN.search(s) or self._asked is not None:
+            return False
+        lately = [u for t, u, _ in self._dialogue[-4:] if self.clock() - t < 600]
+        if sum(bool(re.search(r"[\u4e00-\u9fff]", u)) for u in lately) < 2 or self._known_app(s):
+            return False
+        try:
+            scene = self._get_desktop_runner()._scene()
+            names = " ".join(n for _, n in scene.names()).lower() if scene is not None else ""
+        except Exception:
+            names = ""
+        return not any(len(w) >= 4 and w.lower() in names for w in words)
+
+    def _fresh(self, reply: str, acted: bool) -> str:
+        """同样的话三分钟内不说第二遍：说过的半句去掉；整句都说过，做了事就换个短的说法。"""
+        now = self.clock()
+        self._spoken = [(t, s) for t, s in self._spoken if now - t < 180][-6:]
+        old = [_gist(c) for _, s in self._spoken for c in re.split(r"[，。！？,!?]", s)]
+        parts = [p for p in re.findall(r"[^，。！？,!?]+[，。！？,!?]*", reply) if p.strip()]
+        new = [p for p in parts if not any(_same_gist(_gist(p), o) for o in old)]
+        if not re.search(r"[？?]", reply) and len(new) < len(parts):
+            if new:
+                reply = re.sub(r"[，,]\s*$", "。", "".join(new).strip())
+            elif acted:
+                reply = next((s for s in _AGAIN_SAY if s not in [x for _, x in self._spoken[-2:]]), _AGAIN_SAY[0])
+        self._spoken.append((now, reply))
+        return reply
+
     def _note_dialogue(self, user_text: str, reply: str, report=None) -> None:
         """记下这一轮。附上到底有没有动手，免得它把没做的事当成做过。没回应的话（多半是噪音或半句）只短暂保留。"""
         if reply and report is not None:
@@ -1413,7 +1469,7 @@ class FastVoiceBrain:
             for a in self._attempts[-3:])
         n = len(self._attempts)
         return (f"注意：用户{'又说了一遍' if again else '在告诉你该怎么弄' if hint else '在说上次没做对'}，说明他看到的结果不是他要的（也可能还要再做一次，看截图判断）。之前是这样做的：\n{tried}\n"
-                "第一行先输出 think \"上次实际发生了什么；用户真正要的是什么；这次换什么办法\"，然后按新的判断去做：\n"
+                "第一行先输出 think \"错在哪；这次换什么办法\"（不超过 20 个字），然后按新的判断去做：\n"
                 "- 不要再做一遍上次那几步，也不要用“已经开着了”“打开了”应付；\n"
                 "- 上次可能认错了目标（英文名常被听成中文、说的是另一个窗口或标签页），重新对照窗口清单、标签页清单和截图；\n"
                 "- 图标点了没反应、面板没出来：可能要鼠标停在上面才显示，用 move X Y 停上去看；\n"
@@ -1457,13 +1513,15 @@ class FastVoiceBrain:
         if agreed:
             user_text = agreed
             follow = False
+        if not agreed and self._stray(user_text):
+            return {"reply": "", "instant": True, "silent": True, "first_token_ms": 0.0, "first_clause_ms": 0.0, "total_ms": 0.0, "clauses": []}
         done = None if agreed else self._code(user_text, say_fn, record_fn, t0) or self._pc_jobs(user_text, say_fn, record_fn, t0) or self._files(user_text, say_fn, record_fn, t0)
         if isinstance(done, dict):
             return done
         opened_note = ""
         dropped, self._dropped = self._dropped, (-1e9, "")
         if done is None and t0 - dropped[0] < 10 and dropped[1] and not _same_ask(dropped[1], user_text):
-            opened_note = f"[上一句「{dropped[1][:60]}」因为网络卡住没做成就被这句接上了。要是这句是接着它往下说的，先把那句做了；要是另外一件事，只做这句]"
+            opened_note = f"[上一句「{dropped[1][:60]}」没做完就被这句接上了。要是这句是接着它往下说的，先把那句做了；要是另外一件事，只做这句]"
         if done is not None:
             _, user_text, opened_note = done
         retry = "" if opened_note or agreed else self._retry_note(user_text, t0)
@@ -1531,7 +1589,7 @@ class FastVoiceBrain:
                     runner.cancel.clear()
                     runner.finder = finder.lookup
                     still.start()
-                self._acting = True
+                self._acting, self._acting_at = True, self.clock()
                 mode = ExecutionMode.parse(self.config.desktop_mode)
                 router = getattr(runner, "router", None)
                 use_planner = follow or bool(
@@ -1579,7 +1637,8 @@ class FastVoiceBrain:
                     return res
                 reply = "这个我没太明白，你再说具体点？"
             if reply:
-                reply = self._say_warm(reply)
+                acted = report is not None and any(getattr(r, "status", "") == "executed" and getattr(getattr(r, "command", None), "is_write", False) for r in getattr(report, "results", None) or [])
+                reply = self._fresh(self._say_warm(reply), acted)
             if self.trace:
                 _trace_desktop(user_text, target, report, reply)
             self._note_dialogue(user_text, reply or "".join(teller.said), report)

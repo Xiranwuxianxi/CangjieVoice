@@ -209,6 +209,7 @@ class RunnerTests(unittest.TestCase):
         for said in ("预定两点呢", "你给我预定两点呢"):
             self.assertFalse(phonetic.near_miss(said, "预定会议"), said)
         self.assertTrue(phonetic.near_miss("第2集", "第3集"))
+        self.assertFalse(phonetic.near_miss("加购物车", "加入购物车"))
 
 
 class HintTests(unittest.TestCase):

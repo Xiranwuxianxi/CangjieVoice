@@ -270,6 +270,9 @@ def near_miss(utterance: str, name: str) -> bool:
     n, n_raw = toks(str(name or "").lower())[:40], raw(str(name or "").lower())[:40]
     if len(n) < 3:
         return False
+    bare = lambda s: re.sub(r"[入到进的了\W_]", "", str(s or "").lower())
+    if len(bare(name)) >= 3 and bare(name) in bare(utterance):
+        return False      # “加购物车”就是“加入购物车”，“收藏的夹子”就是“收藏夹子”：只差个虚字
     suspicious = False
     for seg in re.split(r"[\s，,。.！!？?；;：:、“”\"]+", _VERB.sub(" ", str(utterance or "").lower())):
         seg = re.sub(r"(?:弹窗|窗口|按钮|图标|链接|选项)$", "", seg)      # 说的是它是什么样的东西，不是名字

@@ -41,6 +41,7 @@ from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
 from .instant import InstantRouter, _is_browser
 from .aim import Aimer
 from .dropdown import Dropdown
+from . import spot
 from .media import clock_words, leaving, media_intent, playing_session, seek_intent
 from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
@@ -202,6 +203,7 @@ _ONLY_GO = re.compile(r"(?:请|麻烦|帮我|给我)*(?:切到|切换到|切回|
 _TURN_PAGE = {"back": "退不了，前面没有页面了。", "forward": "后面没有页面了。"}   # 按了却没动静时照实说
 _LOADING = re.compile(r"(?:还在|正在|没)加载|还没(?:加载|打开|出来|显示)|没加载|加载中|空白|转圈")
 OPEN_SETTLE_S = 2.5            # 打开软件后，最多等它多久跑到最前面，才接着打字
+RETRY_ON = "用户在说上次没做对。错在哪你已经想过了：不要再写 think，也不要重复上面做过的步骤，直接做下一步。"
 _SEARCHY = re.compile(r"搜|查找|地址|网址|提问|search|find|address|url|ask", re.I)     # 带联想词的搜索框也叫 combobox，但它是用来打字的
 WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|pick|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find|(?:left|right)\s+w\d)\b", re.I)
 
@@ -801,6 +803,16 @@ class DesktopRunner:
         if parsed_fields:
             submit_req = bool(re.search(r"并提交|并发送|提交表单|and\s+submit", text, re.I))
             return self._run_form(ctx, parsed_fields, clear_first=True, submit=submit_req, fallback_to_planner=True)
+
+        if mode.executes and not self.retry and self._button_fast(ctx, text):
+            return ctx.finish()
+        if ctx.notes:
+            initial_history, ctx.notes = list(initial_history or []) + ctx.notes, []
+            try:
+                self.invalidate_frame()
+                ctx.frame, ctx.elements = self.observe()
+            except Exception as e:
+                self.log(f"重新截屏失败：{type(e).__name__}")
 
         if self.planner is None:
             return self._handoff(ctx, text)
@@ -1615,6 +1627,37 @@ class DesktopRunner:
             info["ok"] = False
         return ctx.finish()
 
+    # ------------------------------------------------------------ 念的就是按钮上的字：不问模型，直接点
+    def _button_fast(self, ctx: "_Ctx", text: str) -> bool:
+        """屏幕上只有一个地方单独写着这几个字才点。点完没把握的不说做好了，记一笔交给看图的规划器接着做。"""
+        name, reader = spot.named_button(text), self.aimer.reader
+        if name is None or reader is None or ctx.frame.pixels is None:
+            return False
+        t0 = time.perf_counter()
+        spots = spot.alone(reader.read(ctx.frame.pixels, None, 1) or [], name)
+        if len(spots) != 1:
+            return False
+        l, t, r, b = spots[0]
+        ctx.handle(ActionCommand(verb="click", x=(l + r) // 2, y=(t + b) // 2, label=name, source="model"))
+        last = ctx.rep.results[-1] if ctx.rep.results else None
+        if last is None or last.status != "executed":
+            ctx.round_failed = False
+            return False
+        ctx.rep.timing["button_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        if name == "加入购物车":
+            if ctx._cart() == "added":
+                ctx.rep.done = "加进购物车了。"
+        else:
+            self._settle(ctx, last.command, text)
+            self.invalidate_frame()
+            if self.aimer.outcome(self.observe()[0])[0] == "changed":
+                ctx.rep.done = f"点了「{name}」。"
+        if ctx.rep.done:
+            ctx.rep.route, ctx.finished = "button", True
+            return True
+        ctx.notes.append(f"[刚才已经替你点过「{name}」，还没看到做成的凭据。先看新截图：弹出了选规格、登录就接着弄；真的没点上再点一次]")
+        return False
+
     # ------------------------------------------------------------ 规划循环
     def remember(self, history: List[str], line: str, limit: int = HISTORY_ITEM_CHARS) -> None:
         """滑动窗口：只留最近 max_history 条精简摘要（每条截到 HISTORY_ITEM_CHARS 字），永不无限增长。"""
@@ -1686,7 +1729,7 @@ class DesktopRunner:
             round_text_only = text_only
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
-                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry,
+                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON,
                               can_talk=self.can_talk, memory=self.memory)
             guard = StreamGuard()
             parser = None
@@ -1926,6 +1969,16 @@ class _Ctx:
             self.loading += 1
             time.sleep(1.0)
             return "[页面刚才还在加载，已经等了一会儿。看新截图，出来了就接着把事做完]"
+        if spot.wants_cart(spot.said_now(self.rep.text)) and self.wrote and not re.search(r"[？?]|没加|加不", text) and self.r.aimer.reader is not None:
+            state = self._cart(1.6 if not self.looked else 0.0)
+            if state == "order":
+                self.looked = False
+                return "[这是下单页，说明刚才按成了购买，没有加进购物车。先 press alt+left 退回商品页，再点写着「加入购物车」的那个按钮。这句做好了没有采信]"
+            if state == "added":
+                return ""
+            if self.can_look and not self.looked:
+                self.looked = True
+                return "[没看到“加入成功”的提示，不能说加好了。看新截图：是不是还没选规格、要先登录、或者没按到。已经加上了才 done]"
         if not text or _NOT_CLAIM.search(text):
             return ""
         wrote = [r for r in self.rep.results if r.status == "executed" and r.command.is_write]
@@ -2058,6 +2111,68 @@ class _Ctx:
             self.notes.append(f"[下拉框没选成：{got.say}]")
         self._add(ActionResult(cmd, "executed", got.say if got.ok else "没选成：" + got.say, "L4"))
 
+    def _read(self, box=None):
+        """现在屏幕上的字；认不了字时返回 []。"""
+        if self.r.aimer.reader is None:
+            return []
+        grab = getattr(self.r.backend, "grab", None)
+        try:
+            return self.r.aimer.reader.read(grab() if grab is not None else self.r.backend.capture().pixels, box, 1) or []
+        except Exception:
+            return []
+
+    def _would_buy(self, cmd: ActionCommand) -> bool:
+        """按下去会去下单、付钱，用户又没说要买：不按。他要的是加购物车、旁边就有那个按钮时，改成按那个。"""
+        said = spot.said_now(self.rep.text)
+        if self.r.aimer.reader is None or self.frame.pixels is None:
+            return False
+        x, y, el = cmd.x, cmd.y, self._target(cmd)
+        name = el.name if el is not None and 0 < len(el.name.strip()) <= 16 else ""
+        read = self.r.aimer.reader.read
+        if not spot.is_buy(name):
+            name = spot.under(read(self.frame.pixels, (x - 200, y - 50, x + 200, y + 50), 2) or [], x, y)
+        if not spot.is_buy(name) and (name or not spot.is_buy(cmd.label or "")):
+            return False
+        name = name or cmd.label
+        if spot.may_buy(said, name):
+            return False
+        cart = spot.alone(read(self.frame.pixels, None, 1) or [], "加入购物车") if spot.wants_cart(said) else []
+        if len(cart) == 1:
+            l, t, r, b = cart[0]
+            cmd.x, cmd.y, cmd.label, cmd.element_id = (l + r) // 2, (t + b) // 2, "加入购物车", None
+            return False
+        self.round_failed = True
+        self.held += 1
+        self.notes.append(f"[没有按：那个按钮写的是「{name[:16]}」，按了会去下单付钱，用户没明说。"
+                          + ("他要的是写着「加入购物车」的那个按钮，没露出来就先滚动找]" if spot.wants_cart(said) else "换别的办法；真的只能这样就先问他]"))
+        self._add(ActionResult(cmd, "skipped", f"「{name[:16]}」会去下单，用户没说要买", "L0"))
+        return True
+
+    def _cart(self, wait_s: float = 1.6) -> str:
+        """加购之后等凭据：提示一般半秒内弹出来，过一两秒就没了。"""
+        end = time.perf_counter() + wait_s
+        while True:
+            state = spot.cart_state(self._read())
+            if state or self.r.aimer.reader is None or self.r.cancel.is_set() or time.perf_counter() >= end:
+                return state
+            time.sleep(0.12)
+
+    def _wait(self, cmd: ActionCommand) -> bool:
+        """模型说等一秒：画面变了并且停下来就不等了。没变就照它说的等满。"""
+        grab = getattr(self.r.backend, "grab", None)
+        last = next((r.command for r in reversed(self.rep.results) if r.command.is_write), None)
+        if grab is None or cmd.seconds <= 0.3 or self.frame.pixels is None or last is None or last.verb not in ("click", "double", "press", "go", "scroll", "pick"):
+            return False
+        t0, prev, base = time.perf_counter(), None, thumbnail_gray(self.frame.pixels)
+        while time.perf_counter() - t0 < cmd.seconds and not self.r.cancel.is_set():
+            time.sleep(min(0.1, cmd.seconds))
+            now = thumbnail_gray(grab())
+            if prev is not None and float(np.mean(np.abs(now - base) > 8)) >= 0.01 and float(np.mean(np.abs(now - prev))) < 0.4 and time.perf_counter() - t0 >= 0.3:
+                break
+            prev = now
+        self._add(ActionResult(cmd, "executed", "", "L0", elapsed_ms=(time.perf_counter() - t0) * 1000))
+        return True
+
     def _going_round(self, cmd: ActionCommand) -> bool:
         """同一步已经做过两次还要再来：在兜圈子，拦下来让它照实说；再犯就替它收场。用户说了要点几下的不算。"""
         said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
@@ -2065,6 +2180,11 @@ class _Ctx:
                 and self.r.aimer.is_dead(self.frame, cmd.x, cmd.y):
             return self._blocked(cmd, "这里点过、没反应，不再点同一个地方", self.r.aimer.advice(self.frame, cmd.x, cmd.y, cmd.label or ""))
         same = sum(1 for r in self.rep.results if r.status == "executed" and r.command.to_dsl() == cmd.to_dsl())
+        if cmd.verb == "go" and same == 1:       # 切到 A、切到 B、又要切回 A，中间什么都没干：来回切也切不出新东西
+            i = max(k for k, r in enumerate(self.rep.results) if r.status == "executed" and r.command.to_dsl() == cmd.to_dsl())
+            since = [r.command.verb for r in self.rep.results[i + 1:] if r.status == "executed" and r.command.is_write]
+            if since and set(since) == {"go"} and not re.search(r"来回|轮流", said):
+                return self._blocked(cmd, "这几页都切过去看过了，不要来回切；要的东西不在这几页就去搜，或者问用户一句", "")
         if same < 2 or re.search(r"[次遍下]|一直|连续|不停", said) or re.search(r"[+＋－\-×÷*/=]|加|减|乘|除|算", said):
             return False
         return self._blocked(cmd, "这一步已经做过两次了，别再来回弄；看截图，已经成了就 done，没成就换个完全不同的办法", "")
@@ -2410,6 +2530,8 @@ class _Ctx:
                 return
         if self.mode.executes and cmd.source == "model" and self._on_dropdown(cmd):
             return
+        if self.mode.executes and cmd.source == "model" and cmd.verb == "wait" and self._wait(cmd):
+            return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("type", "press"):
             why = self._would_ruin(cmd)
             if not why and list(cmd.keys) == ["alt", "tab"] and self.scene is not None and self.scene.windows \
@@ -2426,6 +2548,8 @@ class _Ctx:
             if at != (cmd.x, cmd.y):
                 self.rep.extra.setdefault("aimed", []).append([cmd.x, cmd.y, *at])
                 cmd.x, cmd.y = at
+        if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and self._would_buy(cmd):
+            return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double", "go", "open") and self._going_round(cmd):
             return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and self._clicks_blindly(cmd):
@@ -2452,7 +2576,7 @@ class _Ctx:
                 self._add(ActionResult(cmd, "skipped", f"用户没说要关东西，不点「{name[:20]}」；找不到目标就直接问他", "L0"))
                 return
             here = cmd.verb == "go" and getattr(self.scene.get(cmd.text) if self.scene is not None else None, "foreground", False)
-            if name and not here and phonetic.near_miss(said, name):     # 已经在最前面的窗口，切过去不会错
+            if name and not here and not (spot.wants_cart(said) and "购物车" in name) and phonetic.near_miss(said, name):     # 已经在最前面的窗口，切过去不会错
                 if name in self.challenged:  # 找过一轮还是只有它：不替用户做主，问一句（用户答“对”时不会再拦）
                     self.rep.done = f"没看到，要点「{name[:14]}」吗？"
                     self.finished = True
