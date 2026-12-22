@@ -29,7 +29,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 ## 行为
 
 - **一直在听**：不用按键。但只有 agent 处于语音对话中（最近 60 秒内调用过）时，听到的话才会交给 agent；平时你对别人说话、用语音输入法，都不会被送走。排队超过 30 秒的话会丢弃。
-- **随时插话**：agent 说话时你开口超过约 0.4 秒，服务会先识别这一段，确认是新内容（不是回声）就让 agent 停下，并把你的话交给它。
+- **随时插话**：agent 说话时你一开口，它先闭嘴；确认真是你在说话就停下，把你的话交给它；只是咳嗽、碰了桌子，就接着说。
 - **回声消除**：WebRTC AEC3（livekit 包）。另有两层兜底：识别结果和 agent 刚说的话高度重合的当回声丢弃；agent 说话时冒出的单个英文词当杂音丢弃。
 - **全机一份**：悬浮窗单实例；服务独立于 agent 的进程树（Windows 经 WMI 启动，macOS / Linux 用新会话 `start_new_session`），agent 退出不会把它带走。关闭悬浮窗会同时关闭它拉起的服务（Windows `taskkill /T`，macOS / Linux 向服务所在进程组发 `SIGTERM`）。
 - **对话记录（持久化）**：真正进入对话的用户发言（含打断）和 agent 回复存到 `history/YYYY-MM-DD.jsonl`（结构化）和 `history/YYYY-MM-DD.md`（按会话分节），服务启动时回载当天记录。接口 `GET /history?limit=&agent=&session=current&format=json|md`，`POST /control` 的 `new_session` / `clear_history`（只清内存视图，不删文件）。悬浮窗点“记录 ▾”展开本次会话，可复制或开新会话。`server.py --no-history` 不落盘，`--history-dir` 换目录。`history/` 已加入 `.gitignore`。MCP 工具 `voice_history` / 命令 `av history` 返回 Markdown 纪要和当天 `.md` 文件路径；服务没在运行时直接读当天的 JSONL，不会把服务拉起来。

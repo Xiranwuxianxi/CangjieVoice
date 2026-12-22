@@ -20,6 +20,34 @@ def _to_i16(x: np.ndarray) -> np.ndarray:
     return (np.clip(x, -1, 1) * 32767).astype(np.int16)
 
 
+class Resampler:
+    """把一块一块的声音连续地换采样率：块与块之间接得上，不丢点也不多点（丢了的话，参考信号会越来越对不上麦克风）。"""
+
+    TAPS, PHASES = 32, 256
+
+    def __init__(self, src: int, dst: int):
+        self.step = src / dst
+        cut = min(1.0, dst / src) * 0.95
+        k = np.arange(self.TAPS) - self.TAPS // 2 + 1
+        d = k[None, :] - (np.arange(self.PHASES + 1) / self.PHASES)[:, None]
+        w = np.sinc(d * cut) * cut * np.cos(np.clip(d / self.TAPS, -0.5, 0.5) * np.pi) ** 2
+        self.table = (w / w.sum(axis=1, keepdims=True)).astype(np.float32)
+        self.rest = np.zeros(self.TAPS, np.float32)
+        self.at = float(self.TAPS // 2)      # 下一个输出点落在 rest 里的位置
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        buf = np.concatenate([self.rest, np.asarray(x, np.float32)])
+        n = max(0, int(np.ceil((len(buf) - self.TAPS // 2 - self.at) / self.step)))
+        pos = self.at + np.arange(n) * self.step
+        whole = pos.astype(np.int64)
+        phase = np.rint((pos - whole) * self.PHASES).astype(np.int64)
+        idx = whole[:, None] + np.arange(self.TAPS)[None, :] - self.TAPS // 2 + 1
+        out = np.einsum("ij,ij->i", buf[idx], self.table[phase]) if n else np.zeros(0, np.float32)
+        drop = max(0, int(self.at + n * self.step) - self.TAPS // 2)
+        self.rest, self.at = buf[drop:], self.at + n * self.step - drop
+        return out.astype(np.float32)
+
+
 class EchoCanceller:
     def __init__(self, delay_ms: int = 60, ns: bool = True):
         self.apm = rtc.AudioProcessingModule(echo_cancellation=True, noise_suppression=ns,

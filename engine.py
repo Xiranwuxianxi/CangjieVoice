@@ -40,12 +40,12 @@ def _p(*parts) -> str:
     return str(p)
 
 
-def make_vad(min_silence: float = MIN_SILENCE) -> sherpa_onnx.VoiceActivityDetector:
+def make_vad(min_silence: float = MIN_SILENCE, min_speech: float = 0.25, threshold: float = 0.5) -> sherpa_onnx.VoiceActivityDetector:
     cfg = sherpa_onnx.VadModelConfig()
     cfg.silero_vad.model = _p("silero_vad.onnx")
-    cfg.silero_vad.threshold = 0.5
+    cfg.silero_vad.threshold = threshold
     cfg.silero_vad.min_silence_duration = min_silence  # 说完后静音多久算一句结束
-    cfg.silero_vad.min_speech_duration = 0.25
+    cfg.silero_vad.min_speech_duration = min_speech
     cfg.silero_vad.max_speech_duration = 20
     cfg.sample_rate = SR
     cfg.num_threads = 1

@@ -99,8 +99,17 @@ def agent_openai(text: str, history: list):
 
 
 # ---------------- 播放器 ----------------
+OUT_BLOCK, OUT_LATENCY = 512, 0.08      # 每次交给声卡多少、声卡里最多压多少秒：压得越多，叫停之后越要拖着说完
+
+
 class Player:
-    """往扬声器推音频；out_path 不为空时改为写文件（无声测试用）。"""
+    """往扬声器推音频；out_path 不为空时改为写文件（无声测试用）。
+
+    pause()/resume()：先别出声，但没说完的留着；接着说时倒回一点点，不从半个字开始。"""
+
+    REWIND, PAUSE_MAX = 0.25, 6.0      # 接着说时倒回多少秒；最多停多久（麦克风那边出了岔子也不会一直哑着）
+    paused, paused_n = False, 0
+    past = np.zeros(0, np.float32)     # 刚放过的一小段
 
     def __init__(self, sr: int, out_path: str = "", on_played=None, volume: float = 1.0):
         self.sr, self.buf, self.lock = sr, np.zeros(0, np.float32), threading.Lock()
@@ -110,7 +119,8 @@ class Player:
         self.out_path, self.rec = out_path, []
         if out_path:
             return
-        self.stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32", callback=self._cb, blocksize=1024)
+        self.stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32", callback=self._cb,
+                                      blocksize=OUT_BLOCK, latency=OUT_LATENCY)
         self.stream.start()
 
     @staticmethod
@@ -129,7 +139,11 @@ class Player:
 
     def _cb(self, out, frames, *_):
         with self.lock:
-            n = min(frames, len(self.buf))
+            if self.paused:
+                self.paused_n += frames
+                if self.paused_n > self.PAUSE_MAX * self.sr:
+                    self._go_on()
+            n = 0 if self.paused else min(frames, len(self.buf))
             vol = self.volume
             if n:
                 chunk = self.buf[:n]
@@ -137,6 +151,8 @@ class Player:
                     chunk = np.clip(chunk * vol, -1.0, 1.0)
                 out[:n, 0] = chunk
             out[n:, 0] = 0
+            if n:
+                self.past = np.concatenate([self.past, self.buf[:n]])[-int(self.REWIND * self.sr):]
             self.buf = self.buf[n:]
             if n:
                 self.last_audio = time.perf_counter()
@@ -154,7 +170,21 @@ class Player:
 
     def stop(self):
         with self.lock:
-            self.buf = np.zeros(0, np.float32)
+            self.buf, self.past, self.paused = np.zeros(0, np.float32), np.zeros(0, np.float32), False
+
+    def pause(self):
+        with self.lock:
+            self.paused, self.paused_n = True, 0
+
+    def _go_on(self):
+        if len(self.buf):
+            self.buf = np.concatenate([self.past, self.buf])
+        self.past, self.paused = np.zeros(0, np.float32), False
+
+    def resume(self):
+        with self.lock:
+            if self.paused:
+                self._go_on()
 
     def busy(self, tail: float = 0.3) -> bool:
         """正在播放，或刚播完 tail 秒内（扬声器余音还可能被麦克风收进来）。"""

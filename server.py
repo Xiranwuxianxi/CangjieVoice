@@ -116,6 +116,12 @@ def env_float(name: str, default: float, lo: float, hi: float) -> float:
 BARGE_DELAY = env_float("AV_BARGE_DELAY", 0.25, 0.0, 5.0)
 BARGE_WINDOW = env_float("AV_BARGE_WINDOW", 0.22, 0.05, 2.0)
 BARGE_RMS = env_float("AV_BARGE_RMS", 0.004, 0.0, 1.0)
+HUSH_THR = env_float("AV_HUSH_THR", 0.2, 0.05, 0.95)     # 先闭嘴（暂停）：有多像人声才算。比真打断松，因为停错了还能接着说
+HUSH_RMS = env_float("AV_HUSH_RMS", 0.001, 0.0, 1.0)      # 同上：要多大的声音
+HUSH_AGAIN = 1.5      # 刚停错过一次：这几秒里要有真打断那么大的声音才再停，免得一卡一卡
+YIELD_MAX = 4.0       # 要开口时他正在说：最多等他这么久
+HUSH_CONFIRM = env_float("AV_HUSH_CONFIRM", 0.35, 0.05, 2.0)  # 闭嘴之后还听得到他说话这么久，就是真插话：不再接着说
+HUSH_RESUME = env_float("AV_HUSH_RESUME", 0.45, 0.1, 3.0)     # 闭嘴之后安静了这么久、也没听出话来：接着说
 EARLY_SILENCE = env_float("AV_EARLY_SILENCE", 0.12, 0.05, 2.0)  # 停顿多久就先识别着；不小于断句静音时等于关掉
 EARLY_SLACK = int(engine.SR * 0.1)  # 提前识别的那段和最终断出来的句子，起止相差在这以内才算同一句
 THINK_ACK_S = 0.85  # 默认承接延迟（秒）；实际取 settings.smart_ack.delay_s，环境变量 AV_THINK_ACK_S 优先
@@ -377,6 +383,7 @@ class VoiceService:
         with ThreadPoolExecutor(2) as pool:  # 听和说的模型同时载入：实测 8~10 秒 → 4.5 秒
             rec, voice = pool.submit(self._load_asr, a.threads), pool.submit(Voice, a.tts, a.threads, None)
             self.vad = engine.make_vad()
+            self.barge_vad = engine.make_vad(0.1, 0.06, HUSH_THR)
             self.early_vad = engine.make_vad(EARLY_SILENCE) if EARLY_SILENCE < engine.MIN_SILENCE else None
             self.rec, self.voice = rec.result(), voice.result()
         self.load_s = time.perf_counter() - t
@@ -445,6 +452,11 @@ class VoiceService:
         # 麦克风状态（process_chunk 用）与 ASR 工作线程
         self.ring = RingBuffer(engine.SR * 30)
         self.speech_run = 0
+        self.barge_vad = None     # 只管“是不是有人开口了”的断句器：0.06 秒就给信号，专门用来先闭嘴
+        self.voice_hot = False    # 它此刻听到人声没有
+        self.words_n = 0          # 收下了他几句话：等他说完以后，看有没有新的话
+        self.resumed_at = -99.0   # 上一次停错了、又接着说，是什么时候
+        self.hushed_at = self.hot_at = 0.0    # 什么时候闭的嘴、最近一次听到人声
         self.last_check = 0.0
         self.level_t = 0.0
         self.asr_q: queue.PriorityQueue = queue.PriorityQueue()
@@ -590,10 +602,14 @@ class VoiceService:
         pct = round(v * 100)
         return "我的声音已静音。" if pct == 0 else f"好的，我的音量已调到百分之{pct}。"
 
+    _to_16k = None
+
     def _played(self, x: np.ndarray):
         """扬声器回调：把实际播出的声音降到 16k 交给回声消除。"""
-        n = int(len(x) * engine.SR / self.voice.sr)
-        self.aec.far(np.interp(np.arange(n) * self.voice.sr / engine.SR, np.arange(len(x)), x).astype(np.float32))
+        if self._to_16k is None:
+            from aec import Resampler
+            self._to_16k = Resampler(self.voice.sr, engine.SR)
+        self.aec.far(self._to_16k(x))
 
     @property
     def full_duplex(self) -> bool:
@@ -730,6 +746,10 @@ class VoiceService:
             chunk = self.aec.near(chunk)
             if not len(chunk):
                 return
+        if self.muted or self.ptt_buf is not None or self.mode == "ptt":
+            self.voice_hot = self.user_speaking = False
+            if self.player is not None and self.player.paused:
+                self.player.resume()
         if self.muted:
             return
         now = time.perf_counter() if now is None else now
@@ -756,6 +776,7 @@ class VoiceService:
                 self.player.stop()
         if speech and (self.listeners or self._direct_brain_alive() or time.time() - self.last_listen < ACTIVE_WINDOW or self.ducker.config.idle):
             self.ducker.touch("user_vad", ttl_s=0.2)
+        self._hush(chunk, speaking, now)
         self.speech_run = self.speech_run + len(chunk) if speaking and speech else 0
         if (self.full_duplex and speaking and not self.interrupt.is_set() and self.speech_run > engine.SR * BARGE_WINDOW
                 and time.time() - self.say_start > BARGE_DELAY):
@@ -780,6 +801,51 @@ class VoiceService:
                 seg = np.concatenate([self.ring.read(pre_from, start), seg])
             same = early is not None and abs(early["start"] - start) <= EARLY_SLACK and abs(early["end"] - end) <= EARLY_SLACK
             self.submit_segment(seg, engine.MIN_SILENCE, early if same else None)
+
+    def _hush(self, chunk: np.ndarray, speaking: bool, now: float):
+        """正说着，一听到有人开口就先闭嘴（暂停）。闭嘴后没有回声了，还听得到人声就是真插话；只是咳一声、碰一下，就接着说。"""
+        if self.barge_vad is None:
+            return
+        self.barge_vad.accept_waveform(chunk)
+        while not self.barge_vad.empty():
+            self.barge_vad.pop()
+        near = self.ring.last(int(engine.SR * 0.1))
+        rms = float(np.sqrt(np.mean(near ** 2))) if len(near) else 0.0
+        hot = bool(self.barge_vad.is_speech_detected())
+        self.voice_hot = hot and rms >= BARGE_RMS
+        if self.voice_hot:
+            self.hot_at = now
+        if self.player.paused:      # 这时候自己没出声：还有动静，就只能是他
+            if self.voice_hot and now - self.hushed_at >= HUSH_CONFIRM and self.speaking_agent and not self.interrupt.is_set():
+                self.trigger_interrupt("vad")
+            elif (not self.voice_hot and now - max(self.hot_at, self.hushed_at) >= HUSH_RESUME and not self.user_speaking
+                    and self.vad.empty() and not self.asr_q.unfinished_tasks):
+                self.resumed_at = now
+                self.player.resume()
+            return
+        need = BARGE_RMS if now - self.resumed_at < HUSH_AGAIN else HUSH_RMS
+        if hot and rms >= need and speaking and self.full_duplex and self.speaking_agent and not self.interrupt.is_set():
+            self._pause_for_user(now)
+
+    def _pause_for_user(self, now: float):
+        self.player.pause()
+        self.hushed_at = now
+        self.emit("hush")
+
+    def _yield_to_user(self, text: str) -> bool:
+        """要开口时他正在说：等他说完。等到了新的话，手上这句就过时了，返回 False（不念）。"""
+        def talking():
+            return not self.muted and self.ptt_buf is None and (self.user_speaking or self.voice_hot)
+        if not talking():
+            return True
+        n, end = self.words_n, time.monotonic() + YIELD_MAX
+        self._synth_ahead(text)      # 等的时候先合成好，他一停就能接上
+        while talking() and time.monotonic() < end:
+            time.sleep(0.02)
+        end = time.monotonic() + 1.0
+        while self.asr_q.unfinished_tasks and self.words_n == n and time.monotonic() < end:
+            time.sleep(0.02)
+        return self.words_n == n
 
     def _recognize_early(self, chunk: np.ndarray, pre: int, speaking: bool):
         """停顿 EARLY_SILENCE 秒就把“到目前为止的这句”先识别一遍；真说完了直接用结果，没说完就作废，不影响断句。"""
@@ -1074,8 +1140,8 @@ class VoiceService:
         """立即停播并开一个归属窗口：grace 秒内落地的用户整句都交给被打断的 agent。"""
         self._cancel_think_ack()
         agent = self.speaking_agent
+        self.interrupt.set()      # 先立牌子再清空：反过来的话，正好这一瞬间推进来的下一句会漏网、整句念完
         self.player.stop()
-        self.interrupt.set()
         self._clear_say_queue()
         with self.heard_lock:
             self.interrupt_epoch += 1
@@ -1133,6 +1199,10 @@ class VoiceService:
         if near_say and not quick and self.is_echo(text):
             self.emit("echo", text=text)  # 识别结果几乎都是 agent 自己刚说的话：残留回声，丢弃
             return
+        self.words_n += 1
+        if self.speaking_agent and not self.interrupt.is_set():
+            self.trigger_interrupt(text)      # 前面没赶上停（短、或被回声盖住），现在听懂了他在说话：马上停
+            owner = self.interrupt_owner()
         if owner and (not self._direct_routing_active() or owner == DIRECT_AGENT):
             where = self.deliver_interrupt_text(text)  # 打断窗口内：交给被打断的 agent，绝不丢
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, interrupt=where)
@@ -1361,6 +1431,11 @@ class VoiceService:
         text = self.speakable(text)
         pieces = split_speech(text)
         with self.say_lock:
+            if not self._yield_to_user(raw):      # 他又说了新的：这句不念了，窗口和记录里还看得到
+                self.emit("agent", agent=agent, text=text)
+                if record:
+                    self.history.add("agent", raw, agent=agent)
+                return {"interrupted": True, "heard": None}
             self.interrupt.clear()
             with self.heard_lock:
                 self.heard_during_say = None
@@ -1415,12 +1490,16 @@ class VoiceService:
                     if first and self.last_user_end and time.perf_counter() - self.last_user_end < 120:
                         self.emit("latency", agent=agent, s=round(time.perf_counter() - self.last_user_end, 2))
                         self.last_user_end = 0.0
+                    if first and self.aec is not None and self.voice_hot:      # 合成的工夫他开口了：先按住，听清是不是真的
+                        self._pause_for_user(time.perf_counter())
                     first = False
                     self.player.push(x)
                     self.played_s += len(x) / self.voice.sr
                 while self.player.busy(0) and not self.interrupt.is_set() and not self.a.out:
                     time.sleep(0.03)
             finally:
+                if self.interrupt.is_set():
+                    self.player.stop()
                 self.ducker.release("agent_say")
                 self.speaking_agent = ""
                 self.say_end = time.time()
@@ -1460,11 +1539,6 @@ class VoiceService:
             agent, text = item[0], item[1]
             record = item[2] if len(item) > 2 else True
             try:
-                deadline = time.monotonic() + 0.35
-                while getattr(self, "user_speaking", False) and time.monotonic() < deadline:
-                    time.sleep(0.025)
-                if getattr(self, "user_speaking", False):
-                    continue
                 r = self.say(agent, text, record=record)
                 if r.get("heard"):  # 没人在等这次播报的结果：用户插的话交给下一次 listen
                     self.queue_utterance(r["heard"])
