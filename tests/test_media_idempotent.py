@@ -1,12 +1,15 @@
 """播放 / 暂停幂等 + 点开视频后按真实播放状态立即完成 + 操作结果短播报。纯离线（假媒体会话）。"""
 from __future__ import annotations
 
+import os
+import tempfile
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))  # 测试不写进真实对话记录
 import fast_chat  # noqa: E402
 from desktop import runner as runner_mod  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402

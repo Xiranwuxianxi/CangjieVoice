@@ -1,6 +1,7 @@
 """按名字切浏览器标签页（零模型）+ 噪音静默 + 执行轨迹。纯离线。"""
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))  # 测试不写进真实对话记录
 import fast_chat  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402

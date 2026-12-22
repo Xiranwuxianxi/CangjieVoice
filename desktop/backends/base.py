@@ -233,8 +233,15 @@ def downscale_rgb(pixels, max_side: int = OBSERVE_MAX_SIDE) -> Tuple[np.ndarray,
     r0 = np.minimum((np.arange(th) * sh / th).astype(np.intp), sh - 1)
     c0 = np.minimum((np.arange(tw) * sw / tw).astype(np.intp), sw - 1)
     r1, c1 = np.minimum(r0 + 1, sh - 1), np.minimum(c0 + 1, sw - 1)
-    acc = src[r0][:, c0].astype(np.uint16) + src[r1][:, c1] + src[r0][:, c1] + src[r1][:, c0]
-    return np.ascontiguousarray((acc // 4).astype(np.uint8)), tw / float(w)
+    out = np.empty((th, tw, 3), np.uint8)
+    for i in range(0, th, 16):  # 先加上下两行、再加左右两列，一次 16 行（留在 CPU 缓存里）：结果逐像素相同，约快 3 倍
+        rows = src[r0[i:i + 16]].astype(np.uint16)
+        rows += src[r1[i:i + 16]]
+        acc = np.take(rows, c0, axis=1)
+        acc += np.take(rows, c1, axis=1)
+        acc >>= 2
+        out[i:i + 16] = acc
+    return out, tw / float(w)
 
 
 # 5×7 点阵：# 与 0–9（SoM 角标只需要这 11 个字符）

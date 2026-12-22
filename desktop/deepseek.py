@@ -27,6 +27,8 @@ import json
 import os
 import re
 import secrets
+import select
+import socket
 import ssl
 import threading
 import time
@@ -248,8 +250,26 @@ def frame_image(frame: ScreenFrame, max_side: int = MAX_IMAGE_SIDE, image_format
                 quality: int = JPEG_QUALITY, elements: Optional[ElementTable] = None,
                 annotate: bool = False) -> Optional[Tuple[str, bytes]]:
     """给模型的截图 → (mime, bytes)。image_format=auto/jpeg 时优先 JPEG（体积更小、上传更快），
-    没有可用编码器或编码失败时无缝回退 PNG；png 时与旧行为一致。"""
+    没有可用编码器或编码失败时无缝回退 PNG；png 时与旧行为一致。
+    同一帧、同样的参数和控件只压一次（用户停顿时就先压好了，正式请求直接拿）。"""
     fmt = (image_format or "png").lower()
+    marks = tuple((e.id, e.bounds, e.enabled, e.role) for e in elements) if annotate and elements else ()
+    key = (max_side, fmt, quality, marks)
+    with _IMAGE_LOCK:
+        ready = getattr(frame, "_model_image", None)
+        if ready is None or ready[0] != key:
+            ready = (key, _encode_frame(frame, max_side, fmt, quality, elements, annotate))
+            try:
+                frame._model_image = ready
+            except AttributeError:
+                pass
+    return ready[1]
+
+
+_IMAGE_LOCK = threading.Lock()
+
+
+def _encode_frame(frame: ScreenFrame, max_side: int, fmt: str, quality: int, elements, annotate: bool):
     if annotate and frame.pixels is not None and elements:
         from .backends.base import downscale_rgb, annotate_som, encode_jpeg_rgb, encode_png_rgb
         img, _scale = downscale_rgb(np.asarray(frame.pixels), max_side)
@@ -406,6 +426,9 @@ _RETRYABLE = (http.client.RemoteDisconnected, http.client.CannotSendRequest, htt
               http.client.BadStatusLine, BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
+IDLE_TRUST_S = 45.0  # 闲置更久的连接可能已被中间设备悄悄断开，提前换一条
+
+
 class KeepAliveTransport:
     """持久化 HTTP(S) 连接池（标准库 http.client）：同一主机复用 TCP+TLS 连接，省掉每轮握手。
 
@@ -447,7 +470,7 @@ class KeepAliveTransport:
             pool = self._idle.get(key) or []
             while pool:
                 conn = pool.pop()
-                if conn.sock is not None:
+                if self._usable(conn):
                     conn.timeout = timeout
                     try:
                         conn.sock.settimeout(timeout)
@@ -467,7 +490,58 @@ class KeepAliveTransport:
             if len(pool) >= self.max_idle:
                 conn.close()
             else:
+                conn.idle_since = time.monotonic()
+                self._keep_open(conn.sock)
                 pool.append(conn)
+
+    @staticmethod
+    def _keep_open(sock) -> None:
+        """闲置时让系统每 30 秒探一下（空包，不含内容）：路由器不会悄悄断开，真断了也能马上发现。"""
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for name, v in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 5)):
+                if hasattr(socket, name):
+                    sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), v)
+        except (OSError, AttributeError, TypeError):
+            pass
+
+    @staticmethod
+    def _usable(conn) -> bool:
+        """空闲连接里不该有数据可读：有，就是对方已经关了它。"""
+        if conn.sock is None:
+            return False
+        try:
+            return not select.select([conn.sock], [], [], 0)[0]
+        except (OSError, ValueError):
+            return False
+        except TypeError:   # 不是真套接字（测试替身）
+            return True
+
+    def warm(self, url: str, timeout: float = 5.0) -> bool:
+        """用户刚开口就把连接建好（TCP+TLS 实测约 0.45 秒），等他说完直接发。不发任何内容；池里有能用的就不建。"""
+        if self.proxied(url):
+            return False
+        parts = urlsplit(url)
+        scheme = parts.scheme.lower()
+        if scheme not in ("http", "https"):
+            return False
+        key = (scheme, parts.hostname or "", parts.port or (443 if scheme == "https" else 80))
+        with self._lock:
+            pool = self._idle.get(key) or []
+            now = time.monotonic()
+            for c in [c for c in pool if not self._usable(c) or now - getattr(c, "idle_since", now) > IDLE_TRUST_S]:
+                pool.remove(c)
+                c.close()
+            if pool:
+                return False
+        conn = self._new(*key, timeout)
+        try:
+            conn.connect()
+        except (OSError, http.client.HTTPException):
+            conn.close()
+            return False
+        self.release(key, conn, True)
+        return True
 
     def close(self) -> None:
         with self._lock:
@@ -591,6 +665,18 @@ class DeepSeekFlashPlanner:
         if c.thinking:
             payload["thinking"] = {"type": c.thinking}
         return payload
+
+    def warm(self) -> bool:
+        """提前连好模型服务（不发内容）。"""
+        c = self.config
+        return bool(c.api_key and c.keep_alive and not self._custom_urlopen and self.transport.warm(c.endpoint))
+
+    def prepare(self, frame: ScreenFrame, elements: ElementTable, scene=None) -> None:
+        """提前把截图标好、压好；同一帧正式规划时直接用。"""
+        c = self.config
+        if c.vision and frame.pixels is not None:
+            frame_image(frame, c.max_image_side, c.image_format, c.jpeg_quality,
+                        _without_listed_tabs(elements, scene), c.annotate_som)
 
     def stream(self, req: PlanRequest) -> PlanStream:
         if not self.config.api_key:

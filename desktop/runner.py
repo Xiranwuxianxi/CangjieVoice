@@ -30,6 +30,8 @@ from . import forms
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
+from . import window_words
+from .apps import candidate_names, norm_key
 from .backends.base import DesktopBackend
 from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
 from .deepseek import PlannerError, PlanRequest
@@ -129,14 +131,19 @@ def open_query(text: str) -> Optional[str]:
     return q if len(_tab_norm(q)) >= (2 if bring else 3) else None
 
 
+def _app_part(title: str) -> str:
+    """窗口标题里的程序名（“作业.docx - Word”的 Word）；没有分隔就是整个标题。"""
+    return re.split(r"\s+[-–—|·]\s+", str(title or "").strip())[-1]
+
+
 def _names_it(query: str, name: str) -> bool:
     """名字里确实有用户说的那个词（字面、中英文名对应，或整句读音对上），比 tab_score 严。"""
     q, n = _tab_norm(phonetic.canon(query)), _tab_norm(phonetic.canon(name))
     return bool(q) and (q in n or phonetic.score(q, n) >= 0.9 or phonetic.cross_score(query, name) >= 0.9)
 
 
-# 说“打开 / 切到”的话，点完要看结果才能说做好了
-_NEEDS_LOOK = re.compile(r"打开|切到|切换到|切回|回到|进入|跳到|点开")
+# 说“打开 / 切到 / 关掉”的话，点完要看结果才能说做好了
+_NEEDS_LOOK = re.compile(r"打开|切到|切换到|切回|回到|进入|跳到|点开|关掉|关闭|关上|关了|收起")
 _NOT_CLAIM = re.compile(r"[？?]|没|不|找不到|哪")
 
 TAB_MIN_SCORE = 0.5
@@ -438,6 +445,7 @@ class DesktopRunner:
         self.media = None
         self.audible = None   # callable(进程名) → 是否真在出声（desktop.media.audible）；只作“在播”的正面证据
         self.media_poll_s = MEDIA_POLL_S
+        self._minimized = 0  # 刚按用户的话收起来的窗口：接着说“恢复窗口”时指的是它
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.dialogue: List[Tuple[str, str]] = []  # 最近几轮 (用户原话, 助手回复)，由语音大脑在每次 run 前更新
         self.max_rounds = max_rounds
@@ -555,6 +563,13 @@ class DesktopRunner:
         """(帧, 元素表)。热帧缓存新鲜时 < 5ms 直接返回；force=True 或缓存过期 / 被动作标脏时重新截屏。"""
         return self.frame_cache.get(force=force)
 
+    def prepare(self) -> None:
+        """用户刚停顿、还没确定说完：先截屏、读控件、压好图。说完后这一帧还新鲜就直接用，不新鲜会照常重截。"""
+        frame, elements = self.observe()
+        ready = getattr(self.planner, "prepare", None)
+        if ready is not None:
+            ready(frame, elements, self._scene())
+
     def invalidate_frame(self) -> None:
         """界面可能已变化（执行了写操作）：立即标脏，下一次 observe() 必拿新帧。"""
         self.frame_cache.invalidate()
@@ -614,6 +629,9 @@ class DesktopRunner:
             use_instant = False
         if fast is not None:
             return fast
+        win = None if self.retry else self._window_fast(text, rep, mode, t0)
+        if win is not None:
+            return win
         tab = self._tab_fast(text, rep, mode, t0)
         if tab is not None:
             return tab
@@ -837,6 +855,44 @@ class DesktopRunner:
         rep.route = "scene"
         rep.done = f"没看到开着的{kind}。" if not short else f"开着{len(names)}个{kind}：" + "、".join(short[:4]) + ("，还有别的。" if len(short) > 4 else "。")
         return True
+
+    def _window_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
+        """“把当前窗口最小化”“关掉记事本”：窗口对得上唯一一个就直接做并核对，不截图、不问大模型。"""
+        want = window_words.parse(text) if mode.executes else None
+        sc = self._scene() if want is not None else None
+        if sc is None:
+            return None
+        op, name = want
+        if name == window_words.HERE:
+            hits = [w for w in sc.windows if w.foreground]
+            if op == "restore":  # “恢复窗口”：刚收起来的那个优先
+                hits = [w for w in sc.windows if w.hwnd == self._minimized and w.minimized] or hits
+        elif re.fullmatch(r"(?:那个)?浏览器", name):
+            hits = [w for w in sc.windows if any(t.hwnd == w.hwnd for t in sc.tabs)]
+        else:
+            alias = {norm_key(n) for n in candidate_names(name)}
+            hits = [w for w in sc.windows if norm_key(re.sub(r"\.exe$", "", w.process, flags=re.I)) in alias
+                    or _names_it(name, _app_part(w.title))]
+            if op == "close" and any(_names_it(name, t.name) for t in sc.tabs):
+                return None  # 说的更像浏览器里的某一页：别把整个浏览器关了
+        if len(hits) != 1:
+            return None
+        w = hits[0]
+        ctx = _Ctx(self, rep, mode, ScreenFrame(1, 1, platform=getattr(self.backend, "platform", None) or Platform.current(),
+                                                window_title=w.title, process_name=w.process), ElementTable(), t0)
+        ctx.scene = sc
+        verb = "go" if op == "restore" and w.minimized else op
+        ctx.handle(ActionCommand(verb=verb, text=w.ref, label=w.title[:60], raw=f"{verb} {w.ref}", source="tab"))
+        rep.route = "window"
+        rep.timing["window_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        res = rep.results[-1]
+        if res.status == "executed":
+            self._minimized = w.hwnd if op == "minimize" else 0
+            rep.done = {"minimize": "收起来了。", "maximize": "放大了。", "close": "关掉了。"}.get(op, "恢复了。")
+        elif op == "close" and res.status == "error":  # 常见原因：程序弹了“要不要保存”
+            res.status = "executed"
+            rep.done = "还没关上，看看它是不是在问保存。"
+        return rep
 
     def _bring_window(self, name: str, sc: Scene, rep: RunReport, t0: float) -> bool:
         """“把语雀调出来”：名字确实对上唯一一个窗口时直接切过去。"""
@@ -1496,7 +1552,8 @@ class _Ctx:
         """点完之后有没有真凭据：窗口标题变成了用户说的东西；或者点的是名字对得上的控件而且画面变了。"""
         before = self.frame.window_title
         el = self.elements.get(cmd.element_id) if cmd.element_id is not None else None
-        named = el is not None and phonetic.related(said, el.name)
+        named = el is not None and (phonetic.related(said, el.name)
+                                    or bool(_WANT_CLOSE.search(said) and _CLOSE_MARK.fullmatch(el.name.strip())))
         end = time.perf_counter() + 0.6
         while True:
             fg = self.r._foreground_fast()

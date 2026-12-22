@@ -673,8 +673,9 @@ class WindowsBackend(DesktopBackend):
                 return False
             check = lambda: not u.IsWindow(hwnd) or not u.IsWindowVisible(hwnd)  # noqa: E731
         else:
-            u.ShowWindow(hwnd, SW_MINIMIZE if op == "minimize" else SW_MAXIMIZE)
-            check = (lambda: bool(u.IsIconic(hwnd))) if op == "minimize" else (lambda: bool(u.IsZoomed(hwnd)))
+            u.ShowWindow(hwnd, {"minimize": SW_MINIMIZE, "restore": SW_RESTORE}.get(op, SW_MAXIMIZE))
+            check = {"minimize": lambda: bool(u.IsIconic(hwnd)),
+                     "restore": lambda: not u.IsIconic(hwnd) and not u.IsZoomed(hwnd)}.get(op, lambda: bool(u.IsZoomed(hwnd)))
         end = time.monotonic() + 1.5
         while time.monotonic() < end:
             if check():

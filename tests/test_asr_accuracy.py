@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 import asr_homophone  # noqa: E402
 import asr_names  # noqa: E402
 import engine  # noqa: E402
+os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))  # 测试不写进真实对话记录
 import fast_chat  # noqa: E402
 import server  # noqa: E402
 import talk  # noqa: E402
@@ -329,6 +330,14 @@ class EarlyRecognitionTests(unittest.TestCase):
         s = self.make({8: [(1600, 8000)]}, {6: [(1600, 8000)]})
         heard, calls = self.run_all(s, 9, drain_each=False)
         self.assertEqual((heard, calls), ([None], []))  # 正式识别优先；提前识别那份已经作废，不再白算
+
+    def test_tells_the_brain_when_speech_starts_and_pauses(self):
+        s = self.make({8: [(1600, 8000)]}, {6: [(1600, 8000)]})
+        s.vad.is_speech_detected = lambda: 2 <= s.vad.i < 8
+        q = s.subscribe()
+        self.run_all(s, 9)
+        got = [e["stage"] for e in list(q.queue) if e["type"] == "hear"]
+        self.assertEqual(got, ["speech", "pause"])
 
     def test_not_used_while_speaking(self):
         s = self.make({}, {2: [(0, 1600)]})

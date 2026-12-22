@@ -340,8 +340,8 @@ class ElementTable:
 # ---------------------------------------------------------------- 动作
 
 WRITE_VERBS = frozenset({"click", "double", "move", "drag", "scroll", "type", "press", "open", "focus",
-                         "go", "minimize", "maximize", "close"})  # 后四个作用于窗口 W2 / 标签页 T5
-SCENE_VERBS = frozenset({"go", "minimize", "maximize", "close"})
+                         "go", "minimize", "maximize", "restore", "close"})  # 后五个作用于窗口 W2 / 标签页 T5
+SCENE_VERBS = frozenset({"go", "minimize", "maximize", "restore", "close"})
 ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think"}
 
 

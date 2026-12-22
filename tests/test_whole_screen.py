@@ -1,6 +1,8 @@
 """看得见整个桌面（所有窗口 / 标签页 / 任务栏）、英文听成中文也能对上、用户重复就换办法。纯离线。"""
 from __future__ import annotations
 
+import os
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -9,8 +11,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))  # 测试不写进真实对话记录
 import fast_chat  # noqa: E402
-from desktop import apps, phonetic  # noqa: E402
+from desktop import apps, phonetic, window_words  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.backends.uia import BROWSER_TAB_CLASS  # noqa: E402
 from desktop.deepseek import SYSTEM_PROMPT, FakePlanner, PlanRequest, build_messages  # noqa: E402
@@ -51,7 +54,7 @@ class DeskFake(FakeBackend):
 
 def run(backend, text, *rounds, retry="", mode="drive"):
     planner = FakePlanner(list(rounds) or ['done "?"\n'])
-    r = DesktopRunner(backend, planner=planner, mode=mode, input_guard_ms=0, max_rounds=5, text_first="off")
+    r = DesktopRunner(backend, planner=planner, mode=mode, input_guard_ms=0, max_rounds=5, text_first="off", confirm=lambda cmd, why: True)
     r.retry = retry
     return r.run(text), planner
 
@@ -241,6 +244,16 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(seen, ["", "", ""])
 
 
+class ClosedForRealTests(unittest.TestCase):
+    """真实记录里：连着三次点同一个空白角落，每次都说“关掉了”。"""
+
+    def test_click_at_nothing_is_not_closed(self):
+        b = DeskFake()
+        rep, planner = run(b, "屏幕上那个小窗关掉它", 'click 990 990\ndone "关掉了。"\n', 'done "没找到那个小窗，它在哪？"\n')
+        self.assertEqual(len(planner.requests), 2)
+        self.assertNotIn("关掉了", rep.done)
+
+
 class EverydayQuestionTests(unittest.TestCase):
     def test_what_is_open_is_answered_from_the_list(self):
         b = DeskFake()
@@ -280,6 +293,52 @@ class EverydayQuestionTests(unittest.TestCase):
         self.assertEqual(self.close_case("把字幕打开一下", bar), (False, True))
         self.assertEqual(self.close_case("把右上角那个叉点掉", bar), (True, False))
         self.assertFalse(self.close_case("把字幕打开一下", UIElement(1, "button", "关闭", (500, 500, 40, 20), popup=True))[1])
+
+
+class WindowWordTests(unittest.TestCase):
+    """收放窗口的话：听懂就直接做；不是说窗口的绝不能碰。"""
+
+    def test_understood(self):
+        for said, want in (("把当前窗口最小化。", ("minimize", "")), ("将当前窗口最小化。当前窗口最小化。", ("minimize", "")),
+                           ("最小化", ("minimize", "")), ("帮我把这个窗口最大化一下", ("maximize", "")), ("最大化窗口", ("maximize", "")),
+                           ("把语雀最小化", ("minimize", "语雀")), ("关闭当前窗口", ("close", "")), ("把 Word 关掉吧。", ("close", "Word")),
+                           ("关掉语雀", ("close", "语雀")), ("恢复窗口", ("restore", "")), ("把这个窗口关了", ("close", ""))):
+            self.assertEqual(window_words.parse(said), want, said)
+
+    def test_left_alone(self):
+        for said in ("不要把浏览器关掉", "别关掉", "关掉", "把它关掉", "关闭这个标签页", "关掉这个网页", "把声音关掉", "把字幕关掉", "没关掉你。",
+                     "把悬浮窗关掉", "关掉所有窗口", "你把浏览器关掉了吗", "可以把浏览器关掉吗？", "把微信和语雀关掉", "把窗口最小化，然后打开微信", "打开语雀"):
+            self.assertIsNone(window_words.parse(said), said)
+
+    def test_done_without_model(self):
+        for said, op in (("把当前窗口最小化。", ("minimize", "作业.docx - Word")), ("把语雀关掉", ("close", "小记 · 语雀")),
+                         ("把浏览器最大化", ("maximize", "提示词精修 - 页问"))):
+            b = DeskFake()
+            rep, planner = run(b, said)
+            self.assertEqual((b.ops, planner.requests, rep.route), ([op], [], "window"), said)
+
+    def test_page_name_never_closes_the_browser(self):
+        b = DeskFake()
+        run(b, "把提示词精修关掉")
+        self.assertEqual(b.ops, [])
+
+    def test_close_that_did_not_happen_is_not_claimed(self):
+        rep, _ = run(DeskFake(works=False), "把语雀关掉")
+        self.assertIn("还没关上", fast_chat._report_text(rep, "好了。"))
+
+    def test_close_asks_when_confirmation_is_on(self):
+        b, asked = DeskFake(), []
+        r = DesktopRunner(b, planner=FakePlanner(['done "?"\n']), mode="drive", input_guard_ms=0,
+                          confirm=lambda cmd, why: asked.append(why) and False)
+        r.run("把语雀关掉")
+        self.assertEqual((len(asked), b.ops), (1, []))
+
+    def test_restore_brings_back_what_was_just_hidden(self):
+        b = DeskFake()
+        r = DesktopRunner(b, planner=FakePlanner(['done "?"\n']), mode="drive", input_guard_ms=0)
+        r.run("把语雀最小化")
+        r.run("恢复窗口")
+        self.assertEqual(b.ops, [("minimize", "小记 · 语雀"), ("go", "小记 · 语雀")])
 
 
 if __name__ == "__main__":

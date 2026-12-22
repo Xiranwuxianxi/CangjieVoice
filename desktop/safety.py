@@ -142,7 +142,7 @@ class SafetyGate:
                 return SafetyDecision("confirm", "L2", f"组合键 {'+'.join(cmd.keys)}：{why}")
         if cmd.verb == "close":
             return SafetyDecision("confirm", "L2", f"关闭窗口“{cmd.label[:20]}”")
-        if cmd.verb in ("go", "minimize", "maximize"):
+        if cmd.verb in ("go", "minimize", "maximize", "restore"):
             return SafetyDecision("allow", "L4", "只切换 / 收放窗口")
         if cmd.verb == "type" and cmd.text and ("\n" in cmd.text or "\r" in cmd.text):
             return SafetyDecision("confirm", "L2", "输入内容含换行，可能直接提交/发送")

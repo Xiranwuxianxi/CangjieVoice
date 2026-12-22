@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import os
 import argparse
 import http.client
 import json
@@ -26,6 +27,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))  # 测试不写进真实对话记录
 import fast_chat  # noqa: E402
 import server  # noqa: E402
 import talk  # noqa: E402

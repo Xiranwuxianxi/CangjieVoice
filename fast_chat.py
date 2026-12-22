@@ -506,6 +506,7 @@ class FastVoiceBrain:
     ):
         self.config = config or discover_config()
         self.transport = transport or KeepAliveTransport(max_idle=2)
+        self._runner_lock = threading.RLock()
         self.desktop_executor = desktop_executor
         self.control_fn = control_fn
         self.clock = clock
@@ -556,7 +557,16 @@ class FastVoiceBrain:
         )
         return DeepSeekFlashPlanner(dcfg, transport=self.transport)
 
+    def warm(self) -> bool:
+        """提前连好模型服务（不发内容）。"""
+        c = self.config
+        return bool(c.api_key and self.transport.warm(c.endpoint))
+
     def _get_desktop_runner(self):
+        with self._runner_lock:  # 启动时后台先载入，用户第一句话可能同时到
+            return self._load_desktop_runner()
+
+    def _load_desktop_runner(self):
         if self._desktop_runner is not None:
             return self._desktop_runner
         if self._runner is not None:
@@ -1001,6 +1011,77 @@ class ScreenWords:
         return True
 
 
+class HeadStart:
+    """用户还在说话时就先做准备，等他说完直接发请求。
+
+    开口（hear/speech）→ 把到模型服务的连接建好；停顿（hear/pause）→ 截屏、读控件、压图。
+    都不发送任何内容，截图只在内存里；说完后屏幕变了会照常重截。大脑在干活时什么都不做。"""
+
+    GAP = 0.8   # 两次提前截图至少隔这么久（一直有人声的环境里不能一直截）
+
+    def __init__(self, brain: "FastVoiceBrain", url: str, clock: Callable[[], float] = time.monotonic):
+        self.brain, self.url, self.clock = brain, url.rstrip("/"), clock
+        self._stop = threading.Event()
+        self._jobs: Dict[str, threading.Thread] = {}
+        self._looked = -1e9
+
+    def start(self) -> "HeadStart":
+        threading.Thread(target=self._loop, name="head-start", daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        self._run("warm", self._first)
+        while not self._stop.is_set():
+            try:
+                u = urllib.parse.urlsplit(self.url)
+                conn = http.client.HTTPConnection(u.hostname or "127.0.0.1", u.port or 8765, timeout=40)  # 服务每 15 秒发一次心跳
+                try:
+                    conn.request("GET", "/events")
+                    for line in conn.getresponse():
+                        if self._stop.is_set():
+                            return
+                        if line.startswith(b'data: {"type": "hear"'):
+                            self.on(json.loads(line[6:]).get("stage", ""))
+                finally:
+                    conn.close()
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            self._stop.wait(3.0)
+
+    def _first(self) -> None:
+        """启动后先把桌面那套东西载入好，第一句话就不用等它。"""
+        if self.brain.config.desktop_enabled:
+            self.brain._get_desktop_runner()
+        self.brain.warm()
+
+    def on(self, stage: str) -> None:
+        if self.brain.busy:
+            return
+        if stage == "speech":
+            self._run("warm", self.brain.warm)
+        elif stage == "pause" and self.brain.config.desktop_enabled and self.brain.config.desktop_always \
+                and self.clock() - self._looked >= self.GAP:
+            self._looked = self.clock()
+            self._run("look", lambda: self.brain._get_desktop_runner().prepare())
+
+    def _run(self, name: str, job: Callable[[], object]) -> None:
+        t = self._jobs.get(name)
+        if t is not None and t.is_alive():
+            return
+
+        def work():
+            try:
+                job()
+            except Exception as e:  # noqa: BLE001 —— 只是提前准备，失败了正式那次照常做
+                print(f"提前准备失败：{type(e).__name__}", flush=True)
+
+        t = self._jobs[name] = threading.Thread(target=work, name="head-start-" + name, daemon=True)
+        t.start()
+
+
 def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout: float = 100.0) -> None:
     import av
     av.ensure_server()
@@ -1027,6 +1108,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     words = ScreenWords(brain, lambda w: client.call("/control", {"action": "words", "value": w}, timeout=5.0)) if cfg.desktop_enabled else None
     if words is not None:
         words.start()
+    head = HeadStart(brain, av_url).start()
 
     def say_fn(text: str, wait: bool, record: bool) -> dict:
         return client.call("/say", {"agent": agent, "text": text, "wait": wait, "record": record},
@@ -1061,6 +1143,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     except KeyboardInterrupt:
         pass
     finally:
+        head.stop()
         if words is not None:
             words.stop()
         brain.close()

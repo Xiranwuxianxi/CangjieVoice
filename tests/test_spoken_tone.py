@@ -2,9 +2,12 @@
 """播报口吻：不说“已提交”这类系统腔、不连着重复、没做成的部分不能被省掉。"""
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace as NS
 
+os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))  # 测试不写进真实对话记录
 import fast_chat
 from desktop.deepseek import SYSTEM_PROMPT
 

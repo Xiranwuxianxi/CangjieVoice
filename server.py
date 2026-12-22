@@ -6,7 +6,7 @@
 接口（只监听 127.0.0.1）：
   GET  /health                        → {"ok":true}
   GET  /state                         → 当前状态
-  GET  /events                        → SSE 事件流（悬浮窗用）
+  GET  /events                        → SSE 事件流（悬浮窗用；大脑用其中的 hear 事件提前做准备）
   POST /say     {"text","agent"}      → 说完才返回 {"interrupted":bool,"heard":str|null}
   POST /say     {"text","agent","wait":false}
                                       → 校验后入后台播报队列立即返回 {"queued":true,"speaking":true,...}，
@@ -723,6 +723,8 @@ class VoiceService:
         self.ring.write(chunk)
         self.vad.accept_waveform(chunk)
         speech = self.vad.is_speech_detected()
+        if speech and not self.user_speaking:
+            self.emit("hear", stage="speech")   # 大脑借这段时间先连好模型服务
         self.user_speaking = bool(speech)
         if speech:
             self._cancel_think_ack()
@@ -768,6 +770,7 @@ class VoiceService:
                 continue
             job = {"start": self.early_start, "end": start + n, "text": None, "done": threading.Event()}
             self.early_job = job
+            self.emit("hear", stage="pause")    # 停顿了、多半说完了：大脑先看一眼屏幕
             self.start_asr_worker()
             self.asr_q.put((2, next(self.asr_seq), ("early", self.ring.read(self.early_start - pre, job["end"]), job)))
 

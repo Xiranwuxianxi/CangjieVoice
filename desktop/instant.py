@@ -126,6 +126,9 @@ class InstantRouter:
         if re.fullmatch(r"(?:最小化窗口|窗口最小化)", low):
             return InstantMatch("minimize-window", ["press win+down" if not mac else "press cmd+m"])
 
+        if re.fullmatch(r"(?:显示|回到|返回|看看?)桌面|(?:把)?(?:所有|全部)(?:的)?窗口(?:都|全部?)?(?:最小化|收起来)|最小化(?:所有|全部)(?:的)?窗口|show desktop", low):
+            return InstantMatch("show-desktop", ["press win+d" if not mac else "press f11"])
+
         # 媒体快捷键仅在浏览器或已知播放器的前台窗口中生效。
         media = browser or any(p in (proc or "").lower() for p in ("vlc", "potplayer", "mpv", "mplayer"))
         if media:
