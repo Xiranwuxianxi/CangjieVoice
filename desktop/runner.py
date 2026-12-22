@@ -1984,6 +1984,8 @@ class DesktopRunner:
                                    for r in round_results)
                 if not hit and not failed_write and not (rep.errors or rep.stopped or rep.diverged):
                     rep.timing["vision_upgrade"] = "look" if ctx.look else "no-hit"
+                    if rnd > 1:
+                        text_rounds = 99      # 中途光看字不够用：这件事后面都直接给截图，别来回多绕一趟
                     if not ctx.look:
                         self.remember(history, "[无图规划没有可执行的动作，改用截图]")
                     budget += 1  # 升级轮不占原本的轮数
@@ -2108,7 +2110,7 @@ class DesktopRunner:
                 now = self.read_page(ctx.frame, fresh=True)
                 fresh = [s for s in now.segs if ocr_key(s.text) not in was] if now is not None and was is not None else []
                 page = now if now is not None else page
-                if fresh and len(now.segs) >= 3:
+                if len(now.segs if now is not None else ()) >= 3 and (len(fresh) >= 2 or any(phonetic.related(said, s.text) for s in fresh)):
                     text_only, text_rounds = True, text_rounds + 1
                     self.remember(history, "[刚才那一下之后新出现的字：" + "、".join(s.text[:16] for s in fresh[:14]) + "]", NOTE_CHARS)
             if _SENDS.search(said) and not _TWICE.search(said) and any(c.verb == "type" for c in did) and any(c.verb == "press" and "enter" in c.keys for c in did):
