@@ -189,6 +189,24 @@ def stretch(x: np.ndarray, sr: int, speed: float) -> np.ndarray:
     return out / np.maximum(norm, 1e-3)
 
 
+def even_pauses(x: np.ndarray, sr: int, keep_ms: float = 140.0) -> np.ndarray:
+    """句子中间（逗号）的停顿收到差不多 0.14 秒。合成出来常有 0.2–0.3 秒，比句号还长，听着一顿一顿的。"""
+    f = max(1, int(sr * 0.01))
+    n = len(x) // f
+    if n < 30:
+        return x
+    quiet = np.sqrt(np.mean(x[:n * f].reshape(n, f) ** 2, axis=1)) < 0.006
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], quiet.astype(np.int8), [0]])))
+    keep, out, at = int(keep_ms / 10), [], 0
+    for a, b in zip(edges[::2], edges[1::2]):
+        if a == 0 or b == n or b - a <= keep + 2:
+            continue
+        out.append(x[at:(a + keep // 2) * f])
+        at = (b - (keep - keep // 2)) * f
+    out.append(x[at:])
+    return np.concatenate(out)
+
+
 class Voice:
     """语音合成封装：默认使用单一固定中英音色（如 kokoro），音色恒定不精分；
     仅在显式指定 name="auto" 时才按句是否含英文字母在 matcha / kokoro 之间切换。"""
@@ -251,7 +269,9 @@ class Voice:
     @classmethod
     def clean(cls, s: str) -> str:
         s = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"百分之\1", s)
-        s = re.sub(r"[*#`>_~|]+", "", s)  # Markdown 符号不念
+        s = re.sub(r"[*#`>_~|“”‘’「」『』《》【】\"]+", "", s)  # Markdown 符号、引号不念
+        s = re.sub(r"\s*(?:—+|–|…+|\.{3,})\s*(?=[\w])", "，", s)     # 破折号、省略号当逗号停一下
+        s = re.sub(r"[—–]+\s*$", "。", s)
         s = re.sub(r"(?<=[A-Za-z0-9])\.(?=[A-Za-z])", " dot ", s)  # notes.txt → notes dot txt
         for k, v in {
             "todo": "to do", "json": "jason", "github": "git hub", "README": "read me", "npm": "N P M",
@@ -306,7 +326,7 @@ class Voice:
             t = np.arange(int(len(x) * self.sr / au.sample_rate)) * au.sample_rate / self.sr
             x = np.interp(t, np.arange(len(x)), x).astype(np.float32)
         x = self.trim_edge_silence(x, self.sr)
-        return stretch(x, self.sr, speed) if native else x
+        return even_pauses(stretch(x, self.sr, speed) if native else x, self.sr)
 
 
 def wav_source(path: str, q: queue.Queue, done: threading.Event):

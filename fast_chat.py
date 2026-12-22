@@ -44,6 +44,7 @@ import finder  # noqa: E402
 import pc  # noqa: E402
 import power  # noqa: E402
 import reminders  # noqa: E402
+from desktop import chat as chatting  # noqa: E402
 from desktop import everyday  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
@@ -59,6 +60,7 @@ DEFAULT_SYSTEM_PROMPT = (
 )
 
 EXIT_RE = re.compile(r"^(?:结束语音|退出语音(?:模式)?|挂了吧|先挂了|关闭语音(?:对话)?)$")
+QUIT_RE = re.compile(r"^(?:那|请|帮我)?(?:把?你自己(?:给)?(?:关(?:掉|闭|了|上)?|退出)|(?:关掉|关闭|关了|退出)(?:你自己|仓颉|cangjie\s*voice|语音助手|(?:这个)?悬浮[窗球])|你(?:可以)?(?:退出|退下|关掉自己))(?:吧|了|呀|啊)*$", re.I)
 FIRST_CLAUSE_BREAK = re.compile(r"[，。！？；：,!?;:\n]")
 NEXT_CLAUSE_BREAK = re.compile(r"[。！？!?；;\n]")
 SOFT_CLAUSE_BREAK = re.compile(r"[，,、：:]")
@@ -218,6 +220,11 @@ _COMPLAIN = re.compile(
 _WRONG_NOW = re.compile(r"谁让你|谁叫你|没让你|没叫你|我(?:都|又|可)?没(?:说|让|叫|要)|不是这个|不要这个|别点|别买|不是购买|点错|弄错|搞错|怎么(?:又|点进)|关掉(?:这个|它)|我要(?:看|的)?就是|回去|退回去")
 LONG_RUN_S = 6.0         # 一件事做了这么久还没完，他又说了件明确的事：先听新的
 _EN_PLAIN = re.compile(r"\b(?:open|close|play|pause|resume|next|previous|search|find|show|go|click|type|scroll|please|what|why|how|who|where|when|which|can|could|would|is|are|do|does|hello|hi|hey|thanks?|thank|volume|mute|louder|help|tell|write|read|translate|start)\b", re.I)
+_MURMUR = re.compile(r"(?:(?:so|okay|ok|well|yeah|yep|um+|uh+|oh|ah|hmm+|mm+|right|and|but|the|you|i|it|let me see|let's see|i see|thank you(?: very much| so much)?|thanks|bye(?: bye)?|"
+                     r"one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty)[\s,.!?]*)+", re.I)      # 旁边视频里漏进来的，或把咳嗽、翻书听成了英文
+_FILLER = re.compile(r"^(?:(?:嗯+|呃+|额+|啊+|哦+|那个|就是)[，,。、\s]+)+(?=\S{2})")
+_VERB_ONLY = re.compile(r"^(?:你|请|帮我|把)*((?:最[小大]化|关闭|关掉|打开|切换?到|点击?|搜索?|播放|删除|还原|恢复)(?:一下)?)")
+_WHICH = re.compile(r"哪一?[个扇张条首部集篇页]|什么|哪里|哪儿|谁")
 _HINT = re.compile(r"(?:这|那)(?:里|儿)?是|是(?:一)?个|下拉|要先|得先|应该|你(?:得|要|先)|点开|往[上下]|滚")
 # 本来就会连着说好几遍的话（一直往下翻、下一个、再大声点）：重复不代表没做对
 _DICTATE = re.compile(r"^(?:帮我|请|再|然后|,|，)*(?:输入|写上|写|打字|打上|填上|填|键入|记下|搜索?|发送?)")
@@ -229,6 +236,15 @@ _AGAIN_OK = re.compile(r"翻|滚|滑|下一|上一|下个|上个|再|继续|快�
 _CLEAR_ALONE = re.compile(r"(?:请|麻烦|帮我|给我)*(?:(?:关闭|关掉|关了|刷新)(?:一下)?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)"
                           r"|把?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)(?:给我)?(?:关闭|关掉|关了|关上))(?:吧|了|一下)*")
 _CONTRAST = ("左右", "上下", "大小", "开关", "前后", "一二两三四五六七八九十百零0123456789", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _neat(text: str) -> str:
+    """去掉开头的“嗯，”；同一句连着说了两遍的只留一遍（“下一个、下一个”那种本来就要做两次的不动）。"""
+    s = _FILLER.sub("", text.strip())
+    parts = [p.strip() for p in re.split(r"(?<=[。.！!？?])\s*", s) if p.strip()]
+    if len(parts) == 2 and len(parts[0]) >= 5 and _gist(parts[0]) == _gist(parts[1]) and not _AGAIN_OK.search(parts[0]):
+        s = parts[0]
+    return s or text
 
 
 def _same_ask(a: str, b: str) -> bool:
@@ -315,7 +331,7 @@ def _report_text(report, fallback: str) -> str:
     if not getattr(report, "ok", True) and errors:
         return _trouble(errors[0])
     text = str(getattr(report, "done", "") or "")
-    if text and (getattr(report, "route", "") in ("scene", "office")
+    if text and (getattr(report, "route", "") in ("scene", "office", "message")
                  or any(getattr(getattr(r, "command", None), "verb", "") == "office" and getattr(r, "status", "") == "executed" for r in results)):
         return text  # “开着哪些窗口”问的就是这串名字，不能截短；Office 里核对到的结果也照原话说（“二级标题”别被当成内部用语删掉）
     if text and not executed and getattr(report, "route", "") == "planner" and not errors:
@@ -323,7 +339,7 @@ def _report_text(report, fallback: str) -> str:
     if not text and failed:
         return _trouble(getattr(failed[-1], "detail", ""))      # 前面几步做了，最后要点头的那步没做
     if not text and getattr(report, "route", "") == "planner" and executed and (getattr(report, "rounds", 0) or 0) > 1:
-        return "试了几步，不确定成没成。"  # 轮数用完也没给出结果：不能说“处理好了”
+        return "试了几步没看到结果。你看下屏幕，哪儿不对跟我说。"  # 轮数用完也没给出结果：不能说“处理好了”
     if not text:
         summary = getattr(report, "summary", None)
         text = str(summary() if callable(summary) else summary or "")
@@ -1424,7 +1440,8 @@ class FastVoiceBrain:
                 or self._ask is not None or self._sure is not None or self._sure_pc is not None or self._asked is not None:
             return False
         now = self.clock()
-        if self._stray(text) or self._retry_note(text, now) or converse.route(text, now - self._talked[0], self._talked[1]) not in ("act", ""):
+        text = _neat(text)
+        if self._stray(text) or self._messaging(text) or self._retry_note(text, now) or converse.route(text, now - self._talked[0], self._talked[1]) not in ("act", ""):
             return False
         return self._get_desktop_runner().foresee(text, self._recent_dialogue(), True, self.memory.lines() if self.memory is not None else "")
 
@@ -1432,7 +1449,8 @@ class FastVoiceBrain:
         """他一直在说中文，突然冒出一句没头没脑的英文（“Taco was hell”“Turn on”）：是旁边的声音或听错了，不为它花几秒。"""
         s = text.strip()
         words = re.findall(r"[A-Za-z][A-Za-z']*", s)
-        if re.search(r"[\u4e00-\u9fff\d]", s) or len(words) < 2 or len(words) > 8 or _EN_PLAIN.search(s) or self._asked is not None:
+        murmur = _MURMUR.fullmatch(s) is not None
+        if re.search(r"[\u4e00-\u9fff\d]", s) or self._asked is not None or not murmur and (len(words) < 2 or len(words) > 8 or _EN_PLAIN.search(s)):
             return False
         lately = [u for t, u, _ in self._dialogue[-4:] if self.clock() - t < 600]
         if sum(bool(re.search(r"[\u4e00-\u9fff]", u)) for u in lately) < 2 or self._known_app(s):
@@ -1443,6 +1461,31 @@ class FastVoiceBrain:
         except Exception:
             names = ""
         return not any(len(w) >= 4 and w.lower() in names for w in words)
+
+    def _filled_in(self, text: str) -> str:
+        """补全半截话：我问“最小化哪个窗口”，他答“当前窗口” → “最小化当前窗口”；
+        他说“我让你在抖音搜索” → 接上刚才要搜的那几个字。不是半截话就原样返回。"""
+        s = re.sub(r"[。.！!\s]+$", "", text.strip())
+        now = self.clock()
+        asked = self._asked
+        if asked is not None and now - asked[0] <= ASKED_TTL_S and 2 <= len(s) <= 14 and _WHICH.search(asked[1]) and not re.search(r"[？?，,]", s):
+            verb = _VERB_ONLY.match(asked[2].strip())
+            if verb and not _VERB_ONLY.match(s) and not _AGREE.match(s) and not re.match(r"不|算了|取消|没|别|随便|都", s):
+                return verb[1] + re.sub(r"^(?:是|就是|就)(?=.{2})|(?:吧|啊|呀)$", "", s)
+        m = re.fullmatch(r"(?:我(?:是)?(?:让|叫|要)你|我说的?是|是)?(在.{2,10}?(?:里面?|上)?)(?:搜索?|搜一下|找|查)", s)
+        if m:
+            for a in reversed(self._attempts):
+                q = re.search(r"(?:搜索?|搜一下|查一下)(?!框|栏|引擎)(.{2,30}?)[。.\s]*$", a["user"]) if now - a["at"] <= RETRY_WINDOW_S else None
+                if q:
+                    return f"{m[1]}搜索{q[1].strip()}"
+        return text
+
+    def _messaging(self, text: str) -> bool:
+        """这句是要发消息，或者在补全 / 追问刚才那条消息：直接去办，不聊、不猜。"""
+        if not self.config.desktop_enabled:
+            return False
+        waits = getattr(getattr(self, "_desktop_runner", None) or getattr(self, "_runner", None), "awaiting", None)
+        return callable(waits) and waits(text) is True or chatting.parse(text) is not None
 
     def _fresh(self, reply: str, acted: bool) -> str:
         """同样的话三分钟内不说第二遍：说过的半句去掉；整句都说过，做了事就换个短的说法。"""
@@ -1517,6 +1560,7 @@ class FastVoiceBrain:
             acting.backend.clear_stop()     # 上次连按两下 Esc 停的是上次那件事
         user_text = finder.join_letters(user_text) if not _DICTATE.search(user_text) else user_text
         self._hearing = text_in
+        user_text = self._filled_in(_neat(user_text)) if not _DICTATE.search(user_text) else user_text
         if self.clock() - self._halted < 8 and _HALT.fullmatch(user_text.strip()):
             self._halted = -1e9
             return self._answered(user_text, "好，停了。", say_fn, record_fn, t0)
@@ -1527,18 +1571,19 @@ class FastVoiceBrain:
             and len(short_text) <= 24 and not _CLEAR_ALONE.fullmatch(short_text)
             and (_COURTESY_HELLO.fullmatch(short_text) or _DESKTOP_FOLLOW_RE.search(short_text))
         )
-        agreed = "" if self._ask is not None or self._sure is not None or self._sure_pc is not None else self._agreed(user_text)
+        messaging = self._messaging(user_text)
+        agreed = "" if messaging or self._ask is not None or self._sure is not None or self._sure_pc is not None else self._agreed(user_text)
         if agreed:
             user_text = agreed
             follow = False
-        if not agreed and self._stray(user_text):
+        if not agreed and not messaging and self._stray(user_text):
             return {"reply": "", "instant": True, "silent": True, "first_token_ms": 0.0, "first_clause_ms": 0.0, "total_ms": 0.0, "clauses": []}
-        done = None if agreed else self._code(user_text, say_fn, record_fn, t0) or self._pc_jobs(user_text, say_fn, record_fn, t0) or self._files(user_text, say_fn, record_fn, t0)
+        done = None if agreed or messaging else self._code(user_text, say_fn, record_fn, t0) or self._pc_jobs(user_text, say_fn, record_fn, t0) or self._files(user_text, say_fn, record_fn, t0)
         if isinstance(done, dict):
             return done
         opened_note = ""
         dropped, self._dropped = self._dropped, (-1e9, "")
-        if done is None and t0 - dropped[0] < 10 and dropped[1] and not _same_ask(dropped[1], user_text):
+        if done is None and not messaging and t0 - dropped[0] < 10 and dropped[1] and not _same_ask(dropped[1], user_text):
             opened_note = f"[上一句「{dropped[1][:60]}」没做完就被这句接上了。要是这句是接着它往下说的，先把那句做了；要是另外一件事，只做这句]"
         if done is not None:
             _, user_text, opened_note = done
@@ -1546,12 +1591,12 @@ class FastVoiceBrain:
         self._instant_report = None
         chat_ok = self.config.desktop_always and bool(self.config.base_url and self.config.api_key)
         kind = converse.route(user_text, t0 - self._talked[0], self._talked[1]) if chat_ok and not retry else ""
-        if agreed:
-            kind = "act"
+        if agreed or messaging:
+            kind, follow = "act", False
         if kind == "talk":
             instant = self._try_volume(user_text) or _fast_courtesy(user_text) or None
         else:
-            instant = self.try_instant(user_text, desktop_follow=(follow and kind != "follow") or bool(retry))
+            instant = None if messaging else self.try_instant(user_text, desktop_follow=(follow and kind != "follow") or bool(retry))
         if instant is None and kind in ("talk", "follow"):
             res = self._talk(user_text, say_fn, record_fn, t0)
             if "act" not in res:
@@ -1975,6 +2020,10 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             head.used()
             if EXIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):
                 say_fn("好的，回头聊。", True, True)
+                break
+            if QUIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):      # 把悬浮窗和服务一起关掉
+                say_fn("好，我先退下，要用再打开我。", True, True)
+                client.call("/control", {"action": "quit"}, timeout=5.0)
                 break
             try:
                 brain.busy = True

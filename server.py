@@ -238,18 +238,20 @@ def parse_voice_volume_cmd(text: str) -> tuple[str, float] | None:
 
 def split_speech(text: str) -> list[str]:
     """自然流利分句（配合 ~100ms 极速 TTS）：
-    - 整段 ≤ 28 字时一口气说完（不再逢逗号硬切，语调如真人连贯）；
+    - 句号、问号处总是分开（句间停顿由 pause_after 给），逗号处能一口气说完就不切；
     - 长段先在首个自然气口切出短首句（压低首字出声延迟到 ~100ms），后续按整句（。！？；\\n）流畅朗读。"""
     t = (text or "").strip()
     if not t:
         return []
-    if len(t) <= 28:
-        return [t]
-    # 长段先按句末标点拆整句
-    sents = [p.strip() for p in re.split(r"(?<=[。！？!?；;\n])", t) if p.strip()]
+    sents: list[str] = []
+    for p in (p.strip() for p in re.split(r"(?<=[。！？!?；;\n])(?![”’」』）)])", t)):
+        if p and sents and len(re.sub(r"\W", "", sents[-1])) <= 2:      # “好。”太短，单独合成发飘，跟后面连着说
+            sents[-1] += p
+        elif p:
+            sents.append(p)
     out: list[str] = []
     for idx, s in enumerate(sents):
-        limit = 22 if idx == 0 else 55
+        limit = 28 if len(t) <= 28 else 22 if idx == 0 else 55
         if len(s) <= limit:
             out.append(s)
             continue
@@ -271,6 +273,12 @@ def split_speech(text: str) -> list[str]:
         else:
             merged.append(p)
     return merged
+
+
+def pause_after(piece: str) -> float:
+    """这一小段说完停多久（秒）。每段首尾本来就留着约 0.11 秒，这里只补差的：句末合起来约 0.26 秒，逗号约 0.14 秒。"""
+    end = re.sub(r"[”’」』）)\s]+$", "", piece)[-1:]
+    return 0.15 if end in "。！？!?；;…." else 0.03
 
 
 def is_quick_stop(text: str) -> bool:
@@ -451,6 +459,7 @@ class VoiceService:
         self.player = None
         self._tts_lock = threading.Lock()
         self._tts_cache: dict[tuple[str, float], np.ndarray] = {}
+        self._tts_ahead: dict[tuple[str, float], np.ndarray] = {}      # 排着队的下一句，先合成好第一段
         self.last_courtesy = 0.0
         self.housekeeper: Housekeeper | None = None
         # 本地配置中心：真实运行时用用户配置目录（AV_CONFIG_PATH / --config 可改）；测试 / --out 离线模式只在内存里，
@@ -1312,6 +1321,8 @@ class VoiceService:
         key = (piece, speed)
         with self._tts_lock:
             cached = self._tts_cache.get(key)
+            if cached is None:
+                cached = self._tts_ahead.pop(key, None)
             if cached is not None:
                 return cached
             x = self.voice.say(piece, speed)
@@ -1320,6 +1331,26 @@ class VoiceService:
                     self._tts_cache.pop(next(iter(self._tts_cache)))
                 self._tts_cache[key] = x
             return x
+
+    _said_end = " "      # 上一句的最后一个字符
+
+    def _synth_ahead(self, text: str) -> None:
+        """前一句还在念，后一句先合成好第一段：接上去就没有空档。"""
+        pieces = split_speech(self.speakable(text))
+        if not pieces or self.interrupt.is_set():
+            return
+        key = (pieces[0], float(getattr(self.a, "speed", 1.15)))
+        if key in self._tts_cache or key in self._tts_ahead:
+            return
+        try:
+            x = self._synth_piece(pieces[0])
+        except Exception as e:  # 正式念的时候会再合成一次，到那时再报
+            print(f"预先合成没成：{type(e).__name__}", flush=True)
+            return
+        if key not in self._tts_cache:
+            while len(self._tts_ahead) >= 4:
+                self._tts_ahead.pop(next(iter(self._tts_ahead)))
+            self._tts_ahead[key] = x
 
     def say(self, agent: str, text: str, record: bool = True) -> dict:
         self._cancel_think_ack()
@@ -1341,6 +1372,8 @@ class VoiceService:
             if record:
                 self.history.add("agent", raw, agent=agent)  # 记原文（念出来的是去掉 Markdown 的版本）
             first = True
+            if time.time() - self.say_end < 0.25 and self._said_end in "。！？!?；;…":      # 紧接着上一句：句子之间喘口气
+                self.player.push(np.zeros(int(self.voice.sr * 0.1), np.float32))
             # 单线程预合成流水线：播放当前句的同时后台合成下一句，消除句间停顿；被打断立即停产
             synth_q: queue.Queue = queue.Queue(maxsize=2)
 
@@ -1352,6 +1385,8 @@ class VoiceService:
                         x = self._synth_piece(p)
                         if self.interrupt.is_set():
                             break
+                        if p is not pieces[-1]:
+                            x = np.concatenate([x, np.zeros(int(self.voice.sr * pause_after(p)), np.float32)])
                         synth_q.put(("ok", x))
                 except Exception as exc:
                     synth_q.put(("err", exc))
@@ -1386,6 +1421,7 @@ class VoiceService:
                 self.ducker.release("agent_say")
                 self.speaking_agent = ""
                 self.say_end = time.time()
+                self._said_end = text.strip()[-1:] or " "
                 self.emit_state()
                 prod.join(timeout=0.5)
             interrupted = self.interrupt.is_set()
@@ -1407,6 +1443,8 @@ class VoiceService:
             self.async_pending += 1
             pending = self.async_pending
         self.say_queue.put((agent, text, record))
+        if pending > 1:
+            threading.Thread(target=self._synth_ahead, args=(text,), name="tts-ahead", daemon=True).start()
         with self.lock:
             if self.say_worker is None or not self.say_worker.is_alive():
                 self.say_worker = threading.Thread(target=self._say_worker_loop, name="say-async", daemon=True)
@@ -1516,6 +1554,9 @@ class VoiceService:
         elif action == "clear_history":
             n = self.history.clear_memory()
             return {**self.state(), "ok": True, "cleared": n}
+        elif action == "quit":      # 用户说“把你自己关掉”：让悬浮窗自己关，它关的时候会把服务一起停掉
+            self.emit("quit")
+            return {**self.state(), "ok": True}
         elif action == "open_settings":
             return {**self.state(), "ok": True, "url": self.open_settings()}
         else:

@@ -120,7 +120,9 @@ class ScreenReader:
             return []
         gray = np.ascontiguousarray(pixels[y0:y1, x0:x1, :3].astype(np.uint16) @ np.array([77, 150, 29], np.uint16) >> 8).astype(np.uint8)
         k = max(1, int(scale))
-        if k > 1:
+        if k == 2:
+            gray = _smooth2(gray)
+        elif k > 1:
             gray = np.ascontiguousarray(gray.repeat(k, 0).repeat(k, 1))
         with self._lock:
             try:
@@ -154,6 +156,17 @@ class ScreenReader:
     def close(self) -> None:
         with self._lock:
             self._kill()
+
+
+def _smooth2(g: np.ndarray) -> np.ndarray:
+    """放大一倍，字边缘是平滑的（双线性）。直接复制像素会出锯齿：“小雨”“张三”这种单独两个字的就认不出来。"""
+    h, w = g.shape
+    p, out = np.pad(g, 1, "edge").astype(np.uint16), np.empty((2 * h, 2 * w), np.uint8)
+    c = p[1:-1, 1:-1]
+    for i, dy in ((0, 0), (1, 2)):
+        for j, dx in ((0, 0), (1, 2)):
+            out[i::2, j::2] = (9 * c + 3 * p[1:-1, dx:w + dx] + 3 * p[dy:h + dy, 1:-1] + p[dy:h + dy, dx:w + dx] + 8) >> 4
+    return out
 
 
 # ---------------------------------------------------------------- 按字找位置（纯函数，可离线测试）

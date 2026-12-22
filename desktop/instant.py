@@ -200,7 +200,7 @@ class InstantRouter:
             return None
 
         # 滚动
-        m = re.fullmatch(r"(?:往|向)?(下|上|左|右)(?:滚动?|滑动?|翻|拉|划)(?:一?(?:点|下|些))?|scroll\s*(down|up|left|right)(?:\s*(?:a bit|a little))?", low)
+        m = re.fullmatch(r"(?:你|帮我)?(?:再|继续|接着|还要|还)*(?:往|向)?(下|上|左|右)(?:滚动?|滑动?|翻|拉|划)(?:一?(?:点|下|些))?(?:看看?|吧|啊|呀)?(?:(?<=[翻滚滑拉划])[^，。\d]{0,6}(?:历史|记录|列表|页面|网页|评论|内容))?|scroll\s*(down|up|left|right)(?:\s*(?:a bit|a little))?", low)
         if m:
             d = {"下": "down", "上": "up", "左": "left", "右": "right"}.get(m.group(1) or "", m.group(2))
             return InstantMatch("scroll-" + d, [f"scroll {d} 5"])

@@ -23,13 +23,13 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from . import office, forms
+from . import chat, office, forms
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
@@ -550,6 +550,8 @@ class DesktopRunner:
         self._scene_kept: Optional[tuple] = None  # (清单, 代际, 读取时刻, 当时的前台窗口)
         self._opener = ""    # 上次点开链接之前，浏览器停在哪一页（窗口标题）
         self.aimer = Aimer()   # 点之前找准位置，点完看有没有反应
+        self._msg_ask: Optional[tuple] = None    # 发消息时问了一句，等他补：(时刻, 还差什么的消息, 候选名字)
+        self._msg_last: Optional[tuple] = None   # 刚发的那条：(时刻, 消息, 哪个软件, 他原话里说的是谁)
         self._minimized = 0  # 刚按用户的话收起来的窗口：接着说“恢复窗口”时指的是它
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.can_talk = False  # 语音大脑有对话通道时设为真：规划器遇到该聊的话输出 talk 交回去
@@ -798,6 +800,8 @@ class DesktopRunner:
                 cmds = parser.parse_all("\n".join(m.dsl) + "\n")
             old = self._look_now() if m.label in _TURN_PAGE and ctx.mode.executes else None
             for cmd in cmds:
+                if cmd.verb == "scroll" and not cmd.has_point:
+                    self._scroll_the_page(cmd, frame)
                 ctx.handle(cmd)
             if old is not None and rep.results and rep.results[-1].status == "executed" and not self._page_moved(old):
                 rep.done = "这页是新开的，切回刚才那页了。" if m.label == "back" and self._back_to_opener() else _TURN_PAGE[m.label]
@@ -806,6 +810,19 @@ class DesktopRunner:
         if parser is not None:
             rep.parse_errors += [list(e) for e in parser.errors]
         return ctx.finish()
+
+    def _scroll_the_page(self, cmd: ActionCommand, frame: ScreenFrame) -> None:
+        """滚轮滚的是鼠标底下那一块：刚点完左边菜单、顶上搜索框就说“往下翻”，要翻的是中间的内容，先把鼠标挪过去。"""
+        try:
+            box, at = self.backend.front_box(), self.backend.cursor_position()
+        except Exception:
+            return
+        if box is None or at is None or not _is_browser(frame.process_name or "", frame.window_title or ""):
+            return
+        l, t, r, b = box
+        fx, fy = (at[0] - l) / max(1, r - l), (at[1] - t) / max(1, b - t)
+        if not (0.2 <= fx <= 0.95 and 0.16 <= fy <= 0.95):
+            cmd.x, cmd.y = l + int(0.58 * (r - l)), t + int(0.55 * (b - t))
 
     def _back_to_opener(self) -> bool:
         """链接是在新标签页里打开的，没有上一页可退：切回点它时的那一页。"""
@@ -858,6 +875,9 @@ class DesktopRunner:
             use_instant = False
         if fast is not None:
             return fast
+        sent = self._message_fast(text, rep, mode, t0)
+        if sent is not None:
+            return sent
         native = None if self.retry else self._office_fast(text, rep, mode, t0)
         if native is not None:
             return native
@@ -1222,6 +1242,109 @@ class DesktopRunner:
         if self.prefetch:
             self.frame_cache.prefetch(DEFAULT_PREFETCH_MS / 1000.0)
         return rep
+
+    def awaiting(self, text: str) -> bool:
+        """刚问过“发给哪个”“要说什么”，这句是回答；或者刚发过消息，他说没发出去。"""
+        now = time.monotonic()
+        if self._msg_ask is not None and now - self._msg_ask[0] < 25:
+            return chat.answer(self._msg_ask[1], self._msg_ask[2], text) is not None
+        return self._msg_last is not None and now - self._msg_last[0] < 90 and chat.complains(text)
+
+    def _message_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
+        """“给小雨发消息，你好呀”：不问大模型，照固定的步子做，每一步都核对（见 chat.py）。"""
+        if not mode.executes or self.aimer.reader is None:
+            return None
+        said, now = text.rsplit("当前用户要求：", 1)[-1], time.monotonic()
+        ask, self._msg_ask = self._msg_ask, None
+        want, again = None, False
+        if ask is not None and now - ask[0] < 25:
+            want = chat.answer(ask[1], ask[2], said)
+            if want is not None and want.who == "-":
+                rep.route, rep.done = "message", "好，不发了。"
+                return rep
+        elif self._msg_last is not None and now - self._msg_last[0] < 90 and chat.complains(said):
+            want, again = self._msg_last[1], True
+        want = want or chat.parse(said)
+        if want is None:
+            return None
+        last = self._msg_last
+        if not again and last is not None and now - last[0] < 90 and want.what and chat.seen(last[1].what, want.what) >= 0.9 \
+                and (want.nth and want.nth == last[3].nth or chat.alike(want.who, last[1].who) >= chat.MAYBE or want.who == last[3].who and not want.nth):
+            again = True      # 同一句又说了一遍：多半是没看见，先查聊天记录，别发两遍
+        sc = self._scene()
+        if sc is None:
+            return None
+        fg = next((w for w in sc.windows if w.foreground), None)
+        app = want.app or next((a for a in chat.APPS if fg is not None and self._chat_app(fg) == a), "") \
+            or (self._msg_last[2] if self._msg_last is not None else "") or next((a for w in sc.windows for a in chat.APPS if self._chat_app(w) == a), "")
+        if not app:
+            if want.nth or not want.who or want.only:
+                return None
+            rep.route, rep.done = "message", "用 QQ 还是微信发？没看到它们开着，你先说打开哪个。"
+            return rep
+        ctx = _Ctx(self, rep, mode, ScreenFrame(1, 1, platform=getattr(self.backend, "platform", None) or Platform.current()), ElementTable(), t0)
+        rep.route = "message"
+        try:
+            got = self._send_message(ctx, sc, app, want, again)
+        except _Stop:
+            rep.stopped = True
+            return ctx.finish()
+        rep.done, ctx.finished = got.say, True
+        if got.want is not None:
+            self._msg_ask = (time.monotonic(), replace(got.want, app=app), tuple(got.options))
+        if want.what:
+            self._msg_last = (time.monotonic(), replace(want, app=app, who=got.name or want.who, nth=0 if got.name else want.nth), app, want)
+        rep.extra["message"] = {"ok": got.ok, "app": app}
+        return ctx.finish()
+
+    @staticmethod
+    def _chat_app(w) -> str:
+        proc = re.sub(r"\.exe$", "", str(w.process or "").lower())
+        return next((a for a, procs in chat.APPS.items() if proc in procs), "")
+
+    def _send_message(self, ctx: "_Ctx", sc, app: str, want: chat.Msg, again: bool) -> chat.Sent:
+        def main_window(scene):
+            ws = [w for w in scene.windows if self._chat_app(w) == app and not re.search(r"搜索|图片|查看|设置|登录中", w.title)] if scene is not None else []
+            if not want.who and not want.nth and any(w.foreground for w in ws):
+                return next(w for w in ws if w.foreground)
+            return next((w for w in ws if w.title.strip().lower() in ("qq", "微信", "weixin", "wechat")), ws[0] if ws else None)
+
+        w = main_window(sc)
+        if w is None:                 # 收在右下角或没开：打开它，等主窗口出来
+            ctx.handle(ActionCommand(verb="open", text="QQ" if app == "qq" else app, raw=f'open "{app}"', source="chat"))
+            end = time.monotonic() + 8.0
+            while w is None and time.monotonic() < end and not self.cancel.is_set():
+                time.sleep(0.4)
+                sc = self._scene()
+                w = main_window(sc)
+            if w is None:
+                return chat.Sent(False, f"{app.upper()}没打开，消息没发。")
+        if not w.foreground:
+            ctx.scene = sc
+            ctx.handle(ActionCommand(verb="go", text=w.ref, label=w.title[:40], raw=f"go {w.ref}", source="chat"))
+            if ctx.rep.results[-1].status != "executed":
+                return chat.Sent(False, f"{app.upper()}没切过来，消息没发。")
+            time.sleep(0.25)
+        grab = getattr(self.backend, "grab", None) or (lambda: self.backend.capture().pixels)
+        width, height = self.backend.screen_size()
+        ctx.frame.width, ctx.frame.height = width, height
+        box = self.backend.front_box() or (0, 0, width, height)
+
+        def do(verb: str, x: int, y: int, what: str = "") -> bool:
+            if verb == "press":
+                cmd = ActionCommand(verb=verb, keys=(what,), raw=f"press {what}", source="chat")
+            elif verb == "type":
+                cmd = ActionCommand(verb=verb, text=what, raw="type …", source="chat")
+            else:
+                cmd = ActionCommand(verb=verb, x=int(x), y=int(y), raw=f"{verb} {int(x)} {int(y)}", source="chat")
+            before = len(ctx.rep.results)
+            ctx.handle(cmd)
+            if verb == "click":
+                time.sleep(0.12)
+            return len(ctx.rep.results) > before and ctx.rep.results[-1].status == "executed"
+
+        c = chat.Chat(box, lambda b, k: self.aimer.reader.read(grab(), b, k), do, grab, stop=lambda: self.cancel.is_set() or self.backend.emergency_stop())
+        return c.send(want, again)
 
     def _window_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
         """“把当前窗口最小化”“关掉记事本”：窗口对得上唯一一个就直接做并核对，不截图、不问大模型。"""
@@ -1889,7 +2012,7 @@ class DesktopRunner:
 
     def _button_fast(self, ctx: "_Ctx", text: str) -> bool:
         """屏幕上只有一个地方单独写着这几个字才点。点完没把握的不说做好了，记一笔交给看图的规划器接着做。"""
-        name, reader = spot.named_button(text), self.aimer.reader
+        name, reader = spot.named_button(text) or spot.bare_label(text.rsplit("当前用户要求：", 1)[-1]), self.aimer.reader
         if name is None or reader is None or ctx.frame.pixels is None:
             return False
         t0 = time.perf_counter()

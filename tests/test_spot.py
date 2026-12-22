@@ -170,9 +170,9 @@ class TalkTests(unittest.TestCase):
 
     def test_stray_english_is_ignored(self):
         b = brain()
-        for s in ("Taco was hell", "Turn on", "Alright, huh ball", "Yeah, wow."):
+        for s in ("Taco was hell", "Turn on", "Alright, huh ball", "Yeah, wow.", "So,", "Twenty", "Okay, so", "Let me see.", "Thank you."):
             self.assertTrue(b._stray(s), s)
-        for s in ("Open YouTube", "nano dock", "Gemini", "What is this", "打开 Google", "Thank you"):
+        for s in ("Open YouTube", "nano dock", "Gemini", "What is this", "打开 Google", "pause", "Chrome"):
             self.assertFalse(b._stray(s), s)
         self.assertFalse(brain(_dialogue=[(90.0, "Good night moon", "")])._stray("Taco was hell"))
 

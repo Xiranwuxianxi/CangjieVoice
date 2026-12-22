@@ -89,6 +89,14 @@ def named_button(text: str) -> Optional[str]:
     return m.group(1).strip()
 
 
+def bare_label(text: str) -> Optional[str]:
+    """只念了名字没说“点”：“观看历史。”。屏幕上恰好有一个就写着这几个字才会去点。"""
+    m = re.fullmatch(r"([\u4e00-\u9fff]{3,8})[。.\s]*", str(text or "").strip())
+    if m is None or re.search(r"[的了吗呢吧啊呀嘛我你他她]|什么|怎么|没|不|好|谢|可以|知道|感觉|觉得", m[1]) or _VAGUE.search(m[1]) or BUY_TEXT.search(m[1]):
+        return None
+    return m[1]
+
+
 _SORT = re.compile(r"(?:帮我|给我|请|你|就|那|再|，|,|\s)*(?:把|按照?|以|用|根据)?(?:商品|它们|这些)?(?:的)?(销量|价格|价钱|综合|最新|时间|评分|好评|人气|热度|播放量?|信用|距离)(?:来)?"
                    r"(?:(?:从|由)?(低到高|高到低|便宜到贵|贵到便宜|小到大|大到小))?(?:的顺序)?(?:来)?(排序|排列|排一?下序?|排个序|排|优先|排)?(?:一下)?(?:吧|啊|呀|。|\.|！|!|\s)*")
 
