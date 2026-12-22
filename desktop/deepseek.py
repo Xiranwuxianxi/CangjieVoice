@@ -428,6 +428,12 @@ _RETRYABLE = (http.client.RemoteDisconnected, http.client.CannotSendRequest, htt
 
 IDLE_TRUST_S = 300.0  # 实测闲置 400 秒仍能用；旧连接上首字约 0.8 秒，新建的要 1.8 秒，所以尽量留着
 
+# 实测 24 次：首字最慢 1.3 秒，流中间最多停 0.2 秒。平时很快的服务几秒没动静，就是这条连接坏了：换新连接重发，不干等一分钟
+FAST_HOST_S = 3.0
+WAITS_FAST = (5.0, 8.0, 15.0)
+WAIT_UNKNOWN = 8.0
+STREAM_GAP_S = 10.0
+
 
 class KeepAliveTransport:
     """持久化 HTTP(S) 连接池（标准库 http.client）：同一主机复用 TCP+TLS 连接，省掉每轮握手。
@@ -446,6 +452,21 @@ class KeepAliveTransport:
         self.connects = 0      # 新建连接次数（复用时不增加）
         self.requests = 0
         self.reconnects = 0
+        self.stalls = 0        # 等不到回应、换新连接重发的次数
+        self._took: Dict[Tuple[str, str, int], List[float]] = {}  # 各服务最近几次多久开始回应
+
+    def _waits(self, key, timeout: float) -> Tuple[float, ...]:
+        """每次尝试最多等多久。没用过或本来就慢的服务，最后一次给足 timeout。"""
+        took = self._took.get(key)
+        if took and max(took) <= FAST_HOST_S:
+            return tuple(min(w, timeout) for w in WAITS_FAST)
+        first = max(WAIT_UNKNOWN, 3 * max(took)) if took else WAIT_UNKNOWN
+        return (first, timeout) if first < timeout else (timeout,)
+
+    def _drop_idle(self, key) -> None:
+        with self._lock:
+            for c in self._idle.pop(key, None) or []:
+                c.close()
 
     @staticmethod
     def proxied(url: str) -> bool:
@@ -559,21 +580,38 @@ class KeepAliveTransport:
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         hdrs = dict(headers)
         hdrs.setdefault("Connection", "keep-alive")
-        for attempt in range(2):
-            conn, reused = self._acquire(key, timeout)
+        waits, tried, stale = self._waits(key, timeout), 0, False
+        while True:
+            conn, reused = self._acquire(key, waits[tried])
+            t0 = time.monotonic()
             try:
                 conn.request("POST", path, body=body, headers=hdrs)
                 resp = conn.getresponse()
             except _RETRYABLE:
                 conn.close()
-                if reused and attempt == 0:  # 池里的旧连接已被对端关闭：换新连接重发一次
+                if reused and not stale:  # 池里的旧连接已被对端关闭：换新连接重发一次
+                    stale = True
                     self.reconnects += 1
                     continue
                 raise
+            except TimeoutError:
+                conn.close()
+                tried += 1
+                if tried >= len(waits):
+                    raise
+                self.stalls += 1
+                self._drop_idle(key)  # 换过网络时，池里别的旧连接多半也坏了
+                continue
             except BaseException:
                 conn.close()
                 raise
             self.requests += 1
+            self._took[key] = (self._took.get(key) or [])[-4:] + [time.monotonic() - t0]
+            if conn.sock is not None:
+                try:
+                    conn.sock.settimeout(min(timeout, STREAM_GAP_S if len(waits) > 2 else timeout))
+                except (OSError, AttributeError):
+                    pass
             if resp.status >= 400:
                 try:
                     detail = resp.read(2000)
@@ -581,7 +619,6 @@ class KeepAliveTransport:
                     conn.close()
                 raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, io.BytesIO(detail))
             return _PooledResponse(self, key, conn, resp)
-        raise urllib.error.URLError("连接反复被对端关闭")
 
 
 class _PooledResponse:

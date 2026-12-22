@@ -152,8 +152,14 @@ def sound_key(text: str, latin_only: bool = False) -> str:
 
 def cross_score(query: str, name: str) -> float:
     """话里的中文音节听着像不像 name 里的英文名（0..1）：“谷歌ja妹奶” ≈ “Google Gemini”。
-    只看 name 的英文部分；至少对上 3 个辅音才算，短的太容易撞车。"""
-    q, n = sound_key(query), sound_key(name, latin_only=True)[:80]
+    只看 name 的英文部分；至少对上 3 个辅音才算，短的太容易撞车。
+    要从某个单词的开头对起：长标题里总能凑出几个辅音（lan-guage modeling 像“谷jam栏”）。"""
+    q, words = sound_key(query), [_word_key(t) for t in _TOKEN.findall(canon(name)) if t[0].isascii() and t[0].isalpha()]
+    n, starts = "".join(words)[:80], set()
+    at = 1
+    for w in words:
+        starts.add(at)
+        at += len(w)
     if not re.search(r"[\u4e00-\u9fff]", canon(query)):
         return 0.0  # 说的本来就是英文名：该按拼写比，只比辅音会让 bilibili “像” library
     if len(q) < 3 or len(n) < 3:
@@ -163,7 +169,8 @@ def cross_score(query: str, name: str) -> float:
         row = [0.0]
         for j, b in enumerate(n, 1):
             hit = 1.0 if a == b else 0.9 if {a, b} == {"N", "L"} else -1.0  # n / l 不分
-            row.append(max(0.0, prev[j - 1] + hit, prev[j] - 1.0, row[j - 1] - 1.0))
+            diag = prev[j - 1] + hit if prev[j - 1] > 0 or j in starts else 0.0
+            row.append(max(0.0, diag, prev[j] - 1.0, row[j - 1] - 1.0))
         best, prev = max(best, max(row)), row
     return best / len(q) if best >= 2.8 else 0.0
 
@@ -184,7 +191,12 @@ def similar(utterance: str, names: Iterable[Tuple[object, str]], limit: int = 3)
         if clean in said or clean in seen:
             continue
         seen.add(clean)
-        x = cross_score(_PLACE.sub(" ", spoken), name) if re.search(r"[a-z]{3}", clean) else 0.0
+        x = 0.0
+        if re.search(r"[a-z]{3}", clean):
+            core = canon(_PLACE.sub(" ", spoken))
+            x = cross_score(core, name)
+            if x < 0.7 and "google" in core and "google" not in clean:
+                x = cross_score(core.replace("google", " "), name)  # “谷歌ja妹奶”：Gemini 的窗口名里没有 Google
         if x >= 0.7:
             out.append((eid, str(name), round(min(0.89, x), 2)))  # 只比了辅音，不能标“几乎完全同音”
             continue

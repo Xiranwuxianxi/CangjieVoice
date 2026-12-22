@@ -52,6 +52,97 @@ class Listener:
             c.close()
 
 
+class Stalling:
+    """本机假服务：前 n 条请求收下但不回应，之后正常回应。"""
+
+    def __init__(self, silent, delay=0.0):
+        self.silent, self.delay, self.seen, self.bodies, self.conns = silent, delay, 0, [], []
+
+    def __enter__(self):
+        self.s = socket.create_server(("127.0.0.1", 0))
+        self.url = f"http://127.0.0.1:{self.s.getsockname()[1]}/v1/chat/completions"
+        threading.Thread(target=self._loop, daemon=True).start()
+        return self
+
+    def _loop(self):
+        while True:
+            try:
+                c = self.s.accept()[0]
+            except OSError:
+                return
+            self.conns.append(c)
+            threading.Thread(target=self._serve, args=(c,), daemon=True).start()
+
+    def _serve(self, c):
+        try:
+            f = c.makefile("rb")
+            while True:
+                n = 0
+                while True:
+                    line = f.readline()
+                    if not line:
+                        return
+                    if line.lower().startswith(b"content-length:"):
+                        n = int(line.split(b":")[1])
+                    if line == b"\r\n":
+                        break
+                self.bodies.append(f.read(n))
+                self.seen += 1
+                if self.seen <= self.silent:
+                    continue
+                time.sleep(self.delay)
+                c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        except OSError:
+            pass
+
+    def __exit__(self, *a):
+        self.s.close()
+        for c in self.conns:
+            c.close()
+
+
+@mock.patch.object(KeepAliveTransport, "proxied", staticmethod(lambda url: False))
+class StalledConnectionTests(unittest.TestCase):
+    """网络卡住时换新连接重发，不能让用户干等一分钟。"""
+
+    def setUp(self):
+        self.t = KeepAliveTransport()
+        self.addCleanup(self.t.close)
+
+    def ask(self, url, timeout=60.0):
+        r = self.t.post(url, b"{}", {}, timeout)
+        text = r.read()
+        r.finish(True)
+        return text
+
+    def test_silent_connection_is_replaced(self):
+        with mock.patch.object(deepseek, "WAITS_FAST", (0.2, 0.3, 0.5)), Stalling(0) as s:
+            self.assertEqual(self.ask(s.url), b"ok")
+            s.silent = s.seen + 2          # 接下来两次都不回应
+            t0 = time.time()
+            self.assertEqual(self.ask(s.url), b"ok")
+            self.assertLess(time.time() - t0, 2.0)
+            self.assertEqual(self.t.stalls, 2)
+            self.assertEqual(s.bodies, [b"{}"] * 4)
+
+    def test_gives_up_soon_when_network_is_dead(self):
+        with mock.patch.object(deepseek, "WAITS_FAST", (0.1, 0.1, 0.2)), Stalling(0) as s:
+            self.ask(s.url)
+            s.silent = 99
+            t0 = time.time()
+            with self.assertRaises(TimeoutError):
+                self.ask(s.url)
+            self.assertLess(time.time() - t0, 2.0)
+
+    def test_slow_service_still_gets_its_time(self):
+        """本来就慢的服务（本地大模型）不能被当成断网。"""
+        with mock.patch.object(deepseek, "FAST_HOST_S", 0.1), mock.patch.object(deepseek, "WAIT_UNKNOWN", 0.1), \
+                mock.patch.object(deepseek, "WAITS_FAST", (0.1, 0.1, 0.1)), Stalling(0, delay=0.4) as s:
+            self.assertEqual(self.ask(s.url), b"ok")
+            self.assertEqual(self.ask(s.url), b"ok")
+            self.assertEqual(self.t.stalls, 1)   # 只有第一次还不知道它慢
+
+
 @mock.patch.object(KeepAliveTransport, "proxied", staticmethod(lambda url: False))
 class WarmConnectionTests(unittest.TestCase):
     def setUp(self):

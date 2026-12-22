@@ -81,6 +81,35 @@ class SoundTests(unittest.TestCase):
         _, planner = run(b, "打开左边浏览器的谷歌jam栏。")
         self.assertEqual((b.switched, planner.requests), (["模型路由器解析 - Google Gemini"], []))
 
+    def test_site_name_alone_is_not_a_match(self):
+        """Gemini 那页没开着时，不能因为都带“谷歌”就切到云端硬盘还说打开了。"""
+        drive = "我的云端硬盘 - Google 云端硬盘"
+        for said in ("打开左边浏览器的谷歌ja妹奶。", "打开左边浏览器的谷歌jam栏。", "打开云端硬盘里那个 cloud library 的页面"):
+            b = DeskFake()
+            b.scene = lambda: Scene([WindowInfo(2, 22, "x", "Tabbit Browser.exe", foreground=True)],
+                                    [TabInfo(1, 22, drive, 0, False, "W2"), TabInfo(2, 22, "两数之和 - 力扣", 1, True, "W2")])
+            _, planner = run(b, said)
+            self.assertEqual((b.switched, len(planner.requests)), ([], 1), said)
+        b = DeskFake()
+        b.scene = lambda: Scene([WindowInfo(2, 22, "x", "Tabbit Browser.exe", foreground=True)], [TabInfo(1, 22, drive, 0, False, "W2")])
+        run(b, "切到谷歌云端硬盘那个标签页")
+        self.assertEqual(b.switched, [drive])
+
+    def test_gemini_window_is_hinted_even_without_google_in_its_name(self):
+        from desktop import phonetic
+        names = [("W1", "Gemini"), ("W2", "WorkBuddy"), ("W3", "Claude"), ("T1", "我的云端硬盘 - Google 云端硬盘"),
+                 ("T2", "(7) Stanford CS336 Language Modeling from Scratch"), ("T3", "openworker/harness/README.md at main")]
+        for said in ("打开左边浏览器的谷歌jam栏。", "打开左边浏览器的谷歌ja妹奶。"):
+            self.assertEqual([h[0] for h in phonetic.similar(said, names)], ["W1"], said)
+        self.assertEqual(phonetic.similar("打开谷歌浏览器", names), [])
+
+    def test_key_word_check_keeps_good_matches(self):
+        from desktop.runner import _key_missing
+        for said, name in (("谷歌ja妹奶", "Google Gemini"), ("谷歌jam栏", "Google Gemini"), ("gemini 那个 tab", "Google Gemini"),
+                           ("我的队伍成绩modtocope", "我的队伍成绩 - ModelScope"), ("open worker 那个 read me", "OpenWorker/README.md at main"),
+                           ("谷歌", "我的云端硬盘 - Google 云端硬盘"), ("git hub", "GitHub"), ("力扣", "两数之和 - 力扣")):
+            self.assertFalse(_key_missing(said, name), said)
+
     def test_misheard_gemini_tab_opens_without_model(self):
         b = DeskFake()
         rep, planner = run(b, "打开左边浏览器的谷歌ja妹奶。")

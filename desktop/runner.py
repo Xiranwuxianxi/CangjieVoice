@@ -112,6 +112,24 @@ def tab_score(query: str, name: str) -> float:
     return max(got / size, 0.95 * phonetic.score(q, n), (0.9 if x >= 0.8 else 0.5) * x)  # 只有几分像的不够直接切过去
 
 
+_TAB_GENERIC = {"tab", "app", "web", "the", "page", "site", "window"}  # “gemini 那个 tab”：说的是标签页本身，不是名字
+
+
+def _key_missing(query: str, name: str) -> bool:
+    """用户说的关键词在这个名字里完全没有：“谷歌ja妹奶”跟“我的云端硬盘 - Google 云端硬盘”只有“谷歌”对上，不能算找到了。"""
+    if phonetic.cross_score(query, name) >= 0.6:
+        return False
+    cq, cn = _TAB_FILLER.sub(" ", phonetic.canon(query)), phonetic.canon(name)
+    n = _tab_norm(cn)
+    words = re.findall(r"[a-z]+", cn) + re.findall(r"[a-z]{2,}", n)
+    latin = re.findall(r"[a-z]{2,}", cq)
+    if any(len(w) >= 3 and w not in _TAB_GENERIC and not _word_like(w, words) for w in latin):
+        return True
+    rest = _tab_norm(" ".join(w for w in re.findall(r"[a-z]+|[\u4e00-\u9fff]+", cq) if not (len(w) >= 3 and w.isascii())))
+    han = re.findall(r"[\u4e00-\u9fff]", rest)
+    return len(han) >= 2 and not any(c in n for c in han) and phonetic.score(rest, n) < 0.6
+
+
 _OPEN_ONLY = re.compile(r"^(?:请|麻烦|你)?(?:帮我|帮忙|给我)?(?:打开|切换到|切到|切回|回到|跳到)(?:一?下)?(?:那个|这个)?(.{2,30}?)(?:这边|那边|这儿|那儿|这里|那里|一下|吧|呗|啊|呀|了)*$")
 _BRING = re.compile(r"^(?:请|麻烦|你)?(?:帮我|帮忙|给我)?把(?:那个|这个|我的)?(.{2,30}?)(?:那个|这个|的)?(?:文档|窗口|软件|程序|页面|网页|标签页)?(?:给我)?"
                     r"(?:调|弄|拿|切|找|翻|叫)出来(?:给我)?(?:看看|看一下|瞧瞧)?(?:吧|呗|啊|呀|了)*$")
@@ -802,7 +820,7 @@ class DesktopRunner:
         for hwnd, _title, _proc in wins[:3]:
             els = b.window_elements(hwnd)
             e, top, second = best_tab(q, els)
-            if e is None or top < TAB_MIN_SCORE or top - second < TAB_MARGIN:
+            if e is None or top < TAB_MIN_SCORE or top - second < TAB_MARGIN or _key_missing(q, e.name):
                 continue
             want = tab_title(e.name)
             rep.route = "tab"
@@ -966,7 +984,7 @@ class DesktopRunner:
             s2 = next((s for s, _, t in x[1:] if t.name != x[0][2].name), 0.0)
             if x[0][0] >= 0.8 and x[0][0] - s2 >= 0.25:
                 top, tab, second = x[0][0], x[0][2], s2
-        if top < TAB_MIN_SCORE or top - second < TAB_MARGIN:
+        if top < TAB_MIN_SCORE or top - second < TAB_MARGIN or _key_missing(said, tab.name):
             if q is not None:
                 near = sorted(((tab_score(x, t.name), t) for t in sc.tabs for x in {said, rest or said}), key=lambda x: -x[0])
                 near = list(dict.fromkeys(f"{t.ref}「{t.name[:24]}」" for v, t in near if v >= 0.35))[:3]
