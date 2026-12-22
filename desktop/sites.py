@@ -129,6 +129,41 @@ steam https://store.steampowered.com https://store.steampowered.com/search/?term
 学习通|超星学习通|超星 https://i.chaoxing.com
 中国大学mooc|慕课|中国大学慕课 https://www.icourse163.org https://www.icourse163.org/search.htm?search={}
 知网|中国知网 https://www.cnki.net
+Word|微软word https://word.cloud.microsoft
+Excel|微软excel https://excel.cloud.microsoft
+PPT|powerpoint|幻灯片软件 https://powerpoint.cloud.microsoft
+WPS|wps office|wpsoffice https://www.kdocs.cn
+QQ|腾讯qq https://im.qq.com
+企业微信 https://work.weixin.qq.com
+腾讯会议 https://meeting.tencent.com
+印象笔记|evernote https://app.yinxiang.com
+有道云笔记 https://note.youdao.com
+有道词典|网易有道词典 https://dict.youdao.com https://dict.youdao.com/result?word={}&lang=en
+滴答清单|ticktick https://dida365.com
+迅雷 https://pan.xunlei.com
+向日葵|向日葵远程 https://sunlogin.oray.com
+剪映 https://www.jianying.com
+即梦|即梦ai https://jimeng.jianying.com
+美图秀秀|美图 https://www.meitu.com
+稿定设计|稿定 https://www.gaoding.com
+墨刀 https://modao.cc
+processon https://www.processon.com
+问卷星 https://www.wjx.cn
+百度文库 https://wenku.baidu.com https://wenku.baidu.com/search?word={}
+央视网|cctv|央视 https://tv.cctv.com
+acfun|a站 https://www.acfun.cn https://www.acfun.cn/search?keyword={}
+番茄小说 https://fanqienovel.com https://fanqienovel.com/search/{}
+4399|4399小游戏 https://www.4399.com
+1688|阿里巴巴 https://www.1688.com
+唯品会 https://www.vip.com https://category.vip.com/suggest.php?keyword={}
+苏宁|苏宁易购 https://www.suning.com https://search.suning.com/{}/
+得物 https://www.dewu.com
+饿了么 https://www.ele.me
+飞猪 https://www.fliggy.com
+去哪儿|去哪儿网|去哪 https://www.qunar.com
+boss直聘 https://www.zhipin.com https://www.zhipin.com/web/geek/job?query={}
+智联招聘|智联 https://www.zhaopin.com
+懂车帝 https://www.dongchedi.com https://www.dongchedi.com/search?keyword={}
 谷歌学术|googlescholar https://scholar.google.com https://scholar.google.com/scholar?q={}
 """
 

@@ -267,13 +267,15 @@ def near_miss(utterance: str, name: str) -> bool:
     def raw(s: str) -> List[str]:
         return _TOKEN.findall(_ORDINAL.sub(lambda m: _NUM[m.group()], s))
 
+    same_thing = lambda s: re.sub(r"柱状图|条形图", "柱形图", re.sub(r"圆饼图|扇形图", "饼图", re.sub(r"曲线图", "折线图", str(s or ""))))      # 叫法不同，是一样东西
+    utterance, name = same_thing(utterance), same_thing(name)
     n, n_raw = toks(str(name or "").lower())[:40], raw(str(name or "").lower())[:40]
     if len(n) < 3:
         return False
     bare = lambda s: re.sub(r"[入到进的了\W_]", "", str(s or "").lower())
     if len(bare(name)) >= 3 and bare(name) in bare(utterance):
         return False      # “加购物车”就是“加入购物车”，“收藏的夹子”就是“收藏夹子”：只差个虚字
-    core = bare(re.sub(r"^(?:我|要|想|帮我|给我|就|看看?|看一?下|瞧瞧|进|那个|这个)+|(?:那个|这个|吧|啊|呀)+[。.!！]*$", "", str(utterance or "").strip().lower()))
+    core = bare(re.sub(r"^(?:我|要|想|帮我|给我|就|看看?|看一?下|瞧瞧|进|那个|这个)+(?:讲|教|做|说|关于|叫|有|拍)?|(?:那个|这个|吧|啊|呀)+[。.!！]*$", "", str(utterance or "").strip().lower()))
     if len(core) >= 3 and core in bare(name):
         return False      # “看看洗洁精”说的就是“雕牌超效洗洁精”
     suspicious = False

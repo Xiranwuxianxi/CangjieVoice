@@ -33,7 +33,8 @@ from . import forms
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
-from . import tab_words, window_words
+from . import apps, sites, tab_words, window_words
+from .ocr import _norm as ocr_key
 from .apps import candidate_names, norm_key
 from .backends.base import DesktopBackend
 from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
@@ -80,6 +81,11 @@ def tab_query(text: str) -> Optional[str]:
     t = str(text or "")
     if "当前用户要求：" in t:
         t = t.rsplit("当前用户要求：", 1)[1]
+    if re.search(r"(?:上|下|前|后|左边?的?|右边?的?)一?个(?:标签|网页|页面)|(?:新建|新开|再开|多开|开)(?:一?个)?(?:新的?)?(?:空白的?)?(?:标签|网页|页面)", t):
+        return None          # 说的是挨着的那一页，不是名字
+    name = re.sub(r"^(?:帮我|给我|请|麻烦|你|\s)*(?:打开|启动|切到|切换到)(?:一下)?|[\s。.!！?？吧呀啊]+$", "", t).strip()
+    if apps.norm_key(name) in apps.APP_ALIAS_TABLE or sites.split(name)[1] == "web":
+        return None          # “打开谷歌浏览器”“打开微信网页版”
     strong = re.search(r"浏览器|标签", t)  # “在浏览器，我的队伍成绩这一面”：没有动词，但目标很明确
     if not (_TAB_CUE.search(t) and (_TAB_VERB.search(t) or strong)) or _TAB_EXCLUDE.search(t):
         return None
@@ -177,6 +183,9 @@ def _names_it(query: str, name: str) -> bool:
 
 # 说“打开 / 切到 / 关掉”的话，点完要看结果才能说做好了
 _NEEDS_LOOK = re.compile(r"打开|切到|切换到|切回|回到|进入|跳到|点开|关掉|关闭|关上|关了|收起")
+# 发消息、发评论：同一句发两遍，对方真的会收到两条
+_SENDS = re.compile(r"回复|回他|回她|回一?[句个]|发|告诉|跟.{1,10}说|评论|留言|弹幕")
+_TWICE = re.compile(r"[两二三四五六七八九十几\d][遍次条]|再发|重发|重新发|又发|刷屏|多发")
 _NOT_CLAIM = re.compile(r"[？?]|没|不|找不到|哪")
 # 一步都没做却说做成了：“打开了”“发出去了”。说现状的（已经开着、正在播）不算
 _CLAIMED = re.compile(r"(?:打开|开|切|回|点|关|发|送|输|填|写|放大|缩小|收起?|删|建|移|挪|复制|粘贴|存|搜|播|停|弄|搞|处理|办|改|选|装|翻)[^，,。]{0,6}了|搞定|完成")
@@ -207,6 +216,14 @@ _TURN_PAGE = {"back": "退不了，前面没有页面了。", "forward": "后面
 _LOADING = re.compile(r"(?:还在|正在|没)加载|还没(?:加载|打开|出来|显示)|没加载|加载中|空白|转圈")
 OPEN_SETTLE_S = 2.5            # 打开软件后，最多等它多久跑到最前面，才接着打字
 _CANT_SEE = re.compile(r"没看[到见]|看不[到见清]|没找[到着]|找不[到着]|没有看到|截图|画面里没|屏幕上没|你(?:说|指)的?(?:是)?(?:哪|什么)|是哪一?[个张款]|要哪一?[个张款]|哪个[？?]")
+# “打开插入菜单了，请选择表格”：走到一半就停下、剩下的叫用户自己点。要用户本人做的（密码、扫码、付款）不算
+_HALFWAY = re.compile(r"请(?:你)?(?:再|手动|自己|继续)?(?:选|点|挑|找)|看看(?:有没有|里面|.{0,8}(?:选项|在哪))|我再(?:看看|找找|试)|接下来(?:再|就|请)?")
+_ONLY_HE_CAN = re.compile(r"密码|验证码|扫码|二维码|付款|支付|登录|指纹|人脸|确认|权限|哪[个一种些]|[？?]")
+# 点一下就成、再点一下就取消的
+_TAP = re.compile(r"(?:点(?:一?个|一下)?赞|关注|举(?:一?个|一下)?手)")
+_NO_TWICE = re.compile(_TAP.pattern + r"|收藏|投(?:一?个|两个)?币|(?:视频|语音)(?:电话|通话)|打(?:一?个|一下)?(?:视频|电话|语音)")
+# 往前 / 往后挪一格：动了一下就是办完了，看着新画面再点又多挪一格
+_STEP = re.compile(r"(?:帮我|给我|请|麻烦|切到?|切换到?|换到?|跳到?|播放?|放|看|去|到|点|翻到?|来|\s)*(?:下|上)一?(?:集|首|曲|个视频|条|张|页|章|节|题|步|封|期|关|话|回)(?:吧|啊|呀)?[。.!！]*")
 _THAT_ONE = re.compile(r"(?:打开|点开|点进|进)(?:一下)?(?:.*(?:那个|这个|那条|这条)|最(?!近|新版|小化|大化))")
 RETRY_ON = "用户在说上次没做对。错在哪你已经想过了：不要再写 think，也不要重复上面做过的步骤，直接做下一步。"
 _SEARCHY = re.compile(r"搜|查找|地址|网址|提问|search|find|address|url|ask", re.I)     # 带联想词的搜索框也叫 combobox，但它是用来打字的
@@ -660,12 +677,12 @@ class DesktopRunner:
         px = grab()
         self.read_page(ScreenFrame(px.shape[1], px.shape[0], pixels=px, window_title=fg[0], process_name=fg[1]))
 
-    def read_page(self, frame) -> Optional[pages.Page]:
-        """这一屏的分析；已经分析过、画面没怎么变就直接用。"""
+    def read_page(self, frame, fresh: bool = False) -> Optional[pages.Page]:
+        """这一屏的分析；已经分析过、画面没怎么变就直接用。fresh：刚动过手，多出来一个小气泡也算数，重新读。"""
         if self.aimer.reader is None or frame.pixels is None:
             return None
         with self._page_lock:
-            if self.page is not None and self.page.same(frame):
+            if not fresh and self.page is not None and self.page.same(frame):
                 return self.page
             t0 = time.perf_counter()
             lines = self.aimer.reader.read(frame.pixels, None, 1)
@@ -1867,7 +1884,7 @@ class DesktopRunner:
             rep.timing["page_ms"] = round(page.ms, 1)
         rep.timing["text_first"] = why
         rnd = 0
-        no_change_streak = 0
+        no_change_streak = text_rounds = 0
         goal = self._media_goal(text, ctx.frame.process_name) if mode.executes else None
         while rnd < budget:
             if goal is not None and rnd > 0 and self._goal_reached(goal, 0):
@@ -1894,7 +1911,7 @@ class DesktopRunner:
                               mode=mode, round=rnd, vision=False if round_text_only else None,
                               dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON,
                               can_talk=self.can_talk, memory=self.memory,
-                              page=page.prompt(full=round_text_only) if page is not None and rnd <= 2 and page.same(ctx.frame) else "")
+                              page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "")
             guard = StreamGuard()
             parser = None
             first_round_results = len(rep.results)
@@ -2061,7 +2078,18 @@ class DesktopRunner:
             if round_text_only and not decision.changed:
                 rep.timing["vision_upgrade"] = "static"
             how, said_so = self.aimer.outcome(ctx.frame)
-            ctx.took = next((r.command for r in reversed(executed) if r.command.verb != "wait"), None) if how == "changed" else None
+            did = [r.command for r in executed if r.command.verb != "wait"]
+            if how == "changed" and did:
+                ctx.took = did[-1]
+            elif not _NO_TWICE.search(said):
+                ctx.took = None
+            if how == "changed" and len(did) == 1 and did[0].verb == "click" and not ctx.round_failed and not self.retry and len(said) <= 12 and _TAP.search(said) \
+                    and not re.search(r"取消|不|别|[，,？?]|然后|再", said):
+                rep.done = "点上赞了。" if "赞" in said else "关注了。" if "关注" in said else "举手了。"
+                break
+            if (how == "changed" or ctx.frame.window_title != prev_title) and did and did[-1].verb in ("click", "press") and not ctx.round_failed and not self.retry and _STEP.fullmatch(said):
+                rep.done = "好了。"
+                break
             if said_so:
                 self.remember(history, said_so, NOTE_CHARS)
             self._feedback(decision.changed or how == "changed")
@@ -2073,6 +2101,18 @@ class DesktopRunner:
                 if not rep.done and not rep.errors:
                     rep.errors.append("换了几种办法画面都没有变化，已停止重试")
                 break
+            if self.text_first == "page" and mode.executes and not self.retry and text_rounds < 4 and not (ctx.notes or ctx.recheck or ctx.round_failed) \
+                    and (decision.changed or how == "changed") and not pages.VISUAL.search(said):
+                # 点完弹出了菜单、换了一页：新出来的字先在本机读好，下一轮照样不用发截图
+                was = {ocr_key(s.text) for s in page.segs} if page is not None else None
+                now = self.read_page(ctx.frame, fresh=True)
+                fresh = [s for s in now.segs if ocr_key(s.text) not in was] if now is not None and was is not None else []
+                page = now if now is not None else page
+                if fresh and len(now.segs) >= 3:
+                    text_only, text_rounds = True, text_rounds + 1
+                    self.remember(history, "[刚才那一下之后新出现的字：" + "、".join(s.text[:16] for s in fresh[:14]) + "]", NOTE_CHARS)
+            if _SENDS.search(said) and not _TWICE.search(said) and any(c.verb == "type" for c in did) and any(c.verb == "press" and "enter" in c.keys for c in did):
+                self.remember(history, "[这句已经打完、按过发送了。看得到它在聊天记录里就直接 done，绝不要再打一遍，对方会收到两条]", NOTE_CHARS)
             self.remember(history, f"[屏幕{'有变化' if decision.changed else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
             for line in ctx.notes + [ctx.recheck]:
                 if line:
@@ -2173,6 +2213,8 @@ class _Ctx:
         self.circles = 0               # 兜圈子被拦下的次数
         self.page = None               # 这一轮没给截图、只给了这份页面分析
         self.look = False              # 文字不够用，要看截图
+        self.circled = False           # 绕回点过的地方，已经提醒过一次
+        self.halfway = 0               # 走到一半就说完了，已经打回几次
         self.took = None               # 上一轮最后点的那一下，画面真的变了
         self.combo = None              # (下拉框, 点开前的画面)：这一轮刚点开的
         self.picked = False            # 这一轮刚选好一项
@@ -2199,6 +2241,9 @@ class _Ctx:
             if self.can_look and not self.looked:
                 self.looked = True
                 return "[没看到“加入成功”的提示，不能说加好了。看新截图：是不是还没选规格、要先登录、或者没按到。已经加上了才 done]"
+        if self.can_look and self.halfway < 2 and _HALFWAY.search(text) and not _ONLY_HE_CAN.search(text):
+            self.halfway += 1
+            return "[这才走到一半，别停下来让用户自己选。看现在的屏幕，接着把剩下的点完，做成了再 done；真的没有这个功能就直说没找到]"
         if not text or _NOT_CLAIM.search(text):
             return ""
         wrote = [r for r in self.rep.results if r.status == "executed" and r.command.is_write]
@@ -2230,6 +2275,8 @@ class _Ctx:
             return ""
         if not self.looked and now and _MUST_SEE.search(said) and now[-1].command.verb not in SCENE_VERBS:
             self.looked = True
+            if _SENDS.search(said) and any(r.command.verb == "type" for r in now):
+                return "[已经打完字、按过发送了，千万别再打一遍，对方会收到两条。只看新截图：聊天记录里有这句、输入框空了就 done；字还停在输入框里才再按一次 enter]"
             return ("[按键都按了，但还没看结果，这句做好了没有采信。看新截图：东西真的发出去 / 建好 / 存好 / 删掉了、位置和对象都对，才 done；"
                     "不对就接着弄，做不成就照实说]")
         if self.looked or not now or not _NEEDS_LOOK.search(said) or now[-1].command.verb in SCENE_VERBS | {"open"}:
@@ -2265,6 +2312,8 @@ class _Ctx:
 
     def _needs_eyes(self, cmd: ActionCommand) -> bool:
         """这一轮没给截图：它自己说要看、说没找到、问用户指哪个、或者点的地方并没有写着那几个字，都换成截图再来。"""
+        if cmd.verb == "click" and cmd.has_point and self._clicked_before(cmd):
+            return True          # 光看字又绕回点过的地方：多半是没看出来已经成了
         if self.look or cmd.verb == "look":
             return True
         if cmd.verb == "done":
@@ -2409,10 +2458,15 @@ class _Ctx:
         if cmd.verb in ("click", "double") and cmd.has_point and not cmd.keys and cmd.button == "left" and not re.search(r"再点|多点|连点|[次遍]", said) \
                 and self.r.aimer.is_dead(self.frame, cmd.x, cmd.y):
             return self._blocked(cmd, "这里点过、没反应，不再点同一个地方", self.r.aimer.advice(self.frame, cmd.x, cmd.y, cmd.label or ""))
-        took, self.took = self.took, None      # 只提醒一次：它看过新截图还坚持，就让它点
+        took = self.took
+        if not _NO_TWICE.search(said):
+            self.took = None      # 只提醒一次：它看过新截图还坚持，就让它点。点赞、收藏这类再点就取消了，坚持也不行
         if took is not None and took.verb == cmd.verb == "click" and cmd.has_point and took.has_point and max(abs(took.x - cmd.x), abs(took.y - cmd.y)) <= 12 \
                 and not re.search(r"[次遍下页张集]|再|又|一直|连续|不停|更多|加|减|[+＋－\-]", re.sub(r"一下", "", said) + (cmd.label or "")):
             return self._blocked(cmd, "这里刚点过，画面已经变了，再点一次多半会反过来；看新截图，做成了就 done", "")
+        if not self.circled and cmd.verb == "click" and cmd.has_point and self._clicked_before(cmd, 1) and not re.search(r"[次遍下几]|[两二三四五六七八九\d]个|再|又|一直|连续|不停|都|全|每|加|减|乘|除|算|[+＋－\-×÷*/=]", re.sub(r"一下", "", said) + (cmd.label or "")):
+            self.circled = True          # 点了甲、又点了乙，再回来点甲：先停一下看看是不是已经成了。只拦一次
+            return self._blocked(cmd, "这里前面点过了，后面几步也都点成了。先看截图：要的东西出来了就 done；没出来再接着点", "")
         same = sum(1 for r in self.rep.results if r.status == "executed" and r.command.to_dsl() == cmd.to_dsl())
         if cmd.verb == "go" and same == 1:       # 切到 A、切到 B、又要切回 A，中间什么都没干：来回切也切不出新东西
             i = max(k for k, r in enumerate(self.rep.results) if r.status == "executed" and r.command.to_dsl() == cmd.to_dsl())
@@ -2422,6 +2476,31 @@ class _Ctx:
         if same < 2 or re.search(r"[次遍下]|一直|连续|不停", said) or re.search(r"[+＋－\-×÷*/=]|加|减|乘|除|算", said):
             return False
         return self._blocked(cmd, "这一步已经做过两次了，别再来回弄；看截图，已经成了就 done，没成就换个完全不同的办法", "")
+
+    def _sent_already(self, cmd: ActionCommand) -> str:
+        """这句话已经打过、也按过发送了，屏幕上又看得见它：再打一遍对方就收到两条。看不见（打错了地方）才许重打。"""
+        said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
+        text = ocr_key(cmd.text or "") if cmd.verb == "type" else ""
+        if not text or not _SENDS.search(said) or _TWICE.search(said):
+            return ""
+        did = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write]
+        at = next((i for i, c in enumerate(did) if c.verb == "type" and ocr_key(c.text or "") == text), None)
+        if at is None or not any((c.verb == "press" and "enter" in c.keys) or (c.verb == "click" and "发" in (c.label or "")) for c in did[at + 1:]):
+            return ""
+        try:
+            self.r.invalidate_frame()
+            page = self.r.read_page(self.r.observe()[0], fresh=True)      # 重新截一张：旧的那张上还没有刚发出去的气泡
+        except Exception:
+            page = None
+        if page is not None and not any(text[:8] in ocr_key(s.text) for s in page.segs):
+            return ""
+        return f"「{(cmd.text or '')[:12]}」已经发过一次了，屏幕上就有，再打一遍会发两条。在聊天记录里就 done；还停在输入框里就只按 enter"
+
+    def _clicked_before(self, cmd: ActionCommand, apart: int = 0) -> bool:
+        """这一次吩咐里点过这个位置，而且中间至少隔了 apart 下别的点击。"""
+        clicks = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait"]
+        return any(c.verb == "click" and c.has_point and max(abs(c.x - cmd.x), abs(c.y - cmd.y)) <= 12
+                   and sum(o.verb == "click" for o in clicks[i + 1:]) >= apart for i, c in enumerate(clicks))
 
     def _blocked(self, cmd: ActionCommand, why: str, note: str) -> bool:
         """不做这一步，要它换办法；换了几次还是老样子，就照实说卡在哪。"""
@@ -2778,6 +2857,7 @@ class _Ctx:
             if not why and list(cmd.keys) == ["alt", "tab"] and self.scene is not None and self.scene.windows \
                     and not re.search(r"切|换|窗口", self.rep.text.rsplit("当前用户要求：", 1)[-1]):
                 why = "alt+tab 不知道会切到哪去；要换窗口就用窗口清单里的 go W2"
+            why = why or self._sent_already(cmd)
             if why:
                 self.round_failed = True
                 self.held += 1

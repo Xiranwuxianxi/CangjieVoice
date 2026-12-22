@@ -759,7 +759,7 @@ class FastVoiceBrain:
     def _run_desktop_instant(self, text: str) -> Optional[str]:
         if not self.config.desktop_enabled:
             return None
-        if re.search(r"[，,；;]|然后|并且|再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", text):
+        if re.search(r"[，,；;]|然后|并且|(?<=.)再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", text):
             return None
         if self.desktop_executor is not None:
             return self.desktop_executor(text)
@@ -1605,7 +1605,7 @@ class FastVoiceBrain:
                 mode = ExecutionMode.parse(self.config.desktop_mode)
                 router = getattr(runner, "router", None)
                 use_planner = follow or bool(
-                    re.search(r"[，,；;]|然后|并且|再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", user_text)
+                    re.search(r"[，,；;]|然后|并且|(?<=.)再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", user_text)
                 )
                 try:
                     if use_planner and hasattr(runner, "router"):

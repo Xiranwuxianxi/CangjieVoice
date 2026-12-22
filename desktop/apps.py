@@ -112,6 +112,10 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
         ("系统更新 windows更新", "ms-settings:windowsupdate"), ("电源设置 睡眠设置", "ms-settings:powersleep"),
         ("存储设置", "ms-settings:storagesense"), ("通知设置", "ms-settings:notifications"), ("输入法设置 语言设置", "ms-settings:regionlanguage"),
         ("时间设置 日期设置", "ms-settings:dateandtime"), ("应用商店 微软商店 windows商店", "ms-windows-store:")) for k in ks.split()},
+    **{k: {"win32": v} for ks, v in (
+        ("ps photoshop", ("Adobe Photoshop", "Photoshop")), ("pr premiere", ("Adobe Premiere Pro", "Premiere")), ("ae aftereffects", ("Adobe After Effects", "After Effects")),
+        ("闹钟 时钟 秒表 计时器", ("时钟", "闹钟和时钟", "Clock")), ("表格软件 表格", ("Excel", "excel", "WPS Office")), ("文档软件 写字软件", ("Word", "winword", "WPS Office")),
+        ("飞行模式", ("ms-settings:network-airplanemode",)), ("夜间模式 护眼模式 夜灯", ("ms-settings:nightlight",))) for k in ks.split()},
     "便笺": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺")},
     "便签": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺")},
     "回收站": {"win32": ("shell:RecycleBinFolder",)},
@@ -495,6 +499,8 @@ class AppIndex:
 
         # 2. PATH 精确命中可执行文件（code / wt / notepad / chrome / firefox / ...）
         for c in cands:
+            if key in APP_ALIAS_TABLE and c == raw and len(cands) > 1:
+                continue          # “打开PS”是 Photoshop，不是 Git 自带的那个 ps.exe
             found = self._which(c)
             if found:
                 return ResolvedApp("command", found, c)

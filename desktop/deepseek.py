@@ -254,6 +254,12 @@ PAGE_RULE = """这一轮没有截图，屏幕上有什么看上面程序认出�
 - 要看图片、图标、颜色、状态才能定，或者上面没有他说的东西、拿不准指哪个：只输出一行 look，程序马上把截图给你。这时绝不要说没看到、没找到，也不要反问他。"""
 
 
+OFFICE_RULE = """这是办公软件。没直接列出来的功能在上面一排选项卡里，先点选项卡，下一轮再点里面的：表格、图片、页码、图表、文本框、超链接在「插入」；目录、脚注在「引用」；纸张方向、页边距、分栏在「布局」；冻结窗格在「视图」；升序降序、筛选、删除重复项在「数据」；字数在「审阅」；表格按某一列排序要先点那一列里的一格，再去点升序 / 降序；导出 PDF 在「文件」。选项卡列在上面就直接点它，不用 look。只点开选项卡不算做完。"""
+CHAT_RULE = """这是聊天软件。右上角的图标：听筒是语音通话，摄像机是视频通话，别弄混；输入框上面一排依次是表情、发送文件、截图。回话要先点右下方那块空白的输入框再打字，点消息气泡没有用；上面没列出输入框在哪就 look。"""
+_CHAT = re.compile(r"weixin|wechat|wxwork|^qq\.|^tim\.|dingtalk|feishu|lark|telegram", re.I)
+_OFFICE = re.compile(r"winword|excel|powerpnt|^wps|^et\.|^wpp", re.I)
+
+
 def _downscale(px: np.ndarray, max_side: int = MAX_IMAGE_SIDE) -> np.ndarray:
     """长边缩到 max_side（邻域均值采样：最近邻会让小字断笔缺画，实测明显拉低看图点击的命中率）。"""
     from .backends.base import downscale_rgb
@@ -389,6 +395,10 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         ctx.append(TALK_RULE)
     if req.page and req.vision is False:
         ctx.append(PAGE_RULE)
+    if _OFFICE.search(f.process_name or ""):
+        ctx.append(OFFICE_RULE)
+    if _CHAT.search(f.process_name or ""):
+        ctx.append(CHAT_RULE)
     if req.retry:
         ctx.append(req.retry)
     if elements is not None:

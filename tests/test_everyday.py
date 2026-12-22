@@ -26,7 +26,9 @@ from desktop.media import MediaSession, leaving, media_intent, seek_intent  # no
 from desktop.protocol import Platform  # noqa: E402
 from desktop.runner import DesktopRunner  # noqa: E402
 
-FRONT = {"web": ("chrome.exe", "首页 - Google Chrome"), "doc": ("WINWORD.EXE", "作业.docx - Word"),
+FRONT = {"web": ("chrome.exe", "首页 - Google Chrome"), "office": ("wps.exe", "WPS Office"), "text": ("wps.exe", "作业.docx - WPS Office"),
+         "word": ("wps.exe", "作业.docx - WPS Office"), "msword": ("WINWORD.EXE", "作业.docx - Word"), "sheet": ("et.exe", "成绩.xlsx - WPS 表格"),
+         "msexcel": ("EXCEL.EXE", "成绩.xlsx - Excel"), "ppt": ("POWERPNT.EXE", "答辩.pptx - PowerPoint"),
          "files": ("Arke.exe", "下载 - Arke"), "any": ("notepad.exe", "记事本")}
 
 
@@ -68,6 +70,20 @@ class EverydayTableTests(unittest.TestCase):
         for m in everyday.MOVES:
             for say in m.says:
                 self.assertIn(say, doc, m.label)
+
+
+class NotInstalledTests(unittest.TestCase):
+    """没装的软件走网页；简称不会碰上同名的命令行小工具。"""
+
+    def test_web_version_exists(self):
+        from desktop import sites
+        for name in ("微信", "Word", "Excel", "PPT", "WPS", "QQ", "腾讯会议", "网易云音乐", "QQ音乐", "爱奇艺", "优酷", "腾讯视频", "剪映", "有道词典", "滴答清单", "饿了么", "1688", "唯品会", "番茄小说"):
+            self.assertTrue((lambda s: s is not None and s.home.startswith("https://"))(sites.find(name)), name)
+
+    def test_nicknames_are_not_command_line_tools(self):
+        from desktop.apps import APP_ALIAS_TABLE, norm_key
+        for name in ("PS", "PR", "AE", "闹钟"):
+            self.assertIn(norm_key(name), APP_ALIAS_TABLE, name)
 
 
 class WebSearchTests(unittest.TestCase):

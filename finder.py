@@ -82,6 +82,12 @@ def _drive(text: str) -> Tuple[str, str]:
     return "", text
 
 
+def _is_site(said: str) -> bool:
+    from desktop import apps, everyday, sites
+    name = re.sub(rf"^{_LEAD}(?:{_VERB})?|(?:吧|呗|啊|呀|一下)+$", "", said, flags=re.I).strip()
+    return sites.find(name) is not None or apps.norm_key(name) in apps.APP_ALIAS_TABLE or bool(everyday.IN_APP.fullmatch(name))
+
+
 def parse(text: str, asked: bool = False) -> Optional[Want]:
     """听出是不是要找本机的文件夹 / 文件。asked：刚在说找文件夹的事，没有“打开”两个字也算。"""
     s = re.sub(r"[\s。.!！?？~～]+$", "", join_letters(text).strip())
@@ -92,6 +98,8 @@ def parse(text: str, asked: bool = False) -> Optional[Want]:
     if rest and _DRIVE.fullmatch(head):       # “E 盘，打开 OPC 文件夹”
         head, rest = f"{head}{rest}", ""
     drive, head = _drive(head)
+    if not drive and _is_site(head):
+        return None                           # “打开腾讯视频”：是网站 / 软件的名字，不是叫“腾讯”的视频文件
     m = re.match(rf"^{_LEAD}(?P<v>{_VERB})?(?P<body>.*)$", head, re.I)
     verb, name = m.group("v") or "", m.group("body").strip()
     t = _TAIL.search(name)
@@ -312,6 +320,8 @@ def parse_bare(text: str) -> Optional[Want]:
     if not m or _ONLINE.search(s) or _TAIL.search(m.group("x")):
         return None
     name = _FILLER.sub("", m.group("x").strip())
+    if _is_site(parts[0].strip()) or re.match(r"始|机", name) and m.group("v") == "开":
+        return None                           # “开始放映”不是打开一个叫“始放映”的东西
     if not 2 <= len(_norm(name)) <= 16 or _KNOWN.match(name) or re.search(r"的|什么|怎么|哪|窗口|页面|软件|应用|第.|一个|开关|音乐|歌|视频", name):
         return None
     return Want(name=name, folder=None, find=m.group("v").startswith("找"), sure=False, rest=parts[1].strip() if len(parts) > 1 else "")

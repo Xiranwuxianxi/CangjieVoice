@@ -51,6 +51,7 @@ class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(lambda: [t.join(3) for t in threading.enumerate() if t.name == "coder"])      # 后台还在写就删目录会撞车
         self.root = Path(self.tmp.name)
         self.project = self.root / "Opc" / "autoPost"
         self.project.mkdir(parents=True)
