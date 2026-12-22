@@ -236,7 +236,7 @@ class RightTargetTests(unittest.TestCase):
 
     def test_running_out_of_rounds_is_not_reported_as_done(self):
         rep = SimpleNamespace(ok=True, results=[], executed=3, done=None, errors=[], stopped=False, route="planner", rounds=5)
-        self.assertEqual(fast_chat._report_text(rep, "好的，已经处理好了。"), "试了几步，没确认做成。")
+        self.assertEqual(fast_chat._report_text(rep, "好的，已经处理好了。"), "试了几步，不确定成没成。")
 
     def test_click_label_syntax(self):
         p = LineParser(1000, 1000, "norm1000", table("甲"))

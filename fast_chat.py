@@ -68,6 +68,60 @@ FRAGMENT_TTL_S = 15     # 没有回应的半句话 / 噪音只参考这么久
 BRIEF_ASK_MAX = 30  # 需要用户回答的问句上限
 
 
+_FAILED = re.compile(r"(?<!有)没(?!问题|关系|事)|[关点打找看切选输播放删拖拉搜登做弄]不[了到开掉上动]|失败|无法|(?<!能)不能|不行|不支持|不成功")
+
+# 报结果的口头说法：同一个意思备几种，免得回回都是一句“已提交”。只换说法，不改变意思。
+_WAYS = [(re.compile(rf"(?:好的?，)?(?:已经?|成功)*(?:帮你)?(?:{verb})(?:成功|完成|完|好)?(?:了|啦)?"), ways) for verb, ways in (
+    ("提交", ("交上去了。", "递上去啦。", "交好了。")),
+    ("打开|开", ("打开了。", "开好啦。", "给你打开了。")),
+    ("关闭|关掉|关", ("关掉了。", "关好啦。", "给你关了。")),
+    ("最小化", ("收起来了。", "收下去啦。")),
+    ("最大化", ("放大了。", "铺满啦。")),
+    ("输入|写入|填写|填入|填|写", ("写上了。", "填好啦。", "写进去了。")),
+    ("发送|发出", ("发出去了。", "发过去啦。")),
+    ("保存", ("存好了。", "存下来啦。")),
+    ("复制", ("复制好了。", "拷下来啦。")),
+    ("删除", ("删掉了。", "删好啦。")),
+    ("选择|选中", ("选上了。", "选好啦。")),
+    ("点击|点开", ("点开了。", "点好啦。")),
+    ("切换", ("切过去了。", "换好啦。")),
+    ("完成|搞定|处理|弄|操作", ("好了。", "弄好啦。", "搞定。")),
+)] + [(re.compile(r"(?:好的?，)?(?:已经帮你弄|已经处理)?好了?"), ("好了。", "弄好啦。", "搞定。"))]
+
+
+def _warm(text: str, recent: Sequence[str] = ()) -> str:
+    """把“已提交。”这类系统腔换成口头说法，并避开最近刚说过的那句。带具体内容的话只去掉“已”字。"""
+    t = str(text or "").strip()
+    core = t.rstrip("。.!！~～ ")
+    if not core or re.search(r"[？?]", t):
+        return t
+    for pat, ways in _WAYS:
+        if pat.fullmatch(core):
+            if not core.startswith(("已", "成功", "好的")) and t not in recent:
+                return t  # 模型自己说得就挺自然，又没重复，照用
+            return next((w for w in ways if w not in recent), ways[0] if ways[0] != (recent or [""])[-1] else ways[1])
+    m = re.fullmatch(r"已经?(打开|关闭|切到|切回|点开|选中|找到|搜索|写入|输入|提交|保存|发送|删除|播放)(.+)", core)
+    if m and not re.search(r"[了啦]$", core):
+        return f"{m.group(1)}{m.group(2)}了。" if len(core) <= 8 else f"{m.group(1)}了{m.group(2)}。"
+    return t
+
+
+def _trouble(detail: str) -> str:
+    """没做成时怎么说：说人话，不念内部报错（完整原因在执行轨迹里）。"""
+    d = str(detail or "")
+    for pat, say in (
+        (r"窗口标题没变|没切", "点了，但好像没切过去。"),
+        (r"截屏失败", "我这会儿看不到屏幕。"),
+        (r"画面没有变化", "试了两次，都没反应。"),
+        (r"确认|拒绝|未获|闸门|不放行", "这步得你点头，我先没动。"),
+        (r"键鼠|正在使用|活跃", "你正在用鼠标，我先没动。"),
+        (r"超时|timed? ?out|URLError|连接|网络", "网络卡了一下，你再说一遍。"),
+    ):
+        if re.search(pat, d, re.I):
+            return say
+    return "这个没弄成。"
+
+
 def _brief(text: str, limit: int = BRIEF_MAX) -> str:
     """把操作结果压成一句短话：问句保留到第一个问号；否则取第一句 / 第一个分句；还长就按动作给通用短句。"""
     t = re.sub(r"\s+", " ", str(text or "")).strip()
@@ -76,6 +130,9 @@ def _brief(text: str, limit: int = BRIEF_MAX) -> str:
     q = re.search(r"[？?]", t)
     if q and q.end() <= BRIEF_ASK_MAX:
         return t[:q.end()]
+    bad = next((c.strip() for c in re.split(r"[，,；;。！!：:（()）]", t) if _FAILED.search(c)), "")
+    if bad:  # 没做成的部分绝不能被省掉：“那是侧边栏，我这边关不掉” 不能只剩前半句
+        return bad + "。" if len(bad) <= limit + 6 else "这个没弄成。"
     first = re.split(r"(?<=[。！!；;])", t, maxsplit=1)[0].strip()
     if len(first) <= limit:
         return first
@@ -129,7 +186,7 @@ def _report_text(report, fallback: str) -> str:
     if report is None:
         return fallback
     if getattr(report, "stopped", False):
-        return "好的，已经停下来了。"
+        return "停下了。"
     results = getattr(report, "results", None) or []
     failed = [r for r in results if getattr(getattr(r, "command", None), "is_write", False)
               and getattr(r, "status", "") in ("blocked", "denied", "error")]
@@ -137,13 +194,13 @@ def _report_text(report, fallback: str) -> str:
     if executed is None:
         executed = sum(getattr(r, "status", "") == "executed" for r in results)
     if failed and executed == 0:
-        return "没成功：" + _brief(str(getattr(failed[0], "detail", "") or "没有真的发出去。"), 20)
+        return _trouble(getattr(failed[0], "detail", ""))
     errors = getattr(report, "errors", None)
     if not getattr(report, "ok", True) and errors:
-        return "没做完：" + _brief(str(errors[0]), 20)
+        return _trouble(errors[0])
     text = str(getattr(report, "done", "") or "")
     if not text and getattr(report, "route", "") == "planner" and executed and (getattr(report, "rounds", 0) or 0) > 1:
-        return "试了几步，没确认做成。"  # 轮数用完也没给出结果：不能说“处理好了”
+        return "试了几步，不确定成没成。"  # 轮数用完也没给出结果：不能说“处理好了”
     if not text:
         summary = getattr(report, "summary", None)
         text = str(summary() if callable(summary) else summary or "")
@@ -438,6 +495,7 @@ class FastVoiceBrain:
         self._instant_router = None
         self._last_desktop_task = None
         self._previous_desktop_task = None
+        self._said: List[str] = []  # 最近说过的结果，避免连着重复同一句
         self._dialogue: List[Tuple[float, str, str]] = []  # (时间, 用户原话, 回复)：给桌面规划器理解指代 / 纠正
         self.trace = False  # 执行轨迹只在真实对话（run_loop）里写盘，测试不污染用户的记录
 
@@ -550,14 +608,14 @@ class FastVoiceBrain:
             if not isinstance(results, (list, tuple)):
                 results = []
             if any(getattr(r, "status", "") in ("denied", "blocked") for r in results):
-                return _report_text(res, "操作未获允许。")
+                return _report_text(res, "这步得你点头，我先没动。")
             errors = [r for r in results if getattr(r, "status", "") == "error"]
             report_errors = getattr(res, "errors", None)
             if errors or isinstance(report_errors, (list, tuple)) and report_errors:
                 err = getattr(errors[-1], "detail", "") if errors else report_errors[0]
                 self._last_instant_error = f"本地快通道尝试「{text[:35]}」失败：{str(err)[:55]}。请反思目标是网站、文件还是其他任务，切勿重复失败命令。"
             return None
-        return _report_text(res, "好的，已经帮你弄好了。")
+        return _report_text(res, "弄好了。")
 
     def _try_volume(self, text: str) -> Optional[str]:
         if self.control_fn is None:
@@ -577,8 +635,8 @@ class FastVoiceBrain:
         if pct is None and "volume" in r:
             pct = round(float(r["volume"]) * 100)
         if pct == 0:
-            return "好的，我的声音已静音。"
-        return f"好的，我的音量已调到百分之{pct}。" if pct is not None else "好的，我的音量已调好。"
+            return "好，我不出声了。"
+        return f"调到百分之{pct}了。" if pct is not None else "音量调好了。"
 
     def try_instant(self, text: str, *, desktop_follow: bool = False) -> Optional[str]:
         """0-LLM 秒级拦截：独立音量调节 / 礼貌寒暄 / 打开切换软件 / 语音打字 / 表单填写。"""
@@ -654,6 +712,11 @@ class FastVoiceBrain:
         return [(u, a) for t, u, a in self._dialogue
                 if now - t <= (DIALOGUE_TTL_S if a else FRAGMENT_TTL_S)][-DIALOGUE_TURNS:]
 
+    def _say_warm(self, text: str) -> str:
+        text = _warm(text, self._said)
+        self._said = (self._said + [text])[-2:]
+        return text
+
     def _note_dialogue(self, user_text: str, reply: str, report=None) -> None:
         """记下这一轮。附上到底有没有动手，免得它把没做的事当成做过。没回应的话（多半是噪音或半句）只短暂保留。"""
         if reply and report is not None:
@@ -682,6 +745,7 @@ class FastVoiceBrain:
         )
         instant = self.try_instant(user_text, desktop_follow=follow)
         if instant is not None:
+            instant = self._say_warm(instant)
             dt_ms = round((self.clock() - t0) * 1000.0, 1)
             say_fn(instant, False, True)
             if self.config.desktop_enabled and is_desktop_task(user_text):
@@ -738,10 +802,12 @@ class FastVoiceBrain:
                 finally:
                     if use_planner and hasattr(runner, "router"):
                         runner.router = router
-                reply = "" if _silent_report(report) else _report_text(report, "好的，已经处理好了。")
+                reply = "" if _silent_report(report) else _report_text(report, "弄好了。")
             except Exception:
                 report = None
-                reply = "刚才没操作成功，你再说一遍。"
+                reply = "刚才没弄成，你再说一遍？"
+            if reply:
+                reply = self._say_warm(reply)
             if self.trace:
                 _trace_desktop(user_text, target, report, reply)
             self._note_dialogue(user_text, reply, report)
@@ -843,7 +909,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     try:
         print(f"极速语音直连就绪（模型：{cfg.model}，慢思考：{cfg.thinking}，桌面秒通道：{'开' if cfg.desktop_enabled else '关'}）",
               flush=True)
-        say_fn("我在，极速模式已就绪，你说。", False, True)
+        say_fn("我在呢，你说。", False, True)
         while True:
             r = client.call("/listen", {"agent": agent, "timeout": timeout}, timeout=timeout + 30.0)
             text = (r.get("text") or "").strip()

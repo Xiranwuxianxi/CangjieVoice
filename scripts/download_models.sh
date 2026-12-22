@@ -1,5 +1,5 @@
 #!/bin/sh
-# 下载 CangjieVoice 用到的模型（来源：github.com/k2-fsa/sherpa-onnx releases），约 900MB
+# 下载 CangjieVoice 用到的模型（来源：github.com/k2-fsa/sherpa-onnx releases），下载约 1.7GB，整理后约 0.9GB
 set -e
 cd "$(dirname "$0")/../models" 2>/dev/null || { mkdir -p "$(dirname "$0")/../models"; cd "$(dirname "$0")/../models"; }
 B=https://github.com/k2-fsa/sherpa-onnx/releases/download

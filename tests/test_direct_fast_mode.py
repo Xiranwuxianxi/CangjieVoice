@@ -48,7 +48,7 @@ class TestReflectionFastMode(unittest.TestCase):
         result = brain.handle_turn("打开目标", lambda *args: {})
         self.assertIn("missing", runner.calls[1][0][0])
         self.assertIs(runner.calls[1][1], False)
-        self.assertEqual(result["reply"], "已打开网站")
+        self.assertEqual(result["reply"], "打开网站了。")
 
     def test_recovered_report_and_prompt(self):
         from types import SimpleNamespace as NS

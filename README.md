@@ -8,17 +8,45 @@
 
 纯 CPU、全本地、全机一份。麦克风一直在听（带回声消除，可随时插话），agent 通过 **MCP** 或 **`av` 命令**来“听”和“说”，桌面悬浮窗显示状态和字幕。对话记录自动落盘，agent 可用 `voice_history` 取回写进聊天正文。代码按 Windows / macOS / Linux 三端编写（目前只在 Windows 上实测，见下文“跨平台”）。
 
+**想了解原理、学习怎么实现：看 [技术架构文档](docs/ARCHITECTURE.md)。**
+
+## 安装
+
+把这个仓库的地址发给你的 agent，说“照 README 装好”，它就能按下面的步骤做。自己装也一样。
+
+需要：
+
+- **Python 3.12 或更高**（3.11 及以下装不上依赖，先用 `python --version` 确认）
+- 语音模型要下载约 1.7 GB，整理后占约 0.9 GB 磁盘；16 GB 内存，不需要显卡
+- Windows 下运行下载脚本需要 Git Bash（装 Git 时自带）
+- 可选：[Node.js](https://nodejs.org) 和 [Rust](https://rustup.rs)，只用来编译悬浮窗。不编译也能语音对话，只是没有窗口
+
+Windows（PowerShell）：
+
+```powershell
+git clone https://github.com/Xiranwuxianxi/CangjieVoice.git
+cd CangjieVoice
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+& "C:\Program Files\Git\bin\bash.exe" scripts/download_models.sh   # 下载约 1.7 GB
+python install.py                                                  # 注册到本机的各个 agent
 ```
- agent（Claude Code / opencode / Codex / Gemini / pi …）
-   │  MCP（stdio：av.cmd mcp / av mcp）或 skill + av 命令
-   ▼
- 语音服务 server.py  127.0.0.1:8765（全机一份，独立于任何 agent 运行）
-   麦克风 → WebRTC 回声消除 → Silero VAD → SenseVoice 识别
-   文本 → Matcha（中文）/ Kokoro（含英文）合成 → 扬声器
-   │  SSE 事件流
-   ▼
- 悬浮窗 cangjievoice(.exe)（Tauri，3MB，置顶；负责拉起服务）
+
+macOS / Linux：
+
+```sh
+git clone https://github.com/Xiranwuxianxi/CangjieVoice.git
+cd CangjieVoice
+python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt
+sh scripts/download_models.sh
+python3 install.py
 ```
+
+编译悬浮窗（可选）：在 `app` 目录运行 `npm install`，再运行 `npx tauri build --no-bundle`。如果提示 Rust 版本太低，先设置环境变量 `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback`。
+
+装完重启 agent，对它说“启动 CangjieVoice”。
+
+> `install.py` 只负责注册，不会替你装依赖和模型，前面几步不能跳过。
 
 ## 接入 agent
 
@@ -64,7 +92,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 | 说完 → 开口（不含 agent 思考） | 复读测试 1.1–1.4 s；按组成估算可到 0.6–0.8 s（等静音 0.4 + 识别 0.1–0.25 + 首段合成 0.2） |
 | 真实 agent 端到端（pi + deepseek-flash） | 2.1–3.5 s，大部分是模型思考和工具调用 |
 | 识别准确度 | 真人录音字错率 3.6% |
-| 内存 | 服务约 1.1 GB；悬浮窗约 25–90 MB |
+| 内存 | 服务约 1.1 GB；悬浮窗约 230 MB（含 WebView2 的各个进程） |
 | 待机 CPU | ≈ 0% |
 | 回声消除（合成测试） | 纯回声能量降到 1/10，插话识别完整 |
 | 回声消除（本机外放实测） | 冷启动和收敛后均无误打断 |
@@ -93,45 +121,13 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 
 ## 第二阶段：桌面 GUI 控制（`desktop/`）
 
-说一句话就能操作电脑界面。**核心定位：键鼠独立、互不干扰的后台助理**——网页任务（小红书发帖/上传、网页填表、搜索等）走纯标准库 CDP 独立后台浏览器 `desktop_web`（默认无头静默，零弹窗、零抢键鼠、`DOM.setFileInputFiles` 零弹窗直传 Arke/Explorer 文件夹素材）；本机软件优先走 `mode=background`（Windows UIA Pattern `Invoke/SetValue` 后台直调 + `PostMessageW`）；`drive` 模式内置 `GetLastInputInfo` 活跃保护（用户最近 1.5s 动过键鼠自动拦截，绝不抢鼠）。**作为 MCP 装给外部 Agent 时免配任何 API Key**：`desktop_web` / `desktop_click_element` / `desktop_upload_files` / `desktop_explorer` / `desktop_fill_form` / `desktop_type` / `desktop_act` 由宿主 Agent 直接驱动，`desktop_run` 的快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、自动填表）也免 Key；未命中快通道且未配内置模型时，`desktop_run` 返回 `handoff`（前台窗口 `title`/`process` + 前 5 个 `candidates` + 建议下一步）交给宿主 Agent 接手。下图里的流式规划器只在**脱离外部 Agent 独立运行**时才可选启用。和语音服务**完全解耦**：`server.py` 仍是纯语音总线，`desktop/` 只通过 `127.0.0.1:8765` 的 `/listen`、`/say` 消费它。只依赖标准库和 numpy。
+说一句话就能操作电脑界面。**核心定位：键鼠独立、互不干扰的后台助理**——网页任务（小红书发帖/上传、网页填表、搜索等）走纯标准库 CDP 独立后台浏览器 `desktop_web`（默认无头静默，零弹窗、零抢键鼠、`DOM.setFileInputFiles` 零弹窗直传 Arke/Explorer 文件夹素材）；本机软件优先走 `mode=background`（Windows UIA Pattern `Invoke/SetValue` 后台直调 + `PostMessageW`）；`drive` 模式内置 `GetLastInputInfo` 活跃保护（用户最近 1.5s 动过键鼠自动拦截，绝不抢鼠）。**作为 MCP 装给外部 Agent 时免配任何 API Key**：`desktop_web` / `desktop_click_element` / `desktop_upload_files` / `desktop_explorer` / `desktop_fill_form` / `desktop_type` / `desktop_act` 由宿主 Agent 直接驱动，`desktop_run` 的快通道（打开软件/网址/文件夹、滚屏、置顶窗口、快捷键、自动填表）也免 Key；未命中快通道且未配内置模型时，`desktop_run` 返回 `handoff`（前台窗口 `title`/`process` + 前 5 个 `candidates` + 建议下一步）交给宿主 Agent 接手。内置的看图规划器只在**脱离外部 Agent 独立运行**时才可选启用。和语音服务**完全解耦**：`server.py` 仍是纯语音总线，`desktop/` 只通过 `127.0.0.1:8765` 的 `/listen`、`/say` 消费它。只依赖标准库和 numpy。
 
-```
- 说话 ─▶ CangjieVoice /listen ─▶ CangjieVoiceBridge ─▶ DesktopRunner ─▶ 语音反馈 /say
-                                                   │
-   capture 截屏 + 元素表 ──▶ InstantRouter 快通道（命中：≈1 ms，零模型）
-                        ├─▶ 未配内置模型（MCP 默认）：返回 handoff（当前窗口 + 候选控件）给宿主 Agent
-                        └─▶ 可选内置规划器（SSE 流式）─▶ StreamGuard ─▶ LineParser（逐行 DSL）
-                                                   │
-                                     SafetyGate（L1 硬拒绝 / L2 必确认 / L3 快路径 / L4 高危词兜底）
-                                                   │
-                                     DesktopBackend.execute（dry-run / background / drive / guide）
-```
-
-| 模块 | 作用 |
-|---|---|
-| `protocol.py` | 平台/模式枚举、屏幕帧、元素表（密码框不交给模型）、动作与结果、norm1000 ↔ 像素映射、ChangeGate（96×60 缩略图变化门控 + 心跳） |
-| `dsl.py` | 逐行 DSL 解析（`click X Y` / `click #N` / `type "…"` / `press ctrl+f` / `scroll down 5` / `open` / `say` / `done` …）；`StreamGuard` 按 offset 去重、补齐乱序分片、检测代理重试的前缀分叉 |
-| `instant.py` | 中英双语零模型快通道：滚动/翻页/缩放/撤销/按键/打开应用等单步口令；多步语句交给模型；后退/刷新/标签页等只在前台是浏览器时生效 |
-| `phonetic.py` | 听错字纠正：按拼音把“贝苏”对上屏幕上的“倍速”，作为提示交给规划器，也用于按名字切标签页。读音表取自 TTS 模型自带的 lexicon，没有时自动停用 |
-| `safety.py` | 四级安全闸门；guide 模式拒绝一切写操作；需要确认但没有确认通道时 Fail-Closed 拒绝 |
-| `deepseek.py` | 可选：DeepSeek-V4.1-Flash-1214 流式视觉规划器（`urllib.request`，零厂商 SDK）+ 确定性离线 `FakePlanner` |
-| `web_bg.py` | 独立后台浏览器引擎（纯标准库 RFC 6455 WebSocket + CDP，Win/macOS/Linux）：零弹窗、零抢键鼠、持久化独立登录态、`DOM.setFileInputFiles` 绕过系统文件框直传 Arke/Explorer 素材 |
-| `explorer.py` | 跨平台文件夹读取与盘点（原生支持 Arke 会话 + Windows Explorer + Finder），纯后台毫秒级拿到目录与素材清单 |
-| `runner.py` | `DesktopRunner`（串联全流程、用户键鼠活跃防抢保护、焦点跟踪、多轮观察-规划、急停）与 `CangjieVoiceBridge`（语音闭环、语音确认） |
-| `cli.py` / `__main__.py` | 命令行与 stdio MCP 服务器 |
-| `backends/` | `base.py` 统一接口与纯 numpy 的 PNG/BMP/PPM 编解码；`windows.py`（ctypes：GDI 截屏、SendInput、PostMessageW、Win32 子控件元素表）；`macos.py`（Quartz CGEvent、CGDisplayCreateImage / `screencapture`、osascript 读 AX 元素，自动换算 Retina 比例）；`linux.py`（X11：libX11 XGetImage / `import` / `scrot` + xdotool；Wayland：`grim` / `gnome-screenshot` + ydotool）；`fake.py` 离线假后端。`create_backend(platform=None, fake=False)` 按系统选择，所有后端在任何系统上都能安全导入 |
-
-### 可选内置规划器：DeepSeek-V4.1-Flash-1214 适配要点
+### 可选内置规划器的配置
 
 以下仅针对**脱离外部 Agent 独立运行** `python -m desktop run` / `desktop_run` 复杂看图规划的可选场景；MCP 接入外部 Agent 时都用不到。
 
 - 环境变量（均可选）：`DEEPSEEK_API_KEY`（启用该规划器时才需要）、`DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com/v1`）、`DEEPSEEK_MODEL`（默认 `deepseek-flash`；百炼等网关设为 `deepseek-v4.1-flash-1214`，`DEEPSEEK_BASE_URL` 设为网关的 OpenAI 兼容地址）。不配 Key 时全部 MCP 工具与快通道照常可用，未命中快通道时返回 handoff 交给宿主 Agent。
-- payload 默认显式带 `"thinking": {"type": "disabled"}`、`"stream": true`。
-- 坐标系 `coordinate_space = "norm1000"`：模型输出 0–1000 归一化坐标，与截图分辨率和 Retina 缩放无关；截图过大时先用邻域均值缩小再上传。语音直连模式用 1800（`fast_chat.py`）：在 2520×1680 屏上看图点小字，1280 只命中约三分之一，1600 约九成，1800 约 97%，首字只多约 0.2 秒。
-- SSE 的 `finish_reason == "length"` 写入 `timing.truncated`，最后一行不完整的命令被丢弃（`click 640 3` 不会被当成 `click 640 300` 执行）；连接中断（既无 `finish_reason` 也无 `[DONE]`）同样处理。
-- 窗口标题、控件名、历史动作结果放进带随机 nonce 的 untrusted 围栏，内容里的 `<<<`、`>>>`、`UNTRUSTED` 字样和 nonce 都被中和，无法伪造闭合；错误信息与日志里的 API Key（原文、`Bearer …`、`sk-…`、`api_key=…`）一律脱敏。
-- 模型每吐出一整行就执行一条，不等整段回复结束；`done` 结束，否则在 drive/background 模式下重新截屏进入下一轮（最多 3 轮）。
-
 ### 用法
 
 ```powershell
@@ -151,40 +147,6 @@ python -m desktop mcp                                      # stdio MCP：desktop
 - 急停：Windows / macOS / Linux X11 下 0.6 秒内连按两次 Esc。
 - 实测（本机 Windows，2520×1680，dry-run）：截屏 + PNG 编码约 210 ms，快通道路由约 1 ms。**未实测**：可选内置规划器的真实接口调用与首字延迟（需要自备 API Key）、drive/background 模式下的真实注入、macOS 与 Linux 后端（只做了跨平台导入和纯函数的离线测试）。
 
-## 从零搭建
-
-```powershell
-cd path\to\CangjieVoice
-D:\develop\miniconda\python.exe -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-bash scripts/download_models.sh                     # 约 800 MB
-cd app; npm install; $env:CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="fallback"; npx tauri build --no-bundle
-```
-
-macOS / Linux：
-
-```sh
-cd /path/to/CangjieVoice
-python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt
-sh scripts/download_models.sh
-cd app && npm install && CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback npx tauri build --no-bundle
-```
+## 测试
 
 离线测试（不用麦克风、模型、外网和 API Key；桌面控制测试不碰真实鼠标键盘）：`.venv\Scripts\python.exe -m unittest discover -s tests -v`（macOS / Linux 用 `.venv/bin/python`）。
-
-## 文件
-
-| 文件 | 作用 |
-|---|---|
-| `server.py` | 语音服务（HTTP + SSE，麦克风/扬声器/打断/队列） |
-| `engine.py` | 模型加载、识别、合成 |
-| `aec.py` | 回声消除封装 |
-| `talk.py` | 早期单机原型；`Player`/`Voice` 被服务复用 |
-| `av.py` / `av` / `av.cmd` | 命令行与 stdio MCP 服务器（仅标准库）；`av` 给 macOS / Linux / Git Bash，`av.cmd` 给 Windows |
-| `history.py` | 对话记录：JSONL + Markdown 落盘、回载、过滤 |
-| `skill/agent-voice/SKILL.md` | skill 模板（安装时填入路径） |
-| `install.py` | 接入各 agent（MCP + skill），按系统选 `av.cmd` / `av` |
-| `tests/` | 离线测试：对话记录（`test_history.py`）、三端兼容（`test_cross_platform.py`）、桌面控制（`test_desktop.py`） |
-| `desktop/` | 第二阶段桌面 GUI 控制（见上文） |
-| `app/` | Tauri 悬浮窗 |
-| `bench.py`、`results/` | 实测脚本与数据 |
