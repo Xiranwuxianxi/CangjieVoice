@@ -9,6 +9,8 @@ from typing import Optional, Tuple
 
 HERE = ""        # 名字为空 = 最前面那个窗口
 _OPS = (("minimize", r"最小化|缩到最小|收起来|收下去"), ("maximize", r"最大化|放到最大|铺满(?:整个)?(?:屏幕)?"),
+        ("left", r"(?:放|挪|移动?|摆|拖|贴|靠)(?:到|在|去)?(?:屏幕)?(?:的)?最?左(?:半?[边侧屏]|半边)?(?:去)?"),
+        ("right", r"(?:放|挪|移动?|摆|拖|贴|靠)(?:到|在|去)?(?:屏幕)?(?:的)?最?右(?:半?[边侧屏]|半边)?(?:去)?"),
         ("restore", r"还原|恢复(?:原来的?)?(?:大小|原样)?"), ("close", r"关闭|关掉|关上|关了"))
 _LEAD = re.compile(r"^(?:(?:请|麻烦|你|帮我|帮忙|给我|那就?|嗯|好的?|来)[，,\s]*)+")
 _TAIL = re.compile(r"(?:一下|掉|吧|呗|啊|呀|啦|了|谢谢)+$")
@@ -31,8 +33,8 @@ def _one(s: str) -> Optional[Tuple[str, str]]:
         name = _KIND.sub("", said).strip()
         bare = _THIS.sub("", name).strip()
         here = not bare
-        if here and op in ("close", "restore") and not kind:
-            return None         # 光说“关掉 / 恢复”，不知道指的是不是窗口
+        if here and op in ("close", "restore", "left", "right") and not kind:
+            return None         # 光说“关掉 / 恢复 / 放到左边”，不知道指的是不是窗口
         if here:
             return op, HERE
         return (op, bare) if len(bare) >= 2 else None
@@ -40,7 +42,7 @@ def _one(s: str) -> Optional[Tuple[str, str]]:
 
 
 def parse(text: str) -> Optional[Tuple[str, str]]:
-    """→ (minimize | maximize | restore | close, 窗口名；空串表示最前面的窗口)。同一句说了两遍也算一句。"""
+    """→ (minimize | maximize | left | right | restore | close, 窗口名；空串表示最前面的窗口)。同一句说了两遍也算一句。"""
     said = str(text or "").rsplit("当前用户要求：", 1)[-1]
     if re.search(r"[吗？?]", said):
         return None

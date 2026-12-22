@@ -340,8 +340,8 @@ class ElementTable:
 # ---------------------------------------------------------------- 动作
 
 WRITE_VERBS = frozenset({"click", "double", "move", "drag", "scroll", "type", "press", "open", "focus",
-                         "go", "minimize", "maximize", "restore", "close"})  # 后五个作用于窗口 W2 / 标签页 T5
-SCENE_VERBS = frozenset({"go", "minimize", "maximize", "restore", "close"})
+                         "go", "minimize", "maximize", "restore", "left", "right", "close"})  # 后七个作用于窗口 W2 / 标签页 T5
+SCENE_VERBS = frozenset({"go", "minimize", "maximize", "restore", "left", "right", "close"})
 ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think", "talk", "find"}  # talk：这句不用动手，交给语音大脑好好聊；find：在硬盘里找，只读
 
 
@@ -361,6 +361,7 @@ class ActionCommand:
     seconds: float = 0.0
     label: str = ""                   # 点击目标上的字（模型照着截图抄的），执行前用来核对有没有点错对象
     raw: str = ""
+    told: str = field(default="", compare=False)   # 写给规划器看的样子：坐标用它自己的坐标系，带目标名字
     source: str = "model"             # model / instant / mcp
 
     @property

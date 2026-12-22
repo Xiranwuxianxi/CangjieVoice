@@ -208,7 +208,7 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
   scroll up|down|left|right [格数] | scroll X Y up|down|left|right [格数]
   click #N ctrl（按住 ctrl 点，多选；shift 是连选） | find "名字" | find "名字" E
   type "文本" | type #N "文本"（先点 #N 再输入） | press 组合键（如 ctrl+f、enter、volumeup、volumedown、volumemute、playpause） | focus #N
-  go T5（切到标签页） | go W2（切到窗口） | minimize W2 | maximize W2 | close W2（关掉整个窗口，用户明确要关才用）
+  go T5（切到标签页） | go W2（切到窗口） | minimize W2 | maximize W2 | left W2 / right W2（占满屏幕左半边 / 右半边） | close W2（关掉整个窗口，用户明确要关才用）
   wait 秒 | open "应用名、网址或路径"（路径用正斜杠：open "E:/Opc"） | say "要对用户说的一句话" | done "一句话总结"
 规则：
 - 先结合前台窗口和截图判断目标：文件管理器（Explorer、Arke、Finder）或文件弹窗中优先找本地文件或文件夹；其他情况下找或打开目标优先考虑网站、网页和在线内容，不确定网址时打开浏览器搜索页。编辑器、文档、笔记或聊天界面中判断是写文章、文案、发消息还是切换对象。
@@ -224,7 +224,8 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
 - 点击视频、文章或商品卡片时，优先点击面积最大的封面图正中央，不点狭窄标题边缘、下方空白或作者名。
 - 点击后若下一轮未跳转或播放，不要重复无效坐标，换策略；确认播放页或跳转成功之前，不得声称已点开或正在播放。
 - 其他目标优先用元素表里的 #N；元素表没有的目标再用坐标。
-- 像人一样用快捷键省事：文件夹窗口里 新建文件夹 ctrl+shift+n、改名 f2、复制 ctrl+c、剪切 ctrl+x、粘贴 ctrl+v、删除 delete（进回收站）、上一级 alt+up、全选 ctrl+a；编辑时 撤销 ctrl+z、保存 ctrl+s、另存为 ctrl+shift+s、行首行尾 home/end、选到行首 shift+home；窗口左右分屏 win+left / win+right，开始菜单 win，截图 win+shift+s，虚拟桌面 win+tab。
+- 像人一样用快捷键省事：文件夹窗口里 新建文件夹 ctrl+shift+n、改名 f2、复制 ctrl+c、剪切 ctrl+x、粘贴 ctrl+v、删除 delete（进回收站）、上一级 alt+up、全选 ctrl+a；编辑时 撤销 ctrl+z、保存 ctrl+s、Word 另存为 f12、行首行尾 home/end、选到行首 shift+home；窗口左右分屏用 left W1、right W2（别按 win+left，弹出的贴靠助手会抢走焦点），开始菜单 win，截图 win+shift+s，虚拟桌面 win+tab。
+- 用户原有的文件不能毁：打开记事本、Word 时常会自动恢复上次的旧文件（标题是具体文件名），要写新东西先 ctrl+n 新开一页；没说要改就绝不全选重打、不保存；只让你写，写好就 done，别自己去存。新页第一次存按 ctrl+s 就会弹保存窗口；旧文件存成另一份才用菜单“文件→另存为”。别按 ctrl+shift+s（常被截图软件占用）。等保存窗口出来了，再在文件名框里打完整路径（如 type "D:/桌面/作业.txt"）并回车。
 - 改一处文字：先点到那里或选中它，再打字；整段重写才全选。打字前确认光标在对的输入框里，打完看一眼内容对不对。
 - 一次只规划能确定的几步；任务完成或无法继续时输出 done。
 - 需要用户决定、或界面状态不确定时，用 say 说明并 done，不要猜。
@@ -343,6 +344,11 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
     plat = f.platform.value if isinstance(f.platform, Platform) else str(f.platform)
     ctx = [f"平台：{plat}；执行模式：{ExecutionMode.parse(req.mode).value}；第 {req.round} 轮；"
            f"屏幕 {f.width}x{f.height} 像素（坐标请用 norm1000）。"]
+    if plat == "windows":
+        from .explorer import known_folder
+        spots = "；".join(f"{zh} {str(p).replace(chr(92), '/')}" for zh, p in ((z, known_folder(n)) for z, n in (("桌面", "Desktop"), ("下载", "Downloads"), ("文档", "Documents"))) if p)
+        if spots:
+            ctx.append("常用文件夹的真实位置：" + spots)
     ctx.append(fence_untrusted("前台窗口", f"进程：{f.process_name}\n标题：{f.window_title}", nonce))
     if req.scene is not None:
         if req.scene.windows:

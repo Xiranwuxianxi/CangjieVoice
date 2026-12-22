@@ -391,6 +391,81 @@ class NewPageTests(unittest.TestCase):
         self.assertEqual(self.pressed("帮我去下载目录", go, proc="Arke.exe", title="下载 - Arke")[:1], ["ctrl+l"])
 
 
+class BrowserLiveFindings(unittest.TestCase):
+    """2026-12-22 真机实测抓到的：窗口在屏幕中间时把标签页的叉当弹窗叉点了；没点开也说点开了；没有上一页也说退回去了。"""
+
+    def browser(self, els=(), title="雅思写作评分标准 - 搜索 - 页问"):
+        b = FakeBackend(elements=list(els), window_title=title, process_name="Tabbit Browser.exe")
+        b.scene = lambda: Scene([WindowInfo(1, 11, title, "Tabbit Browser.exe", foreground=True)], [])
+        return b
+
+    def test_tab_close_button_in_a_mid_screen_window(self):
+        w, h = FakeBackend().capture().width, FakeBackend().capture().height
+        tab = UIElement(1, "tab", "雅思写作评分标准", (int(.30 * w), int(.68 * h), int(.13 * w), int(.02 * h)))
+        cross = UIElement(2, "button", "关闭", (int(.41 * w), int(.685 * h), int(.01 * w), int(.01 * h)))
+        popup = UIElement(3, "button", "关闭", (int(.70 * w), int(.50 * h), int(.01 * w), int(.01 * h)))
+        b = self.browser([tab, cross, popup])
+        run(b, "往下找找评分表", 'click #2\n', 'done "没找到。"\n')
+        self.assertFalse([x for x in b.log if "click" in x])
+        b = self.browser([tab, cross, popup])
+        run(b, "往下找找评分表", 'click #3\n', 'done "没找到。"\n')
+        self.assertTrue([x for x in b.log if "click" in x])
+
+    def test_link_must_really_open(self):
+        rep, _ = run(self.browser(), "点开第一个结果", 'click 500 500 "评分标准"\ndone "第一个结果点开了。"\n', *['done "第一个结果点开了。"\n'] * 3)
+        self.assertIn("没点开", rep.done)
+
+    def test_window_already_in_front_is_never_questioned(self):
+        title = "*今天要交数 - Notepad"
+        b = FakeBackend(elements=[], window_title=title, process_name="Notepad.exe")
+        b.scene = lambda: Scene([WindowInfo(1, 11, title, "Notepad.exe", foreground=True)], [])
+        b.window_op = lambda w, op: True
+        rep, _ = run(b, "存到桌面的仓颉测试里，叫数学", 'go W1\npress ctrl+s\ndone "没存上。"\n')
+        self.assertTrue([x for x in b.log if "ctrl+s" in x], rep.results)
+
+    def test_done_as_soon_as_the_page_changes(self):
+        b = self.browser()
+        real = b.execute
+
+        def execute(cmd, mode):
+            if cmd.verb == "click":
+                b.window_title = "评分细则 - 页问"
+            return real(cmd, mode)
+        b.execute = execute
+        rep, planner = run(b, "点开第二个结果", 'click 500 500 "评分细则"\n', 'go W1\n')
+        self.assertEqual((rep.done, len(planner.requests)), ("点开了。", 1))
+
+    def test_going_in_circles_is_stopped(self):
+        rep, _ = run(self.browser(), "找到评分表给我看", *['click 500 500 "评分表"\n', 'click 300 300 "返回"\n'] * 4)
+        self.assertLessEqual(sum(r.status == "executed" and r.command.verb == "click" for r in rep.results), 4)
+
+    def test_nothing_to_go_back_to(self):
+        rep, _ = run(self.browser(), "返回上一页")
+        self.assertIn("退不了", rep.done)
+
+    def test_back_from_a_link_opened_in_a_new_tab(self):
+        old = "雅思写作评分标准 - 搜索"
+        b = self.browser(title="评分细则 - 页问")
+        b.scene = lambda: Scene([WindowInfo(1, 11, "评分细则 - 页问", "Tabbit Browser.exe", foreground=True)],
+                                [TabInfo(1, 11, old, 0, False, "W1"), TabInfo(2, 11, "评分细则", 1, True, "W1")])
+        went = []
+        b.switch_tab = lambda t: went.append(t.name) or True
+        r = DesktopRunner(b, planner=FakePlanner([]), mode="drive", input_guard_ms=0, text_first="off", confirm=lambda *_: True)
+        r._opener = old + " - 页问"
+        self.assertIn("切回", r.run("返回上一页").done)
+        self.assertEqual(went, [old])
+
+    def test_waits_for_a_loading_page(self):
+        with mock.patch("desktop.runner.time.sleep"):
+            rep, planner = run(self.browser(), "看看评分有几项", 'done "页面还在加载，没看到。"\n', 'done "一共四项。"\n')
+        self.assertEqual((rep.done, len(planner.requests)), ("一共四项。", 2))
+
+    def test_new_targets_are_not_repeats(self):
+        for a, b, same in (("打开D盘", "打开E盘", False), ("打开第一个", "打开第二个", False), ("把记事本最小化", "把记事本最大化", False),
+                           ("打开谷歌浏览器", "打开谷歌浏览器啊", True), ("打开微信", "打开微信", True)):
+            self.assertEqual(fast_chat._same_ask(a, b), same, (a, b))
+
+
 class WindowWordTests(unittest.TestCase):
     """收放窗口的话：听懂就直接做；不是说窗口的绝不能碰。"""
 
@@ -398,17 +473,20 @@ class WindowWordTests(unittest.TestCase):
         for said, want in (("把当前窗口最小化。", ("minimize", "")), ("将当前窗口最小化。当前窗口最小化。", ("minimize", "")),
                            ("最小化", ("minimize", "")), ("帮我把这个窗口最大化一下", ("maximize", "")), ("最大化窗口", ("maximize", "")),
                            ("把语雀最小化", ("minimize", "语雀")), ("关闭当前窗口", ("close", "")), ("把 Word 关掉吧。", ("close", "Word")),
-                           ("关掉语雀", ("close", "语雀")), ("恢复窗口", ("restore", "")), ("把这个窗口关了", ("close", ""))):
+                           ("关掉语雀", ("close", "语雀")), ("恢复窗口", ("restore", "")), ("把这个窗口关了", ("close", "")),
+                           ("把这个窗口放到左边", ("left", "")), ("把计算器放到右边", ("right", "计算器")), ("把记事本移到屏幕左半边", ("left", "记事本")),
+                           ("微信靠右", ("right", "微信")), ("把浏览器窗口挪到左侧去", ("left", "浏览器"))):
             self.assertEqual(window_words.parse(said), want, said)
 
     def test_left_alone(self):
         for said in ("不要把浏览器关掉", "别关掉", "关掉", "把它关掉", "关闭这个标签页", "关掉这个网页", "把声音关掉", "把字幕关掉", "没关掉你。",
-                     "把悬浮窗关掉", "关掉所有窗口", "你把浏览器关掉了吗", "可以把浏览器关掉吗？", "把微信和语雀关掉", "把窗口最小化，然后打开微信", "打开语雀"):
+                     "把悬浮窗关掉", "关掉所有窗口", "你把浏览器关掉了吗", "可以把浏览器关掉吗？", "把微信和语雀关掉", "把窗口最小化，然后打开微信", "打开语雀",
+                     "放到左边", "把它放到右边", "把记事本和计算器左右并排", "把这个文件移到左边"):
             self.assertIsNone(window_words.parse(said), said)
 
     def test_done_without_model(self):
         for said, op in (("把当前窗口最小化。", ("minimize", "作业.docx - Word")), ("把语雀关掉", ("close", "小记 · 语雀")),
-                         ("把浏览器最大化", ("maximize", "提示词精修 - 页问"))):
+                         ("把浏览器最大化", ("maximize", "提示词精修 - 页问")), ("把浏览器放到右边", ("right", "提示词精修 - 页问"))):
             b = DeskFake()
             rep, planner = run(b, said)
             self.assertEqual((b.ops, planner.requests, rep.route), ([op], [], "window"), said)

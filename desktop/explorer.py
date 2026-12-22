@@ -74,6 +74,26 @@ return out
 '''
 
 
+_SHELL_FOLDERS = {"Desktop": "Desktop", "Documents": "Personal", "Pictures": "My Pictures", "Videos": "My Video", "Music": "My Music",
+                  "Downloads": "{374DE290-123F-4565-9164-39C4925E467B}"}
+_known: Dict[str, Optional[Path]] = {}
+
+
+def known_folder(name: str) -> Optional[Path]:
+    """系统里登记的真实位置：很多人把桌面、下载、文档搬到了 D 盘，用户目录下的只是空壳。"""
+    if name not in _SHELL_FOLDERS or not sys.platform.startswith("win"):
+        return None
+    if name not in _known:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+                p = Path(os.path.expandvars(str(winreg.QueryValueEx(k, _SHELL_FOLDERS[name])[0])))
+            _known[name] = p if p.is_dir() else None
+        except (OSError, ImportError):
+            _known[name] = None
+    return _known[name]
+
+
 def resolve_folder_path(query: str, home: Optional[Path] = None) -> Optional[Path]:
     """把常见中文/英文文件夹别名或路径解析成存在的本地目录；找不到返回 None。"""
     raw = (query or "").strip().strip("\"'“”「」")
@@ -85,6 +105,9 @@ def resolve_folder_path(query: str, home: Optional[Path] = None) -> Optional[Pat
         if key.endswith(suffix) and key not in FOLDER_ALIASES:
             key = key[:-len(suffix)]
     if key in FOLDER_ALIASES:
+        real = known_folder(FOLDER_ALIASES[key][0]) if home is None else None
+        if real is not None:
+            return real
         for rel in FOLDER_ALIASES[key]:
             cand = base / rel if rel else base
             if cand.is_dir():
@@ -101,8 +124,9 @@ def resolve_folder_path(query: str, home: Optional[Path] = None) -> Optional[Pat
             clean = clean[:-len(tail)].strip()
     if clean and not any(ch in clean for ch in ("/", "\\", ":")):
         low = clean.lower()
-        for root in (base / "Desktop", base / "Downloads", base / "Documents", base):
-            if not root.is_dir():
+        for root in (*((known_folder(n) for n in ("Desktop", "Downloads", "Documents")) if home is None else ()),
+                     base / "Desktop", base / "Downloads", base / "Documents", base):
+            if root is None or not root.is_dir():
                 continue
             try:
                 for child in root.iterdir():
@@ -508,6 +532,10 @@ def arke_is_default_handler(settings: Optional[dict] = None) -> bool:
 
 def find_folder_window(path_str: str, windows: Sequence[dict]) -> Optional[dict]:
     """在顶层窗口里找显示目标文件夹的 Arke / Explorer 窗口（标题含目录名），按 Z 序取最靠前的。纯函数。"""
+    root = re.fullmatch(r"([a-z]):[\\/]*", path_str.strip(), re.I)
+    if root:   # 盘根目录：标题是 “E:\ - Arke”“本地磁盘 (E:)”
+        pat = re.compile(rf"^{root.group(1)}:|\({root.group(1)}:\)", re.I)
+        return next((w for w in windows if (is_arke_window(w) or is_explorer_window(w)) and pat.search(str(w.get("title") or "").strip())), None)
     name = _path_name(path_str).casefold()
     if not name:
         return None

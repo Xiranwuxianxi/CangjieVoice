@@ -190,7 +190,14 @@ class LineParser:
 
     def _pt(self, x: float, y: float) -> Tuple[int, int]:
         """模型坐标 → 屏幕像素（五种坐标系见 protocol.CoordMapper）。"""
+        self._in_range((x, y))
         return self.mapper.to_px(x, y)
+
+    def _in_range(self, nums) -> None:
+        """明显出界的坐标是写错了（多半用错了坐标系）：拉回屏幕边上只会点到别的窗口，所以不点。"""
+        top = {"norm1000": 1000.0, "box_yx": 1000.0, "norm1": 1.0}.get(self.mapper.space)
+        if self.source == "model" and top and any(n > top * 1.02 or n < -top * 0.02 for n in nums):
+            raise DSLError(f"坐标超出范围，只能是 0 到 {top:g}")
 
     def _element_center(self, eid: int, line: str) -> Tuple[int, int]:
         e = self.elements.get(eid)
@@ -230,7 +237,9 @@ class LineParser:
             if verb == "click" and len(toks) in (3, 5) and toks[-1].lower() in ("left", "right", "middle"):
                 button = toks.pop().lower()
             if len(toks) == 4:  # 框：box_yx 下是 ymin xmin ymax xmax，其余是 x1 y1 x2 y2，取中心
-                x, y = self.mapper.box_to_px(*_nums(toks, 4, line))
+                box = _nums(toks, 4, line)
+                self._in_range(box)
+                x, y = self.mapper.box_to_px(*box)
                 return mk(verb=verb, x=x, y=y, button=button, label=label, keys=held)
             x, y = self._pt(*_nums(toks, 2, line))
             return mk(verb=verb, x=x, y=y, button=button, label=label, keys=held)

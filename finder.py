@@ -42,7 +42,7 @@ _FILLER = re.compile(r"^(?:里面?|上面?|下面|底下|中|根目录)?(?:的|�
 _KNOWN = re.compile(r"^(?:桌面|下载|文档|图片|照片|视频|音乐|回收站|我的电脑|此电脑|资源管理器|文件资源管理器|新的?|新建的?|上[一级层]*|父|当前|最近的?|刚才的?|刚刚的?|另一?个|其他的?|第.个|所有的?|全部的?)$")
 
 
-OPEN = re.compile(rf"^{_LEAD}(?:打开|开一?下|开|进入|进到?|点开|双击)", re.I)
+OPEN = re.compile(rf"^{_LEAD}(?:打开|开一?下|开|进入|进到?|点开|双击)|(?:打开|点开)(?:一?下|吧|看看)*[\s。.!！]*$", re.I)
 
 
 def _norm(s: str) -> str:
@@ -190,6 +190,8 @@ class Hit:
 
     def where(self) -> str:
         """说给人听的位置：“E 盘的 Opc”“D 盘 books 里的 Opc”。"""
+        if re.fullmatch(r"[A-Za-z]:[\\/]*", self.path):
+            return f"{self.drive} 盘"
         parent = os.path.basename(os.path.dirname(self.path.rstrip("\\/")))
         at = f"{self.drive} 盘" if self.drive else ""
         if parent:
@@ -264,7 +266,9 @@ def lookup(name: str, drive: str = "") -> List[Tuple[str, bool]]:
 
 def children(folder: str, text: str) -> Optional[Hit]:
     """“打开里面的 AgentVoice”“进 docs”：正开着的文件夹里就有这一项时，直接就是它。"""
-    m = re.match(rf"^{_LEAD}(?:打开|开一?下|开|进入|进到?|点开|双击)\s*(?P<x>.{{1,24}})$", re.sub(r"[\s。.!！?？]+$", "", join_letters(text)), re.I)
+    s = re.sub(r"[\s。.!！?？]+$", "", join_letters(text))
+    s = re.sub(rf"^({_LEAD})(?:把)?(.{{1,24}}?)(?:给我)?(?:打开|点开|开)(?:一?下|吧|看看)*$", r"\1打开\2", s, flags=re.I)   # “里面的 xx 打开一下”
+    m = re.match(rf"^{_LEAD}(?:打开|开一?下|开|进入|进到?|点开|双击)\s*(?P<x>.{{1,24}})$", s, re.I)
     if not m:
         return None
     name = _strip_tail(_FILLER.sub("", m.group("x").strip()))
@@ -416,6 +420,23 @@ def _settle(ask: Ask, want: Want, hits: List[Hit]):
     return one if one is not None else Ask(want, some, tries=ask.tries + 1)
 
 
+FILE_OPEN_S = 10.0
+
+
+def _wait_front(stem: str) -> bool:
+    """等标题里带这个文件名的窗口真的出现，再拿到最前面。Word 冷启动要好几秒，没出来之前不能说打开了。"""
+    from desktop.backends.windows import bring_hwnd_to_front
+    from desktop.explorer import _enum_windows_win32
+    key, end = _norm(stem), time.monotonic() + FILE_OPEN_S
+    while time.monotonic() < end:
+        w = next((w for w in _enum_windows_win32() if key and key in _norm(str(w.get("title") or ""))
+                  and not re.match(r"(?i)arke|explorer", str(w.get("process") or ""))), None)
+        if w is not None:
+            return bring_hwnd_to_front(int(w["hwnd"]))
+        time.sleep(0.15)
+    return False
+
+
 def open_hit(hit: Hit, reveal: bool = False) -> bool:
     """真的打开；返回有没有弹到最前面。可执行文件不直接运行，只在文件夹里选中它。"""
     if hit.folder:
@@ -432,6 +453,7 @@ def open_hit(hit: Hit, reveal: bool = False) -> bool:
         return open_hit(Hit(os.path.dirname(hit.path), 1.0, 0, True))
     if sys.platform.startswith("win"):
         os.startfile(hit.path)  # noqa: S606 —— 文档类文件交给默认程序
+        return _wait_front(os.path.splitext(hit.name)[0])
     else:
         import subprocess
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", hit.path])

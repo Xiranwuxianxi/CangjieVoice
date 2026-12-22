@@ -21,6 +21,7 @@ import contextlib
 import ctypes
 import ntpath
 import os
+import re
 import sys
 import threading
 import time
@@ -669,6 +670,8 @@ class WindowsBackend(DesktopBackend):
         u, hwnd = self.w.user32, win.hwnd
         if op == "go":
             return self.bring_to_front(hwnd)
+        if op in ("left", "right"):
+            return self._place_half(hwnd, op)
         if op == "close":  # 等同于点右上角的叉：有没保存的内容时程序自己会问
             if not u.PostMessageW(hwnd, WM_CLOSE, 0, 0):
                 return False
@@ -683,6 +686,76 @@ class WindowsBackend(DesktopBackend):
                 return True
             time.sleep(0.05)
         return False
+
+    def _place_half(self, hwnd: int, side: str) -> bool:
+        """把窗口摆到所在屏幕的左半 / 右半边并核对。不按 win+方向键：它会弹出贴靠助手抢焦点，下一步就摆错窗口。"""
+        self.w.user32.ShowWindow(hwnd, SW_RESTORE)
+        self.bring_to_front(hwnd)
+        area = self._work_area(hwnd)
+        if area is None:
+            return False
+        half = (area.right - area.left) // 2
+        width = half
+        for _ in range(3):       # 有的窗口有最小宽度、有的恢复大小有动画：量一下再摆准
+            left = area.left if side == "left" else area.right - width
+            self._put_window(hwnd, left, area.top, width, area.bottom - area.top)
+            time.sleep(0.15)
+            r = self._seen_rect(hwnd)
+            off = r.left - area.left if side == "left" else r.right - area.right
+            if abs(off) <= 12 and r.right - r.left < 1.7 * half:
+                return True
+            width = max(half, r.right - r.left)
+        return False
+
+    @property
+    def _place(self):
+        """单独一份 user32，不影响别处声明的参数类型。"""
+        if getattr(self, "_place_dll", None) is None:
+            self._place_dll = ctypes.WinDLL("user32")
+            self._place_dll.MonitorFromWindow.restype = ctypes.c_void_p
+        return self._place_dll
+
+    def _work_area(self, hwnd: int) -> Optional[RECT]:
+        """窗口所在屏幕去掉任务栏后的范围。"""
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
+        info = MonitorInfo(cbSize=ctypes.sizeof(MonitorInfo))
+        mon = self._place.MonitorFromWindow(ctypes.c_void_p(int(hwnd)), 2)
+        return info.rcWork if self._place.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(info)) else None
+
+    def _seen_rect(self, hwnd: int) -> RECT:
+        """看得见的边框；窗口自己报的矩形外面还有一圈透明的。"""
+        r, h = RECT(), ctypes.c_void_p(int(hwnd))
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(h, 9, ctypes.byref(r), ctypes.sizeof(r)) != 0:
+            self._place.GetWindowRect(h, ctypes.byref(r))
+        return r
+
+    def _put_window(self, hwnd: int, x: int, y: int, width: int, height: int) -> None:
+        """让看得见的边框正好落在 (x, y, width, height)；不改前后次序、不抢焦点。"""
+        outer, r = RECT(), self._seen_rect(hwnd)
+        self._place.GetWindowRect(ctypes.c_void_p(int(hwnd)), ctypes.byref(outer))
+        self._place.SetWindowPos(ctypes.c_void_p(int(hwnd)), None, x - (r.left - outer.left), y - (r.top - outer.top),
+                                 width + (r.left - outer.left) + (outer.right - r.right),
+                                 height + (r.top - outer.top) + (outer.bottom - r.bottom), 0x0014)
+
+    def pull_into_view(self) -> bool:
+        u = self.w.user32
+        hwnd = u.GetForegroundWindow()
+        title = self._window_text(hwnd) if hwnd else ""
+        if not title or u.IsIconic(hwnd) or u.IsZoomed(hwnd) or not self._is_work_window(hwnd, title) \
+                or self._place.GetSystemMetrics(80) > 1:      # 接了多块屏幕时，跨在两块之间是正常的
+            return False
+        area, r = self._work_area(hwnd), self._seen_rect(hwnd)
+        w, h = r.right - r.left, r.bottom - r.top
+        if area is None or w < 200 or h < 150:
+            return False
+        inside = max(0, min(r.right, area.right) - max(r.left, area.left)) * max(0, min(r.bottom, area.bottom) - max(r.top, area.top))
+        if inside >= 0.88 * w * h:
+            return False
+        w, h = min(w, area.right - area.left), min(h, area.bottom - area.top)
+        self._put_window(hwnd, min(max(r.left, area.left), area.right - w), min(max(r.top, area.top), area.bottom - h), w, h)
+        time.sleep(0.2)
+        return True
 
     def _precise_point(self, cmd: ActionCommand) -> Tuple[int, int]:
         """点击前把坐标钳到目标控件（#N）可见区域内，并校验物理像素屏幕边界。"""
@@ -847,7 +920,61 @@ class WindowsBackend(DesktopBackend):
                 time.sleep(max(0.020, settle))
             self._send([self._move_input(orig[0], orig[1], size)])
 
+    # 新版记事本每收到一次按键才处理队列里的一个字：成串打进去的字会积在那里，看着像丢了字，再按键时又漏进别的地方
+    # （实测 40 多个字当场只进去 1 个）。所以打完要读回来核对，没到齐就用没有任何作用的键把积压推完。
+    _VK_NOTHING = 0xE8
+
+    def _text_box(self) -> Optional[int]:
+        """光标所在的系统标准输入框（记事本正文、保存窗口的文件名），能读回内容；别的软件返回 None。"""
+        try:
+            u = self._place
+            gui = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+            tid = u.GetWindowThreadProcessId(ctypes.c_void_p(self.w.user32.GetForegroundWindow()), None)
+            if not u.GetGUIThreadInfo(tid, ctypes.byref(gui)) or not gui.hwndFocus:
+                return None
+            box, name = ctypes.c_void_p(gui.hwndFocus), ctypes.create_unicode_buffer(64)
+            u.GetClassNameW(box, name, 64)
+            secret = name.value == "Edit" and u.GetWindowLongW(box, -16) & 0x0020     # 密码框不读
+            return gui.hwndFocus if name.value in ("Edit", "RichEditD2DPT") and not secret else None
+        except Exception:
+            return None
+
+    def _read_box(self, box: int) -> Optional[str]:
+        """读输入框里的字（去掉换行）；对方卡住时最多等 0.5 秒。"""
+        u, out, h = self._place, ctypes.c_size_t(), ctypes.c_void_p(box)
+        if not u.SendMessageTimeoutW(h, 0x000E, ctypes.c_size_t(0), None, 2, 500, ctypes.byref(out)) or out.value > 200_000:
+            return None
+        buf = ctypes.create_unicode_buffer(out.value + 2)
+        if not u.SendMessageTimeoutW(h, 0x000D, ctypes.c_size_t(out.value + 1), buf, 2, 500, ctypes.byref(out)):
+            return None
+        return buf.value.replace("\r", "").replace("\n", "")
+
+    def _push_keys(self, count: int) -> None:
+        self._send([self._key(self._VK_NOTHING), self._key(self._VK_NOTHING, 0, KEYEVENTF_KEYUP)] * count)
+
     def _type_text(self, text: str):
+        box = self._text_box() if text else None
+        want = re.sub(r"[\r\n]", "", text)
+        before = self._read_box(box) if box and want else None
+        self._send_text(text)
+        if before is None:
+            return
+        had, last, end = before.count(want), before, time.monotonic() + 1.5
+        while time.monotonic() < end:
+            time.sleep(0.008)
+            cur = self._text_box()
+            if cur and cur != box:        # 前面的 ctrl+n 这才生效：字进的是新开的那一页
+                box, had, before = cur, 0, ""
+            now = self._read_box(box)
+            if now is None or now.count(want) > had or (now == want and now != before):
+                return
+            if now != last:
+                last, end = now, time.monotonic() + 1.5      # 还在往里进，就接着推
+            self._push_keys(2)      # 推多了反而让后面的按键排队
+        if last != before or not had:      # 选中同样的字再打一遍，内容本来就不变
+            raise OSError("字没有全部打进去，看截图核对，缺的补上")
+
+    def _send_text(self, text: str):
         events = []
         for ch in text.replace("\r\n", "\n"):
             if ch == "\n":
@@ -943,7 +1070,10 @@ class WindowsBackend(DesktopBackend):
             self._type_text(cmd.text or "")
             return f"SendInput type {len(cmd.text or '')} 字"
         if v == "press":
+            stuck = self._text_box()
             self._send([self._key(vk, 0, fl) for vk, fl in key_sequence(cmd.keys)])
+            if stuck and "win" not in cmd.keys and "alt" not in cmd.keys:
+                self._push_keys(3)
             return "SendInput press " + "+".join(cmd.keys)
         if v == "open":
             return self._open(cmd.text or "")

@@ -479,8 +479,12 @@ class DesktopBackend(abc.ABC):
         return None
 
     def window_op(self, win, op: str) -> bool:
-        """op = go / minimize / maximize / close；返回是否真的生效。"""
+        """op = go / minimize / maximize / restore / left / right / close；返回是否真的生效。"""
         raise BackendUnavailable(f"{self.name} 后端不支持窗口切换")
+
+    def pull_into_view(self) -> bool:
+        """最前面的窗口有一大截在屏幕外时把它挪进来；挪了返回 True。"""
+        return False
 
     def screen_size(self) -> Optional[Tuple[int, int]]:
         """屏幕像素尺寸；未知时返回 None（零截屏路径只执行不含坐标的命令，尺寸只是占位）。"""

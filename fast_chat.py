@@ -192,7 +192,7 @@ def _did(report) -> str:
     if not name or len(name) > 16 or re.search(r"://|[\\/]|\.(?:com|cn|net|org)", name):
         return ""
     say = {"open": "{}打开了。", "go": "切到{}了。", "minimize": "{}收起来了。", "maximize": "{}放大了。", "close": "{}关掉了。",
-           "restore": "{}还原了。", "click": "点了{}。", "double": "{}点开了。"}.get(verb)
+           "restore": "{}还原了。", "left": "{}放到左边了。", "right": "{}放到右边了。", "click": "点了{}。", "double": "{}点开了。"}.get(verb)
     return say.format(name) if say else ""
 
 
@@ -206,8 +206,18 @@ _AGAIN_OK = re.compile(r"翻|滚|滑|下一|上一|下个|上个|再|继续|快�
                        r"^(?:好|对|是|嗯|行|可以|确认|确定|谢谢|你好|在吗)")
 
 
+# 自己就说全了、不用看上文的话：“关掉这个标签页”里的“这个”指眼前这页，不是接着上一件事说
+_CLEAR_ALONE = re.compile(r"(?:请|麻烦|帮我|给我)*(?:(?:关闭|关掉|关了|刷新)(?:一下)?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)"
+                          r"|把?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)(?:给我)?(?:关闭|关掉|关了|关上))(?:吧|了|一下)*")
+_CONTRAST = ("左右", "上下", "大小", "开关", "前后", "一二两三四五六七八九十百零0123456789", "abcdefghijklmnopqrstuvwxyz")
+
+
 def _same_ask(a: str, b: str) -> bool:
     """两句话是不是同一个要求又说了一遍（按读音比，听写每次可能不同字）。"""
+    for group in _CONTRAST:      # “打开 D 盘”接“打开 E 盘”、“第一个”接“第二个”：差的正是关键字，是新的要求
+        p, q = ({c for c in s.lower() if c in group} for s in (a, b))
+        if p and q and p != q and (group[0] != "a" or not re.search(r"[a-z]{2}", (a + b).lower())):
+            return False
     from difflib import SequenceMatcher
     from desktop import phonetic
     x, y = phonetic.syllables(a), phonetic.syllables(b)
@@ -923,7 +933,7 @@ class FastVoiceBrain:
                 if want is not None and (self._known_app(want.name) or self._on_screen(want.name)):
                     want = None
             if want is None:
-                near = self._front_folder() if finder.OPEN.match(text) else ""
+                near = self._front_folder() if finder.OPEN.search(text) else ""
                 hit = finder.children(near, text) if near else None
                 if hit is None:
                     return None
@@ -951,15 +961,22 @@ class FastVoiceBrain:
                     if not want.sure or self._on_screen(want.name):
                         return None   # 说的可能是屏幕上、网页里的东西：交给看屏幕的那一路
                     return self._ask_back(text, finder.Ask(want, options), say_fn, record_fn, t0)
+        slow = threading.Timer(1.5, lambda: say_fn("正在打开。", False, False))
+        slow.daemon = True
+        slow.start()
         try:
             front = self.opener(hit)
         except Exception as e:  # noqa: BLE001
             print(f"打开失败：{type(e).__name__}: {e}", flush=True)
             return self._answered(text, f"{hit.where()}找到了，但是打不开。", say_fn, record_fn, t0)
+        finally:
+            slow.cancel()
         self._opened = (self.clock(), want, hit, rest_of)
         self._folder_now = (self.clock(), hit.path if hit.folder else os.path.dirname(hit.path))
         self._folders = (-1e9, "", [])
         reply = f"{'找到了，' if want.find else ''}{hit.where()} 打开了{'。' if front else '，不过没弹到最前面。'}"
+        if hit.folder is False and not front:
+            reply = f"{hit.where()} 点开了，可窗口还没出来，你等它一下。"
         if hit.folder is False and os.path.splitext(hit.path)[1].lower() in finder.RISKY:
             reply = f"{hit.where()}找到了，是个程序，要运行你说一声。"
         self._log_steps(text, reply, f'open "{hit.path}"')
@@ -1276,7 +1293,7 @@ class FastVoiceBrain:
         for r in (getattr(report, "results", None) or []) if report is not None else []:
             cmd = getattr(r, "command", None)
             if getattr(cmd, "is_write", False):
-                steps.append(f"{cmd.to_dsl()}{'' if getattr(r, 'status', '') == 'executed' else '（没成功）'}")
+                steps.append(f"{getattr(cmd, 'told', '') or cmd.to_dsl()}{'' if getattr(r, 'status', '') == 'executed' else '（没成功）'}")
         a = {"at": self.clock(), "user": text, "reply": reply, "steps": "，".join(steps)[:200]}
         self._attempts = (self._attempts + [a])[-4:] if retry else [a]
 
@@ -1301,7 +1318,7 @@ class FastVoiceBrain:
         short_text = user_text.strip().rstrip("。.!！?？~～").rstrip()
         follow = bool(
             self.config.desktop_enabled and last_task and t0 - last_task[1] <= 120
-            and len(short_text) <= 24
+            and len(short_text) <= 24 and not _CLEAR_ALONE.fullmatch(short_text)
             and (_COURTESY_HELLO.fullmatch(short_text) or _DESKTOP_FOLLOW_RE.search(short_text))
         )
         done = self._files(user_text, say_fn, record_fn, t0)
@@ -1350,7 +1367,7 @@ class FastVoiceBrain:
             if follow:
                 recent_tasks = (self._previous_desktop_task, last_task)
                 context = "；".join(task[0][:160] for task in recent_tasks if task and t0 - task[1] <= 120)
-                target = f"近期用户原话（仅作参考）：{context}。重新查看真实屏幕。当前用户要求：{user_text}"
+                target = f"近期用户原话（仅作参考，那些已经做过了，不要再做一遍，也不用保持原样）：{context}。重新查看真实屏幕。当前用户要求：{user_text}"
             ack = "好，马上处理。"
             if self.config.speak_ack:
                 emit = on_clause or self.on_clause

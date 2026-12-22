@@ -1,10 +1,13 @@
 # -*- coding: utf-8 -*-
 """在硬盘里找文件夹 / 文件、找不准就问、没做成不许说做成了、做到一半能叫停。全部用临时目录和假后端，不碰真实桌面。"""
 import os
+import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import fast_chat
 import finder
@@ -270,7 +273,6 @@ class Honest(unittest.TestCase):
 
     def test_does_not_type_blind_after_opening(self):
         import desktop.runner as R
-        from unittest import mock
         with mock.patch.object(R, "OPEN_SETTLE_S", 0.05):
             rep = self.run_it("打开记事本写上你好", 'open "记事本"\nwait 0\ntype "你好"\ndone "写上了。"\n', 'done "记事本没弹出来。"\n')
         self.assertEqual(self.backend.typed, [])
@@ -306,6 +308,123 @@ class Honest(unittest.TestCase):
         self.assertEqual(asked, [("规划", "D")])
         self.assertTrue(any("规划.docx" in x for x in self.backend.log))
         self.assertEqual(rep.done, "规划打开了。")
+
+
+class SaveAndCoords(unittest.TestCase):
+    """实测里抓到的：保存框不认斜杠；历史里写屏幕像素，模型照抄就点到了屏幕边上。"""
+
+    def _parser(self, **kw):
+        from desktop.dsl import LineParser
+        return LineParser(2520, 1680, "norm1000", source="model", **kw)
+
+    def test_out_of_range_is_refused_not_clamped(self):
+        p = self._parser()
+        self.assertEqual(p.parse_all("click 1763 638\n"), [])
+        self.assertIn("超出范围", p.errors[0][1])
+        self.assertEqual(p.parse_all("click 100 200 1500 300\n"), [])
+        got = p.parse_all("click 1000 1000\n")
+        self.assertEqual((got[0].x, got[0].y), (2519, 1679))
+
+    def test_history_uses_the_models_own_coordinates(self):
+        from desktop.protocol import ElementTable
+        from desktop.runner import _told
+        p = self._parser()
+        cmd = p.parse_all('click 700 380 "保存"\n')[0]
+        self.assertGreater(cmd.x, 1000)
+        self.assertEqual(_told(cmd, p, ElementTable()), 'click 700 380 "保存"')
+        self.assertEqual(_told(p.parse_all("press ctrl+s\n")[0], p, ElementTable()), "press ctrl+s")
+
+
+class KeepUserFiles(unittest.TestCase):
+    """真机上踩过的坑：记事本自动恢复了旧文件，全选重打再保存，把原来的内容冲掉了。"""
+
+    def go(self, said, title, rounds, proc="Notepad.exe"):
+        b = FakeBackend(elements=[], window_title=title, process_name=proc)
+        real = b.execute
+
+        def execute(cmd, mode):
+            if list(cmd.keys) == ["ctrl", "n"]:
+                b.window_title = "无标题 - Notepad"
+            return real(cmd, mode)
+        b.execute = execute
+        r = DesktopRunner(b, planner=FakePlanner(rounds), mode="drive", instant=False, input_guard_ms=0, max_rounds=6, text_first="off", confirm=lambda *_: True)
+        return b, r.run(said)
+
+    def test_never_writes_into_a_restored_file(self):
+        b, _ = self.go("打开记事本，写上今天要交作业", "cut-off.txt - Notepad",
+                       ['open "notepad"\ntype "今天要交作业"\n', 'press ctrl+n\ntype "今天要交作业"\ndone "写好了。"\n', 'done "写好了。"\n'])
+        self.assertEqual([x.split(":")[1].split(" ")[0] + (" ctrl+n" if "ctrl+n" in x else "") for x in b.log], ["open", "press ctrl+n", "type"])
+
+    def test_never_wipes_or_overwrites(self):
+        for rounds in (['press ctrl+a\ntype "新内容"\n', 'done "没弄成。"\n'], ['press ctrl+a\npress backspace\n', 'done "没弄成。"\n'],
+                       ['press ctrl+s\n', 'done "没弄成。"\n']):
+            b, _ = self.go("加上一句明天交作业", "cut-off.txt - Notepad", rounds)
+            self.assertFalse(any("type" in x or "backspace" in x or "ctrl+s" in x for x in b.log), b.log)
+
+    def test_allowed_when_the_user_says_so(self):
+        b, _ = self.go("把内容全部删掉，改成新内容，然后保存", "cut-off.txt - Notepad", ['press ctrl+a\ntype "新内容"\npress ctrl+s\ndone "改好了。"\n', 'done "改好了。"\n'])
+        self.assertEqual(len(b.log), 3)
+
+    def test_path_is_not_typed_into_the_text(self):
+        b, _ = self.go("把它存到桌面，文件名叫作业", "*今天要交作业 - Notepad", ['type "D:/桌面/作业.txt"\npress enter\n', 'done "没存上。"\n'])
+        self.assertEqual(b.typed, [])
+
+    def test_saved_means_the_file_exists(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "作业.txt").replace("\\", "/")
+            b, rep = self.go("把它存到桌面，文件名叫作业", "另存为", [f'type "{p}"\npress enter\ndone "存好了。"\n'] + ['done "存好了。"\n'] * 4)
+            self.assertIn("没存上", rep.done)
+            Path(p).write_text("x", encoding="utf-8")
+            b, rep = self.go("把它存到桌面，文件名叫作业", "另存为", [f'type "{p}"\npress enter\ndone "存好了。"\n'])
+            self.assertEqual(rep.done, "存好了。")
+            self.assertEqual(b.typed, [p.replace("/", "\\")])    # 保存窗口只认反斜杠
+
+    def test_claims_a_save_nobody_asked_for(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "作业.txt")
+            _, rep = self.go("写上今天要交作业", "另存为", [f'type "{p}"\npress enter\ndone "写好了，存到桌面了。"\n'] + ['done "存到桌面了。"\n'] * 4)
+            self.assertIn("没存上", rep.done)
+
+    def test_does_not_save_a_new_page_unasked_nor_press_the_screenshot_key(self):
+        b, _ = self.go("写上今天要交作业", "*今天要交作业 - Notepad", ['press ctrl+s\n', 'done "写好了。"\n'])
+        self.assertEqual(b.log, [])
+        b, _ = self.go("把它存到桌面，叫作业", "*今天要交作业 - Notepad", ['press ctrl+shift+s\n', 'done "没存上。"\n'])
+        self.assertEqual(b.log, [])
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows 输入框")
+class TypedTextArrives(unittest.TestCase):
+    """新版记事本来一次按键才处理一个字：打完要读回来，没到齐就推完，还是不全就照实报错。"""
+
+    def box(self, per_push, start="", swap_at=None):
+        from desktop.backends.windows import WindowsBackend
+        b = WindowsBackend.__new__(WindowsBackend)
+        st = SimpleNamespace(text=start, queue="", pushes=0)
+        b._text_box = lambda: 2 if swap_at is not None and st.pushes >= swap_at else 1
+        b._read_box = lambda box: "旧文件" if swap_at is not None and box == 1 else st.text
+        b._send_text = lambda t: setattr(st, "queue", t.replace("\n", ""))
+
+        def push(n):
+            st.pushes += 1
+            k = per_push
+            st.text, st.queue = st.text + st.queue[:k], st.queue[k:]
+        b._push_keys = push
+        return b, st
+
+    def test_pushed_until_complete(self):
+        b, st = self.box(2, "前文")
+        b._type_text("今天要交\n数学作业")
+        self.assertEqual((st.text, st.queue), ("前文今天要交数学作业", ""))
+
+    def test_new_page_appears_late(self):
+        b, st = self.box(3, swap_at=2)
+        b._type_text("今天要交数学作业")
+        self.assertEqual(st.text, "今天要交数学作业")
+
+    def test_missing_letters_are_reported(self):
+        b, _ = self.box(0)
+        with self.assertRaises(OSError), mock.patch("desktop.backends.windows.time.monotonic", side_effect=[i * 0.5 for i in range(40)]):
+            b._type_text("今天要交数学作业")
 
 
 class AppNames(unittest.TestCase):
