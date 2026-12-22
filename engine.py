@@ -11,6 +11,9 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 
+import asr_homophone
+import asr_names
+
 ROOT = Path(__file__).resolve().parent
 M = ROOT / "models"
 SR = 16000  # ASR / VAD 采样率
@@ -49,14 +52,17 @@ def make_vad(min_silence: float = MIN_SILENCE) -> sherpa_onnx.VoiceActivityDetec
 
 # ---------------- ASR：可插拔后端 + 后处理 ----------------
 #
-# AV_ASR_ENGINE   local_sensevoice（默认）| local_whisper | http_asr
+# AV_ASR_ENGINE   local_xasr | local_sensevoice | local_whisper | http_asr
+#                 不填：装了 X-ASR 模型就用它（中英混说明显更准、也更快），没装用 SenseVoice；指定了日 / 韩 / 粤语也用 SenseVoice
 # AV_ASR_LANG     auto（默认）| zh | en | ja | ko | yue —— auto 让中英混说、纯英文都能识别；
 #                 杂音被识别成孤立日/韩文的问题交给 clean_text() 的滤网处理，而不是锁死中文
 # AV_ASR_FIXES    纠偏表扩展：JSON 字符串 {"错词":"正词"}，或指向 JSON 文件的路径
 # local_whisper:  AV_WHISPER_DIR（默认在 models/ 下找名字含 whisper 的目录，需 encoder/decoder/tokens）
 # http_asr:       AV_ASR_URL（OpenAI 兼容，…/v1 或完整 …/audio/transcriptions）、AV_ASR_KEY、AV_ASR_MODEL
 
-ASR_ENGINES = ("local_sensevoice", "local_whisper", "http_asr")
+ASR_ENGINES = ("local_xasr", "local_sensevoice", "local_whisper", "http_asr")
+XASR_DIR = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
+XASR_FILES = ("encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx", "tokens.txt", "bpe.model")
 SENSEVOICE_DIR = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 
 
@@ -97,6 +103,51 @@ class SenseVoiceAsr(_SherpaOffline):
         super().__init__(sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=_p(SENSEVOICE_DIR, "model.int8.onnx"), tokens=_p(SENSEVOICE_DIR, "tokens.txt"),
             num_threads=threads, use_itn=True, language=lang))
+
+    def describe(self) -> dict:
+        return {"engine": self.name, "lang": self.lang}
+
+
+class XAsr(_SherpaOffline):
+    """X-ASR zipformer（中英）+ 热词。实测同一批中英混说录音：英文词 155/179，SenseVoice 105/179；中文持平，单句约快三成。"""
+
+    name = "local_xasr"
+    HOTWORDS_SCORE = 2.0  # 再高会把普通中文硬听成名单里的英文名
+
+    def __init__(self, threads: int = 2, lang: str = "auto"):
+        self.lang = lang
+        enc, dec, join, tok, _ = (_p(XASR_DIR, f) for f in XASR_FILES)
+        super().__init__(sherpa_onnx.OfflineRecognizer.from_transducer(
+            encoder=enc, decoder=dec, joiner=join, tokens=tok, num_threads=threads,
+            decoding_method="modified_beam_search", max_active_paths=8, modeling_unit="bpe",
+            bpe_vocab=str(asr_names.ensure_vocab(M / XASR_DIR)), hotwords_score=self.HOTWORDS_SCORE))
+        with open(tok, encoding="utf-8") as f:
+            self._vocab = {ln.split(" ")[0] for ln in f}
+        self._homo = asr_homophone.shared()
+        self._words: tuple = ()
+        self._set(())
+
+    @staticmethod
+    def available() -> bool:
+        return all((M / XASR_DIR / f).is_file() for f in XASR_FILES)
+
+    def _set(self, words: tuple) -> None:
+        self._words, self._hot = words, asr_names.hotwords(words, self._vocab)
+        self._homo.set_names((*words, *asr_names.COMMON_ZH))
+
+    def set_words(self, words) -> None:
+        """这一刻特别可能说到的名字（用户登记的热词、屏幕上的名字）；没变化时不重新拼。"""
+        words = tuple(words or ())
+        if words != self._words:
+            self._set(words)
+
+    def transcribe_raw(self, samples: np.ndarray, sr: int = SR) -> str:
+        if len(samples) < 0.1 * sr:  # 模型至少要 0.1 秒，更短的只可能是杂音
+            return ""
+        s = self.rec.create_stream(hotwords=self._hot)
+        s.accept_waveform(sr, np.asarray(samples, np.float32))
+        self.rec.decode_stream(s)
+        return asr_names.digits(self._homo.fix(asr_names.fix_names(s.result.text.strip())))
 
     def describe(self) -> dict:
         return {"engine": self.name, "lang": self.lang}
@@ -232,10 +283,12 @@ class HttpAsr(AsrBackend):
 
 
 def make_asr(threads: int = 2, engine: str = None, env=None) -> AsrBackend:
-    """按 AV_ASR_ENGINE 创建 ASR 后端。local_whisper 找不到模型时回退 SenseVoice（并打印原因），不让服务起不来。"""
+    """按 AV_ASR_ENGINE 创建 ASR 后端。选的本地模型没装时换另一个（并打印原因），不让服务起不来。"""
     env = os.environ if env is None else env
-    name = (engine or env.get("AV_ASR_ENGINE") or "local_sensevoice").strip().lower()
+    name = (engine or env.get("AV_ASR_ENGINE") or "").strip().lower()
     lang = asr_lang(env)
+    if not name:
+        name = "local_xasr" if XAsr.available() and lang in ("auto", "zh", "en") else "local_sensevoice"
     if name == "http_asr":
         return HttpAsr(env.get("AV_ASR_URL", ""), env.get("AV_ASR_KEY", ""), env.get("AV_ASR_MODEL", "whisper-1"), lang)
     if name == "local_whisper":
@@ -245,6 +298,14 @@ def make_asr(threads: int = 2, engine: str = None, env=None) -> AsrBackend:
         print("AV_ASR_ENGINE=local_whisper 但 models/ 下没有 whisper 模型，回退 local_sensevoice", flush=True)
     elif name not in ASR_ENGINES:
         print(f"未知 AV_ASR_ENGINE={name}，使用 local_sensevoice", flush=True)
+    if name == "local_xasr":
+        if XAsr.available():
+            try:
+                return XAsr(threads, lang)
+            except (OSError, RuntimeError, ValueError) as e:
+                print(f"X-ASR 加载失败（{e}），回退 local_sensevoice", flush=True)
+        else:
+            print("没有 X-ASR 模型，回退 local_sensevoice；运行 scripts/download_models.sh 可以补上", flush=True)
     return SenseVoiceAsr(threads, lang)
 
 
@@ -283,7 +344,11 @@ DEFAULT_FIXES = {
     "sky dive": "skydive", "skydive": "skydive",
     "open ai": "OpenAI", "openai": "OpenAI", "open a i": "OpenAI",
     "deep seek": "DeepSeek", "deepseek": "DeepSeek", "deep sick": "DeepSeek",
-    "claude": "Claude", "clawed": "Claude", "cloud code": "Claude Code", "claude code": "Claude Code", "克劳德": "Claude",
+    "claude": "Claude", "lead code": "LeetCode", "leet code": "LeetCode", "lit code": "LeetCode", "work buddy": "WorkBuddy", "work body": "WorkBuddy",
+    "workbody": "WorkBuddy", "model scope": "ModelScope", "bili bili": "Bilibili", "hugging face": "Hugging Face", "v s code": "VS Code",
+    "v s 口": "VS Code", "vs 口": "VS Code", "卡勾": "Kaggle", "卡高": "Kaggle", "keygo": "Kaggle", "kego": "Kaggle", "kiago": "Kaggle", "keigo": "Kaggle",
+    "cool sera": "Coursera", "trailo": "Trello", "grock": "Grok", "奥拉玛": "Ollama", "欧拉玛": "Ollama", "拉玛": "Llama", "吉塔布": "GitHub",
+    "control c": "Ctrl C", "control v": "Ctrl V", "打开地盘": "打开 D 盘", "gemina": "Gemini", "clawed": "Claude", "cloud code": "Claude Code", "claude code": "Claude Code", "克劳德": "Claude",
     "codex": "Codex", "code x": "Codex", "codecs": "Codex",
     "mcp": "MCP", "m c p": "MCP", "agent voice": "CangjieVoice", "agentvoice": "CangjieVoice",
     "cangjie voice": "CangjieVoice", "cang jie voice": "CangjieVoice", "仓颉 voice": "CangjieVoice", "仓颉voice": "CangjieVoice",

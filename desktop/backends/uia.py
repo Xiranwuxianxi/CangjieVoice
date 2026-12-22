@@ -29,11 +29,12 @@ from dataclasses import dataclass
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 from ..protocol import UIElement
-from .wincom import GUID, HRESULT_T, VP, check, failed, release, variant_bool, variant_i4, vcall
+from .wincom import GUID, HRESULT_T, VARIANT, VP, VT_BOOL, check, failed, release, variant_bool, variant_i4, vcall
 
 IS_WINDOWS = sys.platform == "win32"
 DEFAULT_TIMEOUT = 0.35   # 实测 Claude 窗口 ~126ms、复杂网页 150–400ms；80ms 会把整张表丢空
 MAX_ELEMENTS = 120
+TAB_EXTRA = 60           # 标签页最多另占这么多个名额
 MAX_SCAN = 1200          # FindAll / 子树缓存最多读这么多个（Chrome 大页面可能上千）
 MAX_SENSITIVE = 20
 
@@ -58,7 +59,9 @@ UIA_ControlTypePropertyId = 30003
 UIA_NamePropertyId = 30005
 UIA_IsEnabledPropertyId = 30010
 UIA_HelpTextPropertyId = 30013
+UIA_ClassNamePropertyId = 30012
 UIA_IsPasswordPropertyId = 30019
+UIA_SelectionItemIsSelectedPropertyId = 30079
 UIA_IsOffscreenPropertyId = 30022
 TreeScope_Descendants = 4
 TreeScope_Subtree = 7
@@ -77,6 +80,8 @@ IID_IUIAutomationValuePattern = "A94CD8B1-0844-4CD6-9D2D-640537AB39E9"
 IID_IUIAutomationSelectionItemPattern = "A8EFA66A-0FDA-421A-9194-38021F3578EA"
 IID_IUIAutomationTogglePattern = "94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70"
 
+# 浏览器自己的标签页（Chrome/Edge: Tab、EdgeTab，Tabbit: TabView，Firefox: tabbrowser-tab）；网页里的页签类名五花八门，不匹配
+BROWSER_TAB_CLASS = re.compile(r"^(?:[A-Z]\w*)?Tab(?:View)?$|tabbrowser-tab")
 _SENSITIVE_NAME = re.compile(r"密码|口令|支付密码|验证码|password|passcode|passwd|\bpin\b|cvv|cvc|security code", re.I)
 
 
@@ -199,6 +204,7 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
         else:
             normal.append(item)
     normal = _drop_ghost_tabs(_drop_wrapper_items(normal))
+    limit += min(TAB_EXTRA, sum(1 for it in normal if it[0] == "tab"))  # 标签页另算名额，不挤掉网页里要点的按钮
     if len(normal) > limit:
         # 优先级：标签页（tab）> 有名称的控件和输入框 > 标签页里的小按钮（关闭 / 静音）> 无名控件；同级按原顺序。
         # 最终仍按文档顺序编号。实测：网页内容排在浏览器竖排标签栏前面，常把几十个标签页整块挤出上限，
@@ -345,6 +351,7 @@ class UIAClient:
                                         ctypes.byref(GUID.parse(IID_IUIAutomation)), ctypes.byref(self.uia)),
               "CoCreateInstance(CUIAutomation)")
         self._keep: List[VP] = []
+        self._tab_query: Optional[Tuple[VP, VP]] = None
         self.condition = self._build_condition()
         self.cache = self._build_cache()
         try:
@@ -493,6 +500,81 @@ class UIAClient:
         if failed(hr) or not pat.value:
             return VP()
         return pat
+
+    def _tab_items(self, hwnd: int, visit) -> None:
+        """对窗口里每个浏览器标签页调用 visit(序号, 原名, 是否选中, 元素)；返回 True 停止。
+        不加“在屏幕上”的条件：滚出标签栏的标签页一样要能找到、能切过去。网页自己画的页签（role=tab）排除掉。
+        名字、类名、选中状态一次跨进程调用全部带回来。"""
+        root, arr = VP(), VP()
+        try:
+            if self._tab_query is None:
+                req = VP()
+                check(vcall(self.uia, 20, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(req)), "CreateCacheRequest")
+                self._keep.append(req)
+                for prop in (UIA_NamePropertyId, UIA_ClassNamePropertyId, UIA_SelectionItemIsSelectedPropertyId):
+                    check(vcall(req, 3, HRESULT_T, [ctypes.c_int], prop), "CacheRequest.AddProperty")
+                self._tab_query = (self._prop_condition(UIA_ControlTypePropertyId, variant_i4(50019)), req)
+            cond, req = self._tab_query
+            check(vcall(self.uia, 6, HRESULT_T, [VP, ctypes.POINTER(VP)], hwnd, ctypes.byref(root)), "ElementFromHandle")
+            check(vcall(root, 8, HRESULT_T, [ctypes.c_int, VP, VP, ctypes.POINTER(VP)], TreeScope_Descendants,
+                        cond, req, ctypes.byref(arr)), "FindAllBuildCache")
+            if not arr.value:
+                return
+            n = ctypes.c_int(0)
+            vcall(arr, 3, HRESULT_T, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(n))
+            k = 0
+            for i in range(min(n.value, 300)):
+                el = VP()
+                if failed(vcall(arr, 4, HRESULT_T, [ctypes.c_int, ctypes.POINTER(VP)], i, ctypes.byref(el))) or not el.value:
+                    continue
+                try:
+                    name = _clean_name(self._cached_name(el))
+                    if not name or not BROWSER_TAB_CLASS.search(self._cached_bstr(el, 62)):  # get_CachedClassName
+                        continue
+                    var = VARIANT()
+                    vcall(el, 12, HRESULT_T, [ctypes.c_int, ctypes.POINTER(VARIANT)],           # GetCachedPropertyValue
+                          UIA_SelectionItemIsSelectedPropertyId, ctypes.byref(var))
+                    if visit(k, name, bool(var.vt == VT_BOOL and var.u.boolVal), el):
+                        return
+                    k += 1
+                finally:
+                    release(el)
+        finally:
+            release(arr)
+            release(root)
+
+    def tabs(self, hwnd: int) -> List[Tuple[int, str, bool]]:
+        out: List[Tuple[int, str, bool]] = []
+        self._tab_items(hwnd, lambda i, name, sel, _el: out.append((i, name, sel)))
+        return out
+
+    def select_tab(self, hwnd: int, title: str, index: int, wait: float = 2.0) -> Optional[bool]:
+        """按标题（同名时看序号）选中标签页并确认它真的被选中。None = 找不到 / 不支持；False = 发了指令但没切过去。"""
+        from ..scene import tab_title
+        hits = [i for i, name, _s in self.tabs(hwnd) if tab_title(name) == title]
+        if not hits:
+            return None
+        want = index if index in hits else hits[0]
+        state = {"ok": None}
+
+        def visit(i, _name, _sel, el):
+            if i != want:
+                return False
+            pat = self._get_pattern(el, UIA_SelectionItemPatternId, IID_IUIAutomationSelectionItemPattern)
+            try:
+                if not pat.value or failed(vcall(pat, 3, HRESULT_T, [])):  # SelectionItem.Select
+                    return True
+                end = time.perf_counter() + wait
+                while True:
+                    state["ok"] = bool(self._cached_int(pat, 6))           # get_CurrentIsSelected
+                    if state["ok"] or time.perf_counter() >= end:
+                        return True
+                    time.sleep(0.05)
+            finally:
+                release(pat)
+
+        self._tab_items(hwnd, visit)
+        return state["ok"]
 
     def rect_at(self, x: int, y: int) -> Optional[Tuple[int, int, int, int]]:
         """命中测试：屏幕点 (x, y) 上最顶层控件的 (left, top, right, bottom)；拿不到返回 None。"""
@@ -687,6 +769,16 @@ class UIAFinder:
 
     def rect_at(self, x: int, y: int, timeout: float = 0.25) -> Optional[Tuple[int, int, int, int]]:
         return self._run_pattern("rect_at", (int(x), int(y)), timeout=timeout)
+
+    def tabs(self, hwnd: int, timeout: float = 0.8) -> Optional[List[Tuple[int, str, bool]]]:
+        return self._run_pattern("tabs", (int(hwnd),), timeout=timeout)
+
+    def select_tab(self, hwnd: int, title: str, index: int, timeout: float = 3.0) -> Optional[bool]:
+        return self._run_pattern("select_tab", (int(hwnd), str(title), int(index)), timeout=timeout)
+
+    def fetch_of(self, hwnd: int, timeout: float = 0.35) -> Optional[List[UIARecord]]:
+        """读另一个窗口（任务栏、旁边的窗口）的控件；不占用前台窗口预取的那个名额。"""
+        return self._run_pattern("fetch", (int(hwnd),), timeout=timeout)
 
     def occluded_ids(self, items, timeout: float = 0.2) -> Optional[List[int]]:
         return self._run_pattern("occluded_ids", ([(int(i), tuple(int(v) for v in b)) for i, b in items],), timeout=timeout)

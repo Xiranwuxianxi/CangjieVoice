@@ -22,7 +22,7 @@ import json
 import re
 from typing import Dict, List, Optional, Tuple
 
-from .protocol import COORD_SPACES, ActionCommand, CoordMapper, ElementTable, normalize_keys, parse_coord_space
+from .protocol import COORD_SPACES, SCENE_VERBS, ActionCommand, CoordMapper, ElementTable, normalize_keys, parse_coord_space
 
 _STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _NUM = r"-?\d+(?:\.\d+)?"
@@ -104,7 +104,8 @@ class LineParser:
 
     def __init__(self, width: int, height: int, coordinate_space: str = "norm1000",
                  elements: Optional[ElementTable] = None, source: str = "model",
-                 image_size: Optional[Tuple[int, int]] = None):
+                 image_size: Optional[Tuple[int, int]] = None, scene=None):
+        self.scene = scene            # 窗口 / 标签页清单（desktop.scene.Scene），go W2 / go T5 用
         try:
             space = parse_coord_space(coordinate_space)
         except ValueError:
@@ -291,8 +292,19 @@ class LineParser:
                 raise DSLError("open 需要目标")
             return mk(verb="open", text=target)
 
-        if verb == "say":
-            return mk(verb="say", text=_unquote(rest))
+        if verb in SCENE_VERBS:
+            ref = toks[0].lstrip("#").upper() if toks else ""
+            if not re.fullmatch(r"[WT]\d+", ref):
+                raise DSLError(f"{verb} 需要窗口 W2 或标签页 T5：{line!r}")
+            if ref[0] == "T" and verb != "go":
+                raise DSLError(f"{verb} 只能用于窗口：{line!r}")
+            item = self.scene.get(ref) if self.scene is not None else None
+            if item is None:
+                raise DSLError(f"清单里没有 {ref}：{line!r}")
+            return mk(verb=verb, text=ref, label=item.name[:60])
+
+        if verb in ("say", "think"):
+            return mk(verb=verb, text=_unquote(rest) if rest.startswith('"') else rest)
 
         if verb == "done":
             return mk(verb="done", text=_unquote(rest) if rest else "")

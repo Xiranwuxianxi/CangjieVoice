@@ -29,6 +29,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from .. import apps
+from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, encode_png_rgb, has_modifier  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
@@ -49,6 +50,12 @@ WM_BUTTONS = {"left": (0x201, 0x202, 0x203, 0x1), "right": (0x204, 0x205, 0x206,
 VK_ESCAPE = 0x1B
 SRCCOPY, CAPTUREBLT, DIB_RGB_COLORS = 0x00CC0020, 0x40000000, 0
 GWL_STYLE = -16
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x80
+WM_CLOSE = 0x0010
+SW_MINIMIZE, SW_MAXIMIZE = 6, 3
+AROUND_BUDGET = 0.35   # 读任务栏和旁边窗口最多花多久（秒）
+AROUND_MAX = 40        # 每个窗口最多收多少个控件
 ES_MULTILINE, ES_PASSWORD = 0x4, 0x20
 GA_ROOT, SW_RESTORE, ASFW_ANY = 2, 9, 0xFFFFFFFF
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
@@ -249,6 +256,9 @@ class _Win32:
             ("MapVirtualKeyW", ctypes.c_uint, [ctypes.c_uint, ctypes.c_uint]),
             ("EnumWindows", ctypes.c_int, [self.EnumProc, ctypes.c_ssize_t]),
             ("EnumChildWindows", ctypes.c_int, [vp, self.EnumProc, ctypes.c_ssize_t]),
+            ("FindWindowW", vp, [ctypes.c_wchar_p, ctypes.c_wchar_p]), ("IsWindow", ctypes.c_int, [vp]),
+            ("FindWindowExW", vp, [vp, vp, ctypes.c_wchar_p, ctypes.c_wchar_p]),
+            ("IsZoomed", ctypes.c_int, [vp]),
             ("IsIconic", ctypes.c_int, [vp]), ("ShowWindow", ctypes.c_int, [vp, ctypes.c_int]),
             ("SetForegroundWindow", ctypes.c_int, [vp]), ("BringWindowToTop", ctypes.c_int, [vp]),
             ("SetActiveWindow", vp, [vp]), ("GetAncestor", vp, [vp, ctypes.c_uint]),
@@ -543,8 +553,134 @@ class WindowsBackend(DesktopBackend):
         else:
             self.last_elements_source = "none"
             found = self._uia_elements(root, popup)
+        try:
+            found += self._around_elements(root, len(found))
+        except Exception:
+            pass  # 任务栏 / 旁边窗口的控件只是补充
         self._last_bounds = {e.id: tuple(e.bounds) for e in found}
         return ElementTable(found)
+
+    def _top_windows(self) -> List[int]:
+        out: List[int] = []
+
+        def cb(hwnd, _lp):
+            out.append(int(hwnd))
+            return True
+
+        self.w.user32.EnumWindows(self.w.EnumProc(cb), 0)
+        return out
+
+    def _root_at(self, x: int, y: int) -> int:
+        u = self.w.user32
+        h = u.WindowFromPoint(POINT(int(x), int(y)))
+        return int(u.GetAncestor(h, GA_ROOT) or 0) if h else 0
+
+    def _around_elements(self, root, start: int) -> List[UIElement]:
+        """最前面的窗口之外、眼睛看得见的部分：任务栏、并排的窗口、弹出菜单、桌面图标。
+        只收“点下去真的落在那个窗口上”的控件，被挡住的不收。"""
+        finder = self._uia
+        if finder is None or finder.disabled or not hasattr(finder, "fetch_of"):
+            return []
+        u, (sw, sh) = self.w.user32, self.screen_size()
+        seen: Dict[int, int] = {}
+        for gy in range(6):  # 6×8 个采样点看屏幕上都露出了哪些窗口
+            for gx in range(8):
+                h = self._root_at(int(sw * (gx + 0.5) / 8), int(sh * (gy + 0.5) / 6))
+                if h:
+                    seen[h] = seen.get(h, 0) + 1
+        tray = u.FindWindowW("Shell_TrayWnd", None)
+        roots = sorted((h for h in seen if h != int(root)), key=lambda h: -seen[h])[:3]
+        if tray and int(tray) not in roots and u.IsWindowVisible(tray):
+            roots.append(int(tray))
+        out: List[UIElement] = []
+        deadline = time.perf_counter() + AROUND_BUDGET
+        for h in roots:
+            title, cls = self._window_text(h).strip(), self._class_name(h).casefold()
+            left = deadline - time.perf_counter()
+            if _is_self_title(title) or left <= 0.02:
+                continue
+            records = finder.fetch_of(h, timeout=left)
+            if not records and "traywnd" in cls:  # Windows 11 的任务栏按钮挂在里面的 XAML 子窗口上
+                child = u.FindWindowExW(h, None, "Windows.UI.Composition.DesktopWindowContentBridge", None)
+                left = deadline - time.perf_counter()
+                records = finder.fetch_of(int(child), timeout=left) if child and left > 0.02 else None
+            if not records:
+                continue
+            where = "任务栏" if "traywnd" in cls else "桌面" if cls in ("progman", "workerw") else (title or "弹出层")
+            picked = 0
+            for e in records_to_elements(records, AROUND_MAX * 2, screen=(sw, sh)):
+                if picked >= AROUND_MAX or not (e.name.strip() or e.is_input) or self._root_at(*e.center) != h:
+                    continue
+                e.id, e.where = start + len(out) + 1, where
+                out.append(e)
+                picked += 1
+        return out
+
+    # -- 全部窗口 / 标签页
+    def _cloaked(self, hwnd) -> bool:
+        """后台 UWP、其他虚拟桌面的窗口“可见”但其实没显示。"""
+        try:
+            v = ctypes.c_int(0)
+            ctypes.windll.dwmapi.DwmGetWindowAttribute(ctypes.c_void_p(int(hwnd)), 14, ctypes.byref(v), 4)
+            return bool(v.value)
+        except Exception:
+            return False
+
+    def scene(self) -> Optional[Scene]:
+        u = self.w.user32
+        fg = int(self._target_foreground_hwnd() or 0)
+        sc = Scene()
+        browsers = []
+        for hwnd in self._top_windows():
+            if len(sc.windows) >= MAX_WINDOWS:
+                break
+            if not u.IsWindowVisible(hwnd):
+                continue
+            title = self._window_text(hwnd).strip()
+            if not title or not self._is_work_window(hwnd, title) or u.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW \
+                    or self._cloaked(hwnd):
+                continue
+            pid = ctypes.c_ulong(0)
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            proc = self._process_name(pid.value)
+            w = WindowInfo(len(sc.windows) + 1, hwnd, title, proc, bool(u.IsIconic(hwnd)), hwnd == fg)
+            sc.windows.append(w)
+            if any(b in proc.lower().replace(" ", "") for b in self.BROWSER_PROCS):
+                browsers.append(w)
+        finder = self._uia
+        if finder is not None and not finder.disabled and hasattr(finder, "tabs"):
+            for w in browsers[:4]:
+                for index, raw, selected in finder.tabs(w.hwnd) or []:
+                    if len(sc.tabs) < MAX_TABS:
+                        sc.tabs.append(TabInfo(len(sc.tabs) + 1, w.hwnd, raw, index, selected, w.ref))
+        return sc
+
+    def switch_tab(self, tab) -> Optional[bool]:
+        finder = self._uia
+        if finder is None or finder.disabled or not hasattr(finder, "select_tab"):
+            return None
+        ok = finder.select_tab(tab.hwnd, tab.name, tab.index)
+        if ok and not self.bring_to_front(tab.hwnd):
+            return False
+        return ok
+
+    def window_op(self, win, op: str) -> bool:
+        u, hwnd = self.w.user32, win.hwnd
+        if op == "go":
+            return self.bring_to_front(hwnd)
+        if op == "close":  # 等同于点右上角的叉：有没保存的内容时程序自己会问
+            if not u.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+                return False
+            check = lambda: not u.IsWindow(hwnd) or not u.IsWindowVisible(hwnd)  # noqa: E731
+        else:
+            u.ShowWindow(hwnd, SW_MINIMIZE if op == "minimize" else SW_MAXIMIZE)
+            check = (lambda: bool(u.IsIconic(hwnd))) if op == "minimize" else (lambda: bool(u.IsZoomed(hwnd)))
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            if check():
+                return True
+            time.sleep(0.05)
+        return False
 
     def _precise_point(self, cmd: ActionCommand) -> Tuple[int, int]:
         """点击前把坐标钳到目标控件（#N）可见区域内，并校验物理像素屏幕边界。"""
@@ -963,6 +1099,8 @@ class WindowsBackend(DesktopBackend):
         if self.auto_front:
             focused = self._focus_running_window(raw)
             if focused:
+                if not focused.startswith("FocusWindow") and not self.last_front_raised:
+                    raise OSError(focused)  # 没切到前台就是没打开，不能算成功
                 return focused
         resolved = apps.default_index().resolve(raw)
         t = resolved.target or APP_ALIASES.get(raw, raw)

@@ -105,7 +105,7 @@ class OcclusionTests(unittest.TestCase):
         names = [e.name for e in els]
         self.assertEqual(sum(1 for n in names if n.startswith("标签页")), 40)
         self.assertNotIn("关闭", names)  # 标签页里的小按钮让位给网页内容
-        self.assertEqual(len(els), 120)
+        self.assertEqual(sum(e.role != "tab" for e in els), 120)  # 标签页另算名额，网页控件一个不少
 
     def test_suspects_and_renumber(self):
         toolbar = UIElement(1, "button", "搜索标签页", (12, 66, 345, 42))

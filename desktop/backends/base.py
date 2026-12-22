@@ -456,6 +456,18 @@ class DesktopBackend(abc.ABC):
         默认回退到 foreground()；子类可以覆盖成更快的实现（如带进程名缓存）。"""
         return self.foreground()
 
+    def scene(self):
+        """全部窗口和浏览器标签页的清单（desktop.scene.Scene）；不支持时返回 None。"""
+        return None
+
+    def switch_tab(self, tab) -> Optional[bool]:
+        """切到标签页并核对：True 切过去了 / False 没切过去 / None 不支持。"""
+        return None
+
+    def window_op(self, win, op: str) -> bool:
+        """op = go / minimize / maximize / close；返回是否真的生效。"""
+        raise BackendUnavailable(f"{self.name} 后端不支持窗口切换")
+
     def screen_size(self) -> Optional[Tuple[int, int]]:
         """屏幕像素尺寸；未知时返回 None（零截屏路径只执行不含坐标的命令，尺寸只是占位）。"""
         return None

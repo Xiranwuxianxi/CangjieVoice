@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -33,6 +34,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import asr_names  # noqa: E402
 import settings_store  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
@@ -146,6 +148,25 @@ def _brief(text: str, limit: int = BRIEF_MAX) -> str:
     return "好了。"
 
 
+RETRY_WINDOW_S = 90     # 多久之内的重复 / 抱怨算在说上一件事
+_COMPLAIN = re.compile(
+    r"没有?(?:给我|帮我)?(?:真的?)?(?:打开|点开|开|切|关|成功|反应|动静|弄|点[到中]|点|变|生效|用|搜|发|播|看[到见])|(?<!是)不是(?!吗|吧|很|太)|不对|"
+    r"(?:打|点|开|搞|弄|又|都)错|错了|还是(?:没|不|那)|还没|根本|我说的?是|我是说|我要的是|说了.{0,3}遍|假的|骗")
+# 本来就会连着说好几遍的话（一直往下翻、下一个、再大声点）：重复不代表没做对
+_AGAIN_OK = re.compile(r"翻|滚|滑|下一|上一|下个|上个|再|继续|快进|快退|后退|前进|音量|声音|大一?点|小一?点|放大|缩小|刷新|撤销|往[上下左右]|退格|删|"
+                       r"^(?:好|对|是|嗯|行|可以|确认|确定|谢谢|你好|在吗)")
+
+
+def _same_ask(a: str, b: str) -> bool:
+    """两句话是不是同一个要求又说了一遍（按读音比，听写每次可能不同字）。"""
+    from difflib import SequenceMatcher
+    from desktop import phonetic
+    x, y = phonetic.syllables(a), phonetic.syllables(b)
+    if min(len(x), len(y)) < 3:
+        return x == y and len(x) >= 2
+    return SequenceMatcher(None, x, y, autojunk=False).ratio() >= 0.72
+
+
 def _silent_report(report) -> bool:
     """规划器判断这句是噪音 / 旁人说话 / 与它无关（done ""）且什么都没做：保持安静，不回应。"""
     if report is None or getattr(report, "done", None) != "":
@@ -172,6 +193,7 @@ def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
                 "done": getattr(report, "done", None), "errors": list(getattr(report, "errors", []) or [])[:5],
                 "steps": [[r.command.to_dsl(), r.status, str(getattr(r, "detail", "") or "")[:160]]
                           for r in (getattr(report, "results", None) or [])][:30],
+                "thought": next((r.command.text for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
                 "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint")},
                 "timing": {k: v for k, v in (getattr(report, "timing", {}) or {}).items()
                            if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "media_verified", "media_fallback")},
@@ -199,6 +221,8 @@ def _report_text(report, fallback: str) -> str:
     if not getattr(report, "ok", True) and errors:
         return _trouble(errors[0])
     text = str(getattr(report, "done", "") or "")
+    if text and getattr(report, "route", "") == "scene":
+        return text  # “开着哪些窗口”问的就是这串名字，不能截短
     if not text and getattr(report, "route", "") == "planner" and executed and (getattr(report, "rounds", 0) or 0) > 1:
         return "试了几步，不确定成没成。"  # 轮数用完也没给出结果：不能说“处理好了”
     if not text:
@@ -497,6 +521,9 @@ class FastVoiceBrain:
         self._previous_desktop_task = None
         self._said: List[str] = []  # 最近说过的结果，避免连着重复同一句
         self._dialogue: List[Tuple[float, str, str]] = []  # (时间, 用户原话, 回复)：给桌面规划器理解指代 / 纠正
+        self._attempts: List[dict] = []  # 同一件事最近几次怎么做的：用户重复 / 纠正时拿来反省，换个办法
+        self._instant_report = None
+        self.busy = False   # 正在处理一句话（run_loop 设置）：后台的 ScreenWords 这时不读屏幕
         self.trace = False  # 执行轨迹只在真实对话（run_loop）里写盘，测试不污染用户的记录
 
     def close(self) -> None:
@@ -602,7 +629,7 @@ class FastVoiceBrain:
         if form_req is not None:
             res = self._runner.fill_form(form_req.values, mode=mode, use_profile=form_req.use_profile)
             return _report_text(res, "表单已填好。")
-        res = self._runner.run(text, mode=mode)
+        res = self._instant_report = self._runner.run(text, mode=mode)
         if not getattr(res, "ok", True):
             results = getattr(res, "results", None) or []
             if not isinstance(results, (list, tuple)):
@@ -725,6 +752,35 @@ class FastVoiceBrain:
             reply += f"（实际执行了 {n} 步操作）" if n else "（没有执行操作）"
         self._dialogue = (self._dialogue + [(self.clock(), user_text, reply)])[-DIALOGUE_TURNS * 2:]
 
+    def _retry_note(self, text: str, now: float) -> str:
+        """用户在重复上一句，或说“没打开 / 不是这个”：写明之前怎么做的，让规划器先想清楚错在哪再动。不是则返回空串。"""
+        last = self._attempts[-1] if self._attempts else None
+        if last is None or now - last["at"] > RETRY_WINDOW_S or not self.config.desktop_enabled:
+            return ""
+        s = text.strip()
+        again = not _AGAIN_OK.search(s) and any(_same_ask(s, a["user"]) for a in self._attempts)
+        if not again and not _COMPLAIN.search(s):
+            return ""
+        tried = "\n".join(
+            f"- {max(1, round(now - a['at']))} 秒前用户说「{a['user'][:60]}」；你做了：{a['steps'] or '什么都没做'}；你回答「{a['reply'] or '（没回应）'}」"
+            for a in self._attempts[-3:])
+        n = len(self._attempts)
+        return (f"注意：用户{'又说了一遍' if again else '在说上次没做对'}，说明他看到的结果不是他要的（也可能还要再做一次，看截图判断）。之前是这样做的：\n{tried}\n"
+                "第一行先输出 think \"上次实际发生了什么；用户真正要的是什么；这次换什么办法\"，然后按新的判断去做：\n"
+                "- 不要再做一遍上次那几步，也不要用“已经开着了”“打开了”应付；\n"
+                "- 上次可能认错了目标（英文名常被听成中文、说的是另一个窗口或标签页），重新对照窗口清单、标签页清单和截图；\n"
+                "- 实在分不清就问一句具体的，把候选说出来。"
+                + (f"\n已经连续 {n} 次没让用户满意，必须走完全不同的路。" if n >= 2 else ""))
+
+    def _log_attempt(self, text: str, reply: str, report, retry: bool) -> None:
+        steps = []
+        for r in (getattr(report, "results", None) or []) if report is not None else []:
+            cmd = getattr(r, "command", None)
+            if getattr(cmd, "is_write", False):
+                steps.append(f"{cmd.to_dsl()}{'' if getattr(r, 'status', '') == 'executed' else '（没成功）'}")
+        a = {"at": self.clock(), "user": text, "reply": reply, "steps": "，".join(steps)[:200]}
+        self._attempts = (self._attempts + [a])[-4:] if retry else [a]
+
     def handle_turn(
         self,
         user_text: str,
@@ -743,7 +799,9 @@ class FastVoiceBrain:
             and len(short_text) <= 24
             and (_COURTESY_HELLO.fullmatch(short_text) or _DESKTOP_FOLLOW_RE.search(short_text))
         )
-        instant = self.try_instant(user_text, desktop_follow=follow)
+        retry = self._retry_note(user_text, t0)
+        self._instant_report = None
+        instant = self.try_instant(user_text, desktop_follow=follow or bool(retry))
         if instant is not None:
             instant = self._say_warm(instant)
             dt_ms = round((self.clock() - t0) * 1000.0, 1)
@@ -752,7 +810,11 @@ class FastVoiceBrain:
                 self._previous_desktop_task = None
                 self._last_desktop_task = (user_text, self.clock())
             self._remember(user_text, instant)
-            self._note_dialogue(user_text, instant)
+            self._note_dialogue(user_text, instant, self._instant_report)
+            if self._instant_report is not None:
+                self._log_attempt(user_text, instant, self._instant_report, False)
+                if self.trace:
+                    _trace_desktop(user_text, user_text, self._instant_report, instant)
             return {
                 "reply": instant,
                 "instant": True,
@@ -762,7 +824,7 @@ class FastVoiceBrain:
                 "clauses": [instant],
             }
 
-        if self.config.desktop_enabled and (self.config.desktop_always or follow or is_desktop_task(user_text)):
+        if self.config.desktop_enabled and (self.config.desktop_always or follow or retry or is_desktop_task(user_text)):
             target = user_text
             if follow:
                 recent_tasks = (self._previous_desktop_task, last_task)
@@ -779,6 +841,7 @@ class FastVoiceBrain:
             try:
                 runner = self._get_desktop_runner()
                 runner.dialogue = self._recent_dialogue()
+                runner.retry = retry
                 mode = ExecutionMode.parse(self.config.desktop_mode)
                 router = getattr(runner, "router", None)
                 use_planner = follow or bool(
@@ -800,6 +863,7 @@ class FastVoiceBrain:
                             use_planner = True
                     report = runner.run(target, **kwargs)
                 finally:
+                    runner.retry = ""
                     if use_planner and hasattr(runner, "router"):
                         runner.router = router
                 reply = "" if _silent_report(report) else _report_text(report, "弄好了。")
@@ -811,6 +875,8 @@ class FastVoiceBrain:
             if self.trace:
                 _trace_desktop(user_text, target, report, reply)
             self._note_dialogue(user_text, reply, report)
+            if reply or not retry:
+                self._log_attempt(user_text, reply, report, bool(retry))
             self._previous_desktop_task = last_task if follow else None
             self._last_desktop_task = (user_text, self.clock())
             if reply:
@@ -875,6 +941,66 @@ class FastVoiceBrain:
         }
 
 
+class ScreenWords:
+    """把屏幕上的名字（标签页、窗口、前台按钮）报给本机语音服务，让它听到“切到稚晖君”时能选对字。
+
+    平时只看一眼前台窗口换没换（不到 0.2 毫秒）；换了才读一次名单。大脑正在干活时不读，不抢资源。
+    用自己单独的后端实例：读控件会改后端里的缓存，和执行动作的那个共用会互相干扰。
+    名字只发给 127.0.0.1 上自己的语音服务，只留在内存里。"""
+
+    POLL = 0.5
+    GAP_APP, GAP_TITLE, MAX_AGE = 1.5, 5.0, 60.0  # 换了程序 / 只是标题变了（网页计时、未读数会一直变）/ 什么都没变
+
+    def __init__(self, brain: "FastVoiceBrain", send: Callable[[List[str]], object], backend=None,
+                 clock: Callable[[], float] = time.monotonic):
+        self.brain, self.send, self.backend, self.clock = brain, send, backend, clock
+        self._stop = threading.Event()
+        self._seen: Tuple[str, str] = ("", "")
+        self._at = -1e9
+        self._sent: List[str] = []
+
+    def start(self) -> "ScreenWords":
+        threading.Thread(target=self._loop, name="screen-words", daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        fails = 0
+        while not self._stop.wait(self.POLL if fails < 5 else 30.0):
+            try:
+                self.step()
+                fails = 0
+            except Exception as e:  # noqa: BLE001 —— 锦上添花的功能，出错不能影响对话
+                fails += 1
+                if fails == 1:
+                    print(f"读屏幕上的名字失败：{type(e).__name__}", flush=True)
+
+    def step(self) -> bool:
+        """看一次；有新名单并发出去时返回 True。"""
+        if self.brain.busy:
+            return False
+        if self.backend is None:
+            from desktop.backends import create_backend
+            self.backend = create_backend()
+        backend, now = self.backend, self.clock()
+        front = tuple(backend.foreground_info())
+        gap = self.MAX_AGE if front == self._seen else self.GAP_APP if front[1] != self._seen[1] else self.GAP_TITLE
+        if now - self._at < gap:
+            return False
+        self._seen, self._at = front, now
+        scene = backend.scene()
+        names = [n for _, n in scene.names()] if scene else []
+        names += [e.name for e in backend.elements() if not e.sensitive and len(e.name) <= 24]
+        words = asr_names.screen_words(names)
+        if words == self._sent:
+            return False
+        self.send(words)
+        self._sent = words
+        return True
+
+
 def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout: float = 100.0) -> None:
     import av
     av.ensure_server()
@@ -898,6 +1024,9 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         confirm_fn=confirm_fn if cfg.require_confirm else lambda cmd, reason: True,
     )
     brain.trace = True
+    words = ScreenWords(brain, lambda w: client.call("/control", {"action": "words", "value": w}, timeout=5.0)) if cfg.desktop_enabled else None
+    if words is not None:
+        words.start()
 
     def say_fn(text: str, wait: bool, record: bool) -> dict:
         return client.call("/say", {"agent": agent, "text": text, "wait": wait, "record": record},
@@ -920,15 +1049,20 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                 say_fn("好的，回头聊。", True, True)
                 break
             try:
+                brain.busy = True
                 res = brain.handle_turn(text, say_fn=say_fn, record_fn=record_fn)
                 tag = "秒通道" if res["instant"] else f"首句 {res['first_clause_ms']:.0f}ms / 总 {res['total_ms']:.0f}ms"
                 print(f"我（{tag}）：{res['reply']}", flush=True)
             except Exception as e:
                 print(f"回复失败：{e!r}", flush=True)
                 say_fn(_friendly_error(e), False, True)
+            finally:
+                brain.busy = False
     except KeyboardInterrupt:
         pass
     finally:
+        if words is not None:
+            words.stop()
         brain.close()
         client.close()
 

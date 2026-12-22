@@ -105,6 +105,8 @@ class PlanRequest:
     mode: ExecutionMode = ExecutionMode.DRY_RUN
     round: int = 1
     dialogue: List[Tuple[str, str]] = field(default_factory=list)  # 最近几轮 (用户原话, 助手回复)，用来理解指代和纠正
+    scene: Optional[object] = None      # desktop.scene.Scene：全部窗口和标签页的清单
+    retry: str = ""                     # 用户在重复 / 纠正时：上次做了什么、这次要注意什么（程序写的，可信）
     vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
 
 
@@ -177,7 +179,8 @@ def iter_sse(lines: Iterable[Union[bytes, str]]) -> Iterator[str]:
 
 SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前屏幕并操控鼠标键盘。根据截图、元素表和用户指令输出 DSL，每行一条命令，直接写成纯文本；不要输出命令之外的解释、Markdown 或代码围栏，也不要用工具调用、函数调用、XML 标签的格式。
 用户要求点开、播放、搜索、输入、发送、切换、滚动或浏览时，直接执行操作。对于 B 站视频封面、网页卡片、播放器按钮等元素表没有 #N 的视觉目标，根据截图用 click X Y（norm1000 坐标）点击目标中心。
-切换已打开的浏览器标签页：元素表里角色为 tab 的就是标签页，名称（同音近义也算）对上就直接 click #N；没看到时优先 press ctrl+shift+a（或点元素表里的“搜索标签页”），wait 0.5，type "关键词"，再看结果点对应项或 press enter 切过去；也可以在左侧竖排标签栏位置 scroll 后再找。不要新建重复标签页，也不要只看一眼就说找不到。
+整个屏幕都归你操作，不只是最前面的窗口：截图里看得见的任何东西（并排的窗口、任务栏、程序坞、托盘、桌面图标、弹窗、右键菜单）都能直接点。“窗口清单”“标签页清单”列出了所有开着的窗口和浏览器标签页，包括被挡住的、最小化的、滚到看不见的，截图里没有不等于没开。
+用户要的窗口或网页在清单里（名字、中英文叫法、读音对得上，如 谷歌=Google、“ja妹奶”=Gemini）：直接 go T5 切到那个标签页，或 go W2 切到那个窗口，再继续做后面的事；不要重新打开一份，也不要去点标签栏的坐标。go 会等到切好并核对过，后面不用再 wait。清单里没有才 open 或上网找；要去新网址就 open "网址"（会开新标签页），不要改当前页的地址栏，那会把用户正在看的页面冲掉。没有标签页清单时，点元素表里角色为 tab 的 #N，或 press ctrl+shift+a 搜索标签页。
 用户在闲聊或仅提问、无需操作电脑时，只输出 done "一句简短自然的口语回答"。这句话像环境噪音、旁人说话、视频里的声音、半截口误或明显不是对你说的（如 Yeah、嗯、啊对、听不懂的碎片）时，只输出 done ""，保持安静，不回应也不追问。没有真正执行操作就绝不能说做了（不能回“好的，分屏”“已翻到最后一页”这种话）：做不到或不确定就用一句话直说。如果当前发言是上一轮操作需要的内容或选择，接着完成操作。不要声称你不能操作页面、点开视频或替用户点击。
 
 听懂用户（最重要）：
@@ -198,6 +201,7 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
   click #N | double #N（元素表里有就用编号） | click X Y "目标上的字"（X Y 是数字，如 click 250 80 "下一集"；右键 click 250 80 right "下一集"） | double X Y "目标上的字" | move X Y | drag X1 Y1 X2 Y2
   scroll up|down|left|right [格数] | scroll X Y up|down|left|right [格数]
   type "文本" | type #N "文本"（先点 #N 再输入） | press 组合键（如 ctrl+f、enter） | focus #N
+  go T5（切到标签页） | go W2（切到窗口） | minimize W2 | maximize W2 | close W2（关掉整个窗口，用户明确要关才用）
   wait 秒 | open "应用名或网址" | say "要对用户说的一句话" | done "一句话总结"
 规则：
 - 先结合前台窗口和截图判断目标：文件管理器（Explorer、Arke、Finder）或文件弹窗中优先找本地文件或文件夹；其他情况下找或打开目标优先考虑网站、网页和在线内容，不确定网址时打开浏览器搜索页。编辑器、文档、笔记或聊天界面中判断是写文章、文案、发消息还是切换对象。
@@ -207,7 +211,7 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
 - 严禁点击或输入到 CangjieVoice 自身悬浮窗（包括“输入对话，Enter 发送…”）；目标软件不在前台时先 open "目标软件" 并 wait 0.8。
 - 点击、输入或发送关键动作后结束本轮，下一轮查看屏幕确认操作生效；打开应用或切换页面后用 wait 0.8。多步任务完成全部步骤后才能 done，已确认到达目标页且任务完成则立刻 done。
 - done 是你亲口说给用户听的，像坐在旁边帮忙的朋友随口应一声，≤8 字：done "交上去了。" / done "在播了。" / done "都给你填上了。"。不要系统腔：不用“已”字开头（已提交、已写入、已打开都不行）；最近对话里刚说过的那句别再说，换个说法。不复述标题、序号、网址或过程，不提步数、级别、L1/L2/L3 或确认窗口；需要用户选择时只问一句（≤15 字）。做操作时不要用 say 播报过程。
-- 用户说“没关掉”“没成功”“不是这个”，说明上次点错了：换一个目标或办法，绝不再点同一个地方，也别再说一遍做好了；想不出别的办法就直说没弄成。
+- 用户重复同一句话，或说“没打开”“没关掉”“没成功”“不是这个”，说明上次没做对：先对照截图想清楚哪里错了，换一个目标或办法，绝不再点同一个地方，也别再说一遍做好了；想不出别的办法就直说没弄成。
 - 你自己的悬浮窗（CangjieVoice）不会出现在截图里。用户要关“悬浮窗”“小窗”而截图里找不到时，说的多半就是它：什么都不要点，只输出 done "我的小窗点右上角叉就关了。"
 - 播放键、空格键是“切换”：点开视频/音频后不要再点播放键或按空格；画面已在播放（进度条在走、已进入播放页）就立刻 done，用户说“继续播放”而画面已在播时也直接 done。
 - 点击视频、文章或商品卡片时，优先点击面积最大的封面图正中央，不点狭窄标题边缘、下方空白或作者名。
@@ -280,10 +284,20 @@ def _sound_hints(req: PlanRequest) -> str:
     try:
         from . import phonetic
         said = req.task.rsplit("当前用户要求：", 1)[-1]
-        hits = phonetic.similar(said, ((e.id, e.name) for e in req.elements))
+        names = [(f"#{e.id}", e.name) for e in req.elements if not (req.scene and e.role == "tab")]
+        hits = phonetic.similar(said, (req.scene.names() if req.scene else []) + names, limit=4 if req.scene else 3)
     except Exception:
         return ""  # 提示只是锦上添花，出错不影响规划
-    return "\n".join(f'#{i} "{n[:40]}"' + ("（几乎完全同音）" if s >= 0.9 else "") for i, n, s in hits)
+    return "\n".join(f'{i} "{n[:40]}"' + ("（几乎完全同音）" if s >= 0.9 else "") for i, n, s in hits)
+
+
+def _without_listed_tabs(elements: ElementTable, scene) -> ElementTable:
+    """标签页清单里已有的标签页不再放进元素表、也不在截图上画框（编号不变）；网页自己的页签照旧。"""
+    if scene is None or not scene.tabs:
+        return elements
+    from .scene import tab_title
+    listed = {t.name[:60] for t in scene.tabs}
+    return ElementTable(e for e in elements if not (e.role == "tab" and tab_title(e.name)[:60] in listed))
 
 
 def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool = True, image_format: str = "png",
@@ -295,7 +309,13 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
     ctx = [f"平台：{plat}；执行模式：{ExecutionMode.parse(req.mode).value}；第 {req.round} 轮；"
            f"屏幕 {f.width}x{f.height} 像素（坐标请用 norm1000）。"]
     ctx.append(fence_untrusted("前台窗口", f"进程：{f.process_name}\n标题：{f.window_title}", nonce))
-    table = req.elements.to_prompt(f.width, f.height) if len(req.elements) else "（无：自绘界面，请按截图坐标操作）"
+    if req.scene is not None:
+        if req.scene.windows:
+            ctx.append(fence_untrusted("窗口清单（从最前到最后，用 go W2 切换）", req.scene.windows_prompt(), nonce))
+        if req.scene.tabs:
+            ctx.append(fence_untrusted("标签页清单（所有浏览器标签页，用 go T5 切换）", req.scene.tabs_prompt(), nonce))
+    shown = _without_listed_tabs(req.elements, req.scene)
+    table = shown.to_prompt(f.width, f.height) if len(shown) else "（无：自绘界面，请按截图坐标操作）"
     ctx.append(fence_untrusted("元素表", table, nonce))
     sounds = _sound_hints(req)
     if sounds:
@@ -308,6 +328,10 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
     restored = _restored(req)
     ctx.append("用户指令（可信，来自用户本人）：" + req.task.strip()
                + (f"\n（听写有同音错字，按读音还原，用户说的是：{restored}）" if restored else ""))
+    if req.retry:
+        ctx.append(req.retry)
+    if elements is not None:
+        elements = _without_listed_tabs(elements, req.scene)
     img = frame_image(f, max_side, image_format, quality, elements, annotate) if (vision and req.vision is not False) else None
     if img and annotate and f.pixels is not None and elements:
         ctx.append("（截图上已给元素表里的控件画了彩色框，框角的数字就是 #N：目标有框时直接用 click #N / type #N，"

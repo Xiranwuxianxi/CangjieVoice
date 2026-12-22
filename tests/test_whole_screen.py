@@ -1,0 +1,286 @@
+"""看得见整个桌面（所有窗口 / 标签页 / 任务栏）、英文听成中文也能对上、用户重复就换办法。纯离线。"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import fast_chat  # noqa: E402
+from desktop import apps, phonetic  # noqa: E402
+from desktop.backends.fake import FakeBackend  # noqa: E402
+from desktop.backends.uia import BROWSER_TAB_CLASS  # noqa: E402
+from desktop.deepseek import SYSTEM_PROMPT, FakePlanner, PlanRequest, build_messages  # noqa: E402
+from desktop.dsl import LineParser  # noqa: E402
+from desktop.protocol import ActionCommand, ElementTable, UIElement  # noqa: E402
+from desktop.runner import DesktopRunner, open_query, tab_query  # noqa: E402
+from desktop.safety import SafetyGate  # noqa: E402
+from desktop.scene import Scene, TabInfo, WindowInfo, tab_title  # noqa: E402
+
+TABS = ["爱听写 - 免费雅思机考网 - 属于未命名群组", "coding_agent_from_scratch_lecture.py - Google 云端硬盘 - 属于未命名群组",
+        "个人中心 · 魔搭社区 - 属于“SGLang课程资料”群组", "提示词精修 - 属于“实用工具”群组 - 内存用量 - 95.0 MB",
+        "Cloud_Library_Social - Google 云端硬盘", "模型路由器解析 - Google Gemini - 内存用量 - 340 MB", "周周练-写作话题词(1).pdf"]
+LEXICON = bool(phonetic.table())
+
+
+class DeskFake(FakeBackend):
+    """两个浏览器窗口以外还有 Word；标签页全在后面的浏览器窗口里。"""
+
+    def __init__(self, selected=3, front="Word", works=True):
+        super().__init__(process_name="WINWORD.EXE", window_title="作业.docx - Word")
+        self.selected, self.front, self.works = selected, front, works
+        self.switched, self.ops = [], []
+
+    def scene(self):
+        return Scene([WindowInfo(1, 11, "作业.docx - Word", "WINWORD.EXE", foreground=self.front == "Word"),
+                      WindowInfo(2, 22, "提示词精修 - 页问", "Tabbit Browser.exe", foreground=self.front != "Word"),
+                      WindowInfo(3, 33, "小记 · 语雀", "语雀.exe", minimized=True)],
+                     [TabInfo(i + 1, 22, n, i, i == self.selected, "W2") for i, n in enumerate(TABS)])
+
+    def switch_tab(self, tab):
+        self.switched.append(tab.name)
+        return self.works
+
+    def window_op(self, win, op):
+        self.ops.append((op, win.title))
+        return self.works
+
+
+def run(backend, text, *rounds, retry="", mode="drive"):
+    planner = FakePlanner(list(rounds) or ['done "?"\n'])
+    r = DesktopRunner(backend, planner=planner, mode=mode, input_guard_ms=0, max_rounds=5, text_first="off")
+    r.retry = retry
+    return r.run(text), planner
+
+
+@unittest.skipUnless(LEXICON, "需要 models/ 里的拼音词典")
+class SoundTests(unittest.TestCase):
+    def test_english_names_heard_as_chinese(self):
+        for said, name in (("谷歌ja妹奶", TABS[5]), ("杰米尼", TABS[5]), ("吉特哈布", "foo/bar · GitHub"), ("诺神", "Notion"),
+                           ("谷歌jam栏", TABS[5])):
+            self.assertGreaterEqual(phonetic.cross_score(said, name), 0.7, (said, name))
+
+    def test_plain_chinese_does_not_hit_english_names(self):
+        for said in ("提示词进修", "我队伍成绩", "周周练写作话题", "窗口最小化"):
+            for name in ("Building Persistent Agents", "Docker Desktop", "modern-software-dev-assignments", TABS[5]):
+                self.assertLess(phonetic.cross_score(said, name), 0.7, (said, name))
+
+    def test_hint_names_the_tab(self):
+        hits = phonetic.similar("打开左边浏览器的谷歌ja妹奶。", DeskFake().scene().names())
+        self.assertEqual(hits[0][0], "T6")
+
+    def test_misheard_gemini_tab_opens_without_model(self):
+        b = DeskFake()
+        rep, planner = run(b, "打开左边浏览器的谷歌ja妹奶。")
+        self.assertEqual((b.switched, rep.done, planner.requests), (["模型路由器解析 - Google Gemini"], "打开了。", []))
+
+
+class SceneTests(unittest.TestCase):
+    def test_title_and_group(self):
+        s = DeskFake().scene()
+        self.assertEqual((s.tabs[0].name, s.tabs[0].group), ("爱听写 - 免费雅思机考网", ""))
+        self.assertEqual((s.tabs[2].name, s.tabs[2].group), ("个人中心 · 魔搭社区", "SGLang课程资料"))
+        self.assertEqual(tab_title(TABS[3]), "提示词精修")
+        self.assertIs(s.get("t6"), s.tabs[5])
+        self.assertIsNone(s.get("T99"))
+
+    def test_only_browser_tabs_not_page_tabs(self):
+        for cls in ("Tab", "TabView", "EdgeTab", "tabbrowser-tab"):
+            self.assertTrue(BROWSER_TAB_CLASS.search(cls), cls)
+        for cls in ("tab", "nav-tab active", "ant-tabs-tab", ""):
+            self.assertFalse(BROWSER_TAB_CLASS.search(cls), cls)
+
+    def test_model_sees_every_window_and_tab(self):
+        b = DeskFake()
+        req = PlanRequest(task="看看", frame=b.capture(), elements=ElementTable(), scene=b.scene())
+        text = build_messages(req, vision=False)[1]["content"]
+        for need in ('W3 "小记 · 语雀" 语雀.exe [已最小化]', 'T6 "模型路由器解析 - Google Gemini" W2', "[正显示]"):
+            self.assertIn(need, text)
+        self.assertIn("go T5", SYSTEM_PROMPT)
+
+    def test_element_says_where_it_is(self):
+        t = ElementTable([UIElement(1, "button", "企业微信", (10, 10, 40, 40), where="任务栏")])
+        self.assertIn("在:任务栏", t.to_prompt(100, 100))
+
+    def test_commands(self):
+        p = LineParser(100, 100, scene=DeskFake().scene())
+        cmds = p.parse_all('go T6\nminimize w1\nclose W3\ngo T99\nclose T1\nthink "上次点错了"\n')
+        self.assertEqual([(c.verb, c.text) for c in cmds],
+                         [("go", "T6"), ("minimize", "W1"), ("close", "W3"), ("think", "上次点错了")])
+        self.assertEqual(len(p.errors), 2)
+        gate = SafetyGate(mode="drive")
+        self.assertEqual([gate.check(c).verdict for c in cmds[:3]], ["allow", "allow", "confirm"])
+
+    def test_planner_switches_window_and_failure_is_not_hidden(self):
+        b = DeskFake()
+        rep, _ = run(b, "看看语雀", 'go W3\ndone "出来了。"')
+        self.assertEqual((b.ops, rep.done), ([("go", "小记 · 语雀")], "出来了。"))
+        rep, _ = run(DeskFake(works=False), "看看语雀", 'go W3\ndone "出来了。"', 'done "没切过去。"')
+        self.assertEqual(rep.done, "没切过去。")
+
+    def test_dry_run_does_not_touch_windows(self):
+        b = DeskFake()
+        run(b, "看看语雀", 'go W3\ndone "出来了。"', mode="dry-run")
+        self.assertEqual(b.ops, [])
+
+
+class OpenTabTests(unittest.TestCase):
+    def test_open_query(self):
+        self.assertEqual(open_query("帮我打开Gemini。"), "Gemini")
+        for t in ("打开微信，然后发消息", "新建标签页", "播放", "关闭 Gemini"):
+            self.assertIsNone(open_query(t), t)
+        self.assertIsNone(tab_query("帮我打开浏览器"))
+
+    def test_open_site_prefers_the_tab_already_open(self):
+        b = DeskFake()
+        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="url")):
+            rep, planner = run(b, "打开 Gemini")
+        self.assertEqual((b.switched, rep.route, planner.requests), (["模型路由器解析 - Google Gemini"], "tab", []))
+
+    def test_installed_app_wins_over_tab(self):
+        b = DeskFake()
+        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="path")):
+            run(b, "打开 Gemini", 'done "?"')
+        self.assertEqual(b.switched, [])
+
+    def test_two_alike_tabs_go_to_model(self):
+        b = DeskFake()
+        _rep, planner = run(b, "打开浏览器里谷歌那个页面", 'done "要哪一个？"')
+        self.assertEqual(b.switched, [])
+        self.assertEqual(len(planner.requests[0].scene.tabs), len(TABS))
+
+    def test_letters_in_common_are_not_a_match(self):
+        """“哔哩哔哩”没开着时，不能因为字母都出现过就切到 Cloud_Library_Social。"""
+        b = DeskFake()
+        run(b, "切到哔哩哔哩的页面", 'done "没看到。"')
+        self.assertEqual(b.switched, [])
+
+    def test_failed_switch_is_not_reported_as_done(self):
+        rep, planner = run(DeskFake(works=False), "切到周周练写作话题那个标签页", 'done "没切过去。"')
+        self.assertEqual(rep.done, "没切过去。")
+        self.assertTrue(any("没成功" in h for h in planner.requests[0].history))
+
+
+class RetryTests(unittest.TestCase):
+    def test_already_open_is_not_repeated_when_user_insists(self):
+        b = DeskFake(selected=5, front="browser")
+        rep, _ = run(b, "切到 Gemini 那个标签页")
+        self.assertEqual(rep.done, "已经在这页了。")
+        rep, planner = run(b, "切到 Gemini 那个标签页", 'think "已经在这页"\ndone "已经开着了。"', 'go T5\ndone "切过去了。"',
+                           retry="注意：用户又说了一遍")
+        self.assertEqual((b.switched, rep.done), (["Cloud_Library_Social - Google 云端硬盘"], "切过去了。"))
+        self.assertTrue(any("一步都没做" in h for h in planner.requests[1].history))
+        self.assertIn("又说了一遍", build_messages(planner.requests[0], vision=False)[1]["content"])
+
+    def test_complaint_without_a_name_never_switches_on_its_own(self):
+        b = DeskFake()
+        run(b, "你没打开打开浏览器，那个我打开窗口页。", 'done "要哪一页？"', retry="注意")
+        self.assertEqual(b.switched, [])
+
+    def test_insisting_model_ends_with_a_question(self):
+        rep, _ = run(DeskFake(), "打开浏览器", 'done "已经开着了。"', 'done "浏览器开着呢。"', retry="注意")
+        self.assertIn("哪一个", rep.done)
+
+    def test_question_or_refusal_is_accepted_at_once(self):
+        rep, planner = run(DeskFake(), "打开浏览器", 'done "要 Gemini 还是云盘？"', retry="注意")
+        self.assertEqual((rep.done, len(planner.requests)), ("要 Gemini 还是云盘？", 1))
+
+    def brain(self, *reports):
+        seen, now = [], [100.0]
+        runner = mock.Mock(retry="")
+        it = iter(reports)
+        runner.run.side_effect = lambda *a, **k: (seen.append(runner.retry), next(it))[1]
+        b = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(base_url="https://x.test/v1", api_key="k", model="m"),
+                                     desktop_runner=runner, clock=lambda: now[0])
+        return b, seen, now, runner
+
+    @staticmethod
+    def report(done, dsl=("click", 353, 33)):
+        cmd = ActionCommand(verb=dsl[0], x=dsl[1], y=dsl[2])
+        return SimpleNamespace(ok=True, done=done, errors=[], stopped=False, route="planner", rounds=1, extra={}, timing={},
+                               results=[SimpleNamespace(command=cmd, status="executed", detail="")])
+
+    def test_real_failure_replayed(self):
+        """2026-12-22 00:35 那三句：第三句是在抱怨，必须带着前两次做过什么去重新想。"""
+        b, seen, now, runner = self.brain(*[self.report("谷歌打开了。")] * 3)
+        for t in ("打开谷歌这边啊。", "把左边浏览器的谷歌ja妹奶弄出来。", "你没打开打开浏览器，那个我打开窗口页。"):
+            b.handle_turn(t, lambda *a: {})
+            now[0] += 10
+        self.assertEqual(seen[:2], ["", ""])
+        for need in ("上次没做对", "click 353 33", "谷歌ja妹奶", "think"):
+            self.assertIn(need, seen[2])
+        self.assertEqual(runner.retry, "")
+
+    def test_same_sentence_again_is_a_retry_and_escalates(self):
+        b, seen, now, _ = self.brain(*[self.report("好了。")] * 3)
+        for t in ("把字幕打开一下", "把字幕打开一下。", "把字幕给打开一下"):
+            b.handle_turn(t, lambda *a: {})
+            now[0] += 8
+        self.assertEqual(seen[0], "")
+        self.assertIn("又说了一遍", seen[1])
+        self.assertIn("连续 2 次", seen[2])
+
+    def test_things_people_say_repeatedly_are_not_retries(self):
+        for t in ("往下翻一点看看", "点下一个视频", "声音再大一点"):
+            b, seen, now, _ = self.brain(*[self.report("好了。")] * 2)
+            for _i in range(2):
+                b.handle_turn(t, lambda *a: {})
+                now[0] += 5
+            self.assertFalse(any(seen), t)
+
+    def test_old_or_unrelated_request_is_not_a_retry(self):
+        b, seen, now, _ = self.brain(*[self.report("好了。")] * 3)
+        b.handle_turn("把字幕打开一下", lambda *a: {})
+        now[0] += 5
+        b.handle_turn("把左边那个文件夹拖到桌面", lambda *a: {})
+        now[0] += fast_chat.RETRY_WINDOW_S + 1
+        b.handle_turn("把左边那个文件夹拖到桌面", lambda *a: {})
+        self.assertEqual(seen, ["", "", ""])
+
+
+class EverydayQuestionTests(unittest.TestCase):
+    def test_what_is_open_is_answered_from_the_list(self):
+        b = DeskFake()
+        rep, planner = run(b, "现在开着哪些窗口啊")
+        self.assertEqual(len(planner.requests), 0)
+        self.assertIn("开着3个窗口", rep.done)
+        self.assertIn("语雀", fast_chat._report_text(rep, ""))
+        rep, _ = run(b, "浏览器里打开了哪些网页")
+        self.assertIn(f"开着{len(TABS)}个网页", rep.done)
+        self.assertNotIn("内存用量", rep.done)
+        self.assertEqual((b.switched, b.ops), ([], []))
+
+    def test_bring_a_window_out_without_model(self):
+        b = DeskFake()
+        rep, planner = run(b, "帮我把语雀调出来看看")
+        self.assertEqual((len(planner.requests), b.ops), (0, [("go", "小记 · 语雀")]))
+        self.assertEqual(rep.done, "调出来了。")
+
+    def test_bring_failure_goes_to_the_model(self):
+        _rep, planner = run(DeskFake(works=False), "把语雀调出来")
+        self.assertGreaterEqual(len(planner.requests), 1)
+
+    def test_place_words_are_not_part_of_the_name(self):
+        self.assertEqual(open_query("打开 Gemini 这边啊。"), "Gemini")
+        self.assertEqual(open_query("把周周练那个文档调出来看看"), "周周练")
+
+    def close_case(self, said, element):
+        """返回 (点了没有, 是不是因为“没说要关”被拦下)。"""
+        b = DeskFake()
+        with mock.patch.object(b, "elements", lambda frame=None: ElementTable([element])):
+            rep, _ = run(b, said, f"click #{element.id}\n", 'done "没看到字幕开关，是哪个软件？"\n')
+        clicks = [r for r in rep.results if r.command.verb == "click"]
+        return any(r.status == "executed" for r in clicks), any("没说要关" in r.detail for r in clicks)
+
+    def test_never_closes_things_the_user_did_not_mention(self):
+        bar = UIElement(1, "button", "×", (900, 2, 20, 20))
+        self.assertEqual(self.close_case("把字幕打开一下", bar), (False, True))
+        self.assertEqual(self.close_case("把右上角那个叉点掉", bar), (True, False))
+        self.assertFalse(self.close_case("把字幕打开一下", UIElement(1, "button", "关闭", (500, 500, 40, 20), popup=True))[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

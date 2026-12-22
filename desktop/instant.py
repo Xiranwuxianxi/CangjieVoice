@@ -239,6 +239,7 @@ class InstantRouter:
         )
         if m:
             target = next(group for group in m.groups() if group is not None).strip().strip("“”\"'「」")
+            target = re.sub(r"(?<=[^这那])(?:这边|那边|这儿|那儿|这里|那里)(?:啊|呀|吧)?$", "", target)  # “打开谷歌这边”
             if not target or len(target) > 60 or re.search(r"[，,；;。]{1,}|[|&<>`$]", target):
                 return None
             if re.fullmatch(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?", target, re.I) and not target.startswith("http"):

@@ -270,7 +270,8 @@ class TestAsrBackends(unittest.TestCase):
 
             def __init__(self, threads=2, lang="auto"):
                 self.threads, self.lang = threads, lang
-        with mock.patch.object(engine, "SenseVoiceAsr", Sense), mock.patch.object(engine, "find_whisper_dir", return_value=None), \
+        with mock.patch.object(engine.XAsr, "available", staticmethod(lambda: False)), mock.patch.object(engine, "SenseVoiceAsr", Sense), \
+                mock.patch.object(engine, "find_whisper_dir", return_value=None), \
                 mock.patch("builtins.print"):
             r = engine.make_asr(3, env={"AV_ASR_ENGINE": "local_whisper", "AV_ASR_LANG": "en"})
             self.assertIsInstance(r, Sense)  # 没有 whisper 模型：无缝回退

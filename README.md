@@ -17,7 +17,7 @@
 需要：
 
 - **Python 3.12 或更高**（3.11 及以下装不上依赖，先用 `python --version` 确认）
-- 语音模型要下载约 1.7 GB，整理后占约 0.9 GB 磁盘；16 GB 内存，不需要显卡
+- 语音模型要下载约 1.8 GB，整理后占约 1.1 GB 磁盘；16 GB 内存，不需要显卡
 - Windows 下运行下载脚本需要 Git Bash（装 Git 时自带）
 - 可选：[Node.js](https://nodejs.org) 和 [Rust](https://rustup.rs)，只用来编译悬浮窗。不编译也能语音对话，只是没有窗口
 
@@ -28,7 +28,7 @@ git clone https://github.com/Xiranwuxianxi/CangjieVoice.git
 cd CangjieVoice
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
-& "C:\Program Files\Git\bin\bash.exe" scripts/download_models.sh   # 下载约 1.7 GB
+& "C:\Program Files\Git\bin\bash.exe" scripts/download_models.sh   # 下载约 1.8 GB
 python install.py                                                  # 注册到本机的各个 agent
 ```
 
@@ -91,7 +91,7 @@ MCP 工具：`voice_reply(text)` 说完接着听 · `voice_say(text)` 只说 · 
 |---|---|
 | 说完 → 开口（不含 agent 思考） | 复读测试 1.1–1.4 s；按组成估算可到 0.6–0.8 s（等静音 0.4 + 识别 0.1–0.25 + 首段合成 0.2） |
 | 真实 agent 端到端（pi + deepseek-flash） | 2.1–3.5 s，大部分是模型思考和工具调用 |
-| 识别准确度 | 真人录音字错率 3.6% |
+| 识别准确度 | 一段真人录音（只有一段）字错率 0%；423 句合成语音难句 91.5% 关键词全对，加噪声后 81.8%，见 `scripts/asr_eval.py` |
 | 内存 | 服务约 1.1 GB；悬浮窗约 230 MB（含 WebView2 的各个进程） |
 | 待机 CPU | ≈ 0% |
 | 回声消除（合成测试） | 纯回声能量降到 1/10，插话识别完整 |

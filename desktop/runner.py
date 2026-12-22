@@ -21,7 +21,10 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import Callable, List, Optional, Tuple
+
+import numpy as np
 
 from . import forms
 from . import model_adapter
@@ -34,9 +37,10 @@ from .dsl import LineParser, StreamGuard
 from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
 from .instant import InstantRouter
 from .media import media_intent, playing_session
-from .protocol import (PASSIVE_ROLES, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
-                       ScreenFrame, UIElement, px_to_norm1000)
+from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
+                       ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
 from .safety import ConfirmFn, SafetyGate
+from .scene import Scene, tab_title
 
 VOICE_URL = "http://127.0.0.1:8765"
 DEFAULT_MAX_HISTORY = 6
@@ -55,7 +59,6 @@ _TAB_EXCLUDE = re.compile(r"新建|新开|关闭|关掉|刷新|收藏|下载|翻
 _TAB_FILLER = re.compile(
     r"帮我|帮忙|给我|请|麻烦|有一?个|你|我要|我想|打开|切换到|切换|切到|切回|回到|跳到|点开|点一?下|点个?击|点|看一?下|看看|找到?|进入|去|"
     r"浏览器|标签页?|网页|页面|这一?[面页]|那一?[面页]|这个|那个|里面|里头|里|上面|上|左边|右边|列表|一下|的|在|吧|呗|啊|呀|了")
-_TAB_SUFFIX = re.compile(r"\s*-\s*(?:属于[“\"].*?[”\"]群组|内存用量.*|正在播放音频.*|闲置标签页.*)", re.S)
 
 
 def _tab_norm(s: str) -> str:
@@ -78,17 +81,63 @@ def _bigrams(s: str) -> set:
     return {s[i:i + 2] for i in range(len(s) - 1)}
 
 
+def _word_like(w: str, words: List[str]) -> float:
+    """英文词按整词比（sgaline ≈ sglang、modelco ≈ modelscope）；按单个字母比会让 bilibili “像” Library。"""
+    best = max((1.0 if w in x else SequenceMatcher(None, w, x, autojunk=False).ratio() for x in words), default=0.0)
+    return best if best >= 0.6 else 0.0
+
+
 def tab_score(query: str, name: str) -> float:
-    """口令与标签名的相似度（0..1）：字符召回 + 二元组召回各半，能扛 ASR 同音错字（sgaline ≈ SGLang）。"""
-    q, n = _tab_norm(query), _tab_norm(name)
+    """口令与标签名的相似度（0..1）：中文按字和相邻两字的召回，英文按整词相似度，按长度加权；能扛 ASR 错字。"""
+    cq, cn = phonetic.canon(query), phonetic.canon(name)
+    q, n = _tab_norm(cq), _tab_norm(cn)
     if not q or not n:
         return 0.0
-    chars = sum(1 for c in q if c in n) / len(q)
-    qb = _bigrams(q)
-    bi = (len(qb & _bigrams(n)) / len(qb)) if qb else chars
+    latin = re.findall(r"[a-z]{2,}", q)
+    han = re.sub(r"[a-z]{2,}", " ", q)
+    size = sum(map(len, latin)) + len(han.replace(" ", ""))
+    words = re.findall(r"[a-z]+", cn) + re.findall(r"[a-z]{2,}", n)
+    got = sum(len(w) * _word_like(w, words) for w in latin)
+    chars = [c for c in han if c != " "]
+    if chars:
+        hit = sum(c in n for c in chars) / len(chars)
+        grams = {g for part in han.split() for g in _bigrams(part)}
+        got += len(chars) * (0.5 * hit + 0.5 * (len(grams & _bigrams(n)) / len(grams) if grams else hit))
     # 字面对不上时按读音再比一次（“我的对武成级” = “我的队伍成绩”）；略打折，字面匹配优先
-    return max(0.5 * chars + 0.5 * bi, 0.95 * phonetic.score(q, n))
+    # 英文名被听成中文的（“谷歌ja妹奶” = “Google Gemini”）按辅音骨架比
+    x = phonetic.cross_score(query, name)
+    return max(got / size, 0.95 * phonetic.score(q, n), (0.9 if x >= 0.8 else 0.5) * x)  # 只有几分像的不够直接切过去
 
+
+_OPEN_ONLY = re.compile(r"^(?:请|麻烦|你)?(?:帮我|帮忙|给我)?(?:打开|切换到|切到|切回|回到|跳到)(?:一?下)?(?:那个|这个)?(.{2,30}?)(?:这边|那边|这儿|那儿|这里|那里|一下|吧|呗|啊|呀|了)*$")
+_BRING = re.compile(r"^(?:请|麻烦|你)?(?:帮我|帮忙|给我)?把(?:那个|这个|我的)?(.{2,30}?)(?:那个|这个|的)?(?:文档|窗口|软件|程序|页面|网页|标签页)?(?:给我)?"
+                    r"(?:调|弄|拿|切|找|翻|叫)出来(?:给我)?(?:看看|看一下|瞧瞧)?(?:吧|呗|啊|呀|了)*$")
+_ASK_OPEN = re.compile(r"(?:开着|打开了|开了|有)(?:哪些|哪几个|几个|多少个?|什么)(窗口|标签页?|网页|软件|程序|应用)|(?:哪些|哪几个|什么)(窗口|标签页?|网页|软件|程序|应用)(?:是)?(?:还)?(?:开着|打开着?)")
+# 关窗口 / 关标签页的叉，和用户话里“确实想关”的说法
+_CLOSE_MARK = re.compile(r"[×✕✖xX]|关闭.{0,14}|close\b.{0,20}", re.I)
+_WANT_CLOSE = re.compile(r"关|叉|退出|去掉|取消|收起|不要了|close|quit|exit|dismiss", re.I)
+
+
+def open_query(text: str) -> Optional[str]:
+    """“打开 Gemini”：没说是标签页，但可能就是已经开着的那一页。不是单纯的“打开 X”时返回 None。"""
+    t = re.sub(r"[\s。.!！?？~～，,]+$", "", str(text or "").rsplit("当前用户要求：", 1)[-1].strip())
+    bring = _BRING.match(t)
+    m = bring or _OPEN_ONLY.match(t)
+    if not m or _TAB_EXCLUDE.search(t) or re.search(r"[，,；;。]|然后|再", t):
+        return None
+    q = m.group(1).strip()
+    return q if len(_tab_norm(q)) >= (2 if bring else 3) else None
+
+
+def _names_it(query: str, name: str) -> bool:
+    """名字里确实有用户说的那个词（字面、中英文名对应，或整句读音对上），比 tab_score 严。"""
+    q, n = _tab_norm(phonetic.canon(query)), _tab_norm(phonetic.canon(name))
+    return bool(q) and (q in n or phonetic.score(q, n) >= 0.9 or phonetic.cross_score(query, name) >= 0.9)
+
+
+# 说“打开 / 切到”的话，点完要看结果才能说做好了
+_NEEDS_LOOK = re.compile(r"打开|切到|切换到|切回|回到|进入|跳到|点开")
+_NOT_CLAIM = re.compile(r"[？?]|没|不|找不到|哪")
 
 TAB_MIN_SCORE = 0.5
 TAB_MARGIN = 0.12
@@ -102,11 +151,6 @@ def best_tab(query: str, elements) -> Tuple[Optional[object], float, float]:
     top, e = scored[0]
     second = scored[1][0] if len(scored) > 1 else 0.0
     return e, top, second
-
-
-def tab_title(name: str) -> str:
-    """标签名去掉“属于 XX 群组 / 内存用量”等浏览器附注，剩下的就是网页标题（用来核对切换是否成功）。"""
-    return _TAB_SUFFIX.sub("", str(name or "")).strip()
 
 
 MEDIA_POLL_S = 1.2       # 点击后等待媒体开始播放的最长时间（比再看一轮截图便宜得多）
@@ -394,6 +438,7 @@ class DesktopRunner:
         self.media = None
         self.audible = None   # callable(进程名) → 是否真在出声（desktop.media.audible）；只作“在播”的正面证据
         self.media_poll_s = MEDIA_POLL_S
+        self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.dialogue: List[Tuple[str, str]] = []  # 最近几轮 (用户原话, 助手回复)，由语音大脑在每次 run 前更新
         self.max_rounds = max_rounds
         self.gate = gate or ChangeGate()
@@ -564,7 +609,9 @@ class DesktopRunner:
         rep = RunReport(text=text, mode=mode.value)
         t0 = time.perf_counter()
         m = None
-        fast, skip_toggle = self._media_fast(text, rep, mode, t0)
+        fast, skip_toggle = (None, False) if self.retry else self._media_fast(text, rep, mode, t0)
+        if self.retry:
+            use_instant = False
         if fast is not None:
             return fast
         tab = self._tab_fast(text, rep, mode, t0)
@@ -710,6 +757,12 @@ class DesktopRunner:
         """“打开浏览器里 XX 那个页面 / 切到 XX 标签页”：不管前台是什么窗口，直接读浏览器标签栏按名字匹配，
         切到浏览器、点中标签、按窗口标题核对。匹配不唯一 / 不可见 / 后端不支持时返回 None 走原流程。"""
         b = self.backend
+        if self._whats_open(text, rep):
+            return rep
+        if mode.executes:
+            handled, res = self._tab_by_scene(text, rep, t0)
+            if handled:
+                return res
         if not mode.executes or not all(hasattr(b, f) for f in ("browser_windows", "window_elements", "activate_window", "title_of")):
             return None
         q = tab_query(text)
@@ -758,6 +811,115 @@ class DesktopRunner:
             rep.timing["tab_ms"] = round((time.perf_counter() - t0) * 1000, 1)
             return rep
         return None
+
+    def _scene(self) -> Optional[Scene]:
+        """全部窗口和标签页的清单；后端不支持或出错时返回 None。"""
+        try:
+            sc = self.backend.scene()
+        except Exception as e:
+            self.log(f"窗口清单读取失败：{type(e).__name__}: {e}")
+            return None
+        return sc if isinstance(sc, Scene) else None
+
+    def _whats_open(self, text: str, rep: RunReport) -> bool:
+        """“现在开着哪些窗口 / 标签页”：清单里就有答案，直接说，不用看图。"""
+        said = text.rsplit("当前用户要求：", 1)[-1]
+        m = _ASK_OPEN.search(said)
+        if not m or len(said) > 24:
+            return False
+        sc = self._scene()
+        if sc is None:
+            return False
+        tabs = (m.group(1) or m.group(2))[:2] in ("标签", "网页")
+        names = [t.name for t in sc.tabs] if tabs else [w.title for w in sc.windows]
+        short = list(dict.fromkeys(re.split(r"\s+[-–—|·]\s+|\s*[|｜]\s*", n)[0 if tabs else -1].strip()[:14] for n in names if n.strip()))
+        kind = "网页" if tabs else "窗口"
+        rep.route = "scene"
+        rep.done = f"没看到开着的{kind}。" if not short else f"开着{len(names)}个{kind}：" + "、".join(short[:4]) + ("，还有别的。" if len(short) > 4 else "。")
+        return True
+
+    def _bring_window(self, name: str, sc: Scene, rep: RunReport, t0: float) -> bool:
+        """“把语雀调出来”：名字确实对上唯一一个窗口时直接切过去。"""
+        hits = [w for w in sc.windows if _names_it(name, w.title)]
+        if len(hits) != 1:
+            return False
+        w = hits[0]
+        if not self.backend.window_op(w, "go"):
+            return False
+        self.invalidate_frame()
+        cmd = ActionCommand(verb="go", text=w.ref, label=w.title[:60], raw=f"go {w.ref}", source="tab")
+        rep.results.append(ActionResult(cmd, "executed", "已核对在最前面", "L4"))
+        rep.route, rep.done = "tab", "调出来了。"
+        rep.timing["tab_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        return True
+
+    def _tab_by_scene(self, text: str, rep: RunReport, t0: float):
+        """有标签页清单时按名字直接切：滚出标签栏、在后面窗口里的都能切到，并核对真的切过去了。
+        返回 (是否已处理, 报告)。拿不准（没对上 / 好几个都像）时交给规划器，它手里有同一份清单。"""
+        q, plain = tab_query(text), None
+        if q is None:
+            plain = open_query(text)
+            if plain is None:
+                return False, None
+        sc = self._scene()
+        bring = plain is not None and _BRING.match(re.sub(r"[\s。.!！?？~～，,]+$", "", text.rsplit("当前用户要求：", 1)[-1].strip()))
+        if sc is not None and bring and not self.retry and not any(_names_it(plain, t.name) for t in sc.tabs) \
+                and self._bring_window(plain, sc, rep, t0):
+            return True, rep
+        if sc is None or not sc.tabs:
+            return False, None
+        said = q or plain
+
+        def rank(query):
+            r = sorted(((tab_score(query, t.name), t) for t in sc.tabs), key=lambda x: -x[0])
+            return r[0][0], r[0][1], next((s for s, t in r[1:] if t.name != r[0][1].name), 0.0)
+
+        top, tab, second = rank(said)
+        rest = ""
+        if top - second < TAB_MARGIN:
+            # 好几个标签页都带“Google”：去掉这个分不出谁是谁的词，用剩下的（“ja妹奶”）再比
+            names = [phonetic.canon(t.name) for t in sc.tabs]
+            rest = re.sub(r"[a-z]{3,}", lambda m: " " if sum(m.group() in n for n in names) > 1 else m.group(), phonetic.canon(said))
+            if len(_tab_norm(rest)) >= 2 and _tab_norm(rest) != _tab_norm(phonetic.canon(said)):
+                t2, tab2, s2 = rank(rest)
+                if t2 - s2 >= TAB_MARGIN:
+                    top, tab, second = t2, tab2, s2
+        if top < TAB_MIN_SCORE or top - second < TAB_MARGIN:
+            if q is not None:
+                near = sorted(((tab_score(x, t.name), t) for t in sc.tabs for x in {said, rest or said}), key=lambda x: -x[0])
+                near = list(dict.fromkeys(f"{t.ref}「{t.name[:24]}」" for v, t in near if v >= 0.35))[:3]
+                if near:
+                    rep.extra["tab_hint"] = "[跟这句话最像的标签页（仅供参考，自己再判断）：" + "、".join(near) + "]"
+            return q is not None, None
+        if plain is not None:
+            # 没说“标签页”：名字得真对得上，而且说的不是某个装好的软件
+            if not _names_it(plain, tab.name):
+                return False, None
+            from . import apps
+            if apps.default_index().resolve(plain).kind not in ("url", "raw", "app_name"):
+                return False, None
+        if self.retry and not _names_it(rest or said, tab.name):
+            return True, None  # 用户在抱怨：没有确实的名字就别再凭感觉切，交给规划器想
+        rep.extra["tab"] = {"query": said, "match": tab.name, "score": round(top, 3), "second": round(second, 3)}
+        shown = tab.selected and any(w.foreground and w.hwnd == tab.hwnd for w in sc.windows)
+        if shown and self.retry:
+            return True, None  # 明明就在这页，用户还在说：不能再答“已经开着了”，让规划器看截图想清楚
+        rep.route = "tab"
+        if shown:
+            rep.done = "已经在这页了。"
+            return True, rep
+        ok = self.backend.switch_tab(tab)
+        self.invalidate_frame()
+        rep.timing["tab_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        cmd = ActionCommand(verb="go", text=tab.ref, label=tab.name[:60], raw=f"go {tab.ref}", source="tab")
+        rep.results.append(ActionResult(cmd, "executed" if ok else "error", "已核对选中" if ok else "没切过去", "L4"))
+        if ok:
+            rep.done = "打开了。"
+            return True, rep
+        rep.results.pop()
+        rep.route = ""
+        rep.extra["tab_hint"] = f"[程序试过直接切到标签页 {tab.ref}「{tab.name[:40]}」但没成功，换个办法]"
+        return True, None
 
     def _media_goal(self, text: str, proc: str) -> Optional[_MediaGoal]:
         intent = media_intent(text)
@@ -1138,12 +1300,16 @@ class DesktopRunner:
             rnd += 1
             ctx.round_failed = False
             ctx.round_explored = False
+            ctx.recheck = ""
+            ctx.can_look = rnd < budget
+            ctx.round_start = len(rep.results)
+            ctx.scene = self._scene()
             ctx.mismatch = ""
             rep.rounds = rnd
             round_text_only = text_only
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
-                              dialogue=list(self.dialogue))
+                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry)
             guard = StreamGuard()
             parser = None
             first_round_results = len(rep.results)
@@ -1153,7 +1319,7 @@ class DesktopRunner:
                 stream = self.planner.stream(req)
                 space = getattr(stream, "coordinate_space", None) or getattr(self.planner, "coordinate_space", "norm1000")
                 parser = LineParser(ctx.frame.width, ctx.frame.height, space, ctx.elements, source="model",
-                                    image_size=getattr(stream, "image_size", None))
+                                    image_size=getattr(stream, "image_size", None), scene=ctx.scene)
                 for offset, chunk in stream:
                     new = guard.accept(offset, chunk)
                     if guard.diverged:
@@ -1231,6 +1397,11 @@ class DesktopRunner:
                 if executed:
                     ctx.frame, ctx.elements = self.observe()
                 continue
+            if ctx.recheck and not executed:
+                self.remember(history, ctx.recheck)
+                self.invalidate_frame()
+                ctx.frame, ctx.elements = self.observe()
+                continue
             if not executed:
                 self._feedback(False)
                 if parser is not None and parser.errors and not round_results and reflect_errors < 2 and rnd < budget:
@@ -1268,6 +1439,8 @@ class DesktopRunner:
                     rep.errors.append("连续两次操作后画面没有变化，已停止重试")
                 break
             self.remember(history, f"[屏幕{'有变化' if decision.changed else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
+            if ctx.recheck:
+                self.remember(history, ctx.recheck)
             if not decision.changed:
                 cap = getattr(self.planner, "capability", None)
                 if cap is None or getattr(cap, "stuck_recovery", True):
@@ -1294,6 +1467,68 @@ class _Ctx:
         self.mismatch = ""             # 本轮因名字对不上而没点的目标
         self.challenged: set = set()   # 已经让模型重新判断过的目标：再要点它就改成问用户
         self.wrote = False
+        self.scene: Optional[Scene] = None   # 本轮给规划器看的窗口 / 标签页清单
+        self.recheck = ""              # 本轮的 done 没被采信，下一轮要先核对什么
+        self.can_look = False          # 后面还有轮次可以再看一眼
+        self.looked = False            # 已经为“打开 / 切换”多看过一眼
+        self.doubted = False           # 已经让模型重新想过一次“已经开着了”
+        self.round_start = 0
+
+    def _done_check(self, text: str) -> str:
+        """模型说做好了，信不信 → 空串表示可信；否则是要它下一轮先核对的话。"""
+        if not text or _NOT_CLAIM.search(text) or not self.can_look:
+            return ""
+        wrote = [r for r in self.rep.results if r.status == "executed" and r.command.is_write]
+        if self.r.retry and not wrote:
+            self.doubted = True
+            return ("[你一步都没做就说做好了，没有采信。用户刚刚才说没成，光说“已经开着”没有用：对照截图和窗口 / 标签页清单，"
+                    "找到他真正要的东西切过去或点开；如果看着真的已经是了，就问他要的是哪一个，把你看到的候选说出来]")
+        now = [r for r in self.rep.results[self.round_start:] if r.status == "executed" and r.command.is_write]
+        said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
+        if self.looked or not now or not _NEEDS_LOOK.search(said) or now[-1].command.verb in SCENE_VERBS | {"open"}:
+            return ""
+        if self._landed(said, now[-1].command):
+            return ""
+        self.looked = True
+        return "[刚才点完还没看结果，这句做好了没有采信。看新截图：用户要的东西真的出来了才 done；没出来就换个办法]"
+
+    def _landed(self, said: str, cmd: ActionCommand) -> bool:
+        """点完之后有没有真凭据：窗口标题变成了用户说的东西；或者点的是名字对得上的控件而且画面变了。"""
+        before = self.frame.window_title
+        el = self.elements.get(cmd.element_id) if cmd.element_id is not None else None
+        named = el is not None and phonetic.related(said, el.name)
+        end = time.perf_counter() + 0.6
+        while True:
+            fg = self.r._foreground_fast()
+            title = fg[0] if fg else ""
+            if title and title != before and (phonetic.related(said, title) or phonetic.cross_score(said, title) >= 0.6):
+                return True
+            if time.perf_counter() >= end:
+                break
+            time.sleep(0.1)
+        if not named or self.frame.pixels is None:
+            return False
+        try:
+            self.r.invalidate_frame()
+            frame, _els = self.r.observe()
+            return float(np.mean(np.abs(thumbnail_gray(frame.pixels) - thumbnail_gray(self.frame.pixels)))) >= 0.5
+        except Exception:
+            return False
+
+    def _scene_action(self, cmd: ActionCommand) -> ActionResult:
+        """go / minimize / maximize / close：作用于清单里的窗口或标签页，执行后核对。"""
+        item = self.scene.get(cmd.text) if self.scene is not None else None
+        if item is None:
+            return ActionResult(cmd, "error", f"清单里没有 {cmd.text}")
+        t = time.perf_counter()
+        try:
+            ok = self.r.backend.switch_tab(item) if cmd.text.startswith("T") else self.r.backend.window_op(item, cmd.verb)
+        except Exception as e:
+            return ActionResult(cmd, "error", f"{type(e).__name__}: {e}")
+        ms = (time.perf_counter() - t) * 1000
+        if not ok:
+            return ActionResult(cmd, "error", f"「{item.name[:30]}」没有{'切过去' if cmd.verb == 'go' else '变化'}", elapsed_ms=ms)
+        return ActionResult(cmd, "executed", "已核对", elapsed_ms=ms)
 
     def _target(self, cmd: ActionCommand) -> Optional[UIElement]:
         if cmd.element_id is not None:
@@ -1303,6 +1538,14 @@ class _Ctx:
         if cmd.verb == "type":
             return self.focused
         return None
+
+    def _closes_something_else(self, cmd: ActionCommand, target: Optional[UIElement], name: str, said: str) -> bool:
+        """用户没说要关，却要点窗口 / 标签页上的叉（标题栏那一条，或别的窗口里的）。网页中间挡路的弹窗不算。"""
+        if cmd.verb == "go" or not _CLOSE_MARK.fullmatch(str(name or "").strip()) or _WANT_CLOSE.search(said):
+            return False
+        if target is not None and target.popup:
+            return False
+        return bool(target is not None and target.where) or (cmd.has_point and cmd.y < 0.08 * self.frame.height)
 
     def _add(self, res: ActionResult) -> None:
         if res.command.is_write and res.status in ("blocked", "denied", "error"):
@@ -1384,6 +1627,9 @@ class _Ctx:
                     self.r.voice.say(cmd.text)
             self._add(ActionResult(cmd, "spoken", cmd.text or "", "L0"))
             return
+        if cmd.verb == "think":  # 模型写给自己看的一句判断，不念出来，留在轨迹里
+            self._add(ActionResult(cmd, "skipped", "", "L0"))
+            return
         if cmd.verb == "done":
             if self.mode.executes and self.round_failed:
                 self._add(ActionResult(cmd, "skipped", "本轮存在未成功操作，忽略提前 done", "L0"))
@@ -1393,6 +1639,14 @@ class _Ctx:
                 # 输入 / 回车 / 点到目标本身之后的空 done 照常结束，免得重复发送
                 self._add(ActionResult(cmd, "skipped", "只是打开了菜单，还没到目标，忽略空 done", "L0"))
                 return
+            if self.mode.executes and cmd.source == "model":
+                if self.doubted and self.r.retry and not self.wrote and cmd.text and not _NOT_CLAIM.search(cmd.text):
+                    cmd.text = "我看着是开着的，你要的是哪一个？"
+                else:
+                    self.recheck = self._done_check(cmd.text or "")
+                    if self.recheck:
+                        self._add(ActionResult(cmd, "skipped", "没有凭据，先核对再说做好了", "L0"))
+                        return
             self.rep.done = cmd.text or ""
             self.finished = True
             self._add(ActionResult(cmd, "done", cmd.text or "", "L0"))
@@ -1403,10 +1657,14 @@ class _Ctx:
         if self.mismatch:
             self._add(ActionResult(cmd, "skipped", "目标名字待核对，本轮后续操作不执行", "L0"))
             return
-        if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double"):
+        if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double", "go"):
             name = target.name if (cmd.element_id is not None and target is not None) else cmd.label
             said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
             explored = bool(name) and not phonetic.related(said, name)
+            if self._closes_something_else(cmd, target, name, said):
+                self.round_failed = True
+                self._add(ActionResult(cmd, "skipped", f"用户没说要关东西，不点「{name[:20]}」；找不到目标就直接问他", "L0"))
+                return
             if name and phonetic.near_miss(said, name):
                 if name in self.challenged:  # 找过一轮还是只有它：不替用户做主，问一句（用户答“对”时不会再拦）
                     self.rep.done = f"没看到，要点「{name[:14]}」吗？"
@@ -1447,7 +1705,7 @@ class _Ctx:
                     ))
                     return
             self._cursor_before(cmd)
-            res = self.r.backend.execute(cmd, self.mode)
+            res = self._scene_action(cmd) if cmd.verb in SCENE_VERBS else self.r.backend.execute(cmd, self.mode)
             if cmd.is_write:
                 self.r.invalidate_frame()  # 界面可能已变：标脏，后续 observe 必拿新帧
                 self.wrote = True

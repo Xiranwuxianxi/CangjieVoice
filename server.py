@@ -115,6 +115,8 @@ def env_float(name: str, default: float, lo: float, hi: float) -> float:
 BARGE_DELAY = env_float("AV_BARGE_DELAY", 0.25, 0.0, 5.0)
 BARGE_WINDOW = env_float("AV_BARGE_WINDOW", 0.22, 0.05, 2.0)
 BARGE_RMS = env_float("AV_BARGE_RMS", 0.004, 0.0, 1.0)
+EARLY_SILENCE = env_float("AV_EARLY_SILENCE", 0.12, 0.05, 2.0)  # 停顿多久就先识别着；不小于断句静音时等于关掉
+EARLY_SLACK = int(engine.SR * 0.1)  # 提前识别的那段和最终断出来的句子，起止相差在这以内才算同一句
 THINK_ACK_S = 0.85  # 默认承接延迟（秒）；实际取 settings.smart_ack.delay_s，环境变量 AV_THINK_ACK_S 优先
 # 兼容旧名：现在是话题感知兜底的通用短语池（不再是固定套话）
 THINK_ACK_PHRASES = smart_ack.GENERIC_PHRASES
@@ -362,6 +364,7 @@ class VoiceService:
         self.init_state(a, realtime=not a.out)
         t = time.perf_counter()
         self.vad, self.rec = engine.make_vad(), engine.make_asr(a.threads)
+        self.early_vad = engine.make_vad(EARLY_SILENCE) if EARLY_SILENCE < engine.MIN_SILENCE else None
         self.voice = Voice(a.tts, a.threads, None)
         self.load_s = time.perf_counter() - t
         if not a.no_aec and not a.out:
@@ -427,6 +430,10 @@ class VoiceService:
         self.asr_seq = itertools.count()
         self.asr_worker: threading.Thread | None = None
         self.probe_pending = False
+        self.early_vad = None     # 更灵敏的断句：停顿一下就先识别着，确认说完时结果已经在手里
+        self.early_start = None   # 这句话（主断句还没结束的那句）在环形缓冲里的起点
+        self.early_job = None     # 最近一次提前识别 {start, end, text, done}
+        self.screen_words: tuple = ()  # 直连大脑报来的屏幕上的名字，帮识别选对字
         self.asr_errors = 0
         self.voice = None
         self.player = None
@@ -734,14 +741,35 @@ class VoiceService:
                 self.last_check = now
                 self.submit_probe(self.ring.last(min(self.speech_run, int(engine.SR * PROBE_MAX_S))))
         pre = int(engine.SR * PRE_ROLL_S)
+        if self.early_vad is not None:
+            self._recognize_early(chunk, pre, speaking)
         while not self.vad.empty():
             seg = np.asarray(self.vad.front.samples, np.float32)
             start = self.vad.front.start
             self.vad.pop()
+            early, end = self.early_job, start + len(seg)
+            self.early_start = self.early_job = None
             pre_from = max(start - pre, self.ring.oldest)
             if pre_from < start:
                 seg = np.concatenate([self.ring.read(pre_from, start), seg])
-            self.submit_segment(seg, engine.MIN_SILENCE)
+            same = early is not None and abs(early["start"] - start) <= EARLY_SLACK and abs(early["end"] - end) <= EARLY_SLACK
+            self.submit_segment(seg, engine.MIN_SILENCE, early if same else None)
+
+    def _recognize_early(self, chunk: np.ndarray, pre: int, speaking: bool):
+        """停顿 EARLY_SILENCE 秒就把“到目前为止的这句”先识别一遍；真说完了直接用结果，没说完就作废，不影响断句。"""
+        self.early_vad.accept_waveform(chunk)
+        while not self.early_vad.empty():
+            start, n = self.early_vad.front.start, len(self.early_vad.front.samples)
+            self.early_vad.pop()
+            if self.early_start is None or self.early_start < self.ring.oldest:
+                self.early_start = start
+            if speaking or not self.asr_q.empty():
+                self.early_job = None  # 正在播报（可能是回声）或识别忙不过来：不抢算力
+                continue
+            job = {"start": self.early_start, "end": start + n, "text": None, "done": threading.Event()}
+            self.early_job = job
+            self.start_asr_worker()
+            self.asr_q.put((2, next(self.asr_seq), ("early", self.ring.read(self.early_start - pre, job["end"]), job)))
 
     # ---------- ASR 工作线程 ----------
     def start_asr_worker(self):
@@ -758,9 +786,9 @@ class VoiceService:
         self.start_asr_worker()
         self.asr_q.put((0, next(self.asr_seq), ("probe", samples, self.say_start)))
 
-    def submit_segment(self, seg: np.ndarray, waited: float):
+    def submit_segment(self, seg: np.ndarray, waited: float, early: dict | None = None):
         self.start_asr_worker()
-        self.asr_q.put((1, next(self.asr_seq), ("seg", seg, waited, time.perf_counter() - waited)))
+        self.asr_q.put((1, next(self.asr_seq), ("seg", seg, waited, time.perf_counter() - waited, early)))
 
     def _asr_loop(self):
         while True:
@@ -777,8 +805,20 @@ class VoiceService:
         if job[0] == "probe":
             self.probe_pending = False
             self.handle_probe(job[1], job[2])
+        elif job[0] == "early":
+            if job[2] is self.early_job:  # 已经又接着说了：这份作废，不白算
+                job[2]["text"] = self.recognize(job[1])
+                job[2]["done"].set()
         else:
-            self.got_speech(job[1], job[2], ended_at=job[3])
+            early = job[4] if len(job) > 4 else None
+            ready = early["text"] if early is not None and early["done"].is_set() else None
+            self.got_speech(job[1], job[2], ended_at=job[3], ready=ready)
+
+    def recognize(self, samples: np.ndarray) -> str:
+        """识别一段声音；用户登记的热词和屏幕上的名字一起交给识别器参考。"""
+        if hasattr(self.rec, "set_words"):
+            self.rec.set_words((*(self.settings.get("hotwords") or {}).values(), *self.screen_words))
+        return engine.transcribe(self.rec, samples)
 
     def handle_probe(self, samples: np.ndarray, say_start: float):
         if self.interrupt.is_set() or not self.speaking_agent or say_start != self.say_start:
@@ -1039,11 +1079,11 @@ class VoiceService:
         self.queue_utterance(text)
         return "queue"
 
-    def got_speech(self, seg: np.ndarray, waited: float, ended_at: float | None = None):
+    def got_speech(self, seg: np.ndarray, waited: float, ended_at: float | None = None, ready: str | None = None):
         t0 = time.perf_counter()
-        text = engine.transcribe(self.rec, seg)
         if self.settings.persist:
             self.settings.reload()
+        text = self.recognize(seg) if ready is None else ready
         text = settings_store.apply_hotwords(text, self.settings.get("hotwords")) if text else text
         if not text or re.fullmatch(r"[\W_]*", text):
             return
@@ -1396,6 +1436,10 @@ class VoiceService:
             except (SettingsError, OSError) as exc:
                 return {"error": str(exc)}
             return self.state()
+        if action == "words":  # 直连大脑在前台窗口变化时报来：屏幕上的名字（只留在内存里）
+            words = value if isinstance(value, list) else []
+            self.screen_words = tuple(w.strip() for w in words[:200] if isinstance(w, str) and 2 <= len(w.strip()) <= 40)
+            return {"ok": True, "words": len(self.screen_words)}
         if action == "mute":
             self._cancel_think_ack()
             self.muted = True

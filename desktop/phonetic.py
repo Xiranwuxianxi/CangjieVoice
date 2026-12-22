@@ -17,6 +17,7 @@ _TOKEN = re.compile(r"[\u4e00-\u9fff]|[a-z]+|[0-9]")
 _CMD = re.compile(
     r"帮我|帮忙|给我|麻烦|请你?|我想要?|我要|打开|点开|点一下|点个?击?|切换到|切换|切到|切回|换成|换到|回到|找一?下|找到|"
     r"看一下|进入|播放一下|一下|那个|这个|按钮|页面|视频|文件夹|文件|聊天|设置(?=打开)|里面|的|吧|呗|啊|呀|了|把|去")
+_PLACE = re.compile(r"[左右上下]边|[左右上下]面|浏览器|标签页?|网页|窗口|屏幕|那一?页|这一?页|里")  # 说位置的词，不是名字
 NEAR = 0.8           # 近音音节的得分（完全同音为 1）
 MIN_AVG = 0.85       # 对齐片段的平均得分下限
 _table: Optional[Dict[str, str]] = None
@@ -103,21 +104,92 @@ def score(query: str, name: str) -> float:
     return total / len(q) if k >= 2 and total / k >= MIN_AVG else 0.0
 
 
-def similar(utterance: str, names: Iterable[Tuple[int, str]], limit: int = 3) -> List[Tuple[int, str, float]]:
+# ---------------------------------------------------------------- 英文名被听成中文（ja妹奶 = Gemini）
+# 中文名和英文名说的是同一个东西：两边都换成英文再比
+BRANDS = {
+    "谷歌": "google", "油管": "youtube", "哔哩哔哩": "bilibili", "b站": "bilibili", "魔搭": "modelscope", "力扣": "leetcode",
+    "推特": "twitter", "脸书": "facebook", "抱脸": "huggingface", "维基百科": "wikipedia", "必应": "bing", "微软": "microsoft",
+    "苹果": "apple", "亚马逊": "amazon", "领英": "linkedin", "奈飞": "netflix", "克劳德": "claude", "双子座": "gemini",
+}
+_BRAND = re.compile("|".join(sorted(BRANDS, key=len, reverse=True)))
+_PINYIN_HEAD = (("zh", "J"), ("ch", "J"), ("sh", "S"), ("b", "P"), ("p", "P"), ("m", "M"), ("f", "F"), ("d", "T"), ("t", "T"),
+                ("n", "N"), ("l", "L"), ("r", "L"), ("g", "K"), ("k", "K"), ("h", "H"), ("j", "J"), ("q", "J"), ("x", "S"),
+                ("z", "S"), ("c", "S"), ("s", "S"), ("w", "W"))
+
+
+def canon(text: str) -> str:
+    """小写，并把“谷歌 / 油管 / B 站”这类中文名换成英文名。"""
+    return _BRAND.sub(lambda m: f" {BRANDS[m.group()]} ", str(text or "").lower())
+
+
+def _word_key(w: str) -> str:
+    """英文单词 → 辅音骨架（大致按中文口音能分清的程度归类）：gemini → JMN，google → KKL。"""
+    w = re.sub(r"(.)\1", r"\1", w.replace("gg", "k"))
+    for pat, rep in ((r"gh(?=t|$)", ""), (r"ph", "F"), (r"tion|sion", "SN"), (r"tch|ch", "J"), (r"dg|g(?=[eiy])|j", "J"),
+                     (r"sh|c(?=[eiy])", "S"), (r"ck|qu|[ckqg]", "K"), (r"x", "KS"), (r"[bp]", "P"), (r"[dt]", "T"),
+                     (r"[sz]", "S"), (r"[lr]", "L"), (r"m", "M"), (r"n", "N"), (r"f", "F"), (r"[vw]", "W"), (r"h", "H")):
+        w = re.sub(pat, rep, w)
+    return re.sub(r"[^A-Z]", "", w)
+
+
+def _han_key(ch: str) -> str:
+    """一个汉字 → 声母类 + 前后鼻音：曼 → MN。"""
+    py = table().get(ch, "")
+    head = next((k for h, k in _PINYIN_HEAD if py.startswith(h)), "")
+    return head + ("N" if re.search(r"ng?$", py) else "")
+
+
+def sound_key(text: str, latin_only: bool = False) -> str:
+    out = []
+    for t in _TOKEN.findall(canon(text)):
+        if "\u4e00" <= t[0] <= "\u9fff":
+            if not latin_only:
+                out.append(_han_key(t))
+        elif t[0].isalpha():
+            out.append(_word_key(t))
+    return "".join(out)
+
+
+def cross_score(query: str, name: str) -> float:
+    """话里的中文音节听着像不像 name 里的英文名（0..1）：“谷歌ja妹奶” ≈ “Google Gemini”。
+    只看 name 的英文部分；至少对上 3 个辅音才算，短的太容易撞车。"""
+    q, n = sound_key(query), sound_key(name, latin_only=True)[:80]
+    if not re.search(r"[\u4e00-\u9fff]", canon(query)):
+        return 0.0  # 说的本来就是英文名：该按拼写比，只比辅音会让 bilibili “像” library
+    if len(q) < 3 or len(n) < 3:
+        return 0.0
+    prev, best = [0.0] * (len(n) + 1), 0.0
+    for a in q:  # 局部对齐：错一个、多一个、少一个各扣一分
+        row = [0.0]
+        for j, b in enumerate(n, 1):
+            hit = 1.0 if a == b else 0.9 if {a, b} == {"N", "L"} else -1.0  # n / l 不分
+            row.append(max(0.0, prev[j - 1] + hit, prev[j] - 1.0, row[j - 1] - 1.0))
+        best, prev = max(best, max(row)), row
+    return best / len(q) if best >= 2.8 else 0.0
+
+
+def similar(utterance: str, names: Iterable[Tuple[object, str]], limit: int = 3) -> List[Tuple[object, str, float]]:
     """这句话听着像屏幕上的哪几个名字：[(编号, 名字, 得分)]。
     字面已经出现在话里的名字不算（不需要纠错）；得分 = 对上的音节占名字（最多按 6 个音节算）的比例。"""
     if not table():
         return []
     said = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(utterance or "").lower())
-    q = syllables(_CMD.sub(" ", said)) if said else []
+    spoken = _CMD.sub(" ", said)
+    q = syllables(spoken) if said else []
     if len(q) < 2 or len(q) > 40:
         return []
     out, seen = [], set()
     for eid, name in names:
         clean = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(name or "").lower())
-        if not re.search(r"[\u4e00-\u9fff]{2}", clean) or clean in said or clean in seen:
+        if clean in said or clean in seen:
             continue
         seen.add(clean)
+        x = cross_score(_PLACE.sub(" ", spoken), name) if re.search(r"[a-z]{3}", clean) else 0.0
+        if x >= 0.7:
+            out.append((eid, str(name), round(min(0.89, x), 2)))  # 只比了辅音，不能标“几乎完全同音”
+            continue
+        if not re.search(r"[\u4e00-\u9fff]{2}", clean):
+            continue
         n = syllables(name)[:24]
         k, total = align(q, n)
         if k < 2 or total / k < MIN_AVG:
@@ -158,7 +230,7 @@ def restore(utterance: str, names: Iterable[str]) -> str:
 
 _NUM = {"一": "1", "二": "2", "两": "2", "三": "3", "四": "4", "五": "5", "六": "6", "七": "7", "八": "8", "九": "9"}
 _ORDINAL = re.compile(r"(?<=第)[一二两三四五六七八九]|[一二两三四五六七八九](?=[集章页部季期课节号])")  # 名字里的“九”（洛九川）不是编号
-_VERB = re.compile(r"帮我|帮忙|给我|麻烦|请你?|我想要?|我要|打开|点开|点一下|点个?击?|播放|切换到|切换|切到|切回|换成|换到|回到|找一?下|找到|"
+_VERB = re.compile(r"不是|我说的?是|是(?!否)|帮我|帮忙|给我|麻烦|请你?|我想要?|我要|打开|点开|点一下|点个?击?|播放|切换到|切换|切到|切回|换成|换到|回到|找一?下|找到|"
                    r"看一下|进入|一下|那个|这个|里面|的|吧|呗|啊|呀|了|把|去")
 
 

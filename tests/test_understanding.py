@@ -204,11 +204,15 @@ class RightTargetTests(unittest.TestCase):
         for said, name in (("打开雪季度报表", "冬季度报表"), ("打开毕业论文终稿", "毕业论文初稿.docx"), ("点第2集", "第3集")):
             self.assertTrue(phonetic.near_miss(said, name), (said, name))
         for said, name in (("点第二集", "第2集"), ("点一下打印机设置", "文件菜单"), ("打开课程资料文件夹", "课程资料"),
-                           ("播放第一个视频", "洛九川：山海行 第12集"), ("对", "花旅行照片"), ("给他发消息说明天开会", "发送消息")):
+                           ("播放第一个视频", "洛九川：山海行 第12集"), ("对", "花旅行照片"),
+                           ("不是这个，我要的是形容词副词那个", "chapter 4形容词副词 · 屠鸭计划听力"), ("给他发消息说明天开会", "发送消息")):
             self.assertFalse(phonetic.near_miss(said, name), (said, name))
 
-    def run_with(self, *rounds, text="打开雪季度报表"):
+    def run_with(self, *rounds, text="打开雪季度报表", opens=""):
         b = FakeBackend()
+        if opens:  # 点完窗口标题真的变成了它
+            run = b.execute
+            b.execute = lambda cmd, mode: (setattr(b, "window_title", opens) if cmd.verb == "click" else None, run(cmd, mode))[1]
         r = DesktopRunner(b, planner=FakePlanner(list(rounds)), mode="drive", instant=False, max_rounds=5,
                           input_guard_ms=0, text_first="off")
         rep = r.run(text)
@@ -222,8 +226,12 @@ class RightTargetTests(unittest.TestCase):
         self.assertEqual(fast_chat._report_text(rep, "好的，已经处理好了。"), "没看到，要点「冬季度报表」吗？")
 
     def test_right_name_is_clicked_at_once(self):
-        rep, clicks = self.run_with('click 100 100 "雪季度报表"\ndone "打开了。"')
+        rep, clicks = self.run_with('click 100 100 "雪季度报表"\ndone "打开了。"', opens="雪季度报表.xlsx - Excel")
         self.assertEqual((len(clicks), rep.done, rep.rounds), (1, "打开了。", 1))
+
+    def test_opened_is_not_claimed_when_nothing_happened(self):
+        rep, clicks = self.run_with('click 100 100 "雪季度报表"\ndone "打开了。"', 'done "点了没反应。"')
+        self.assertEqual((len(clicks), rep.done, rep.rounds), (1, "点了没反应。", 2))
 
     def test_empty_done_after_click_looks_again(self):
         rep, clicks = self.run_with('click 20 10 "文件"\ndone ""', 'done "没看到打印机设置。"', text="点一下打印机设置")

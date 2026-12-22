@@ -276,6 +276,7 @@ class UIElement:
     enabled: bool = True
     multiline: bool = False
     value: str = ""
+    where: str = ""           # 不在最前面的窗口里时写它在哪（“任务栏”或窗口标题）
 
     @property
     def center(self) -> Tuple[int, int]:
@@ -331,14 +332,17 @@ class ElementTable:
             nx, ny = mapper.from_px(cx, cy) if mapper is not None else px_to_norm1000(cx, cy, width, height)
             flags = [f for f, on in (("popup", e.popup), ("multiline", e.multiline), ("disabled", not e.enabled)) if on]
             name = e.name.replace("\n", " ").replace('"', "'")[:60]
-            lines.append(f'#{e.id} {e.role} "{name}" @ {nx},{ny}' + (f" [{','.join(flags)}]" if flags else ""))
+            lines.append(f'#{e.id} {e.role} "{name}" @ {nx},{ny}' + (f" [{','.join(flags)}]" if flags else "")
+                         + (f" 在:{e.where[:20]}" if e.where else ""))
         return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- 动作
 
-WRITE_VERBS = frozenset({"click", "double", "move", "drag", "scroll", "type", "press", "open", "focus"})
-ALL_VERBS = WRITE_VERBS | {"wait", "say", "done"}
+WRITE_VERBS = frozenset({"click", "double", "move", "drag", "scroll", "type", "press", "open", "focus",
+                         "go", "minimize", "maximize", "close"})  # 后四个作用于窗口 W2 / 标签页 T5
+SCENE_VERBS = frozenset({"go", "minimize", "maximize", "close"})
+ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think"}
 
 
 @dataclass
@@ -393,8 +397,10 @@ class ActionCommand:
             return f"wait {self.seconds:g}"
         if v == "open":
             return f"open {q(self.text)}"
-        if v == "say":
-            return f"say {q(self.text)}"
+        if v in SCENE_VERBS:
+            return f"{v} {self.text}" + (f" {q(self.label)}" if self.label else "")
+        if v in ("say", "think"):
+            return f"{v} {q(self.text)}"
         if v == "done":
             return f"done {q(self.text)}" if self.text else "done"
         return self.raw or v
