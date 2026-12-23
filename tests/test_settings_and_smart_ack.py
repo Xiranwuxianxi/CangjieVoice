@@ -233,6 +233,11 @@ class TestSettingsStore(unittest.TestCase):
             with self.assertRaises(ss.SettingsError, msg=str(bad)):
                 st.update(bad)
         self.assertEqual(st.get("chat")["model"], "ok")
+        self.assertIsNone(st.get("preferences")["update_mode"])      # 没设过：下载好提醒
+        st.update({"preferences": {"update_mode": "auto"}})
+        self.assertEqual(st.get("preferences")["update_mode"], "auto")
+        with self.assertRaises(ss.SettingsError):
+            st.update({"preferences": {"update_mode": "always"}})
         st.update({"preferences": {"volume": 60, "media_duck_level": 2, "history_keep_days": "7"}})
         p = st.get("preferences")
         self.assertEqual((p["volume"], p["media_duck_level"], p["history_keep_days"]), (0.6, 0.8, 7))

@@ -438,6 +438,7 @@ class VoiceService:
         self.listeners: dict[str, int] = {}  # agent → 正在等待的 listen 数
         self.speaking_agent = ""
         self.user_speaking = False
+        self.used_at = time.monotonic()      # 上次有人用它：说话、打字、办事、回话
         self.muted = self.quiet_turn = False
         self.mic_lock = threading.Lock()
         self.gate = attention.Gate(in_chat=attention.chat_in_front)      # 听到的话是不是对电脑说的
@@ -666,9 +667,23 @@ class VoiceService:
     def emit(self, type_: str, **kw):
         if type_ == "user":
             self.turn_at = time.perf_counter()
+        if type_ in ("user", "agent", "step", "ptt", "ask_name"):
+            self.used_at = time.monotonic()
         ev = {"type": type_, "t": time.time(), **kw}
         for q in list(self.subs):
             offer(q, ev)
+
+    def quiet_for(self) -> float:
+        """多久没人用了（秒）：没说话、没打字、没在办事。正在听、在想、在说都算有人用。"""
+        if self.user_speaking or self.speaking_agent or self.ptt_buf is not None or self._queue_for_active_mode().qsize():
+            return 0.0
+        return time.monotonic() - self.used_at
+
+    def tell_update(self, type_: str, **kw) -> None:
+        """新版本下好了。macOS 的悬浮窗自己会开小窗口问；别的系统用浏览器打开更新页。"""
+        self.emit(type_, **kw)
+        if sys.platform != "darwin":
+            self.open_page("update")
 
     def subscribe(self) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=SSE_MAX)
@@ -1256,13 +1271,16 @@ class VoiceService:
         return out
 
     def open_settings(self) -> str:
-        url = f"http://127.0.0.1:{self.port}/settings"
+        return self.open_page("settings")
+
+    def open_page(self, name: str) -> str:
+        url = f"http://127.0.0.1:{self.port}/{name}"
 
         def _open():
             try:
                 webbrowser.open(url, new=2)
             except Exception as e:  # noqa: BLE001
-                print(f"打开配置页失败：{type(e).__name__}", flush=True)
+                print(f"打开网页失败：{type(e).__name__}", flush=True)
 
         threading.Thread(target=_open, name="open-settings", daemon=True).start()
         return url
@@ -2085,7 +2103,7 @@ def make_handler(svc: VoiceService):
                     return self._json({"ok": False, "error": "现在不能更新"}, 400)
                 if what == "install":
                     return self._json(up.install())
-                threading.Thread(target=up.check, name="update-check", daemon=True).start()
+                threading.Thread(target=up.check, kwargs={"tell": False}, name="update-check", daemon=True).start()
                 return self._json({"ok": True})
             agent = str(body.get("agent") or "agent")[:40]
             timeout = float(body.get("timeout") or 100)
@@ -2204,7 +2222,7 @@ def main():
     if not svc.muted:
         svc.gate.opened()
     import updates
-    svc.updater = updates.Updater(svc.emit)
+    svc.updater = updates.Updater(svc.tell_update, mode=lambda: svc.settings.get("preferences").get("update_mode") or "ask", quiet_for=svc.quiet_for)
     threading.Thread(target=svc.updater.watch, name="update-watch", daemon=True).start()
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     class Server(ThreadingHTTPServer):

@@ -69,7 +69,23 @@ flowchart LR
 
 ## 装起来
 
-能在 **Windows 11** 和**苹果芯片的 Mac**（macOS 14 起，目前在一台 M1、macOS 26.5 上试过）上用。Linux 的代码写了，还没有真机跑过，见[跨平台说明](docs/ADVANCED.zh-CN.md#跨平台)。
+能在 **Windows 11** 和**苹果芯片的 Mac**（macOS 14 起，目前在一台 M1、macOS 26.5 上试过）上用。Linux（Debian / Ubuntu）能装、能打开，听、说和操作电脑还没有在真机上试过，见[跨平台说明](docs/ADVANCED.zh-CN.md#跨平台)。
+
+### 下载安装包
+
+每个正式版本的[发布页](https://github.com/Xiranwuxianxi/CangjieVoice/releases)下面有三个安装包，Python 都带在里面，不用装开发工具：
+
+| 系统 | 文件 | 怎么装 |
+|---|---|---|
+| Mac（苹果芯片） | `CangjieVoice-macOS-arm64.dmg` | 打开，把 App 拖进“应用程序”。第一次打开会被拦，到“系统设置 › 隐私与安全性”点“仍要打开” |
+| Windows（64 位） | `CangjieVoice-Windows-x64-setup.exe` | 双击安装，不用管理员权限。出现“Windows 已保护你的电脑”时，点“更多信息 › 仍要运行” |
+| Debian / Ubuntu（x86_64） | `CangjieVoice-Linux-x64.deb` | `sudo apt install ./CangjieVoice-Linux-x64.deb`，Ubuntu 22.04 起 |
+
+被拦是因为安装包没有花钱买开发者签名。第一次打开会自动下载语音模型（270 MB），并打开引导页请你接一个模型。Windows 和 Linux 版还不会自动更新，装新版本时直接覆盖安装，设置和对话记录都会留着。
+
+**发布新版本（给维护者）。** 新建一个 Release，标签写成 `v1.2.3`，点发布。[GitHub 会自动打包](.github/workflows/release.yml)：三个包都在 GitHub 的机器上装一遍、打开、等语音模型载入，全都通过了才挂到这个 Release 下面。想先试一下，在 Actions 页面选 Installers，点 Run workflow，只打包不发布。想让 Mac 用户更新后不用重新允许权限，在仓库的 Secrets 里放一张固定的代码签名证书：`MAC_CERT_P12`（base64）和 `MAC_CERT_PASSWORD`。
+
+下面是从源码装的办法。
 
 ### Mac
 
@@ -87,9 +103,9 @@ Mac 上收音开着时，小圆环一直浮在最前面；关掉收音就收起�
 
 **更新。** 从 GitHub 正式发布下载的版本会自己留意新版本：打开后看一次，以后每六小时看一次，下好了问你一声，点了才换。也可以点菜单栏的话筒 › 检查更新。只看正式发布，提交代码、草稿、预发布都不算。自己在本机打的包不会更新。
 
-**发布新版本。** 在仓库里新建一个 Release，标签写成 `v1.2.3`，点发布。[GitHub 会自动打包](.github/workflows/release-macos.yml)，把安装包挂到这个 Release 下面。想让用户更新后不用重新允许权限，在仓库的 Secrets 里放一张固定的代码签名证书：`MAC_CERT_P12`（base64）和 `MAC_CERT_PASSWORD`。
-
 ### Windows
+
+想自己打安装包，装好下面这些和 [NSIS](https://nsis.sourceforge.io) 后，在 Git Bash 里跑 `./packaging/windows/build.sh`。只从源码跑，照下面做。
 
 ### 1. 准备
 

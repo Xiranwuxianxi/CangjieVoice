@@ -42,7 +42,7 @@ Maintainer: CangjieVoice contributors <noreply@github.com>
 Installed-Size: $(du -sk "$PKG/usr" | cut -f1)
 Depends: libwebkit2gtk-4.1-0, libgtk-3-0, libportaudio2, xdotool, xdg-utils
 Recommends: python3-gi, gir1.2-atspi-2.0
-Suggests: ydotool, grim
+Suggests: ydotool, grim, pkexec | policykit-1
 Section: utils
 Priority: optional
 Homepage: https://github.com/Xiranwuxianxi/CangjieVoice
@@ -50,8 +50,8 @@ Description: Control your computer by talking to it
  Speech recognition and speech synthesis run locally. The speech models
  (about 270 MB) are downloaded on first launch.
 D
-# 正开着的话，换之前先退出
-printf '#!/bin/sh\npkill -f "^/usr/lib/cangjievoice/" || true\n' > "$PKG/DEBIAN/prerm"; chmod 755 "$PKG/DEBIAN/prerm"
+# 正开着的话，换之前先退出（悬浮窗，和它拉起的语音服务）
+printf '#!/bin/sh\npkill -x cangjievoice || true\npkill -f "^/usr/lib/cangjievoice/" || true\n' > "$PKG/DEBIAN/prerm"; chmod 755 "$PKG/DEBIAN/prerm"
 chmod -R u+rwX,go+rX,go-w "$PKG"
 DEB="$OUT/CangjieVoice-Linux-x64.deb"; rm -f "$DEB"
 dpkg-deb --build --root-owner-group -Zxz "$PKG" "$DEB" >/dev/null

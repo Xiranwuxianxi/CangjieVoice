@@ -80,12 +80,14 @@ _SMART_ACK_DEFAULT: Dict[str, Any] = {
 # None = 沿用服务当前值（prefs.json / 环境变量 / 内置默认）
 _PREFS_DEFAULT: Dict[str, Any] = {
     "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
-    "cursor_preset": None, "cursor_theme": None,
+    "cursor_preset": None, "cursor_theme": None, "update_mode": None,
 }
 
 
 # requests = 只理会让电脑做事的话（默认）；everything = 听到什么都当成对它说的
 ATTENTION_MODES = ("requests", "everything")
+# 新版本：ask = 下载好提醒（没设过就是它），auto = 没人用时自己换，off = 不自动检查
+UPDATE_MODES = ("ask", "auto", "off")
 
 
 def default_settings() -> Dict[str, Any]:
@@ -378,6 +380,11 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             v = _as_text(v, "preferences.cursor_theme", 20).lower()
             if v not in CURSOR_THEMES:
                 raise SettingsError(f"preferences.cursor_theme 只能是 {' / '.join(CURSOR_THEMES)}")
+            out[k] = v
+        elif k == "update_mode":
+            v = _as_text(v, "preferences.update_mode", 10).lower()
+            if v not in UPDATE_MODES:
+                raise SettingsError(f"preferences.update_mode 只能是 {' / '.join(UPDATE_MODES)}")
             out[k] = v
     return out
 

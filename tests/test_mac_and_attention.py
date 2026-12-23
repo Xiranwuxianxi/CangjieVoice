@@ -560,10 +560,9 @@ class InstalledGuideTests(unittest.TestCase):
         root = Path(first_run.__file__).resolve().parent
         flow = (root / ".github" / "workflows" / "release.yml").read_text("utf-8")
         import updates
-        self.assertIn(updates.ASSET, flow)      # 名字对不上，自动更新就找不到新版本
         for system in ("macos", "windows", "linux"):
             text = (root / "packaging" / system / "build.sh").read_text("utf-8")
-            name = next(f for f in ("CangjieVoice-macOS-arm64.dmg", "CangjieVoice-Windows-x64-setup.exe", "CangjieVoice-Linux-x64.deb") if system in f.lower())
+            name = next(f for f in updates.ASSETS.values() if system in f.lower())      # 名字对不上，自动更新就找不到新版本
             self.assertIn(name, text)
             self.assertIn(name, flow)
         self.assertNotIn("push:", flow)      # 提交代码不打包，只认正式发布

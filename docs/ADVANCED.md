@@ -77,6 +77,9 @@ python -m desktop mcp                                      # stdio MCP: desktop_
 | Service started by the floating window | No console window (`CREATE_NO_WINDOW`) | Separate process group (`process_group(0)`) | Same as macOS |
 
 - `av` (POSIX shell) looks for `.venv/bin/python3`, `.venv/bin/python`, `.venv/Scripts/python.exe` (Windows Git Bash) and the system `python3`, in that order.
-- The floating window looks for the project root in this order: the environment variable `AGENTVOICE_HOME` → searching upward for `server.py` from the folder containing the executable (on macOS it goes all the way up from `CangjieVoice.app/Contents/MacOS/`) → searching upward from the current working directory. The `.app` built by `packaging/macos/build.sh` carries everything inside and can go anywhere; it keeps models, settings and history in `~/Library/Application Support/AgentVoice`.
+- The floating window looks for the project root in this order: the environment variable `AGENTVOICE_HOME` → searching upward for `server.py` from the folder containing the executable (on macOS it goes all the way up from `CangjieVoice.app/Contents/MacOS/`) → searching upward from the current working directory. Installed copies (built by `packaging/*/build.sh`) carry everything inside and need no project folder. They keep models, history and logs in the user's own folder:
+  - macOS: `~/Library/Application Support/AgentVoice`, settings included
+  - Windows: `%LOCALAPPDATA%\AgentVoice`, with settings in `%APPDATA%\AgentVoice`
+  - Linux: `~/.local/share/agentvoice`, with settings in `~/.config/agentvoice`
 - The Tauri identifier is `local.agentvoice.desktop`, and the icons include `icon.ico` / `icon.icns` / `icon.png`.
-- **Not tested**: building and running on Linux (building Tauri on Linux needs system libraries such as webkit2gtk). On these two platforms, `sounddevice` needs the system's PortAudio.
+- **Tested on Linux so far**: on GitHub's Ubuntu 22.04 machine it builds, installs, opens and loads the speech models. The microphone, speaking and controlling the computer have not been tried on a real machine. Building from source needs `libwebkit2gtk-4.1-dev`, and `sounddevice` needs the system's PortAudio (`libportaudio2`); the `.deb` brings in the libraries it needs to run.

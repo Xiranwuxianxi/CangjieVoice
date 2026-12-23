@@ -168,6 +168,7 @@
     <button type="button" data-target="secDesk">桌面控制</button>
     <button type="button" data-target="secPref">偏好与光标</button>
     <button type="button" data-target="secProf">方案管理</button>
+    <button type="button" data-target="secUp">软件更新</button>
   </nav><div class="grid">
     <div class="col col-main">
       <!-- ================= 大脑模式与热词纠偏（视觉核心区） ================= -->
@@ -438,6 +439,27 @@
         </div>
         <div class="hint">保存方案会先把上面表单里的修改一并保存。</div>
       </section>
+
+      <!-- ================= 软件更新 ================= -->
+      <section class="card" id="secUp">
+        <h2><span class="dot"></span>软件更新</h2>
+        <div class="desc" id="uNow" role="status">正在读取…</div>
+        <div class="field" id="uOn">
+          <span class="lbl">GitHub 上发布了新版本时</span>
+          <div class="seg" id="uMode">
+            <button type="button" data-v="ask">提醒我</button>
+            <button type="button" data-v="auto">自动更新</button>
+            <button type="button" data-v="off">不检查</button>
+          </div>
+          <div class="hint" id="uSays"></div>
+        </div>
+        <div class="result bad hidden" id="uErr" role="alert"></div>
+        <details class="hidden" id="uNotes"><summary>这一版改了什么</summary><div class="hint" id="uNotesText" style="white-space: pre-wrap; overflow-wrap: anywhere"></div></details>
+        <div class="actions" id="uBtns">
+          <button class="btn primary hidden" id="uGo" type="button">更新并重新打开</button>
+          <button class="btn" id="uCheck" type="button">检查更新</button>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -575,6 +597,53 @@ function setCursorPreset(v) {
   $("pCurThemeRow").classList.toggle("hidden", v === "off");
 }
 
+const UPDATE_SAYS = {
+  ask: "GitHub 上发布了新版本，就先下载好，再提醒你。点了“更新”才会换。",
+  auto: "下载好后，等十分钟没人用时自己换上，重新打开。设置、密钥和对话记录都留着。",
+  off: "不会自己去看有没有新版本，想看时点下面的“检查更新”。",
+};
+let updateMode = "ask", up = null, upGoing = false, upProblem = "", upTimer = 0;
+function setUpdateMode(v) {
+  updateMode = UPDATE_SAYS[v] ? v : "ask";
+  document.querySelectorAll("#uMode button").forEach((b) => { const on = b.dataset.v === updateMode; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
+  $("uSays").textContent = updateMode === "auto" && up && up.why ? up.why : UPDATE_SAYS[updateMode];
+}
+function drawUpdate() {
+  const s = up; if (!s) return;
+  const loading = s.busy && s.new && !s.ready, mb = (n) => Math.round(n / 1e6);
+  $("uOn").classList.toggle("hidden", !s.can); $("uBtns").classList.toggle("hidden", !s.can);
+  $("uNow").textContent = !s.can ? "这一份是自己打包或从源码运行的，不会自动更新。从 GitHub 发布页下载的安装包才会。"
+    : upGoing ? "正在换上新版本，马上重新打开…"
+    : `现在用的是 ${s.version}` + (s.ready ? `，新版本 ${s.new} 已经下载好` : loading ? `，正在下载 ${s.new}：${mb(s.got)} / ${mb(s.size)} MB` : s.busy ? "，正在检查…" : s.checked && !s.error ? "，已经是最新的了" : "");
+  const bad = upProblem || s.error; $("uErr").textContent = bad || ""; $("uErr").classList.toggle("hidden", !bad);
+  $("uNotes").classList.toggle("hidden", !s.new || !s.notes); $("uNotesText").textContent = s.notes || "";
+  $("uGo").classList.toggle("hidden", !s.ready); $("uGo").disabled = upGoing; $("uCheck").classList.toggle("hidden", !!s.ready); $("uCheck").disabled = !!s.busy;
+  setUpdateMode(updateMode);
+}
+async function pollUpdate() {
+  clearTimeout(upTimer);
+  try { up = await api("/api/update"); if (upGoing && !up.ready) upGoing = false; drawUpdate(); } catch (_) { /* 正在重新打开 */ }
+  upTimer = setTimeout(pollUpdate, upGoing || up && up.busy ? 700 : 20000);
+}
+// 这一项点了就存，不用再去点“保存全部”；也不碰页面上别的还没保存的内容
+async function chooseUpdateMode(v) {
+  const was = updateMode; setUpdateMode(v);
+  try {
+    const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ preferences: { update_mode: v } }) });
+    if (j.error || j.ok === false) throw new Error(j.error || "未知错误");
+    toast("更新方式已保存 ✓", "ok");
+  } catch (e) { setUpdateMode(was); toast("保存失败：" + e.message, "bad"); }
+}
+async function askUpdate(action) {
+  upProblem = "";
+  if (action === "install") { upGoing = true; drawUpdate(); }
+  try {
+    const r = await api("/api/update", { method: "POST", body: JSON.stringify({ action }) });
+    if (r.ok === false) { upGoing = false; upProblem = r.error || "没更新成"; }
+  } catch (e) { if (action !== "install") upProblem = "没连上本机服务，等几秒再试"; }
+  setTimeout(pollUpdate, 300);
+}
+
 function setCursorTheme(v) {
   cursorTheme = v;
   document.querySelectorAll("#pCurTheme button").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
@@ -687,6 +756,7 @@ function render() {
   $("pKeep").value = p.history_keep_days == null ? "" : p.history_keep_days;
   setCursorPreset(p.cursor_preset || "natural");
   setCursorTheme(p.cursor_theme || "cyan");
+  setUpdateMode(p.update_mode || "ask");
   $("pPath").textContent = data.config_path || "（仅内存，未落盘）";
   $("pPathHint").textContent = data.load_error || (data.persist ? "升级或重装程序不会丢失这里的配置。" : "当前为测试 / 隔离模式，配置不会写入磁盘。");
   renderProfiles(s);
@@ -731,7 +801,7 @@ function collect() {
                  timeout_s: Number($("aTimeout").value), style_hint: $("aStyle").value.trim() },
     preferences: { volume: Number($("pVol").value) / 100, media_duck_mode: duckMode,
                    media_duck_level: Number($("pLevel").value) / 100, history_keep_days: keep === "" ? null : Number(keep),
-                   cursor_preset: cursorPreset, cursor_theme: cursorTheme },
+                   cursor_preset: cursorPreset, cursor_theme: cursorTheme, update_mode: updateMode },
   };
 }
 
@@ -1093,6 +1163,8 @@ $("pLevel").oninput = () => { $("pLevelV").textContent = $("pLevel").value + "%"
 document.querySelectorAll("#bMode button").forEach((b) => { b.onclick = () => setBrainMode(b.dataset.v); });
 document.querySelectorAll("#pDuck button").forEach((b) => { b.onclick = () => setDuck(b.dataset.v); });
 document.querySelectorAll("#pCursor button").forEach((b) => { b.onclick = () => setCursorPreset(b.dataset.v); });
+document.querySelectorAll("#uMode button").forEach((b) => { b.onclick = () => chooseUpdateMode(b.dataset.v); });
+$("uCheck").onclick = () => askUpdate("check"); $("uGo").onclick = () => askUpdate("install"); pollUpdate();
 document.querySelectorAll("#pCurTheme button").forEach((b) => { b.onclick = () => setCursorTheme(b.dataset.v); });
 $("cTest").onclick = () => testConn("chat");
 $("dTest").onclick = () => testConn("desktop");

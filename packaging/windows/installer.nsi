@@ -1,11 +1,14 @@
 ; Windows 安装程序。装在当前用户自己的文件夹里，不用管理员权限。由 build.sh 调用。
 Unicode true
 !include MUI2.nsh
+!include LogicLib.nsh
+!include FileFunc.nsh
+!define HOME "$LOCALAPPDATA\Programs\CangjieVoice"      ; 位置固定，不让用户改：清理时不会清到别处
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CangjieVoice"
 
 Name "CangjieVoice"
 OutFile "${OUT}"
-InstallDir "$LOCALAPPDATA\Programs\CangjieVoice"
+InstallDir "${HOME}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 BrandingText "CangjieVoice ${VERSION}"
@@ -23,6 +26,8 @@ BrandingText "CangjieVoice ${VERSION}"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 LangString Welcome ${LANG_SIMPCHINESE} "用说话操作电脑。$\r$\n$\r$\n装好后第一次打开，会自动下载语音模型（约 270 MB），并打开一个网页，请你接一个模型。$\r$\n$\r$\n如果 CangjieVoice 正开着，安装时会先把它关掉。"
 LangString Welcome ${LANG_ENGLISH} "Control your computer by talking to it.$\r$\n$\r$\nThe first launch downloads the speech models (about 270 MB) and opens a web page where you connect an AI model.$\r$\n$\r$\nIf CangjieVoice is running, it will be closed first."
+LangString Failed ${LANG_SIMPCHINESE} "没有装上：可能磁盘满了，或者有程序占着旧文件。原来的版本还在，可以重启电脑后再装一次。"
+LangString Failed ${LANG_ENGLISH} "Installation failed: the disk may be full, or another program is using the old files. The previous version is still there. Restart the computer and try again."
 LangString Kept ${LANG_SIMPCHINESE} "程序已卸载。设置在 %APPDATA%\AgentVoice，语音模型和对话记录在 %LOCALAPPDATA%\AgentVoice，都还留着；不要了可以自己删掉。"
 LangString Kept ${LANG_ENGLISH} "The program was removed. Settings in %APPDATA%\AgentVoice, and speech models and history in %LOCALAPPDATA%\AgentVoice, were kept. Delete them yourself if you no longer need them."
 
@@ -32,13 +37,58 @@ LangString Kept ${LANG_ENGLISH} "The program was removed. Settings in %APPDATA%\
   Sleep 800
 !macroend
 
+; 软件自己更新时带着 /RELAUNCH 来：换好了（或者没换成）都把它再打开
+Function Relaunch
+  ${GetParameters} $2
+  ClearErrors
+  ${GetOptions} $2 "/RELAUNCH" $3
+  ${IfNot} ${Errors}
+    SetOutPath "$INSTDIR"
+    Exec '"$INSTDIR\CangjieVoice.exe"'
+  ${EndIf}
+FunctionEnd
+
 Section
   !insertmacro Close
-  ; 只清自己装过的这两个文件夹。安装位置是固定的，不让用户改，不会清到别处
-  RMDir /r "$LOCALAPPDATA\Programs\CangjieVoice\app"
-  RMDir /r "$LOCALAPPDATA\Programs\CangjieVoice\python"
+  ; 旧的先挪开，新的放好了才删；还有程序占着就等一等，最多 15 秒
+  RMDir /r "${HOME}\python.old"
+  RMDir /r "${HOME}\app.old"
+  ${For} $1 1 30
+    ${If} ${FileExists} "${HOME}\python\*.*"
+      Rename "${HOME}\python" "${HOME}\python.old"
+    ${EndIf}
+    ${If} ${FileExists} "${HOME}\app\*.*"
+      Rename "${HOME}\app" "${HOME}\app.old"
+    ${EndIf}
+    ${IfNot} ${FileExists} "${HOME}\python\*.*"
+    ${AndIfNot} ${FileExists} "${HOME}\app\*.*"
+      ${Break}
+    ${EndIf}
+    Sleep 500
+  ${Next}
+  ${If} ${FileExists} "${HOME}\python\*.*"
+  ${OrIf} ${FileExists} "${HOME}\app\*.*"
+    Goto back
+  ${EndIf}
+  ClearErrors
   SetOutPath "$INSTDIR"
   File /r "${SRC}\*"
+  ${If} ${Errors}
+    RMDir /r "${HOME}\python"
+    RMDir /r "${HOME}\app"
+    Goto back
+  ${EndIf}
+  RMDir /r "${HOME}\python.old"
+  RMDir /r "${HOME}\app.old"
+  Goto done
+back:
+  Rename "${HOME}\python.old" "${HOME}\python"
+  Rename "${HOME}\app.old" "${HOME}\app"
+  Call Relaunch
+  MessageBox MB_OK|MB_ICONSTOP "$(Failed)" /SD IDOK
+  SetErrorLevel 2
+  Quit
+done:
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\CangjieVoice.lnk" "$INSTDIR\CangjieVoice.exe"
   CreateShortcut "$DESKTOP\CangjieVoice.lnk" "$INSTDIR\CangjieVoice.exe"
@@ -51,12 +101,13 @@ Section
   WriteRegDWORD HKCU "${KEY}" "EstimatedSize" ${KB}
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
+  Call Relaunch
 SectionEnd
 
 Section Uninstall
   !insertmacro Close
-  RMDir /r "$LOCALAPPDATA\Programs\CangjieVoice\app"
-  RMDir /r "$LOCALAPPDATA\Programs\CangjieVoice\python"
+  RMDir /r "${HOME}\app"
+  RMDir /r "${HOME}\python"
   Delete "$INSTDIR\CangjieVoice.exe"
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\uninstall.exe"

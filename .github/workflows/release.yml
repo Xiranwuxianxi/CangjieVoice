@@ -1,6 +1,6 @@
 # 在 GitHub 上正式发布一个版本（Release，标签写成 v1.2.3）时，自动打好 macOS、Windows、Linux 三个安装包，一起挂到这个版本下面。
 # 平时提交代码不会触发。也可以在 Actions 页面手动跑一次试打包：只能在那次运行里下载，不会发布。
-# 每个包都会在 GitHub 的机器上真的装一遍、打开、等语音模型载入，有一个不行就都不发布。
+# 每个包都会在 GitHub 的机器上真的装一遍、打开、等语音模型载入，再从旧版更新一次，有一个不行就都不发布。
 name: Installers
 
 on:
@@ -45,6 +45,10 @@ jobs:
           echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
           echo "RELEASE_REPO=$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
 
+      - name: Use a trial version number
+        if: github.event_name != 'release'
+        run: echo "VERSION=0.0.1" >> "$GITHUB_ENV"
+
       # 可选：仓库里存了 MAC_CERT_P12（base64）和 MAC_CERT_PASSWORD，就用这张固定的证书签
       - name: Import the signing certificate
         if: runner.os == 'macOS'
@@ -81,25 +85,33 @@ jobs:
           sudo apt-get install -yq libwebkit2gtk-4.1-dev libgtk-3-dev build-essential xvfb dbus-x11
           packaging/linux/build.sh dist
 
-      - name: Install and open it (macOS)
+      # 装好、打开、等语音模型载入，再从“旧版”自己更新到刚打的这个包（问的是本机一个假的 GitHub）
+      - name: Install, open and update it (macOS)
         if: runner.os == 'macOS'
         run: |
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mnt" "dist/${{ matrix.file }}"
           ditto "$RUNNER_TEMP/mnt/CangjieVoice.app" /Applications/CangjieVoice.app
           codesign --verify --deep --strict /Applications/CangjieVoice.app
-          python3 packaging/smoke.py /Applications/CangjieVoice.app/Contents/MacOS/cangjievoice
+          python3 packaging/smoke.py old /Applications/CangjieVoice.app/Contents/Resources/app
+          python3 packaging/smoke.py run /Applications/CangjieVoice.app/Contents/MacOS/cangjievoice "dist/${{ matrix.file }}" "$VERSION"
 
-      - name: Install and open it (Windows)
+      - name: Install, open and update it (Windows)
         if: runner.os == 'Windows'
         run: |
           MSYS2_ARG_CONV_EXCL='*' "dist/${{ matrix.file }}" /S
-          PYTHONUTF8=1 python packaging/smoke.py "$(cygpath -w "$LOCALAPPDATA")\Programs\CangjieVoice\CangjieVoice.exe"
+          HOME_DIR="$(cygpath -w "$LOCALAPPDATA")\Programs\CangjieVoice"; export PYTHONUTF8=1
+          python packaging/smoke.py old "$HOME_DIR\app"
+          python packaging/smoke.py run "$HOME_DIR\CangjieVoice.exe" "dist/${{ matrix.file }}" "$VERSION"
 
-      - name: Install and open it (Linux)
+      - name: Install, open and update it (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -yq "./dist/${{ matrix.file }}"
-          dbus-run-session -- xvfb-run -a python3 packaging/smoke.py cangjievoice
+          sudo python3 packaging/smoke.py old /usr/lib/cangjievoice/app
+          sudo sed -i '/^Package: cangjievoice$/,/^$/s/^Version: .*/Version: 0.0.0/' /var/lib/dpkg/status
+          # 这里没有人输密码，用 sudo 顶替
+          printf '#!/bin/sh\nexec sudo "$@"\n' | sudo tee /usr/local/bin/pkexec >/dev/null; sudo chmod +x /usr/local/bin/pkexec
+          dbus-run-session -- xvfb-run -a python3 packaging/smoke.py run /usr/bin/cangjievoice "dist/${{ matrix.file }}" "$VERSION"
 
       - name: Service log
         if: always()

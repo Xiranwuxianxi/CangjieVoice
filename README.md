@@ -71,7 +71,23 @@ The figures for messaging and for the 49 everyday requests come from simulated i
 
 ## Install
 
-It runs on **Windows 11** and on **Macs with Apple silicon** (macOS 14 or later; tried on one M1 with macOS 26.5). Code for Linux exists but has not been run on a real machine; see [Cross-platform](docs/ADVANCED.md#cross-platform).
+It runs on **Windows 11** and on **Macs with Apple silicon** (macOS 14 or later; tried on one M1 with macOS 26.5). On Linux (Debian and Ubuntu) it installs and opens, but listening, speaking and controlling the computer have not been tried on a real machine; see [Cross-platform](docs/ADVANCED.md#cross-platform).
+
+### Download an installer
+
+Each published version has three installers on the [releases page](https://github.com/Xiranwuxianxi/CangjieVoice/releases). Python is inside, so you need no developer tools:
+
+| System | File | How to install |
+|---|---|---|
+| Mac (Apple silicon) | `CangjieVoice-macOS-arm64.dmg` | Open it and drag the app to Applications. macOS blocks the first launch: allow it under System Settings › Privacy & Security › Open Anyway |
+| Windows (64-bit) | `CangjieVoice-Windows-x64-setup.exe` | Double-click it; no administrator rights needed. If you see "Windows protected your PC", choose More info › Run anyway |
+| Debian / Ubuntu (x86_64) | `CangjieVoice-Linux-x64.deb` | `sudo apt install ./CangjieVoice-Linux-x64.deb`, Ubuntu 22.04 or later |
+
+The warnings appear because the installers are not signed with a paid developer certificate. The first launch downloads the speech models (270 MB) and opens a guide where you connect a model. The Windows and Linux versions do not update themselves yet; install a newer version over the old one, and your settings and history are kept.
+
+**Publishing a version (for maintainers).** Create a release with a tag like `v1.2.3` and publish it. [GitHub builds the installers](.github/workflows/release.yml): each one is installed and opened on a GitHub machine until its speech models load, and all three are attached to the release only if every one passes. To try a build first, open the Actions page, choose Installers and click Run workflow; nothing is published. To keep Mac users from having to allow permissions again after each update, store one fixed code-signing certificate in the repository secrets: `MAC_CERT_P12` (base64) and `MAC_CERT_PASSWORD`.
+
+The rest of this section is for installing from source.
 
 ### Mac
 
@@ -89,9 +105,9 @@ On a Mac a small ring stays in front while it is listening, and goes away when y
 
 **Updates.** A version downloaded from a GitHub release looks for newer ones by itself: once after it starts, then every six hours. When one is downloaded it asks, and replaces itself only when you click. You can also use the menu bar microphone › 检查更新 (Check for updates). Only published releases count. Commits, drafts and pre-releases do not. A copy you built yourself does not update.
 
-**Publishing a version.** Create a release in the repository with a tag like `v1.2.3` and publish it. [GitHub builds the installer](.github/workflows/release-macos.yml) and attaches it to that release. To keep users from having to allow permissions again after each update, store one fixed code-signing certificate in the repository secrets: `MAC_CERT_P12` (base64) and `MAC_CERT_PASSWORD`.
-
 ### Windows
+
+To build the installer yourself, install the tools below plus [NSIS](https://nsis.sourceforge.io) and run `./packaging/windows/build.sh` in Git Bash. To run from source, follow these steps.
 
 ### 1. What you need
 
