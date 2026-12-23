@@ -47,7 +47,7 @@ jobs:
 
       - name: Use a trial version number
         if: github.event_name != 'release'
-        run: echo "VERSION=0.0.1" >> "$GITHUB_ENV"
+        run: printf 'VERSION=0.0.1\nRELEASE_REPO=%s\n' "$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
 
       # 可选：仓库里存了 MAC_CERT_P12（base64）和 MAC_CERT_PASSWORD，就用这张固定的证书签
       - name: Import the signing certificate

@@ -104,9 +104,23 @@ post("/api/update", {"action": "check"})
 print("更新前", wait("新版本下载好了", "/api/update", lambda d: d["ready"] or d["error"], 300, app))
 print("点了更新", post("/api/update", {"action": "install"}))
 t0 = time.time()
-while (inside / "old-copy").exists() or not (inside / "server.py").is_file():
+
+
+def swapped():
+    """新的 updates.py 不会去问本机这个假 GitHub。不看 old-copy 还在不在：Linux 装新包时，不是包里带来的文件不删。"""
+    try:
+        return "127.0.0.1:8799" not in (inside / "updates.py").read_text("utf-8") and (inside / "server.py").is_file()
+    except OSError:
+        return False
+
+
+while not swapped():
     if time.time() - t0 > 300:
         sys.exit(f"五分钟了还没换上，更新页上写的是 {get('/api/update')}")
     time.sleep(1)
 print(f"新的换上了：{time.time() - t0:.0f} 秒", flush=True)
-print("更新后", wait("新版本自己打开了", "/health", lambda d: d.get("ok"), 180, None), get("/api/update"))
+print(wait("新版本自己打开了", "/health", lambda d: d.get("ok"), 180, None))
+now = get("/api/update")
+print("更新后", now)
+if (now or {}).get("version") != version:
+    sys.exit(f"换上了，可是版本号不是 {version}")
