@@ -1,0 +1,33 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "macOSPrivateApi": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "CangjieVoice",
+        "width": 64,
+        "height": 64,
+        "minWidth": 64,
+        "minHeight": 64,
+        "maxWidth": 960,
+        "maxHeight": 900,
+        "resizable": true,
+        "decorations": false,
+        "transparent": true,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "contentProtected": true,
+        "skipTaskbar": false,
+        "center": false,
+        "x": 60,
+        "y": 60,
+        "visible": false,
+        "acceptFirstMouse": true,
+        "visibleOnAllWorkspaces": true,
+        "backgroundThrottling": "disabled",
+        "focus": false
+      }
+    ]
+  }
+}

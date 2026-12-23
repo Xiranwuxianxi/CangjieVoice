@@ -244,6 +244,7 @@ class TestUnifiedTextInputAndCourtesy(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             svc = make_svc(Path(td), out="x.wav")
+            svc.gate.replied("弄好了。")        # 刚跟它打过交道，这声谢才是对它说的
             # 空闲态收到“不用了，谢谢。” -> 立即本地礼貌回应，绝不冷场
             with mock.patch.object(server.engine, "transcribe", return_value="不用了，谢谢。"):
                 svc.got_speech(np.zeros(4000, np.float32), 0.2)

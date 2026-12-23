@@ -1,0 +1,438 @@
+"""第一次用：下载语音模型、要系统权限、接一个模型。三件事都做完了就不再出现。
+
+页面是 app/ui/welcome.html，接口是 /api/setup。模型没下好时语音服务还起不来，由这里的小服务先顶着同一个端口。
+语音模型不随安装包分发，从 sherpa-onnx 官方发布页下载；AV_MODEL_BASE 可以换成镜像地址。
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client
+import json
+import os
+import random
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.request
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import settings_store
+import where
+
+BASE = (os.environ.get("AV_MODEL_BASE") or "https://github.com/k2-fsa/sherpa-onnx/releases/download").rstrip("/")
+XASR = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
+# (发布页路径, 解开后的名字, 有了这个文件才算下好, 字节数, 发布页给的 SHA-256)
+NEEDED = (
+    ("asr-models/silero_vad.onnx", "silero_vad.onnx", "silero_vad.onnx", 643854,
+     "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
+    (f"asr-models/{XASR}.tar.bz2", XASR, f"{XASR}/tokens.txt", 136396739,
+     "5d02c36d7b44e886b7c8f0d8e051f8713acab96c264bb6ef9e718be39a6a2224"),
+    ("tts-models/matcha-icefall-zh-en.tar.bz2", "matcha-icefall-zh-en", "matcha-icefall-zh-en/model-steps-3.onnx", 79033838,
+     "271b804af570400d3bcdcb53bf6e53cc9f75180ee763b9f13eb5eaf2b0d086ef"),
+    ("vocoder-models/vocos-16khz-univ.onnx", "vocos-16khz-univ.onnx", "vocos-16khz-univ.onnx", 53882848,
+     "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e"),
+)
+
+
+class Models:
+    """缺哪个下哪个。先下到临时文件，下完、解开了才放到位；断了接着下。"""
+
+    def __init__(self, folder: Optional[Path] = None):
+        self.folder = Path(folder or where.MODELS)
+        self.got = self.total = 0
+        self.name = self.error = ""
+        self.busy = False
+        self._lock = threading.Lock()
+
+    def missing(self) -> List[tuple]:
+        return [n for n in NEEDED if not (self.folder / n[2]).is_file()]
+
+    def ready(self) -> bool:
+        # 有人自己装了别的识别 / 合成模型（SenseVoice、kokoro……）也算齐，照原来的规矩选
+        if not (self.folder / "silero_vad.onnx").is_file():
+            return False
+        have = {p.name for p in self.folder.iterdir()}
+        asr = XASR in have and not any(n[1] == XASR for n in self.missing()) or any("sense-voice" in n or "whisper" in n for n in have)
+        tts = not any("matcha-icefall-zh-en" in n[1] or "vocos-16" in n[1] for n in self.missing()) or any("kokoro" in n or "zh-baker" in n for n in have)
+        return asr and tts
+
+    def status(self) -> Dict[str, Any]:
+        return {"ready": self.ready(), "busy": self.busy, "got": self.got, "total": self.total, "name": self.name, "error": self.error}
+
+    def start(self) -> None:
+        with self._lock:
+            if self.busy:
+                return
+            self.busy, self.error = True, ""
+        threading.Thread(target=self._run, name="models", daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            todo = self.missing()
+            self.total, self._have = sum(n[3] for n in todo), {}
+            if shutil.disk_usage(self.folder).free < self.total * 2.5 + 200e6:
+                raise OSError("磁盘空间不够，至少留出 1 GB")
+            with ThreadPoolExecutor(3) as pool:
+                for job in [pool.submit(self._fetch, *n) for n in todo]:
+                    job.result()
+        except Exception as e:  # noqa: BLE001
+            self.error = str(e) if "磁盘" in str(e) else "没下下来，多半是连 GitHub 不太顺。检查一下网络，点“重试”会接着下。"
+            print(f"下载模型出错：{e!r}", flush=True)
+        finally:
+            self.busy = False
+
+    def _fetch(self, path: str, name: str, _mark: str, want: int, sha: str) -> None:
+        part = self.folder / (Path(path).name + ".part")
+        for attempt in range(8):      # GitHub 时不时回个 504，等一下就好
+            have = part.stat().st_size if part.is_file() else 0
+            if have < want:
+                try:
+                    ask = urllib.request.Request(f"{BASE}/{path}", headers={"User-Agent": "CangjieVoice", **({"Range": f"bytes={have}-"} if have else {})})
+                    with urllib.request.urlopen(ask, timeout=30) as r, open(part, "ab" if have and r.status == 206 else "wb") as f:
+                        have = f.tell()
+                        while chunk := r.read(1 << 18):
+                            f.write(chunk)
+                            have += len(chunk)
+                            self._have[name] = have
+                            self.got = sum(self._have.values())
+                except (OSError, http.client.HTTPException) as e:
+                    print(f"{name} 第 {attempt + 1} 次没下完：{e!r}", flush=True)
+                    if attempt == 7:
+                        raise
+                    time.sleep(min(10, 1.5 * (attempt + 1)))
+                    continue
+            if have < want:
+                continue
+            with open(part, "rb") as f:
+                if hashlib.file_digest(f, "sha256").hexdigest() == sha:
+                    break
+            part.unlink()             # 内容不对：重下
+        else:
+            raise OSError(f"{name} 下载不完整")
+        if path.endswith(".tar.bz2"):
+            tmp = self.folder / (name + ".new")
+            shutil.rmtree(tmp, ignore_errors=True)
+            with tarfile.open(part, "r:bz2") as t:
+                t.extractall(tmp, filter="data")
+            shutil.rmtree(self.folder / name, ignore_errors=True)
+            (tmp / name).rename(self.folder / name)
+            shutil.rmtree(tmp, ignore_errors=True)
+            part.unlink()
+        else:
+            part.replace(self.folder / name)
+
+
+# ---------------------------------------------------------------- 系统权限（只有 macOS 要）
+
+APP_ID = "local.agentvoice.desktop"
+_ASK_FRESH = """import ctypes
+f = lambda lib, name: getattr(ctypes.CDLL('/System/Library/Frameworks/%s.framework/%s' % (lib, lib)), name)
+a, s = f('ApplicationServices', 'AXIsProcessTrusted'), f('CoreGraphics', 'CGPreflightScreenCaptureAccess')
+a.restype = s.restype = ctypes.c_bool
+print(int(a()), int(s()))"""
+
+
+def app_path() -> Optional[Path]:
+    """打好包的 .app 在哪儿；从源码跑时没有。"""
+    return next((p for p in Path(__file__).resolve().parents if p.suffix == ".app"), None) if sys.platform == "darwin" else None
+
+
+def fresh() -> Dict[str, bool]:
+    """另起一个小进程去问系统。已经在跑的进程会一直记着刚打开时的答案，用户后来开了开关它也不知道。"""
+    try:
+        a, s = subprocess.run([sys.executable, "-S", "-c", _ASK_FRESH], capture_output=True, text=True, timeout=5).stdout.split()
+        return {"ax": a == "1", "screen": s == "1"}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+
+
+def forget_old(which: str) -> None:
+    """更新过版本后，系统里留着的是旧版的开关：看着开着，其实不算数，再点也没用。把这个软件自己的那一条清掉，才能重新允许。"""
+    service = {"ax": "Accessibility", "screen": "ScreenCapture"}.get(which)
+    if service and app_path() is not None:
+        subprocess.run(["/usr/bin/tccutil", "reset", service, APP_ID], check=False, timeout=10, capture_output=True)
+
+
+def _going() -> Path:
+    return where.DATA / "setup-going"
+
+
+def going(on: bool) -> None:
+    """引导做到一半的记号：开屏幕录制要退出再打开，回来得接着看到引导页，不能什么都不出来。"""
+    if on and app_path() is None:
+        return
+    try:
+        _going().touch() if on else _going().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def restart() -> bool:
+    """退出再打开，新开的权限才用得上。交给一个独立的小脚本做，自己退了它还在。"""
+    app, shell = app_path(), os.getppid()
+    if app is None or shell <= 1:
+        return False
+    script = ('sleep 0.4; kill -TERM "$1" "-$2" 2>/dev/null; for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$1" 2>/dev/null || kill -0 -- "-$2" 2>/dev/null || break; sleep 0.4; done; '
+              'exec /usr/bin/open "$3"')
+    subprocess.Popen(["/bin/sh", "-c", script, "sh", str(shell), str(os.getpgrp()), str(app)], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+
+def permissions(ask: str = "") -> Dict[str, bool]:
+    """现在有哪些权限；ask 指定一个就请系统弹窗要。用户自己点允许。"""
+    if sys.platform != "darwin":
+        return {}
+    out: Dict[str, bool] = {}
+    try:
+        from desktop.backends import macnative
+        out["ax"], out["screen"] = macnative.trusted(ask == "ax"), macnative.screen_allowed(ask == "screen")
+    except Exception as e:  # noqa: BLE001
+        print(f"查权限失败：{e!r}", flush=True)
+    out["mic"] = _mic(ask == "mic")
+    return out
+
+
+def _mic(ask: bool) -> bool:
+    try:
+        import objc
+        ns: Dict[str, Any] = {}
+        objc.loadBundle("AVFoundation", ns, "/System/Library/Frameworks/AVFoundation.framework")
+        state = int(ns["AVCaptureDevice"].authorizationStatusForMediaType_("soun"))
+        if ask and state == 0:            # 还没问过：打开一下麦克风，系统就会弹窗问
+            import sounddevice as sd
+            with sd.InputStream(samplerate=16000, channels=1):
+                time.sleep(0.2)
+        return state == 3
+    except Exception as e:  # noqa: BLE001
+        print(f"查麦克风权限失败：{e!r}", flush=True)
+        return False
+
+
+PANES = {"mic": "Privacy_Microphone", "ax": "Privacy_Accessibility", "screen": "Privacy_ScreenCapture"}
+
+
+def open_pane(which: str) -> None:
+    if sys.platform == "darwin" and which in PANES:
+        subprocess.run(["/usr/bin/open", f"x-apple.systempreferences:com.apple.preference.security?{PANES[which]}"], check=False, timeout=10)
+
+
+# ---------------------------------------------------------------- 接模型：选一家、贴密钥，型号自己挑
+
+_COLORS = {"红": (220, 30, 30), "绿": (30, 160, 60), "蓝": (30, 80, 220), "黄": (245, 210, 30)}
+_NOT_FOR_THIS = re.compile(r"embed|tts|asr|audio|speech|realtime|live|rerank|whisper|dall|imagen|image|video|wan|sora|moderation|ocr|coder|math|search|transcribe|instruct-\d|aqa|learnlm|gemma|translat|character", re.I)
+_LIKE = (r"vl.*flash|flash.*vl", r"gemini.*flash(?!.*lite)", r"gemini.*flash", r"gpt.*mini", r"haiku", r"omni.*flash|flash.*omni", r"vl.*(?:plus|turbo)", r"vl|vision", r"flash", r"mini|lite|turbo", r"plus|sonnet|gpt")
+
+
+def candidates(models: List[str], preset: str = "") -> List[str]:
+    """按“能看图、又快”的可能性排，最多试六个。"""
+    ok = [m for m in models if not _NOT_FOR_THIS.search(m)]
+    dated = lambda m: bool(re.search(r"\d{4}-?\d{2}-?\d{2}|-\d{4}$", m))      # noqa: E731 带日期的是旧快照，往后放
+    rank = lambda m: (next((i for i, p in enumerate(_LIKE) if re.search(p, m, re.I)), 99), dated(m), [-float(x) for x in re.findall(r"\d+(?:\.\d+)?", m)[:1]])      # noqa: E731
+    out = sorted(ok, key=rank)
+    if preset:
+        out = out[:2] + [preset] + out[2:]
+    return list(dict.fromkeys(out))[:6]
+
+
+def _png(w: int, h: int, rows: bytes) -> str:
+    ch = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))      # noqa: E731
+    return base64.b64encode(b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + ch(b"IDAT", zlib.compress(rows)) + ch(b"IEND", b"")).decode("ascii")
+
+
+def _picture() -> tuple:
+    left, right = random.sample(list(_COLORS), 2)
+    return _png(128, 64, (b"\0" + bytes(_COLORS[left]) * 64 + bytes(_COLORS[right]) * 64) * 64), left, right
+
+
+def _targets() -> tuple:
+    """一张像屏幕那么大的白图，四个角附近各有一个小方块：看它指不指得准。返回 (图, 颜色, 横, 纵)，横纵是 0-1000。"""
+    w, h, side = 1440, 900, 30
+    px = bytearray(b"\xf4" * (w * h * 3))
+    at = {}
+    for name, (cx, cy) in zip(random.sample(list(_COLORS), 4), ((.25, .25), (.75, .25), (.25, .75), (.75, .75))):
+        x, y = int(w * (cx + random.uniform(-.15, .15))), int(h * (cy + random.uniform(-.15, .15)))
+        for r in range(y, y + side):
+            px[(r * w + x) * 3:(r * w + x + side) * 3] = bytes(_COLORS[name]) * side
+        at[name] = ((x + side / 2) * 1000 / w, (y + side / 2) * 1000 / h)
+    want = random.choice(list(at))
+    return _png(w, h, b"".join(b"\0" + px[r * w * 3:(r + 1) * w * 3] for r in range(h))), want, *at[want]
+
+
+def _show(cfg: Dict[str, Any], pic: str, ask: str, transport: Any, timeout: float) -> str:
+    """给它一张图、问一句，返回它的回答。"""
+    url, raw, headers = settings_store.build_request({**cfg, "thinking": "off"}, "", ask, 24, temperature=0.0)
+    body, wire = json.loads(raw), cfg.get("wire_format") or "openai_chat"
+    if wire == "anthropic":
+        body["messages"][-1]["content"] = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": pic}}, {"type": "text", "text": ask}]
+    elif wire == "gemini":
+        body["contents"][-1]["parts"].insert(0, {"inline_data": {"mime_type": "image/png", "data": pic}})
+    else:
+        body["messages"][-1]["content"] = [{"type": "text", "text": ask}, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{pic}"}}]
+    return settings_store.parse_reply(wire, settings_store.post_json(url, json.dumps(body).encode("utf-8"), headers, timeout, transport))
+
+
+def points(cfg: Dict[str, Any], transport: Any = None, timeout: float = 12.0) -> bool:
+    """让它指一个小方块在哪：指得准，才点得准。偶尔会看走眼，给两次机会。"""
+    return any(_points_once(cfg, transport, timeout) for _ in range(2))
+
+
+def _points_once(cfg: Dict[str, Any], transport: Any, timeout: float) -> bool:
+    pic, want, x, y = _targets()
+    try:
+        got = re.findall(r"\d+(?:\.\d+)?", _show(cfg, pic, f"图里{want}色小方块的中心在哪？只回坐标 x y（0-1000，左上角是 0 0，右下角是 1000 1000）。", transport, timeout))
+        return len(got) >= 2 and abs(float(got[0]) - x) <= 25 and abs(float(got[1]) - y) <= 30
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def find_spare(cfg: Dict[str, Any], transport: Any = None) -> str:
+    """同一家、同一把密钥里再找一个能看图、指得准的型号：平时用的那个卡住时由它来答。没有就返回空串。"""
+    main, best = str(cfg.get("model") or ""), None
+    stem = lambda m: re.sub(r"-\d{4}(?:-?\d{2}-?\d{2})?$", "", m)      # noqa: E731 同一个型号的旧快照常常一起堵
+    got = settings_store.list_models(cfg, transport=transport)
+    for name in [m for m in candidates(got.get("models") or []) if stem(m) != stem(main)][:4]:
+        c = {**cfg, "model": name}
+        ok, ms, _ = sees(c, transport, 8.0)
+        if ok and points(c, transport, 8.0) and (best is None or ms < best[1]):
+            best = (name, ms)
+        if best is not None and best[1] < 700:
+            break
+    return best[0] if best else ""
+
+
+def spare_for(cfg: Dict[str, Any], transport: Any = None, keep_s: float = 7 * 86400.0) -> str:
+    """找过的记下来（只记地址和型号，不记密钥），一周之内不重找。"""
+    path, key = where.DATA / "spare-model.json", f"{cfg.get('base_url')}|{cfg.get('model')}"
+    try:
+        old = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        old = {}
+    if key in old and time.time() - float(old[key].get("at") or 0) < keep_s:
+        return str(old[key].get("model") or "")
+    name = find_spare(cfg, transport)
+    try:
+        path.write_text(json.dumps({**old, key: {"model": name, "at": time.time()}}, ensure_ascii=False), "utf-8")
+    except OSError:
+        pass
+    return name
+
+
+def sees(cfg: Dict[str, Any], transport: Any = None, timeout: float = 15.0) -> tuple:
+    """给它看两个色块，说对了颜色才算真能看图。返回 (能不能, 毫秒, 出错原因)。"""
+    pic, left, right = _picture()
+    ask = "图里左右两个色块分别是什么颜色？只回答两个字，先左后右，从红绿蓝黄里选。"
+    t0 = time.perf_counter()
+    try:
+        said = _show(cfg, pic, ask, transport, timeout)
+        got = re.findall(r"[红绿蓝黄]", said)
+        return got[:2] == [left, right], (time.perf_counter() - t0) * 1000, "" if got[:2] == [left, right] else "看不了图"
+    except Exception as e:  # noqa: BLE001
+        return False, 0.0, settings_store.describe_error(e, (str(cfg.get("api_key") or ""),))
+
+
+def connect(store, preset: str, key: str, base_url: str = "", model: str = "", transport: Any = None) -> Dict[str, Any]:
+    """选一家、贴密钥：自己找一个能看图又快的型号，试通了才保存。"""
+    p = settings_store.PROVIDER_PRESETS.get(preset)
+    if p is None:
+        return {"ok": False, "error": "没有这一家"}
+    key = "".join(str(key or "").split()) or ("local" if p["auth"] == "none" else "")      # 不用密钥的本机模型：填个占位，别处才不会当成没接
+    cfg = {"preset": preset, "base_url": (base_url or p["base_url"]).strip().rstrip("/"), "api_key": key, "wire_format": p["wire_format"], "auth": p["auth"], "model": model or p["model"]}
+    if not cfg["base_url"]:
+        return {"ok": False, "error": "还要填接口地址"}
+    if not key and p["auth"] != "none":
+        return {"ok": False, "error": "密钥是空的"}
+    tried, why = [], ""
+    if model:
+        names = [model]
+    else:
+        got = settings_store.list_models(cfg, transport=transport)
+        names = candidates(got.get("models") or [], p["model"])
+        why = "" if got.get("ok") else str(got.get("error") or "")
+    best = None
+    for name in names:
+        ok, ms, err = sees({**cfg, "model": name}, transport)
+        aims = ok and not model and points({**cfg, "model": name}, transport)
+        tried.append({"model": name, "ok": ok, "ms": round(ms), "error": err, "points": aims})
+        if ok and (best is None or (aims, -ms) > (best[2], -best[1])):      # 指得准的优先，其次才是快
+            best = (name, ms, aims)
+        if ok and (model or aims and (ms < 1500 or sum(t["points"] for t in tried) >= 2)):
+            break
+        if not ok and re.search(r"401|403|密钥|无效|unauthor", err, re.I):
+            why = err
+            break
+    if best is None:
+        return {"ok": False, "error": why or "这一家没找到能看图的型号。换一家，或在设置里手动填型号。", "tried": tried}
+    store.update({"brain_mode": "direct", "chat": {**{k: v for k, v in cfg.items() if v}, "model": best[0], "thinking": "off"}, "desktop": {"reuse_chat": True}})
+    return {"ok": True, "model": best[0], "ms": round(best[1]), "tried": tried}
+
+
+# ---------------------------------------------------------------- 合起来
+
+def status(store, models: Optional[Models] = None) -> Dict[str, Any]:
+    ep = store.endpoint_for("chat")
+    perm = permissions()
+    now = fresh() if not all(perm.get(k, True) for k in ("ax", "screen")) else {}
+    late = [k for k in now if now[k] and not perm.get(k)]      # 开关已经开了，重开一次才生效
+    m = models.status() if models is not None else {"ready": True}
+    key = bool(ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none"))
+    return {"models": m, "permissions": perm, "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
+            "presets": {k: {"label": v["label"], "needs_url": not v["base_url"], "no_key": v["auth"] == "none"} for k, v in settings_store.PROVIDER_PRESETS.items()},
+            "again": _going().exists(),
+            "done": bool(m["ready"] and key and all(perm.values()))}
+
+
+def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[str, Any]:
+    what = str(body.get("action") or "")
+    if what in ("permission", "restart", "connect"):
+        going(True)
+    if what == "seen":      # 引导页已经把“都好了”给用户看过
+        going(False)
+        return {"ok": True}
+    if what == "permission":
+        which = str(body.get("which") or "")
+        if which in ("ax", "screen") and not permissions().get(which) and fresh().get(which) is False:
+            forget_old(which)
+        got = permissions(which)
+        if not got.get(which):
+            open_pane(which)
+        return {"ok": True, "permissions": got}
+    if what == "restart":
+        return {"ok": restart()}
+    if what == "download" and models is not None:
+        models.start()
+        return {"ok": True}
+    if what == "connect":
+        try:
+            return connect(store, str(body.get("preset") or ""), str(body.get("api_key") or ""), str(body.get("base_url") or ""), str(body.get("model") or ""))
+        except settings_store.SettingsError as e:
+            return {"ok": False, "error": str(e)}
+    return {"ok": False, "error": "unknown action"}
+
+
+def wait_for_models(port: int, store, make_handler, server_cls) -> bool:
+    """模型没下好就先开个小服务，把引导页和进度给出来；下好了把端口让给语音服务。"""
+    models = Models()
+    if models.ready():
+        return False
+    print("第一次用：正在下载语音模型", flush=True)
+    srv = server_cls(("127.0.0.1", port), make_handler(store, models))
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    models.start()
+    while not models.ready() or models.busy:
+        time.sleep(0.5)
+    srv.shutdown()
+    srv.server_close()
+    print("语音模型下好了", flush=True)
+    return True

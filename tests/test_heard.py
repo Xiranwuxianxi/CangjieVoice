@@ -1,0 +1,275 @@
+"""名字听错了：按读音对上、改对一次就记住、实在认不出就请他打字。纯离线。"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))
+import fast_chat  # noqa: E402
+import heard  # noqa: E402
+import server  # noqa: E402
+from desktop import phonetic  # noqa: E402
+from desktop.deepseek import PlanRequest, _sound_hints  # noqa: E402
+from desktop.protocol import ScreenFrame  # noqa: E402
+from settings_store import SettingsStore  # noqa: E402
+
+T = dict(zip("青茶差山爱抚夫视频专辑质智朴谱轻清言颜福胡建人发花哥飞灰机场小猫冬雪季度报表做要我看的打开微信",
+             "qing cha cha shan ai fu fu shi pin zhuan ji zhi zhi pu pu qing qing yan yan fu hu jian ren fa hua ge fei hui ji chang xiao mao dong xue ji du bao biao zuo yao wo kan de da kai wei xin".split()))
+ORD = lambda w: len(heard.plain(w)) <= 2  # noqa: E731
+
+
+class MatchTests(unittest.TestCase):
+    def tearDown(self):
+        heard.ACCENT.clear()
+
+    def test_name_in_a_request(self):
+        for said, want in (("我要看青茶山爱抚的视频", "青茶山爱抚"), ("我要看这个在标签页的青茶山 F 的视频专辑", "青茶山 F"), ("把青茶山爱抚打开", "青茶山爱抚"),
+                           ("在B站搜索青茶山爱抚然后播放", "青茶山爱抚"), ("打开浏览器", ""), ("三到八嗯。", ""), ("开个棒。", ""), ("打开第二集", ""),
+                           ("你觉得今天天气怎么样", ""), ("声音大一点", ""), ("看一下几点了", ""), ("帮我把桌面整理一下", "")):
+            self.assertEqual(heard.name_in(said), want, said)
+
+    def test_same_sound_on_screen(self):
+        self.assertEqual(heard.pair("青茶山爱抚", "青茶山IF 视频专辑 - 哔哩哔哩", T), "青茶山IF")
+        self.assertEqual(heard.pair("青茶山 F", "青茶山IF 视频专辑", T), "青茶山IF")
+        self.assertEqual(heard.pair("质朴轻言", "打开 智谱清言", T), "智谱清言")
+        for said, name in (("青茶山爱抚", "青茶山视频"), ("冬季度报表", "雪季度报表"), ("青茶山", "青茶山视频"), ("报表第2集", "报表第3集")):
+            self.assertEqual(heard.pair(said, name, T), "", (said, name))
+
+    def test_spoken_then_typed(self):
+        self.assertEqual(heard.align("我要看青茶山爱抚的视频", "我要看青茶山IF的视频", T), ("青茶山爱抚", "青茶山IF"))
+        self.assertEqual(heard.align("我要看青茶山爱抚的视频", "打开微信", T), ("", ""))
+        self.assertEqual(heard.align("打开报表第2集", "打开报表第3集", T), ("", ""))
+
+    def test_learned_name_is_used(self):
+        w = heard.merge(heard.merge({}, "青茶山爱抚", "青茶山IF", ORD), "质朴轻言", "智谱清言", ORD)
+        for said, want in (("我要看青差山爱夫的视频", "我要看青茶山IF的视频"), ("打开质朴清颜", "打开智谱清言"), ("做人要质朴", "做人要质朴"), ("青茶山IF", "青茶山IF")):
+            self.assertEqual(heard.apply(said, w, T, ORD), want)
+
+    def test_ordinary_word_is_not_rewritten(self):
+        w = heard.merge({}, "质朴", "智谱", ORD)
+        self.assertEqual(w, {"智谱": "智谱"})
+        self.assertLessEqual(len(heard.merge({f"错{i}字": f"对{i}字" for i in range(200)}, "青茶山爱抚", "青茶山IF", ORD)), heard.MAX_KEEP)
+
+    def test_accent_needs_two_words(self):
+        self.assertEqual(heard.learn_accent({"胡建人": "福建人"}, T), set())
+        self.assertEqual(heard.same("hui", "fei"), 0.0)
+        self.assertEqual(heard.learn_accent({"胡建人": "福建人", "灰机场": "飞机场"}, T), {frozenset("fh")})
+        self.assertEqual(heard.same("hua", "fa"), heard.NEAR)      # 没教过的字也听得懂了
+        self.assertEqual(heard.same("hua", "da"), 0.0)
+
+    def test_page_text_is_searched_by_sound(self):
+        with mock.patch.object(phonetic, "_table", T):
+            hint = _sound_hints(PlanRequest(task="我要看青茶山爱抚的视频", frame=ScreenFrame(1000, 800), lines=[("@ 300 400", "青茶山IF 第一期"), ("@ 1 1", "小猫")]))
+        self.assertIn("@ 300 400", hint)
+        self.assertNotIn("小猫", hint)
+
+
+class ServerTests(unittest.TestCase):
+    def service(self):
+        svc = server.VoiceService.__new__(server.VoiceService)
+        svc.settings, svc.screen_words, svc.events = SettingsStore.memory(), (), []
+        svc.emit = lambda kind, **k: svc.events.append((kind, k))
+        return svc
+
+    def test_learn_use_forget(self):
+        svc = self.service()
+        with mock.patch.object(heard, "pinyin", lambda: T), mock.patch.object(heard, "common_word", ORD):
+            self.assertTrue(svc.control("learn", {"heard": "青茶山爱抚", "word": "青茶山IF"})["changed"])
+            self.assertEqual(svc.known_names("我要看青差山爱夫的视频"), "我要看青茶山IF的视频")
+            self.assertFalse(svc.control("learn", {})["changed"])
+            self.assertIn("error", svc.control("learn", {"heard": "青茶山爱抚", "word": "密码123"}))
+            self.assertIn("error", svc.control("learn", {"heard": "a", "word": "甲=乙"}))
+            self.assertEqual(svc.control("learn", {"forget": "青茶山if"})["words"], {})
+
+    def test_screen_name_needs_exact_sound(self):
+        svc = self.service()
+        svc.screen_words = ("智谱清言", "青茶山")
+        with mock.patch.object(heard, "pinyin", lambda: T), mock.patch.object(heard, "common_word", ORD):
+            self.assertEqual(svc.known_names("打开质朴轻言"), "打开智谱清言")
+            self.assertEqual(svc.known_names("我要看微信"), "我要看微信")
+
+    def test_ask_opens_the_typing_box(self):
+        svc = self.service()
+        svc.control("ask_name", "青茶山爱抚")
+        self.assertEqual(svc.events, [("ask_name", {"heard": "青茶山爱抚"})])
+
+
+class LearnTests(unittest.TestCase):
+    """完整走一遍：说、没找到、打字、照着做、记住。"""
+
+    def setUp(self):
+        p = mock.patch.object(phonetic, "_table", T)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(heard.ACCENT.clear)
+        self.now, self.words, self.asked, self.tasks, self.said = [100.0], {}, [], [], []
+        self.reports = []
+        runner = mock.Mock()
+        runner.run.side_effect = lambda task, **k: (self.tasks.append(task), self.reports.pop(0))[1]
+
+        def control(action, value):
+            if action == "ask_name":
+                self.asked.append(value)
+                return {"ok": True}
+            if action == "learn":
+                old = dict(self.words)
+                if value.get("forget"):
+                    self.words = {k: v for k, v in self.words.items() if value["forget"] not in (k, v)}
+                elif value.get("word"):
+                    self.words = heard.merge(self.words, value["heard"], value["word"], ORD)
+                return {"ok": True, "words": self.words, "changed": self.words != old}
+            return {}
+        self.brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(base_url="https://x.test/v1", api_key="k", model="m"), desktop_runner=runner,
+                                              control_fn=control, clock=lambda: self.now[0])
+
+    def report(self, done, *steps):
+        rs = [SimpleNamespace(status="executed", detail="", command=SimpleNamespace(is_write=True, verb="go", text="T2", label=n, told="", to_dsl=lambda: "go T2")) for n in steps]
+        return SimpleNamespace(ok=True, results=rs, executed=len(rs), done=done, errors=[], stopped=False, route="planner", rounds=1, extra={}, timing={})
+
+    def turn(self, text, report=None, typed=False):
+        self.now[0] += 8
+        if report is not None:
+            self.reports.append(report)
+        self.brain.typed = typed
+        return self.brain.handle_turn(text, lambda t, *_: self.said.append(t) or {})["reply"]
+
+    def test_asks_then_remembers(self):
+        reply = self.turn("我要看青茶山爱抚的视频", self.report("「青茶山爱抚」这个名字我没听准。"))
+        self.assertIn("你打字告诉我", reply)
+        self.assertEqual(self.asked, ["青茶山爱抚"])
+        self.turn("青茶山IF", self.report("打开了。"), typed=True)
+        self.assertIn("我要看青茶山IF的视频", self.tasks[-1])      # 不用再说一遍，直接接着办
+        self.assertEqual(self.words["青茶山爱抚"], "青茶山IF")
+        self.assertTrue(any("记住了" in s for s in self.said))
+        self.assertIn("青茶山IF", self.brain._known())
+        self.assertIn("绝不要切到", self.brain._desktop_runner.run.call_args.kwargs["initial_history"][0])      # 没有就是没有，不拿别的顶替
+
+    def test_offer_first_then_ask(self):
+        self.assertNotIn("打字", self.turn("我要看青茶山爱抚的视频", self.report("没看到青茶山爱抚的视频，要我去B站搜一下吗？")))
+        self.assertIn("打字", self.turn("我要看青茶山爱抚的视频", self.report("没看到青茶山爱抚的视频，要我去B站搜一下吗？")))
+        self.assertNotIn("打字", self.turn("我要看青茶山爱抚的视频", self.report("没看到青茶山爱抚的视频。")))      # 问过一次，不追着问
+
+    def test_name_on_screen_is_used_at_once(self):
+        self.brain.on_screen = ("起始页", "青茶山IF 视频专辑 - 哔哩哔哩")
+        self.turn("我要看青茶山爱抚的视频", self.report("打开了。", "青茶山IF 视频专辑"))
+        self.assertIn("我要看青茶山IF的视频", self.tasks[-1])
+        self.now[0] += 30
+        self.brain.settle_names()
+        self.assertEqual(self.words, {"青茶山爱抚": "青茶山IF"})
+        self.brain.on_screen = ("青茶山IF 视频", "青茶山AF 视频", "青茶山视频")      # 对得上的不止一个：不替他猜
+        self.assertEqual(self.brain._sounds_like("我要看青茶山 F 的视频"), ("我要看青茶山 F 的视频", "", ""))
+
+    def test_unrelated_guess_asks_at_once_but_close_guess_does_not(self):
+        self.assertIn("打字", self.turn("切到标签页里的青茶山爱抚", self.report("标签页里没有青茶山爱抚，是 GitHub 那个吗？")))
+        self.brain._names_asked = []
+        self.assertNotIn("打字", self.turn("打开质朴轻言", self.report("列表里没看到质朴轻言，有个智谱清言，是它吗？")))
+
+    def test_name_written_on_screen_is_not_questioned(self):
+        self.brain.on_screen = ("青茶山IF 视频专辑",)
+        self.turn("我要看青茶山爱抚的视频", self.report("没看到能播的视频。"))
+        self.assertEqual(self.asked, [])
+
+    def test_quick_path_asks_too(self):
+        self.brain.try_instant = lambda *a, **k: setattr(self.brain, "_instant_report", self.report("没找到")) or "没找到青茶山爱抚。"
+        self.assertIn("打字", self.turn("切到青茶山爱抚"))
+        self.assertEqual(self.asked, ["青茶山爱抚"])
+
+    def test_noise_never_opens_the_box(self):
+        for noise in ("三到八嗯。", "三位七开头。", "一些听觉的特质"):
+            self.turn(noise, self.report("没听清，你是要找哪个应用？"))
+        self.assertEqual(self.asked, [])
+
+    def test_new_request_typed_instead_of_a_name(self):
+        self.turn("我要看青茶山爱抚的视频", self.report("「青茶山爱抚」这个名字我没听准。"))
+        self.turn("把小猫报表打开", self.report("打开了。"), typed=True)
+        self.assertEqual(self.words, {})
+        self.assertIn("小猫报表", self.tasks[-1])
+
+    def test_typing_the_whole_request_teaches_too(self):
+        self.turn("我要看青茶山爱抚的视频", self.report("没看到青茶山爱抚的视频，要我去B站搜一下吗？"))
+        self.turn("我要看青茶山IF的视频", self.report("打开了。"), typed=True)
+        self.assertEqual(self.words.get("青茶山爱抚"), "青茶山IF")
+
+    def test_learns_from_the_screen_unless_he_objects(self):
+        ok = lambda: self.report("打开了。", "青茶山IF 视频专辑")  # noqa: E731
+        self.turn("我要看青茶山爱抚的视频", ok())
+        self.assertEqual(self.words, {})                  # 先不急着记
+        self.turn("不对，不是这个", self.report("那是哪个？"))
+        self.assertEqual(self.words, {})
+        self.brain._attempts = []
+        self.turn("我要看青茶山爱抚的视频", ok())
+        self.now[0] += 30
+        self.brain.settle_names()
+        self.assertEqual(self.words, {"青茶山爱抚": "青茶山IF"})
+
+    def test_forget(self):
+        self.brain._learn_name(heard="青茶山爱抚", word="青茶山IF")
+        self.turn("忘掉青茶山IF这个名字")
+        self.assertEqual(self.words, {})
+
+    def test_known_name_is_not_asked_again(self):
+        self.brain._learn_name(heard="青茶山爱抚", word="青茶山IF")
+        self.turn("我要看青茶山IF的视频", self.report("没找到青茶山IF。"))
+        self.assertEqual(self.asked, [])
+
+    def test_typed_name_reaches_the_runner_even_for_switching(self):
+        seen = []
+        runner = self.brain._desktop_runner
+        run = runner.run.side_effect
+        runner.run.side_effect = lambda task, **k: (seen.append(runner.exact), run(task, **k))[1]
+        self.brain.try_instant = lambda *a, **k: None
+        self.turn("切到标签页里的青茶山爱抚", self.report("标签页里没有青茶山爱抚，是 GitHub 那个吗？"))
+        self.brain.try_instant = mock.Mock(side_effect=AssertionError("写明了名字的这句不走快速通道"))
+        self.turn("青茶山IF", self.report("没看到。"), typed=True)
+        self.assertEqual(seen[-1], "青茶山IF")
+        self.assertEqual(runner.exact, "")
+
+
+class ExactNameTests(unittest.TestCase):
+    def test_other_tab_is_not_a_substitute(self):
+        from desktop.backends.fake import FakeBackend
+        from desktop.deepseek import FakePlanner
+        from desktop.runner import DesktopRunner
+        from desktop.scene import Scene, TabInfo, WindowInfo
+        for tab, moved in (("GitHub", False), ("青茶山IF 视频专辑", True)):
+            b, went = FakeBackend(), []
+            b.scene = lambda tab=tab: Scene([WindowInfo(1, 1, "起始页", "Safari", False, True)], [TabInfo(1, 1, "起始页", 0, True, "W1"), TabInfo(2, 1, tab, 1, False, "W1")])
+            b.switch_tab = lambda t, went=went: went.append(t.name) or True
+            r = DesktopRunner(b, planner=FakePlanner(["go T2"] * 3), mode="drive", instant=False, max_rounds=3, input_guard_ms=0, text_first="off")
+            r.exact = "青茶山IF"
+            rep = r.run("看看这个")
+            self.assertEqual(bool(went), moved, tab)
+            if not moved:
+                self.assertIn("没看到开着「青茶山IF」", rep.done)
+
+
+class TypedFlagTests(unittest.TestCase):
+    def test_listen_says_it_was_typed(self):
+        import json
+        import urllib.request
+        svc = mock.Mock()
+        svc.typed, svc.starting = "青茶山IF", False
+        svc.listen.side_effect = ["青茶山IF", "青茶山爱抚"]
+        make = getattr(server, "make_handler", None)
+        if make is None:
+            self.skipTest("没有单独的处理器工厂")
+        httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), make(svc))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        got = []
+        for _ in range(2):
+            req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_port}/listen", json.dumps({"agent": "a", "timeout": 1}).encode(), {"Content-Type": "application/json"})
+            got.append(json.loads(urllib.request.urlopen(req, timeout=5).read())["typed"])
+        self.assertEqual(got, [True, False])
+
+
+if __name__ == "__main__":
+    unittest.main()

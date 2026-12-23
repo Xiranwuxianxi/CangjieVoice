@@ -4,7 +4,7 @@
 在哪用：any 随时；web 浏览器；files 文件夹窗口；office Word / Excel / PPT / WPS 都一样的；
   word 写字的、sheet 表格、ppt 幻灯片、text 前两种里能排版文字的（word + ppt）；msword / msexcel 只有微软的那个是这个键。
 同一个键在不同软件里不是一回事：Ctrl+R 在 Word 是右对齐，在 Excel 是向右填充，会盖掉数据。所以分不清是哪种就不按。
-例句都会被测试逐条核对，也是 docs/EVERYDAY.md 里写给人看的说法，两边一起改。
+例句都会被测试逐条核对，也是 docs/EVERYDAY.md（英文）和 docs/EVERYDAY.zh-CN.md（中文）里写给人看的说法，一起改。
 “关掉、删除、清空”这类收不回来的不放这里：那些要认准目标或先问一句。
 """
 from __future__ import annotations
@@ -149,9 +149,36 @@ _KIND = {"winword": "word", "word": "word", "excel": "sheet", "et": "sheet", "po
 _BY_TITLE = (("sheet", r"\.(?:xlsx?|xlsm|csv|et)\b|工作簿\s*\d"), ("ppt", r"\.(?:pptx?|ppsx?|dps)\b|演示文稿\s*\d"), ("word", r"\.(?:docx?|wps|rtf)\b|文字文稿\s*\d|文档\s*\d"))
 
 
+# 同一件事在 Mac 上按什么。没写的就是 Mac 上没有对应的键（或拿不准），交给看屏幕的那条路，不硬按
+_MAC = {
+    "reopen-tab": "cmd+shift+t", "incognito": "cmd+shift+n", "new-window": "cmd+n", "bookmark": "cmd+d", "bookmarks": "cmd+alt+b",
+    "history": "cmd+y", "downloads": "cmd+shift+j", "address": "cmd+l", "copy-url": "cmd+l cmd+c esc", "hard-reload": "cmd+shift+r",
+    "last-tab": "cmd+9", "page-full": "ctrl+cmd+f", "source": "cmd+alt+i", "print": "cmd+p", "save-as": "cmd+shift+s",
+    "shot-full": "cmd+shift+3", "shot": "cmd+shift+4", "record": "cmd+shift+5", "emoji": "ctrl+cmd+space", "search-pc": "cmd+space",
+    "task-view": "ctrl+up", "switch-app": "cmd+tab", "desk-next": "ctrl+right", "desk-prev": "ctrl+left", "ime": "ctrl+space",
+    "ime-mode": "ctrl+space", "cut": "cmd+x", "paste-plain": "cmd+alt+shift+v", "line-start": "cmd+left", "line-end": "cmd+right",
+    "bold": "cmd+b", "italic": "cmd+i", "underline": "cmd+u", "center": "cmd+e", "align-left": "cmd+l", "align-right": "cmd+r",
+    "font-up": "cmd+shift+.", "font-down": "cmd+shift+,", "doc-find": "cmd+f", "doc-replace": "ctrl+h", "slide-show": "cmd+shift+enter",
+    "slide-here": "cmd+enter", "justify": "cmd+j", "page-break": "cmd+enter", "comment": "cmd+alt+a", "heading-1": "cmd+alt+1",
+    "heading-2": "cmd+alt+2", "heading-3": "cmd+alt+3", "body-text": "cmd+shift+n", "spacing-1": "cmd+1", "spacing-15": "cmd+5",
+    "spacing-2": "cmd+2", "doc-new": "cmd+n", "doc-open": "cmd+o", "doc-link": "cmd+k", "doc-top": "cmd+home", "doc-end": "cmd+end",
+    "sum": "cmd+shift+t", "filter": "cmd+shift+f", "sheet-new": "shift+f11", "sheet-next": "alt+right", "sheet-prev": "alt+left",
+    "slide-new": "cmd+shift+n", "slide-end": "esc", "folder-new": "cmd+shift+n", "folder-up": "cmd+up", "folder-back": "cmd+[",
+    "folder-rename": "enter", "folder-props": "cmd+i",
+}
+_SAFARI = {"downloads": "cmd+alt+l", "hard-reload": "cmd+alt+r"}
+
+
+def mac_dsl(label: str, proc: str = "") -> List[str]:
+    """这个动作在 Mac 上按哪些键；没有对应的返回空列表。"""
+    keys = (_SAFARI.get(label) if "safari" in (proc or "").lower() else None) or _MAC.get(label, "")
+    return ["press " + k for k in keys.split()]
+
+
 def place(proc: str, browser: bool, files: bool, title: str = "") -> Tuple[str, ...]:
     """前台能用哪几类动作。WPS 几种文件共用一个程序，看标题里的扩展名；认不出是哪种就只给都一样的。"""
     p = re.sub(r"\.exe$", "", (proc or "").lower())
+    p = {"microsoft word": "winword", "microsoft excel": "excel", "microsoft powerpoint": "powerpnt", "wps office": "wps"}.get(p, p)      # Mac 上的软件名
     if browser or files:
         return ("web",) if browser else ("files",)
     if p not in _KIND and p != "wps":

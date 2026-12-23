@@ -160,7 +160,7 @@ class TestClickElement(unittest.TestCase):
 class TestUpload(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name) / "发布包"
+        self.dir = Path(self.tmp.name).resolve() / "发布包"       # macOS 的临时目录本身是个链接
         self.dir.mkdir()
         for n in ("b.jpg", "a.png", "c.mp4", "文案.txt", ".hidden.jpg"):
             (self.dir / n).write_bytes(b"x")

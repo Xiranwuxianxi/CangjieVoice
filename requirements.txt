@@ -5,3 +5,6 @@ sherpa-onnx-core==2.0.4
 sherpa_onnx==2.0.4
 sounddevice==0.5.6
 soundfile==0.14.0
+pyobjc-framework-ApplicationServices==13.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-Vision==13.1; sys_platform == "darwin"

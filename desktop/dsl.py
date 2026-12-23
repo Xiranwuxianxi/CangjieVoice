@@ -53,8 +53,12 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
         eid = next((v for v in p.values() if re.fullmatch(r"#\d+", v)), "")
         if not eid and verb in ("click", "double", "focus") and len(p) == 1 and next(iter(p.values())).isdigit():
             eid = "#" + next(iter(p.values()))  # 只有一个数字参数：num="2"
+    if verb in SCENE_VERBS:      # go / close / left……：参数名随它怎么叫，认的是 T2、W1 这种编号
+        return f"{verb} " + next((v.upper() for v in p.values() if re.fullmatch(r"[TtWw]\d+", v)), "")
     text = first("text", "content", "message", "value", "summary", "name", "app", "url", "target")
     if verb in ("type", "open", "say", "done", "office"):
+        if not text and len(p) == 1 and not eid:      # 只有一个参数，名字随它怎么叫：arg="https://…"
+            text = next(iter(p.values()))
         q = json.dumps(text, ensure_ascii=False)
         return " ".join(x for x in (verb, eid if verb == "type" else "", q) if x)
     if verb == "press":
@@ -68,6 +72,50 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
         return " ".join(x for x in (verb, first("x1", "x"), first("y1", "y"), first("x2"), first("y2")) if x)
     return " ".join(x for x in (verb, eid or xy, "" if eid else p.get("button", "")) if x)
 MAX_SCROLL = 50
+
+# 千问一类的模型会写成另一种工具调用：<tool_call> <function=open> <parameter=url> … </parameter> </function> </tool_call>，或者里面放一段 JSON
+_CALL_OPEN = re.compile(r"<\s*(?:tool_call|function\s*=)", re.I)
+_CALL_CLOSE = re.compile(r"<\s*/\s*(?:tool_call|function)\s*>", re.I)
+_CALL_ACTIONS = {"key": "press", "hotkey": "press", "press": "press", "press_key": "press", "type": "type", "input_text": "type", "scroll": "scroll", "wait": "wait",
+                 "open": "open", "open_url": "open", "open_app": "open", "navigate": "open", "goto": "open"}
+
+
+def _call_lines(body: str) -> List[str]:
+    """一整段工具调用 → 几行 DSL；看不懂就报错。只有坐标、没写点的是什么的点击不还原：那个位置多半是随手编的。"""
+    calls: List[Tuple[str, Dict[str, str]]] = []
+    text = re.sub(r"<\s*/?\s*tool_call\s*>", "", body, flags=re.I).strip()
+    fn = re.search(r"<\s*function\s*=\s*\"?([^>\"]+)\"?\s*>(.*)", text, re.S | re.I)
+    if fn:
+        params = re.findall(r"<\s*parameter\s*=\s*\"?([^>\"]+)\"?\s*>(.*?)<\s*/\s*parameter\s*>", fn[2], re.S | re.I)
+        calls.append((fn[1].strip(), {k.strip(): v.strip() for k, v in params}))
+    else:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            raise DSLError("工具调用的格式认不出来") from None
+        if isinstance(data, dict) and isinstance(data.get("commands") or data.get("command"), (list, str)):
+            got = data.get("commands") or data.get("command")
+            return [str(x) for x in (got if isinstance(got, list) else got.splitlines()) if str(x).strip()]
+        args = data.get("arguments") or data.get("parameters") or {} if isinstance(data, dict) else None
+        if not isinstance(args, dict) or not data.get("name"):
+            raise DSLError("工具调用的格式认不出来")
+        calls.append((str(data["name"]), {str(k): str(v) for k, v in args.items()}))
+    out = []
+    for name, params in calls:
+        many = params.get("commands") or params.get("command")
+        if many and re.match(r"[a-z]+\b", many):
+            out += [x for x in many.splitlines() if x.strip()]
+            continue
+        act = params.pop("action", "")
+        if act:
+            name = _CALL_ACTIONS.get(act.lower(), "")
+            if not name:
+                raise DSLError(f"{act} 要写成规定的命令")
+        line = _tool_line(name, params)
+        if re.match(r"(?:click|double|drag|move)\s+[\d.]", line):
+            raise DSLError("点击要写成 click X Y \"目标上的字\"")
+        out.append(line)
+    return out
 
 
 class DSLError(ValueError):
@@ -132,6 +180,8 @@ class LineParser:
         self.dropped: Optional[str] = None
         self.lines_seen = 0
         self._tool: Optional[Tuple[str, Dict[str, str]]] = None  # 正在接收的工具调用（见 _tool_line）
+        self._call: Optional[List[str]] = None                   # 正在接收的另一种工具调用（见 _call_lines）
+        self._plain = 0                                          # 已经有几条照规矩写的命令
 
     # -- 流式接口
     def feed(self, chunk: str) -> List[ActionCommand]:
@@ -142,23 +192,47 @@ class LineParser:
             if i < 0:
                 break
             line, self._buf = self._buf[:i], self._buf[i + 1:]
-            cmd = self._parse_safe(line)
-            if cmd is not None:
-                out.append(cmd)
+            out += self._read(line)
         return out
 
     def finish(self, truncated: bool = False) -> List[ActionCommand]:
         rest, self._buf = self._buf, ""
-        if not rest.strip():
+        if not rest.strip() and not self._call:
             return []
         if truncated:
             self.dropped = rest
             return []
-        cmd = self._parse_safe(rest)
-        return [cmd] if cmd is not None else []
+        out = self._read(rest)
+        if self._call:
+            self.errors.append((re.sub(r"\s+", " ", "".join(self._call)).strip()[:160], "没写完"))
+            self._call = None
+        return out
 
     def parse_all(self, text: str, truncated: bool = False) -> List[ActionCommand]:
         return self.feed(text) + self.finish(truncated)
+
+    def _read(self, line: str) -> List[ActionCommand]:
+        """一行文字 → 命令（多半一条；工具调用要凑齐一整段，里面可能有几条）。"""
+        if self._call is not None and not re.search(r"[<{]", "".join(self._call[1:]) + line) and not re.search(r"function|\{", self._call[0]) and line.strip():
+            self._call = None      # 只有个空标签，里面照规矩写着命令：当普通的一行
+        if self._call is None and not _CALL_OPEN.search(line):
+            cmd = self._parse_safe(line)
+            self._plain += cmd is not None
+            return [cmd] if cmd is not None else []
+        self._call = (self._call or []) + [line]
+        if not _CALL_CLOSE.search(line):
+            return []
+        body, self._call = "\n".join(self._call), None
+        flat = re.sub(r"\s+", " ", body).strip()[:160]
+        self.lines_seen += 1
+        if self._plain:      # 命令已经好好写过了，后面拖着的这段是它顺手编的
+            self.errors.append((flat, "前面已有命令，这段多余"))
+            return []
+        try:
+            return [self.parse_line(x.strip()) for x in _call_lines(body)]
+        except DSLError as e:
+            self.errors.append((flat, str(e)))
+            return []
 
     # -- 单行
     def _parse_safe(self, line: str) -> Optional[ActionCommand]:

@@ -45,8 +45,8 @@ def encode_png_rgb(pixels, width: Optional[int] = None, height: Optional[int] = 
 
 
 def jpeg_encoder_name() -> Optional[str]:
-    """当前可用的 JPEG 编码器："pillow" / "gdiplus" / None（只能用 PNG）。不引入新依赖：Pillow 有就用，
-    Windows 上用系统自带的 GDI+（ctypes），都没有时返回 None，调用方回退 PNG。"""
+    """当前可用的 JPEG 编码器："pillow" / "gdiplus" / "imageio" / None（只能用 PNG）。不引入新依赖：Pillow 有就用，
+    Windows 上用系统自带的 GDI+（ctypes），macOS 上用系统自带的 ImageIO，都没有时返回 None，调用方回退 PNG。"""
     global _JPEG_ENCODER
     if _JPEG_ENCODER is None:
         name = ""
@@ -60,6 +60,12 @@ def jpeg_encoder_name() -> Optional[str]:
                     from .wincom import gdiplus
                     gdiplus()
                     name = "gdiplus"
+                except Exception:
+                    name = ""
+            elif sys.platform == "darwin":
+                try:
+                    from . import macnative  # noqa: F401
+                    name = "imageio"
                 except Exception:
                     name = ""
         _JPEG_ENCODER = name
@@ -82,6 +88,9 @@ def encode_jpeg_rgb(pixels, quality: int = 80) -> Optional[bytes]:
             buf = io.BytesIO()
             image.fromarray(arr, "RGB").save(buf, "JPEG", quality=quality)
             return buf.getvalue()
+        if enc == "imageio":
+            from . import macnative
+            return macnative.encode_jpeg(arr, quality)
         from .wincom import gdiplus
         return gdiplus().encode_jpeg(arr, quality)
     except Exception:

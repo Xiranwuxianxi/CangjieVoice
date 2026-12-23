@@ -12,13 +12,14 @@ import threading
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+from heard import NEAR, SPELL, fold as _fold, same  # noqa: F401 —— 近音怎么算、这个用户的口音，都在那边
+
 _LINE = re.compile(r"^([\u4e00-\u9fff]) ([a-zü]+)[1-5]?$")
 _TOKEN = re.compile(r"[\u4e00-\u9fff]|[a-z]+|[0-9]")
 _CMD = re.compile(
     r"帮我|帮忙|给我|麻烦|请你?|我想要?|我要|打开|点开|点一下|点个?击?|切换到|切换|切到|切回|换成|换到|回到|找一?下|找到|"
     r"看一下|进入|播放一下|一下|那个|这个|按钮|页面|视频|文件夹|文件|聊天|设置(?=打开)|里面|的|吧|呗|啊|呀|了|把|去")
 _PLACE = re.compile(r"[左右上下]边|[左右上下]面|浏览器|标签页?|网页|窗口|屏幕|那一?页|这一?页|里")  # 说位置的词，不是名字
-NEAR = 0.8           # 近音音节的得分（完全同音为 1）
 MIN_AVG = 0.85       # 对齐片段的平均得分下限
 _table: Optional[Dict[str, str]] = None
 _lock = threading.Lock()
@@ -28,7 +29,7 @@ def _lexicon_paths() -> List[Path]:
     env = os.environ.get("AV_PINYIN_LEXICON")
     if env is not None:
         return [Path(env)] if env else []
-    models = Path(__file__).resolve().parent.parent / "models"
+    models = Path(os.environ.get("AV_DATA_DIR") or Path(__file__).resolve().parent.parent) / "models"
     try:
         return sorted(models.glob("*/lexicon.txt"))
     except OSError:
@@ -61,21 +62,6 @@ def syllables(text: str) -> List[str]:
     """汉字 → 拼音音节，英文单词 / 数字原样保留（小写），标点忽略。"""
     t = table()
     return [t.get(c, c) for c in _TOKEN.findall(str(text or "").lower())]
-
-
-def _fold(s: str) -> str:
-    """折叠常见混淆：平翘舌 zh/z ch/c sh/s，n/l 声母，前后鼻音。"""
-    s = re.sub(r"^([zcs])h", r"\1", s)
-    s = re.sub(r"^n", "l", s)
-    return re.sub(r"([aei])ng$", r"\1n", s)
-
-
-def same(a: str, b: str) -> float:
-    if a == b:
-        return 1.0
-    if a and b and _fold(a) == _fold(b):
-        return NEAR
-    return 0.0
 
 
 def align(q: Sequence[str], n: Sequence[str]) -> Tuple[int, float]:
@@ -192,6 +178,9 @@ def similar(utterance: str, names: Iterable[Tuple[object, str]], limit: int = 3)
             continue
         seen.add(clean)
         x = 0.0
+        if respell(utterance, name) != str(utterance or ""):
+            out.append((eid, str(name), 0.95))      # 字母念成了汉字：“爱抚”就是“IF”
+            continue
         if re.search(r"[a-z]{3}", clean):
             core = canon(_PLACE.sub(" ", spoken))
             x = cross_score(core, name)
@@ -256,6 +245,21 @@ def _latin(t: str) -> bool:
     return t.isascii() and t.isalpha()
 
 
+def respell(utterance: str, name: str) -> str:
+    """名字里有字母缩写、用户的话里对应的是几个读音一样的汉字：换回字母（“青茶山爱抚”对着“青茶山IF” → “青茶山if”）。
+    只在缩写前面紧挨着的两个字也对得上时才换，免得把别处的字换掉。"""
+    said, t = str(utterance or ""), table()
+    for m in re.finditer(r"([\u4e00-\u9fff]{2})\s*([A-Za-z]{2,4})(?![A-Za-z])", str(name or "")):
+        sound = " ".join(f"(?:{SPELL[c]})" for c in m[2].lower())
+        for at in range(len(said) - 2):
+            if all("\u4e00" <= c <= "\u9fff" and same(t.get(c, c), t.get(d, d)) for c, d in zip(said[at:at + 2], m[1])):
+                tail = re.match(r"[\u4e00-\u9fff]*", said[at + 2:])[0]
+                hit = re.match(sound + r"(?= |$)", " ".join(t.get(c, c) for c in tail))
+                if hit:
+                    return said[:at + 2] + m[2].lower() + said[at + 2 + len(hit[0].split()):]
+    return said
+
+
 def near_miss(utterance: str, name: str) -> bool:
     """要点的名字跟用户说的是不是“只差一个关键字的另一个东西”（雪季度报表 / 冬季度报表，第2集 / 第3集）。
     同音、近音不算差异（那是听写错字）；一方完整包含另一方也不算（简称、多余的语气词）；完全不沾边返回 False
@@ -267,6 +271,7 @@ def near_miss(utterance: str, name: str) -> bool:
     def raw(s: str) -> List[str]:
         return _TOKEN.findall(_ORDINAL.sub(lambda m: _NUM[m.group()], s))
 
+    utterance = respell(utterance, name)
     same_thing = lambda s: re.sub(r"柱状图|条形图", "柱形图", re.sub(r"圆饼图|扇形图", "饼图", re.sub(r"曲线图", "折线图", str(s or ""))))      # 叫法不同，是一样东西
     utterance, name = same_thing(utterance), same_thing(name)
     n, n_raw = toks(str(name or "").lower())[:40], raw(str(name or "").lower())[:40]
@@ -278,6 +283,9 @@ def near_miss(utterance: str, name: str) -> bool:
     core = bare(re.sub(r"^(?:我|要|想|帮我|给我|就|看看?|看一?下|瞧瞧|进|那个|这个)+(?:讲|教|做|说|关于|叫|有|拍)?|(?:那个|这个|吧|啊|呀)+[。.!！]*$", "", str(utterance or "").strip().lower()))
     if len(core) >= 3 and core in bare(name):
         return False      # “看看洗洁精”说的就是“雕牌超效洗洁精”
+    about = re.search(r"(?:讲|教|关于|介绍|说|写着|叫)(.{2,12}?)的?(?:那|这)(?:一)?[个条篇集张份]", str(utterance or "").lower())
+    if about and bare(about[1]) and bare(about[1]) in bare(name):
+        return False      # “讲装修的那个视频”就是“小户型装修避坑”：他在说内容，不是在念名字
     suspicious = False
     for seg in re.split(r"[\s，,。.！!？?；;：:、“”\"]+", _VERB.sub(" ", str(utterance or "").lower())):
         seg = re.sub(r"(?:弹窗|窗口|按钮|图标|链接|选项)$", "", seg)      # 说的是它是什么样的东西，不是名字

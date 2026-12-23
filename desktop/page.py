@@ -117,6 +117,11 @@ class Page:
                 return True
         return False
 
+    def lines(self) -> List[Tuple[str, str]]:
+        """屏幕上每一段字和它的位置（norm1000）：按读音找名字用。"""
+        w, h = self.size
+        return [(f"@ {s.center[0] * 1000 // w} {s.center[1] * 1000 // h}", s.text) for s in self.segs if len(s.text) >= 2]
+
     def prompt(self, full: bool = True) -> str:
         """写给模型看的。full=False 只写数好的条目（有截图时用，免得它数错）。"""
         w, h = self.size

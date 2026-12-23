@@ -7,7 +7,9 @@
 - 暂停 / 继续优先用 SMTC 的 TryPause / TryPlay（后台、不抢键鼠、不是切换）。
 
 实现：常驻一个隐藏的 PowerShell 子进程跑一个读写循环（冷启动约 0.5s，之后每次查询几毫秒），
-行协议：status / play|pause|next|prev [应用] / seek 秒 [应用] → 一行 JSON。非 Windows 或任何失败都返回 None（= 未知，调用方按原逻辑走）。
+行协议：status / play|pause|next|prev [应用] / seek 秒 [应用] → 一行 JSON。
+macOS 没有这样的公开接口：“音乐”和 Spotify 用它们自己的脚本接口，别的软件只看得到“是不是在出声”（macsys.audio_levels）。
+其他系统或任何失败都返回 None（= 未知，调用方按原逻辑走）。
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from typing import List, Optional, Tuple
 from . import spoken
 
 IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _LOOP = r"""
@@ -111,7 +114,8 @@ class MediaControl:
         self._lines: "queue.Queue[Optional[str]]" = queue.Queue()
         self._lock = threading.Lock()
         self._fails = 0
-        self.disabled = not IS_WINDOWS and spawn is None
+        self._mac = IS_MACOS and spawn is None
+        self.disabled = not (IS_WINDOWS or IS_MACOS) and spawn is None
 
     @staticmethod
     def _default_spawn():
@@ -121,7 +125,7 @@ class MediaControl:
 
     def warm(self) -> None:
         """后台预热（不阻塞）：第一次真正查询时就不用等 PowerShell 冷启动。"""
-        if not self.disabled:
+        if not self.disabled and not self._mac:
             threading.Thread(target=self.sessions, name="media-warm", daemon=True).start()
 
     def _reader(self, proc) -> None:
@@ -167,6 +171,8 @@ class MediaControl:
     def _ask(self, line: str) -> Optional[dict]:
         if self.disabled:
             return None
+        if self._mac:
+            return self._ask_mac(line)
         with self._lock:
             try:
                 if not self._ensure():
@@ -184,6 +190,14 @@ class MediaControl:
                 if self._fails >= 3:
                     self.disabled = True
                 return None
+
+    def _ask_mac(self, line: str) -> Optional[dict]:
+        try:
+            import macsys
+            with self._lock:
+                return {"ok": True, "sessions": macsys.players()} if line == "status" else {"ok": macsys.player_do(line)}
+        except Exception:
+            return None
 
     def sessions(self) -> Optional[List[MediaSession]]:
         out = self._ask("status")
@@ -315,6 +329,12 @@ def _wasapi_levels() -> dict:
 def audio_levels() -> Optional[dict]:
     """各进程音频会话 → {进程名小写: (是否活动, 峰值)}。读的是真实声音输出（WASAPI 峰值表），不依赖网页是否上报 SMTC。
     不可用时返回 None。"""
+    if IS_MACOS:
+        try:
+            import macsys
+            return macsys.audio_levels()
+        except Exception:
+            return None
     if not IS_WINDOWS:
         return None
     try:

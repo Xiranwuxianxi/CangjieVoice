@@ -339,7 +339,7 @@ class KeepUserFiles(unittest.TestCase):
     """真机上踩过的坑：记事本自动恢复了旧文件，全选重打再保存，把原来的内容冲掉了。"""
 
     def go(self, said, title, rounds, proc="Notepad.exe"):
-        b = FakeBackend(elements=[], window_title=title, process_name=proc)
+        b = FakeBackend(elements=[], window_title=title, process_name=proc, platform="windows")
         real = b.execute
 
         def execute(cmd, mode):
@@ -377,7 +377,7 @@ class KeepUserFiles(unittest.TestCase):
             Path(p).write_text("x", encoding="utf-8")
             b, rep = self.go("把它存到桌面，文件名叫作业", "另存为", [f'type "{p}"\npress enter\ndone "存好了。"\n'])
             self.assertEqual(rep.done, "存好了。")
-            self.assertEqual(b.typed, [p.replace("/", "\\")])    # 保存窗口只认反斜杠
+            self.assertEqual(b.typed, [p.replace("/", "\\") if p[1:2] == ":" else p])    # Windows 的保存窗口只认反斜杠
 
     def test_claims_a_save_nobody_asked_for(self):
         with tempfile.TemporaryDirectory() as d:

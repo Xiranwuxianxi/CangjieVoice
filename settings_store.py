@@ -84,11 +84,16 @@ _PREFS_DEFAULT: Dict[str, Any] = {
 }
 
 
+# requests = 只理会让电脑做事的话（默认）；everything = 听到什么都当成对它说的
+ATTENTION_MODES = ("requests", "everything")
+
+
 def default_settings() -> Dict[str, Any]:
     return {
         "version": SCHEMA_VERSION,
         "hotwords": {},
         "brain_mode": "direct",
+        "attention": "requests",
         "active_profile": "",
         "profiles": {},
         "chat": copy.deepcopy(_CHAT_DEFAULT),
@@ -384,6 +389,8 @@ def _normalize(data: Any) -> Dict[str, Any]:
         return base
     if data.get("brain_mode") in ("direct", "external"):
         base["brain_mode"] = data["brain_mode"]
+    if data.get("attention") in ATTENTION_MODES:
+        base["attention"] = data["attention"]
     try:
         base["hotwords"] = _validate_hotwords(data.get("hotwords", {}))
     except SettingsError:
@@ -505,7 +512,7 @@ class SettingsStore:
             raise SettingsError("配置更新必须是 JSON 对象")
         patch = dict(patch)
         top_clear = patch.pop("clear_api_key", None)
-        unknown = sorted(set(patch) - {"brain_mode", "hotwords", "chat", "desktop", "smart_ack", "instant_reflex", "preferences", "active_profile", "version",
+        unknown = sorted(set(patch) - {"brain_mode", "attention", "hotwords", "chat", "desktop", "smart_ack", "instant_reflex", "preferences", "active_profile", "version",
                                        "profiles"})
         if unknown:
             raise SettingsError(f"未知配置项：{', '.join(unknown)}")
@@ -515,6 +522,10 @@ class SettingsStore:
                 if patch["brain_mode"] not in ("direct", "external"):
                     raise SettingsError("brain_mode 必须是 direct 或 external")
                 new["brain_mode"] = patch["brain_mode"]
+            if "attention" in patch:
+                if patch["attention"] not in ATTENTION_MODES:
+                    raise SettingsError("attention 必须是 requests 或 everything")
+                new["attention"] = patch["attention"]
             if "hotwords" in patch:
                 new["hotwords"] = _validate_hotwords(patch["hotwords"])
             if patch.get("instant_reflex") is not None:

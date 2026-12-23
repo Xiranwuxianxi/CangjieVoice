@@ -93,6 +93,26 @@ class CartTests(unittest.TestCase):
             run(s, said, 'click 690 780 "领券购买"\ndone "好了。"\n', 'done "没按，那是购买。"\n', retry="注意")
             self.assertNotIn("买", s.pressed, said)
 
+    def test_install_is_never_pressed_unless_asked(self):
+        """真实出过的错：一句听岔的“三到八嗯”，它按了网页上的「立即安装」。"""
+        for name in ("立即安装", "更新并重启", "Install now", "重新启动"):
+            s = Shop(extra=[(name, (300, 300, 400, 320))])
+            rep, _ = run(s, "三到八嗯", f'click 273 387 "{name}"\ndone "好了。"\n', 'done "没按，你是要装它吗？"\n', retry="注意")
+            self.assertFalse([x for x in s.log if x.startswith("click")], name)
+        s = Shop(extra=[("立即安装", (300, 300, 400, 320))])
+        run(s, "帮我把这个装上", 'click 273 387 "立即安装"\ndone "在装了。"\n', retry="注意")
+        self.assertTrue([x for x in s.log if x.startswith("click")])
+
+    def test_what_counts_as_installing(self):
+        for t in ("立即安装", "安装", "下载并安装", "更新", "立即重启", "Install", "Restart now", "升级到最新版本"):
+            self.assertTrue(spot.is_install(t), t)
+        for t in ("安装教程", "更新日志", "最近更新", "如何安装 Python", "下载", "Installation guide"):
+            self.assertFalse(spot.is_install(t), t)
+        for t in ("帮我装一下微信", "把它更新了", "重启电脑", "点立即安装", "install it"):
+            self.assertTrue(spot.wants_install(t), t)
+        for t in ("先不装", "别更新", "三到八嗯", "看看装修视频", "没让你安装"):
+            self.assertFalse(spot.wants_install(t), t)
+
     def test_buy_when_asked(self):
         s = Shop()
         run(s, "就买这个", 'click 690 780 "领券购买"\ndone "到确认订单页了。"\n', retry="注意")

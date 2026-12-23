@@ -189,6 +189,7 @@ class TestNonIntrusiveDesktopAndUIAPatterns(unittest.TestCase):
         self.assertTrue(rep_idle.ok)
         self.assertEqual(len(idle.calls), 1)
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows 后端")
     def test_windows_background_prefers_uia_patterns_before_postmessage(self):
         wb = win_backend.WindowsBackend(uia=False)
         fake_uia = mock.Mock()

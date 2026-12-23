@@ -2,7 +2,8 @@
 
 - 截屏：优先 CGDisplayCreateImage（ctypes 直接读 BGRA 像素），失败时退回 `screencapture -x -m -t bmp`
   （再不行用 png）。Retina 屏截图是物理像素，Quartz 事件坐标是“点”，两者比例 scale 自动换算。
-- 前台窗口 / 元素表：osascript 调 System Events（需要“辅助功能”权限）；AXSecureTextField 标为敏感。
+- 前台窗口 / 元素表 / 窗口和标签页清单：装了 pyobjc 时直接问系统（macnative.py，几毫秒到几十毫秒）；
+  没装时退回 osascript 调 System Events（慢，只看得到第一层）。都需要“辅助功能”权限；AXSecureTextField 标为敏感。
 - drive 模式：CGEventCreateMouseEvent / CGEventCreateKeyboardEvent / CGEventKeyboardSetUnicodeString /
   CGEventCreateScrollWheelEvent2（非可变参数版本，ctypes 在 arm64 上调用可变参数函数不可靠）。
 - background 模式：macOS 没有不抢焦点、可靠投递输入到后台窗口的公开接口，显式报不支持（由基类给出说明）。
@@ -28,9 +29,26 @@ import numpy as np
 
 from .. import apps
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
+from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo, tab_title
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, is_sensitive_field, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_MACOS = sys.platform == "darwin"
+EVENT_MARK = 0x43414E47      # 自己发的键鼠事件都盖这个戳
+_NATIVE = None
+
+
+def native():
+    """macnative 模块；没装 pyobjc 或 AV_MAC_NATIVE=0 时返回 None，走 osascript 老路。"""
+    global _NATIVE
+    if _NATIVE is None:
+        _NATIVE = False
+        if IS_MACOS and os.environ.get("AV_MAC_NATIVE", "1") != "0":
+            try:
+                from . import macnative
+                _NATIVE = macnative
+            except ImportError:
+                pass
+    return _NATIVE or None
 
 # ---------------------------------------------------------------- 常量
 # CGEventType
@@ -224,6 +242,8 @@ class CGRect(ctypes.Structure):
 
 
 class _Quartz:
+    posted_at = 0.0      # 自己最近一次发键鼠事件的时刻
+
     def __init__(self):
         if not IS_MACOS:
             raise BackendUnavailable("macOS 后端只能在 macOS 上运行")
@@ -247,6 +267,7 @@ class _Quartz:
             ("CGWarpMouseCursorPosition", i32, [CGPoint]),
             ("CGAssociateMouseAndMouseCursorPosition", i32, [ctypes.c_bool]),
             ("CGEventSourceKeyState", ctypes.c_bool, [u32, u16]),
+            ("CGEventSourceSecondsSinceLastEventType", ctypes.c_double, [i32, u32]),
             ("CGDisplayCreateImage", vp, [u32]), ("CGImageGetWidth", ctypes.c_size_t, [vp]),
             ("CGImageGetHeight", ctypes.c_size_t, [vp]), ("CGImageGetBytesPerRow", ctypes.c_size_t, [vp]),
             ("CGImageGetBitsPerPixel", ctypes.c_size_t, [vp]), ("CGImageGetDataProvider", vp, [vp]),
@@ -264,7 +285,9 @@ class _Quartz:
         if not event:
             raise OSError("CGEvent 创建失败（检查“辅助功能”权限）")
         try:
+            self.cg.CGEventSetIntegerValueField(event, 42, EVENT_MARK)      # 42 = kCGEventSourceUserData
             self.cg.CGEventPost(K_CG_HID_EVENT_TAP, event)
+            self.posted_at = time.monotonic()
         finally:
             self.cf.CFRelease(event)
 
@@ -298,6 +321,7 @@ class MacOSBackend(DesktopBackend):
         self._last_ax: Optional[Tuple[float, Tuple[str, str, List[UIElement]]]] = None
         self._last_fg: Optional[Tuple[float, Tuple[str, str]]] = None
         self._pixel_size: Optional[Tuple[int, int]] = None
+        self._old_box: Dict[int, Tuple[float, float, float, float]] = {}      # 放大、摆到半边之前的位置，“恢复”时用
 
     def available(self) -> bool:
         if not IS_MACOS:
@@ -398,6 +422,10 @@ class MacOSBackend(DesktopBackend):
         if self._last_ax and now - self._last_ax[0] <= max_age:
             return self._last_ax[1]
         self._require()
+        parsed = self._ax_native()
+        if parsed is not None:
+            self._last_ax = (now, parsed)
+            return parsed
         try:
             r = subprocess.run(["osascript", "-e", AX_SCRIPT], capture_output=True, timeout=self.osascript_timeout)
             out = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
@@ -407,16 +435,45 @@ class MacOSBackend(DesktopBackend):
         self._last_ax = (now, parsed)
         return parsed
 
+    def _ax_native(self) -> Optional[Tuple[str, str, List[UIElement]]]:
+        """最前面窗口的控件（整棵树）。没装 pyobjc 返回 None；没给权限时只有软件名。"""
+        n = native()
+        if n is None:
+            return None
+        pid, app = n.front_app()
+        if not pid:
+            return "", "", []
+        n.wake_web(pid, app)
+        win = n.front_window(pid)
+        if win is None:
+            return app, "", []
+        w, h = self.logical_size()
+        s, out = self._scale or 1.0, []
+        for k in n.walk(win, (w, h)):
+            x, y, bw, bh = k.box
+            out.append(UIElement(len(out) + 1, k.role, k.name, (round(x * s), round(y * s), round(bw * s), round(bh * s)),
+                                 sensitive=k.secure or is_sensitive_field(k.role, k.name), popup=k.popup, enabled=k.enabled,
+                                 multiline=k.multiline, value=k.value))
+        return app, n.window_title(win), out
+
     def foreground(self) -> Tuple[str, str]:
+        if native() is not None:
+            return self.foreground_info()
         app, title, _ = self._ax()
         return title, app
 
     def foreground_info(self) -> Tuple[str, str]:
         """只问前台应用名和窗口标题（不遍历元素、不截屏），0.3 秒内复用。"""
         now = time.monotonic()
-        if self._last_fg and now - self._last_fg[0] <= 0.3:
+        n = native()
+        if self._last_fg and now - self._last_fg[0] <= (0.05 if n is not None else 0.3):
             return self._last_fg[1]
         self._require()
+        if n is not None:
+            pid, app = n.front_app()
+            info = (n.window_title(n.front_window(pid)) if pid else "", app)
+            self._last_fg = (now, info)
+            return info
         try:
             r = subprocess.run(["osascript", "-e", FG_SCRIPT], capture_output=True, timeout=self.osascript_timeout)
             info = parse_fg_line(r.stdout.decode("utf-8", "replace")) if r.returncode == 0 else ("", "")
@@ -472,6 +529,178 @@ class MacOSBackend(DesktopBackend):
             self.q.cf.CFRelease(ev)
         return int(round(p.x * self._scale)), int(round(p.y * self._scale))
 
+    # -- 窗口和标签页（要 pyobjc；没有时返回 None / False，其余流程不变）
+    def scene(self) -> Optional[Scene]:
+        n = native()
+        if n is None or not n.trusted():
+            return None
+        sc, front = Scene(), self.front_hwnd()
+        for w in n.windows(MAX_WINDOWS):
+            info = WindowInfo(len(sc.windows) + 1, w.handle, w.title, w.app, w.minimized, w.handle == front)
+            sc.windows.append(info)
+            if any(b in w.app.lower() for b in n.BROWSERS) and not w.minimized:
+                for i, (_, name, on) in enumerate(n.tab_strip(w.el)):
+                    if name and len(sc.tabs) < MAX_TABS:
+                        sc.tabs.append(TabInfo(len(sc.tabs) + 1, w.handle, name, i, on, info.ref))
+        return sc
+
+    def _tab(self, tab):
+        """按清单找回那一页的控件：先看原来的位置，名字对不上再按名字找，仍不唯一就不动。"""
+        n, item = native(), native() and native().HANDLES.get(tab.hwnd)
+        if item is None:
+            return None
+        now = n.tab_strip(item[1])
+        if 0 <= tab.index < len(now) and tab_title(now[tab.index][1]) == tab.name:
+            return now[tab.index]
+        same = [t for t in now if tab_title(t[1]) == tab.name]
+        return same[0] if len(same) == 1 else None
+
+    def select_tab(self, tab) -> Optional[bool]:
+        n, hit = native(), self._tab(tab)
+        if n is None or hit is None:
+            return None
+        if hit[2]:
+            return True
+        n.press(hit[0])
+        return self._until(lambda: (self._tab(tab) or (0, 0, False))[2], 1.0)
+
+    def switch_tab(self, tab) -> Optional[bool]:
+        ok = self.select_tab(tab)
+        if not ok:
+            return ok
+        pid, el = native().HANDLES.get(tab.hwnd)
+        self._last_fg = self._last_ax = None
+        return native().raise_window(pid, el)
+
+    def close_tab(self, tab) -> Optional[bool]:
+        n, hit = native(), self._tab(tab)
+        if n is None or hit is None:
+            return None
+        el = n.HANDLES.get(tab.hwnd)[1]
+        before = len(n.tab_strip(el))
+        if not n.close_tab(hit[0]):
+            return None
+        return True if self._until(lambda: len(n.tab_strip(el)) == before - 1, 1.5) else None
+
+    def page_url(self, hwnd: int) -> str:
+        n = native()
+        item = n.HANDLES.get(hwnd) if n is not None else None
+        return n.web_url(item[1]) if item else ""
+
+    def window_op(self, win, op: str) -> bool:
+        n = native()
+        item = n.HANDLES.get(win.hwnd) if n is not None else None
+        if item is None:
+            return False
+        pid, el = item
+        self._last_fg = self._last_ax = None
+        if op == "go":
+            return n.raise_window(pid, el)
+        if op == "minimize":
+            n.set_attr(el, "AXMinimized", True)
+            return self._until(lambda: bool(n.attr(el, "AXMinimized")), 1.5)
+        if op == "close":      # 等同于点左上角的红点：有没保存的内容时程序自己会问
+            button = n.attr(el, "AXCloseButton")
+            return button is not None and n.press(button) and self._until(lambda: n.box_of(el) is None, 1.5)
+        if op not in ("maximize", "restore", "left", "right"):
+            return False
+        if n.attr(el, "AXMinimized"):
+            n.set_attr(el, "AXMinimized", False)
+        old = n.box_of(el)
+        if old is None:
+            return False
+        x, y, w, h = n.work_area(old)
+        if op == "restore":
+            want = self._old_box.pop(win.hwnd, None)
+            if want is None:
+                return not n.attr(el, "AXMinimized")
+        else:
+            self._old_box.setdefault(win.hwnd, old)
+            want = {"maximize": (x, y, w, h), "left": (x, y, w / 2, h), "right": (x + w / 2, y, w / 2, h)}[op]
+        n.put_window(el, *want)
+        n.raise_window(pid, el, 0.3)
+
+        def there():      # 有的软件有最小宽度，放不成正好一半：位置对了就算
+            b = n.box_of(el)
+            return b is not None and abs(b[0] - want[0]) <= 12 and abs(b[1] - want[1]) <= 12
+        return self._until(there, 1.0)
+
+    def pull_into_view(self) -> bool:
+        n = native()
+        if n is None:
+            return False
+        from AppKit import NSScreen
+        pid = n.front_app()[0]
+        el = n.front_window(pid) if pid and len(NSScreen.screens()) == 1 else None
+        b = n.box_of(el) if el is not None else None
+        if b is None or b[2] < 100 or b[3] < 75 or n.attr(el, "AXFullScreen"):
+            return False
+        x, y, w, h = n.work_area(b)
+        inside = max(0, min(b[0] + b[2], x + w) - max(b[0], x)) * max(0, min(b[1] + b[3], y + h) - max(b[1], y))
+        if inside >= 0.88 * b[2] * b[3]:
+            return False
+        nw, nh = min(b[2], w), min(b[3], h)
+        n.put_window(el, min(max(b[0], x), x + w - nw), min(max(b[1], y), y + h - nh), nw, nh)
+        time.sleep(0.15)
+        return True
+
+    def front_hwnd(self) -> int:
+        n = native()
+        pid = n.front_app()[0] if n is not None else 0
+        el = n.front_window(pid) if pid else None
+        return n.HANDLES.of(pid, el) if el is not None else 0
+
+    def front_box(self) -> Optional[Tuple[int, int, int, int]]:
+        n = native()
+        pid = n.front_app()[0] if n is not None else 0
+        el = n.front_window(pid) if pid else None
+        b = n.box_of(el) if el is not None else None
+        size = self.screen_size() if b else None
+        if b is None or size is None:
+            return None
+        s = self._scale or 1.0
+        return max(0, round(b[0] * s)), max(0, round(b[1] * s)), min(size[0], round((b[0] + b[2]) * s)), min(size[1], round((b[1] + b[3]) * s))
+
+    def force_quit(self, hwnd: int) -> bool:
+        """强制结束这个窗口的程序，并确认它真没了。访达和自己不碰。"""
+        n = native()
+        item = n.HANDLES.get(hwnd) if n is not None else None
+        app = n.NSRunningApplication.runningApplicationWithProcessIdentifier_(item[0]) if item else None
+        if app is None or str(app.bundleIdentifier() or "").startswith(("com.apple.finder", "com.apple.dock", "com.apple.loginwindow")) \
+                or n.is_self(str(app.localizedName() or ""), item[0]):
+            return False
+        app.forceTerminate()
+
+        def gone():
+            try:
+                os.kill(item[0], 0)
+                return False
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                return False
+        return self._until(gone, 3.0)
+
+    def user_idle_ms(self) -> Optional[int]:
+        """用户多久没动真实键鼠。刚才最后一下是自己发的，就说不准，当没人在用。"""
+        try:
+            q = self.q
+            idle = q.cg.CGEventSourceSecondsSinceLastEventType(1, 0xFFFFFFFF)      # 1 = 硬件事件，0xFFFFFFFF = 任何输入
+        except (OSError, AttributeError, BackendUnavailable):
+            return None
+        if q.posted_at and time.monotonic() - q.posted_at <= idle + 0.05:
+            return 60_000
+        return int(idle * 1000)
+
+    @staticmethod
+    def _until(ok, timeout: float) -> bool:
+        end = time.monotonic() + timeout
+        while not ok():
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.03)
+        return True
+
     # -- 急停
     def _ensure_watch(self):
         if self._watch is not None and self._watch.is_alive():
@@ -494,8 +723,12 @@ class MacOSBackend(DesktopBackend):
         self._watch_stop.set()
 
     # -- drive：Quartz 事件
+    _held = 0      # 点的时候按住的修饰键
+
     def _mouse_event(self, etype: int, x: float, y: float, button: int = 0, clicks: int = 1):
         ev = self.q.cg.CGEventCreateMouseEvent(None, etype, self._to_points(x, y), button)
+        if ev and self._held:
+            self.q.cg.CGEventSetFlags(ev, self._held)
         if ev and clicks > 1:
             self.q.cg.CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, clicks)
         self.q.post(ev)
@@ -548,7 +781,13 @@ class MacOSBackend(DesktopBackend):
         v = cmd.verb
         if v in ("click", "double", "focus"):
             x, y = (cmd.x, cmd.y) if cmd.has_point else self._here()
-            self._click(x, y, cmd.button, 2 if v == "double" else 1)
+            self._held = 0
+            for k in cmd.keys or ():
+                self._held |= FLAG_MASK.get(k.lower(), 0)
+            try:
+                self._click(x, y, cmd.button, 2 if v == "double" else 1)
+            finally:
+                self._held = 0
             return f"Quartz {v} @ {x},{y}"
         if v == "move":
             self._mouse_event(EV_MOVED, cmd.x, cmd.y)
@@ -556,9 +795,11 @@ class MacOSBackend(DesktopBackend):
         if v == "drag":
             self._mouse_event(EV_MOVED, cmd.x, cmd.y)
             self._mouse_event(EV_LEFT_DOWN, cmd.x, cmd.y)
-            for t in (0.25, 0.5, 0.75, 1.0):
-                self._mouse_event(EV_LEFT_DRAGGED, cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t)
-                time.sleep(0.02)
+            time.sleep(0.12)      # 访达等软件要按住一小会儿才认成拖动
+            for i in range(1, 13):
+                self._mouse_event(EV_LEFT_DRAGGED, cmd.x + (cmd.x2 - cmd.x) * i / 12, cmd.y + (cmd.y2 - cmd.y) * i / 12)
+                time.sleep(0.012)
+            time.sleep(0.1)
             self._mouse_event(EV_LEFT_UP, cmd.x2, cmd.y2)
             return f"Quartz drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
         if v == "scroll":

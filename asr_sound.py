@@ -11,6 +11,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
+import where
+
 ROOT = Path(__file__).resolve().parent
 SAME, RARE, PAIR = 0.90, 0.80, 0.80   # 至少多像：听到的是真单词 / 不是单词 / 两三个词连起来
 MARGIN = 0.07                          # 比第二像的名字至少多这么多
@@ -37,7 +39,7 @@ _LETTERS = [(a, b.split()) for a, b in (x.split(":") for x in (
 @lru_cache(maxsize=1)
 def _lexicon() -> bytes:
     data = b""
-    for p in [*sorted((ROOT / "models").glob("*/lexicon-us-en.txt"))[:1], ROOT / "assets" / "lexicon-names.txt"]:
+    for p in [where.en_lexicon(), ROOT / "assets" / "lexicon-names.txt"]:
         try:
             data += b"\n" + p.read_bytes().replace(b"\r", b"")
         except OSError:

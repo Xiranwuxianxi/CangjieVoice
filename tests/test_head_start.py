@@ -125,6 +125,43 @@ class StalledConnectionTests(unittest.TestCase):
             self.assertEqual(self.t.stalls, 2)
             self.assertEqual(s.bodies, [b"{}"] * 4)
 
+    def test_one_slow_answer_is_overtaken(self):
+        """偶尔卡住的那一次：另问一份，谁先回用谁；卡过一次也不会让后面几次跟着多等。"""
+        with mock.patch.object(deepseek, "HEDGE_MIN_S", 0.2), Stalling(0) as s:
+            for _ in range(3):
+                self.ask(s.url)
+            s.silent = s.seen + 1
+            t0 = time.time()
+            self.assertEqual(self.ask(s.url), b"ok")
+            self.assertLess(time.time() - t0, 1.0)
+            self.assertEqual(self.t.stalls, 1)
+            self.assertEqual(self.t.waiting_s(), 0.0)
+            self.assertLess(self.t._waits(next(iter(self.t._took)), 60)[0], 0.5)
+
+    def test_another_model_answers_when_one_jams(self):
+        """卡的常常是那个型号自己：补问的那份换备用型号；刚卡过的一会儿里直接先问备用的。"""
+        a, b = b'{"model": "main-1", "x": 1}', b'{"model": "spare-2", "x": 1}'
+        self.t.spare["main-1"] = "spare-2"
+        with mock.patch.object(deepseek, "HEDGE_MIN_S", 0.1), Stalling(0) as s:
+            go = lambda: self.t.post(s.url, a, {}, 60.0).finish(True)      # noqa: E731
+            go()
+            s.silent = s.seen + 1
+            go()
+            self.assertEqual(s.bodies, [a, a, b])
+            go()
+            self.assertEqual(s.bodies[3:], [b])
+            with mock.patch.object(deepseek, "JAMMED_S", 0.0):
+                go()
+            self.assertEqual(s.bodies[4:], [a])
+
+    def test_first_answer_still_counts_after_asking_again(self):
+        with mock.patch.object(deepseek, "HEDGE_MIN_S", 0.1), Stalling(0) as s:
+            self.ask(s.url)
+            s.delay = 0.35
+            t0 = time.time()
+            self.assertEqual(self.ask(s.url), b"ok")
+            self.assertLess(time.time() - t0, 0.44)      # 用的是先问的那一份，不是从头再等
+
     def test_gives_up_soon_when_network_is_dead(self):
         with mock.patch.object(deepseek, "WAITS_FAST", (0.1, 0.1, 0.2)), Stalling(0) as s:
             self.ask(s.url)

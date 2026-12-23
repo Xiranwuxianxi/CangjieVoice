@@ -345,7 +345,7 @@ class EarlyRecognitionTests(unittest.TestCase):
         def fake(_rec, x):
             calls.append(len(x))
             return f"第{len(calls)}次"
-        s.got_speech = lambda seg, waited, ended_at=None, ready=None: heard.append(ready)
+        s.got_speech = lambda seg, waited, ended_at=None, ready=None, sure=False: heard.append(ready)
         with mock.patch.object(engine, "transcribe", fake):
             for i in range(chunks):
                 s.process_chunk(np.zeros(1600, np.float32), now=float(i))
@@ -377,6 +377,7 @@ class EarlyRecognitionTests(unittest.TestCase):
     def test_tells_the_brain_when_speech_starts_and_pauses(self):
         s = self.make({8: [(1600, 8000)]}, {6: [(1600, 8000)]})
         s.vad.is_speech_detected = lambda: 2 <= s.vad.i < 8
+        s.settings.update({"attention": "everything"})
         q = s.subscribe()
         self.run_all(s, 9)
         got = [e["stage"] for e in list(q.queue) if e["type"] == "hear"]

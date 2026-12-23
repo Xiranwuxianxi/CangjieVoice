@@ -12,6 +12,8 @@ import struct
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple
 
+import where
+
 COMMON_NAMES = tuple(x.strip() for x in """
 GitHub, Kaggle, LeetCode, ModelScope, YouTube, ChatGPT, Claude, Claude Code, Codex, VS Code, Visual Studio Code, Docker,
 Hugging Face, Notion, Cursor, Bilibili, Gemini, Google, Chrome, WorkBuddy, Python, Twitter, Spotify, Excel, Word, PDF, Submit,
@@ -99,12 +101,10 @@ def _lexicon() -> bytes:
     global _words
     if _words is None:
         _words = b""
-        for p in sorted((Path(__file__).resolve().parent / "models").glob("*/lexicon-us-en.txt")):
-            try:
-                _words = b"\n" + b"\n".join(ln.split(b" ", 1)[0].lower() for ln in p.read_bytes().splitlines()) + b"\n"
-                break
-            except OSError:
-                continue
+        try:
+            _words = b"\n" + b"\n".join(ln.split(b" ", 1)[0].lower() for ln in where.en_lexicon().read_bytes().splitlines()) + b"\n"
+        except OSError:
+            pass
     return _words
 
 

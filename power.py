@@ -29,6 +29,8 @@ def parse(text: str) -> str:
 def run(what: str, call=None) -> Optional[str]:
     """执行；返回要说的话，做不了返回 None。"""
     call = call or (lambda args: subprocess.run(args, capture_output=True, timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode)
+    if sys.platform == "darwin":
+        return _mac(what)
     if not sys.platform.startswith("win"):
         return None
     if what == "lock":
@@ -43,3 +45,14 @@ def run(what: str, call=None) -> Optional[str]:
         return "" if call(["shutdown", "/l"]) == 0 else None
     ok = call(["shutdown", "/s" if what == "off" else "/r", "/t", str(DELAY_S)]) == 0
     return f"{DELAY_S} 秒后{NAMES[what]}，反悔就说取消{NAMES[what]}。" if ok else None
+
+
+def _mac(what: str) -> Optional[str]:
+    import macsys
+    if what == "cancel":
+        return "取消了，不关了。" if macsys.cancel() else "本来就没有要关机。"
+    if what in ("lock", "sleep"):
+        getattr(macsys, what)()
+        return "锁上了。" if what == "lock" else ""
+    macsys.leave(what, 1.5 if what == "logout" else DELAY_S)
+    return "" if what == "logout" else f"{DELAY_S} 秒后{NAMES[what]}，反悔就说取消{NAMES[what]}。"

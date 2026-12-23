@@ -20,9 +20,9 @@ MAX_LEN = 48
 MAX_TYPE_LEN = 240  # 语音打字口令允许更长内容（如邮箱、地址、一整句话）
 
 RETYPE_WINDOW_S = 60.0
-_EDITOR = re.compile(r"notepad|typora|obsidian|sublime|markdown|wordpad|onenote|\bcode\b|cursor|idea|pycharm|webstorm|devenv", re.I)
+_EDITOR = re.compile(r"notepad|textedit|typora|obsidian|sublime|markdown|wordpad|onenote|\bcode\b|cursor|idea|pycharm|webstorm|devenv", re.I)
 
-_CHAT = re.compile(r"weixin|wechat|wxwork|qq(?!browser|music|live)|tim\b|dingtalk|feishu|lark|telegram|discord|slack|teams", re.I)
+_CHAT = re.compile(r"weixin|wechat|wxwork|企业微信|qq(?!browser|music|live)|tim\b|dingtalk|feishu|lark|telegram|discord|slack|teams", re.I)
 
 _MULTI_STEP = re.compile(
     r"然后|并且|接着|随后|之后|以后再|再然后|同时|而且|顺便|完了|最后|首先|先.+再|[，,；;。].*\S"
@@ -102,12 +102,12 @@ class InstantRouter:
 
         writing = bool(proc) and not browser and (bool(everyday.place(proc, False, False, title)) or bool(_EDITOR.search(proc)))
         # 日常动作表（整句就是一个动作，先认它：“最后一个标签页”“改成斜体”不能被下面的规则当成别的）
-        if not mac and len(raw) <= MAX_LEN:
+        if len(raw) <= MAX_LEN:
             spot = everyday.place(proc, browser, _is_file_manager(proc, title), title)
             said = _PREFIX.sub("", raw)
             move = everyday.find(re.sub(r"[\s。.!！?？~～]+$", "", said).lower(), spot) or everyday.find(_SUFFIX.sub("", said).strip().lower(), spot)
-            if move is not None:
-                return InstantMatch(move.label, move.dsl)
+            if move is not None and (keys := everyday.mac_dsl(move.label, proc or "") if mac else move.dsl):
+                return InstantMatch(move.label, keys)
 
         # ---- 极速语音打字 / 替换输入框（允许较长文本，优先于 MAX_LEN 与 _MULTI_STEP 截断）
         tm = re.match(

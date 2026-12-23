@@ -125,6 +125,69 @@ class ToolFormatTests(unittest.TestCase):
         p = LineParser(1000, 1000, "norm1000", table("甲"))
         self.assertEqual(p.feed('<｜DSML｜ invoke name="click #1\n') + p.finish(truncated=True), [])
 
+    def qwen(self, text):
+        p, out = LineParser(1000, 1000, "norm1000", table("甲", "乙")), []
+        for ch in (text[i:i + 5] for i in range(0, len(text), 5)):
+            out += p.feed(ch)
+        return [c.to_dsl() for c in out + p.finish()], p.errors
+
+    def test_other_tool_format(self):
+        """千问写的 <tool_call> 原来整段认不出来：说了三遍，一步没动。"""
+        call = lambda name, **kw: "<tool_call>\n<function=" + name + ">\n" + "".join(f"<parameter={k}>\n{v}\n</parameter>\n" for k, v in kw.items()) + "</function>\n</tool_call>"  # noqa: E731
+        for text, want in ((call("open", url="https://a.test/?q=猫"), 'open "https://a.test/?q=猫"'), (call("open", arg="https://a.test"), 'open "https://a.test"'),
+                           (call("computer_use", action="key", text="cmd+l"), "press cmd+l"), (call("computer_use", action="type", text="你好"), 'type "你好"'),
+                           ('<tool_call>\n{"commands": ["press enter"]}\n</tool_call>', "press enter"),
+                           ('<tool_call>\n{"name": "open", "arguments": {"url": "https://a.test"}}\n</tool_call>', 'open "https://a.test"')):
+            self.assertEqual(self.qwen(text)[0], [want], text)
+        from desktop.dsl import _call_lines
+        self.assertEqual(_call_lines(call("click", element_id="2")), ["click #2"])
+        self.assertEqual(self.qwen("<tool_call>\npress enter\n</tool_call>")[0], ["press enter"])
+        got, errors = self.qwen("<tool_call>\n<function=open>\n")
+        self.assertEqual((got, len(errors)), ([], 1))      # 没写完：不做，但记下来，好让它重来
+        self.assertEqual(_call_lines(call("go", target="T2")), ["go T2"])
+
+    def test_made_up_clicks_are_not_done(self):
+        call = "<tool_call>\n<function=click>\n<parameter=x>\n500\n</parameter>\n<parameter=y>\n300\n</parameter>\n</function>\n</tool_call>"
+        self.assertEqual(self.qwen(call)[0], [])                                  # 没写点的是什么：位置是编的
+        self.assertEqual(self.qwen("press enter\n\n" + call.replace("click", "wait"))[0], ["press enter"])   # 命令后面拖着的一段不算
+        self.assertEqual(self.qwen(call.replace("click", "computer_use").replace("=x>\n500", "=action>\nleft_click"))[0], [])
+        self.assertEqual(self.qwen('<tool_call>\n<function=open>\n<parameter=url>\nhttps://a.te')[0], [])   # 没写完的不做
+
+    def test_real_request_is_never_answered_with_nothing_to_do(self):
+        for reply in ("用户想看视频，我先看看屏幕。", "", "<tool_call>\n<dummy>none</dummy>", "[屏幕有变化（heartbeat，MAD=0.00）]"):
+            planner = FakePlanner([reply] * 9)
+            planner.use_spare = mock.Mock()
+            r = DesktopRunner(FakeBackend(), planner=planner, mode="drive", instant=False, max_rounds=9, input_guard_ms=0, text_first="off")
+            rep = r.run("我要看猫的视频")
+            said = fast_chat._report_text(rep, "好的，已经处理好了。")
+            self.assertNotIn("没有需要执行", said)
+            self.assertIn("不是你说错了", said)
+            self.assertEqual(rep.rounds, 3)
+            planner.use_spare.assert_called()
+
+    def test_recovers_after_prose_empty_or_wait(self):
+        for reply in ("我来帮你打开。", "", "wait 0.1"):
+            r = DesktopRunner(FakeBackend(), planner=FakePlanner([reply, 'done "好了，在看了。"']), mode="drive", instant=False, max_rounds=4,
+                              input_guard_ms=0, text_first="off")
+            self.assertEqual(r.run("我要看猫的视频").done, "好了，在看了。", reply)
+
+    def test_spare_answers_next(self):
+        from desktop.deepseek import KeepAliveTransport
+        t, body = KeepAliveTransport(), b'{"model": "a", "x": 1}'
+        self.assertFalse(t.use_spare("a"))
+        t.spare["a"] = "b"
+        self.assertTrue(t._bodies(body)[0].startswith(b'{"model": "a"'))
+        self.assertTrue(t.use_spare("a"))
+        self.assertTrue(t._bodies(body)[0].startswith(b'{"model": "b"'))
+
+    def test_unread_reply_is_kept_for_review(self):
+        rep = SimpleNamespace(results=[], parse_errors=[["我来帮你看看", "未知命令"]], dropped=["cli"], route="planner", rounds=3, extra={}, timing={})
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"AV_HISTORY_DIR": d}):
+            fast_chat._trace_desktop("看猫", "看猫", rep, "没弄成")
+            text = next(Path(d).glob("desktop-*.jsonl")).read_text(encoding="utf-8")
+        self.assertIn("我来帮你看看", text)
+        self.assertIn("没写完", text)
+
     def test_unreadable_round_is_retried_not_reported_done(self):
         r = DesktopRunner(FakeBackend(), planner=FakePlanner(["我来帮你点一下那个按钮", 'done "好了。"']), mode="drive",
                           instant=False, max_rounds=4, input_guard_ms=0, text_first="off")
@@ -209,6 +272,15 @@ class RightTargetTests(unittest.TestCase):
                            ("我想看那个人民大会堂吃饭的视频", "人民大会堂吃一顿多少钱"), ("我想看人民大会堂吃饭的视频", "人民大会堂吃一顿多少钱"), ("不是这个，我要的是形容词副词那个", "chapter 4形容词副词 · 屠鸭计划听力"), ("给他发消息说明天开会", "发送消息"),
                            ("点击这个排查拉 doc 弹窗。", "排查 Nano Dock 无法打开")):
             self.assertFalse(phonetic.near_miss(said, name), (said, name))
+
+    def test_letters_heard_as_chinese(self):
+        sounds = {"青": "qing", "茶": "cha", "山": "shan", "爱": "ai", "抚": "fu", "视": "shi", "频": "pin", "专": "zhuan", "辑": "ji", "冬": "dong", "雪": "xue"}
+        with mock.patch.object(phonetic, "_table", sounds):
+            for said in ("我要看青茶山爱抚的视频", "我要看这个青茶山爱抚的视频"):
+                self.assertIn("青茶山if", phonetic.respell(said, "青茶山IF 视频专辑 - 哔哩哔哩"))
+                self.assertFalse(phonetic.near_miss(said, "青茶山IF 视频专辑 - 哔哩哔哩"))
+            for said, name in (("我要看青茶山视频", "青茶山IF 视频专辑"), ("爱抚小猫", "青茶山IF 视频专辑"), ("打开冬季度报表", "雪季度报表")):
+                self.assertEqual(phonetic.respell(said, name), said)
 
     def run_with(self, *rounds, text="打开雪季度报表", opens=""):
         b = FakeBackend()

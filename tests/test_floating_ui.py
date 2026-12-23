@@ -67,7 +67,7 @@ class FloatingUiHooksTest(unittest.TestCase):
         self.assertIn('tw.call("pointer_inside")', script)
         self.assertIn("|| writing()", script)                              # 正在打字不收
         src = (ROOT / "app" / "src-tauri" / "src" / "main.rs").read_text("utf-8")
-        self.assertIn("generate_handler![place, pointer_inside]", src)
+        self.assertRegex(src, r"generate_handler!\[\s*place,\s*pointer_inside\b")
 
     def test_mode_names_without_parenthetical_annotation(self):
         self.assertIn("极速直连模式", self.html)

@@ -216,7 +216,7 @@ class HotwordTests(unittest.TestCase):
             cfg = td / "settings.json"
             svc = make_svc(td, settings_path=cfg)
             # 另一个进程/命令行写入热词后，ASR 流程会 reload 并立刻生效
-            SettingsStore(cfg, persist=True).update({"hotwords": {"廖云": "药灵"}})
+            SettingsStore(cfg, persist=True).update({"hotwords": {"廖云": "药灵"}, "attention": "everything"})     # 这里只测热词，不挑话
             svc.listeners["CangjieVoice"] = 1
             svc.last_listen = time.time()
             seg = np.full(4000, 0.2, np.float32)
@@ -261,7 +261,7 @@ class BrainModeServerTests(unittest.TestCase):
                 proc = FakeProcess.created[0]
                 self.assertEqual(proc.args[0], sys.executable)
                 self.assertTrue(str(proc.args[1]).endswith("fast_chat.py"))
-                self.assertEqual(list(proc.args[2:]), ["--agent", "CangjieVoice"])
+                self.assertEqual(list(proc.args[2:4]), ["--agent", "CangjieVoice"])
                 if sys.platform == "win32":
                     self.assertEqual(proc.kwargs.get("creationflags"), subprocess.CREATE_NO_WINDOW)
 
@@ -335,7 +335,7 @@ class BrainModeServerTests(unittest.TestCase):
 
 
 class DocsAndUiTests(unittest.TestCase):
-    FILES = ["app/ui/index.html", "app/ui/settings.html", "README.md", "skill/agent-voice/SKILL.md"]
+    FILES = ["app/ui/index.html", "app/ui/settings.html", "README.zh-CN.md", "skill/agent-voice/SKILL.md"]
 
     def test_mode_names_present_without_parenthetical_annotation(self):
         for rel in self.FILES:
@@ -353,7 +353,7 @@ class DocsAndUiTests(unittest.TestCase):
         self.assertIn("语音热词/人名纠偏", settings)
         self.assertIn('method: "PATCH"', settings)
         self.assertIn("parseHotwords", settings)
-        for rel in ("README.md", "skill/agent-voice/SKILL.md"):
+        for rel in ("README.zh-CN.md", "skill/agent-voice/SKILL.md"):
             text = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn("语音热词/人名纠偏", text)
             self.assertIn("av hotword", text)

@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parent
 URL = os.environ.get("AV_URL", "http://127.0.0.1:8765")
 sys.path.insert(0, str(ROOT))
 import history  # noqa: E402  同目录、只用标准库
+import where  # noqa: E402
 
 _HTTP_LOCAL = threading.local()
 
@@ -160,13 +161,13 @@ def ensure_server():
         cmd = [str(app)]  # 有悬浮窗就启动悬浮窗，由它拉起语音服务
     else:
         py = find_venv_python()
-        cmd = [str(py), "-X", "faulthandler", str(ROOT / "server.py"), "--log", str(ROOT / "server.log")]
+        cmd = [str(py), "-X", "faulthandler", str(ROOT / "server.py"), "--log", str(where.LOG)]
     launch_detached(cmd)
     for _ in range(120):
         time.sleep(0.5)
         if alive():
             return
-    sys.exit("CangjieVoice 服务启动失败，见 " + str(ROOT / "server.log"))
+    sys.exit("CangjieVoice 服务启动失败，见 " + str(where.LOG))
 
 
 def out(s):

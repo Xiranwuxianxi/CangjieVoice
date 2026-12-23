@@ -24,6 +24,7 @@ import numpy as np
 import sounddevice as sd
 
 import engine
+import where
 
 SENT_END = re.compile(r"([。！？!?；;\n]|[，,](?=.{12,}))")  # 句末切分；长句在逗号处也切
 
@@ -99,15 +100,15 @@ def agent_openai(text: str, history: list):
 
 
 # ---------------- 播放器 ----------------
-OUT_BLOCK, OUT_LATENCY = 512, 0.08      # 每次交给声卡多少、声卡里最多压多少秒：压得越多，叫停之后越要拖着说完
+OUT_BLOCK, OUT_LATENCY = 512, 0.12      # 每次交给声卡多少、声卡里最多压多少秒：压得越多，叫停之后越要拖着说完
 
 
 class Player:
     """往扬声器推音频；out_path 不为空时改为写文件（无声测试用）。
 
-    pause()/resume()：先别出声，但没说完的留着；接着说时倒回一点点，不从半个字开始。"""
+    pause()/resume()：先别出声，但没说完的留着；接着说时倒回一点点；倒多了，听着像在重复。"""
 
-    REWIND, PAUSE_MAX = 0.25, 6.0      # 接着说时倒回多少秒；最多停多久（麦克风那边出了岔子也不会一直哑着）
+    REWIND, PAUSE_MAX = 0.06, 6.0      # 接着说时倒回多少秒；最多停多久（麦克风那边出了岔子也不会一直哑着）
     paused, paused_n = False, 0
     past = np.zeros(0, np.float32)     # 刚放过的一小段
 
@@ -261,18 +262,12 @@ class Voice:
     @classmethod
     def en_words(cls) -> set:
         if cls._en is None:
-            for rel in (
-                ("matcha-icefall-zh-en", "lexicon-us-en.txt"),
-                ("kokoro-multi-lang-v1_1", "lexicon-us-en.txt"),
-            ):
-                f = engine.M.joinpath(*rel)
-                if f.exists():
-                    cls._en = {l.split(" ", 1)[0].lower() for l in f.read_text("utf-8").splitlines() if l.strip()}
-                    if rel[0] == "matcha-icefall-zh-en" and engine.NAMES_LEXICON.is_file():
-                        cls._en |= {l.split(" ", 1)[0] for l in engine.NAMES_LEXICON.read_text("utf-8").splitlines() if l.strip()}
-                    break
-            else:
-                cls._en = set()
+            cls._en = set()
+            f = where.en_lexicon()
+            if f.is_file():
+                cls._en = {l.split(" ", 1)[0].lower() for l in f.read_text("utf-8").splitlines() if l.strip()}
+                if engine.NAMES_LEXICON.is_file():
+                    cls._en |= {l.split(" ", 1)[0] for l in engine.NAMES_LEXICON.read_text("utf-8").splitlines() if l.strip()}
         return cls._en
 
     @staticmethod
@@ -303,8 +298,9 @@ class Voice:
         s = re.sub(r"\s*(?:—+|–|…+|\.{3,})\s*(?=[\w])", "，", s)     # 破折号、省略号当逗号停一下
         s = re.sub(r"[—–]+\s*$", "。", s)
         s = re.sub(r"(?<=[A-Za-z0-9])\.(?=[A-Za-z])", " dot ", s)  # notes.txt → notes dot txt
+        s = re.sub(r"(?<=[A-Za-z])[-_](?=[A-Za-z0-9])|(?<=[0-9])[-_](?=[A-Za-z])", " ", s)  # Seek-v4.1-flash：连着写会被当成一个不认识的词跳过
         for k, v in {
-            "todo": "to do", "json": "jason", "github": "git hub", "README": "read me", "npm": "N P M",
+            "todo": "to do", "Wi-Fi": "wifi", "WiFi": "wifi", "json": "jason", "github": "git hub", "README": "read me", "npm": "N P M",
             "CangjieVoice": "仓颉 Voice", "OpenCode": "Open Code", "DeepSeek": "Deep Seek",
             "OpenAI": "Open A I", "ChatGPT": "Chat G P T", "VS Code": "V S Code", "VSCode": "V S Code",
             "TypeScript": "Type Script", "JavaScript": "Java Script", "NumPy": "Num Pie",

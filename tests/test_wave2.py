@@ -1325,7 +1325,8 @@ class TestThreePlatformContract(unittest.TestCase):
         self.assertTrue(els[0].sensitive)
         b = bmac.MacOSBackend()
         done = types.SimpleNamespace(stdout="Finder\t文稿\n".encode("utf-8"), returncode=0)
-        with mock.patch.object(bmac, "IS_MACOS", True), mock.patch.object(bmac.subprocess, "run", return_value=done) as run:
+        with mock.patch.object(bmac, "IS_MACOS", True), mock.patch.object(bmac, "native", return_value=None), \
+                mock.patch.object(bmac.subprocess, "run", return_value=done) as run:
             self.assertEqual(b.foreground_info(), ("文稿", "Finder"))
             self.assertEqual(b.foreground_info(), ("文稿", "Finder"))
             self.assertEqual(run.call_count, 1)  # 0.3 秒内复用

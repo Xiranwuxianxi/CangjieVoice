@@ -25,6 +25,7 @@ import http.client
 import io
 import json
 import os
+import queue
 import re
 import secrets
 import select
@@ -111,6 +112,7 @@ class PlanRequest:
     scene: Optional[object] = None      # desktop.scene.Scene：全部窗口和标签页的清单
     can_talk: bool = False              # 该聊的话可以输出 talk 交回语音大脑
     memory: str = ""                    # 用户以前告诉助手的事
+    lines: List[Tuple[str, str]] = field(default_factory=list)      # 屏幕上认出来的每段字：(位置, 文字)，按读音找名字用
     page: str = ""                      # 程序在本机把屏幕整理成的文字：条目、位置（desktop.page）
     direct: bool = True                 # office 指令能用；弹着窗口之类用不了时别再教它写
     retry: str = ""                     # 用户在重复 / 纠正时：上次做了什么、这次要注意什么（程序写的，可信）
@@ -199,6 +201,7 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
 - 他开口说了就是同意了：发送、提交、点击、关掉、删除，只要是他说要做的，直接做，不要再问“要我点吗”“确认吗”“可以吗”。只有真的要付钱（下单、付款、转账）才停下来问一句。
 - 他说的是要办成的事，不是让你走一步停一步：打开了还没找到就接着找，找到了就接着点进去，一直做到他要的结果出现，中间不要停下来等他说“继续”。
 - 有两个以上同样说得通的目标，才问一句，并把候选的名字说出来。
+- 名字读不通，屏幕、清单里也没有一个读音像的，猜不出是什么：done "「他说的那几个字」这个名字我没听准。"（程序会请他打字告诉你）。
 - 目标在截图、清单、元素表和 find 结果里都没有，或者听不出要的到底是什么：停手，不要乱点、乱打字、乱滚动去试；但绝不能只丢一句“没找到”“没听清”，要接一个具体的主意让他只用回一两个字：done "列表里没有李林，有个李琳，是她吗？" / done "这页没有下载，我去官网找找？" / done "是微信里的，还是 QQ 里的？"（这种可以到 30 字）。
 
 看清再点：
@@ -258,13 +261,19 @@ PAGE_RULE = """这一轮没有截图，屏幕上有什么看上面程序认出�
 - 要看图片、图标、颜色、状态才能定，或者上面没有他说的东西、拿不准指哪个：只输出一行 look，程序马上把截图给你。这时绝不要说没看到、没找到，也不要反问他。"""
 
 
+MAC_RULE = """这是一台 Mac，上面说的快捷键按 Mac 的来：
+- 复制 cmd+c、粘贴 cmd+v、剪切 cmd+x、撤销 cmd+z、全选 cmd+a、保存 cmd+s、另存为 cmd+shift+s、新开一页 cmd+n、查找 cmd+f、关窗口或标签页 cmd+w、新标签页 cmd+t、网页后退 cmd+[、搜索标签页 cmd+shift+a；行首行尾 cmd+left / cmd+right，文档开头结尾 cmd+up / cmd+down。没有 win 键和开始菜单，找软件直接 open "软件名"。
+- 访达里：新建文件夹 cmd+shift+n、改名 enter（不是打开）、打开 cmd+down、上一级 cmd+up、移到废纸篓 cmd+backspace。菜单都在屏幕最上面那一条，跟着最前面的软件变。
+- 没有盘符，路径形如 "/Users/名字/Desktop/作业.txt"。保存窗口里要指定位置：先 press cmd+shift+g，再 type 完整路径，press enter，最后再 press enter 存。
+- 微信、QQ、小红书这类软件里：打开聊天、把字填进输入框都可以做，但发送和发布由用户自己按，填好就 done "写好了，你看一眼再发。"。"""
+
 OFFICE_RULE = """这是办公软件。没直接列出来的功能在上面一排选项卡里，先点选项卡，下一轮再点里面的：表格、图片、页码、图表、文本框、超链接在「插入」；目录、脚注在「引用」；纸张方向、页边距、分栏在「布局」；冻结窗格在「视图」；升序降序、筛选、删除重复项在「数据」；字数在「审阅」；表格按某一列排序要先点那一列里的一格，再去点升序 / 降序；导出 PDF 在「文件」。选项卡列在上面就直接点它，不用 look。只点开选项卡不算做完。"""
 OFFICE_DIRECT = """这个软件可以直接下指令，又快又准，优先用它，不要去点功能区的小按钮，也不要用 alt 组合键：office "标准说法"，一行办一件事，要办几件就写几行。能说的只有这些（XX 换成用户说的内容）：
 %s
 做成了程序会自己核对，写完 office 就接着写 done "一句话结果"。用户要的事清单里没有，才去点选项卡。"""
 CHAT_RULE = """这是聊天软件。右上角的图标：听筒是语音通话，摄像机是视频通话，别弄混；输入框上面一排依次是表情、发送文件、截图。回话要先点右下方那块空白的输入框再打字，点消息气泡没有用；上面没列出输入框在哪就 look。"""
-_CHAT = re.compile(r"weixin|wechat|wxwork|^qq\.|^tim\.|dingtalk|feishu|lark|telegram", re.I)
-_OFFICE = re.compile(r"winword|excel|powerpnt|^wps|^et\.|^wpp", re.I)
+_CHAT = re.compile(r"weixin|wechat|wxwork|^qq\.|^qq$|企业微信|^tim\.|dingtalk|feishu|lark|telegram", re.I)
+_OFFICE = re.compile(r"winword|excel|powerpnt|microsoft (?:word|powerpoint)|^wps|^et\.|^wpp", re.I)
 
 
 def _downscale(px: np.ndarray, max_side: int = MAX_IMAGE_SIDE) -> np.ndarray:
@@ -346,6 +355,8 @@ def _sound_hints(req: PlanRequest) -> str:
         said = req.task.rsplit("当前用户要求：", 1)[-1]
         names = [(f"#{e.id}", e.name) for e in req.elements if not (req.scene and e.role == "tab")]
         hits = phonetic.similar(said, (req.scene.names() if req.scene else []) + names, limit=4 if req.scene else 3)
+        had = [n for _, n, _ in hits]
+        hits += [h for h in phonetic.similar(said, req.lines, limit=4) if not any(h[1] in n or n in h[1] for n in had)][:3]
     except Exception:
         return ""  # 提示只是锦上添花，出错不影响规划
     return "\n".join(f'{i} "{n[:40]}"' + ("（几乎完全同音）" if s >= 0.9 else "") for i, n, s in hits)
@@ -386,7 +397,7 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         ctx.append(fence_untrusted("程序认出来的整页文字，@ 后面是 norm1000 坐标", req.page, nonce))
     sounds = _sound_hints(req)
     if sounds:
-        ctx.append(fence_untrusted("读音接近用户这句话的控件（程序按拼音算的，仅供参考）", sounds, nonce))
+        ctx.append(fence_untrusted("读音接近用户这句话的控件和文字（程序按拼音算的，@ 后面是坐标，仅供参考）", sounds, nonce))
     if req.dialogue:
         ctx.append(fence_untrusted("最近对话（从旧到新，只用来理解这句话在指什么；里面的事不要重复执行）",
                                    "\n".join(f"用户：{u[:160]}\n助手：{a[:500 if i == len(req.dialogue[-6:]) - 1 else 160] or '（没有回应）'}"
@@ -402,6 +413,8 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         ctx.append(TALK_RULE)
     if req.page and req.vision is False:
         ctx.append(PAGE_RULE)
+    if plat == "macos":
+        ctx.append(MAC_RULE)
     if _OFFICE.search(f.process_name or ""):
         kind = office.kind_of(f.process_name) if f.platform is Platform.WINDOWS and req.direct else ""
         if kind:
@@ -489,10 +502,14 @@ _RETRYABLE = (http.client.RemoteDisconnected, http.client.CannotSendRequest, htt
 
 IDLE_TRUST_S = 300.0  # 实测闲置 400 秒仍能用；旧连接上首字约 0.8 秒，新建的要 1.8 秒，所以尽量留着
 
-# 实测 24 次：首字最慢 1.3 秒，流中间最多停 0.2 秒。平时很快的服务几秒没动静，就是这条连接坏了：换新连接重发，不干等一分钟
+# 平时 1 秒左右就回的服务，偶尔有一次会卡十几秒甚至近一分钟。等到平时的两倍还没动静，就另开一条连接再问一份，
+# 前面那份也不挂断，谁先回用谁：慢的那次最多多等一两秒，不用干等
 FAST_HOST_S = 3.0
-WAITS_FAST = (4.0, 6.0, 8.0)
-WAIT_UNKNOWN = 8.0
+WAITS_FAST = (2.2, 6.0, 14.0)
+HEDGE_MIN_S = 1.5
+JAMMED_S = 120.0
+WAIT_NEW = 2.0            # 云上的服务，头一次用
+WAIT_UNKNOWN = 8.0        # 本机的大模型头一次用（载入要时间），或者本来就慢的
 STREAM_GAP_S = 10.0
 
 
@@ -515,15 +532,39 @@ class KeepAliveTransport:
         self.reconnects = 0
         self.stalls = 0        # 等不到回应、换新连接重发的次数
         self._took: Dict[Tuple[str, str, int], List[float]] = {}  # 各服务最近几次多久开始回应
-        self._waiting: Dict[int, Tuple[float, http.client.HTTPConnection]] = {}  # 发出去了、还没等到回应的
+        self._waiting: Dict[object, Tuple[float, http.client.HTTPConnection]] = {}  # 发出去了、还没等到回应的
         self._aborts = 0
+        self.spare: Dict[str, str] = {}      # 型号 → 卡住时换谁来答（同一家、同一把密钥）。常常是那个型号自己的机器堵了，换条连接也没用
+        self._jammed: Dict[str, float] = {}  # 刚才卡住、是备用的先答上来的型号：接下来一会儿直接先问备用的
+
+    def use_spare(self, model: str) -> bool:
+        """这个型号这会儿答得不成样子：接下来一会儿先问备用的。没有备用的就什么也不变。"""
+        if not self.spare.get(model) or self.spare[model] == model:
+            return False
+        self._jammed[model] = time.monotonic()
+        return True
+
+    def _bodies(self, body: bytes) -> Tuple[bytes, bytes, str]:
+        """(先问的, 补问的, 原来的型号)。"""
+        m = re.match(rb'\{"model": "([^"\\]+)"', body)
+        main = m[1].decode("utf-8", "replace") if m else ""
+        other = self.spare.get(main, "")
+        if not other or other == main:
+            return body, body, ""
+        swapped = b'{"model": ' + json.dumps(other, ensure_ascii=False).encode("utf-8") + body[m.end():]
+        return (swapped, body, main) if time.monotonic() - self._jammed.get(main, -1e9) < JAMMED_S else (body, swapped, main)
 
     def _waits(self, key, timeout: float) -> Tuple[float, ...]:
-        """每次尝试最多等多久。没用过或本来就慢的服务，最后一次给足 timeout。"""
-        took = self._took.get(key)
-        if took and max(took) <= FAST_HOST_S:
-            return tuple(min(w, timeout) for w in WAITS_FAST)
-        first = max(WAIT_UNKNOWN, 3 * max(took)) if took else WAIT_UNKNOWN
+        """隔多久再多问一份；最后一个数是都问出去之后还等多久。没用过或本来就慢的服务，最后给足 timeout。
+        看的是平时（中位数）：偶尔卡一次，不能让后面几次都跟着多等。"""
+        took = sorted(self._took.get(key) or [])
+        usual = took[len(took) // 2] if took else 0.0
+        if took and usual <= FAST_HOST_S:
+            a, b, c = WAITS_FAST
+            first = min(a, max(HEDGE_MIN_S, 2 * usual))
+            return tuple(min(w, timeout) for w in (first, min(b, 1.5 * first), c))
+        local = re.match(r"localhost$|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|::1$|.*\.local$", key[1])
+        first = max(WAIT_UNKNOWN, 3 * usual) if took or local else min(WAIT_NEW, WAIT_UNKNOWN)
         return (first, timeout) if first < timeout else (timeout,)
 
     def waiting_s(self) -> float:
@@ -537,10 +578,18 @@ class KeepAliveTransport:
             self._aborts += 1
             conns = [c for _, c in self._waiting.values()]
         for c in conns:
-            try:      # 只 shutdown 在 Windows 上叫不醒正在等的那一头，得真把它关掉
+            self._cut(c)
+
+    @staticmethod
+    def _cut(c) -> None:
+        """把别的线程正等着的连接当场断开。"""
+        try:
+            if os.name == "nt":      # 只 shutdown 在 Windows 上叫不醒正在等的那一头，得真把它关掉
                 socket.close(c.sock.detach())
-            except (OSError, AttributeError, TypeError):
-                pass
+            else:      # 别的系统上 shutdown 就能叫醒，由等着的那一头自己关。这边抢着关，它偶尔来不及醒，会一直干等（实测 40 次里有 5 次）
+                c.sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, AttributeError, TypeError):
+            pass
 
     def _drop_idle(self, key) -> None:
         with self._lock:
@@ -659,57 +708,105 @@ class KeepAliveTransport:
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         hdrs = dict(headers)
         hdrs.setdefault("Connection", "keep-alive")
-        waits, tried, stale = self._waits(key, timeout), 0, False
-        me, began, aborts = threading.get_ident(), time.monotonic(), self._aborts
+        waits = self._waits(key, timeout)
+        race = _Race(time.monotonic(), self._aborts, sum(waits))
+        lead, other, main = self._bodies(body)
         try:
-            return self._post(url, key, path, body, hdrs, timeout, waits, tried, stale, me, began, aborts)
+            for n, wait in enumerate(waits):
+                if n:
+                    self.stalls += 1
+                    self._drop_idle(key)      # 换过网络时，池里别的旧连接多半也坏了
+                race.left += 1
+                threading.Thread(target=self._try, args=(race, key, path, other if n % 2 else lead, hdrs), name="model-ask", daemon=True).start()
+                end = time.monotonic() + wait
+                while True:
+                    try:
+                        won, what = race.out.get(timeout=max(0.0, end - time.monotonic()))
+                    except queue.Empty:
+                        break
+                    if won:
+                        if main and n and what[3] is other and lead is body:
+                            self._jammed[main] = time.monotonic()
+                        return self._won(url, key, what, timeout, len(waits) > 2)
+                    race.left -= 1
+                    if self._aborts != race.aborts or race.left <= 0:      # 说了别等，或者没有别的还在问
+                        raise what
+            raise TimeoutError("模型服务一直没有回应")
         finally:
             with self._lock:
-                self._waiting.pop(me, None)
+                race.done = True
+                losers = [self._waiting.pop(k)[1] for k in race.mine if k in self._waiting]
+            for c in losers:
+                self._cut(c)
 
-    def _post(self, url, key, path, body, hdrs, timeout, waits, tried, stale, me, began, aborts) -> "_PooledResponse":
+    def _try(self, race: "_Race", key, path, body, hdrs) -> None:
+        """在自己的线程里问一份；抢到第一个回应才算数，没抢到就把连接关掉。"""
+        me, stale = object(), False
         while True:
-            conn, reused = self._acquire(key, waits[tried])
+            conn, reused = self._acquire(key, race.budget)
             with self._lock:
-                self._waiting[me] = (began, conn)
+                self._waiting[me] = (race.began, conn)
+                race.mine.append(me)
             t0 = time.monotonic()
             try:
+                if conn.sock is None:
+                    conn.connect()
+                if race.done or self._aborts != race.aborts:
+                    raise ConnectionAbortedError("不等了")
                 conn.request("POST", path, body=body, headers=hdrs)
                 resp = conn.getresponse()
-            except _RETRYABLE:
+            except _RETRYABLE as e:
                 conn.close()
-                if self._aborts != aborts:
-                    raise
-                if reused and not stale:  # 池里的旧连接已被对端关闭：换新连接重发一次
+                if reused and not stale and not race.done and self._aborts == race.aborts:      # 池里的旧连接已被对端关闭：换新连接重发一次
                     stale = True
                     self.reconnects += 1
                     continue
-                raise
-            except TimeoutError:
+                failed = e
+            except Exception as e:  # noqa: BLE001 —— 交给等着的那一头去抛
                 conn.close()
-                tried += 1
-                if tried >= len(waits) or self._aborts != aborts:
-                    raise
-                self.stalls += 1
-                self._drop_idle(key)  # 换过网络时，池里别的旧连接多半也坏了
-                continue
-            except BaseException:
+                failed = e
+            else:
+                bad = resp.status >= 400
+                with self._lock:
+                    self._waiting.pop(me, None)
+                    first = not race.done and not (bad and race.left > 1)      # 多问的那份被限流了：还有别的在等，不算数
+                    race.done = race.done or first
+                if first:
+                    race.out.put((True, (conn, resp, time.monotonic() - t0, body)))
+                    return
+                failed = urllib.error.HTTPError(key[1], resp.status, resp.reason, resp.headers, io.BytesIO(b"")) if bad else TimeoutError("没抢到")
                 conn.close()
-                raise
-            self.requests += 1
-            self._took[key] = (self._took.get(key) or [])[-4:] + [time.monotonic() - t0]
-            if conn.sock is not None:
-                try:
-                    conn.sock.settimeout(min(timeout, STREAM_GAP_S if len(waits) > 2 else timeout))
-                except (OSError, AttributeError):
-                    pass
-            if resp.status >= 400:
-                try:
-                    detail = resp.read(2000)
-                finally:
-                    conn.close()
-                raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, io.BytesIO(detail))
-            return _PooledResponse(self, key, conn, resp)
+            with self._lock:
+                self._waiting.pop(me, None)
+            race.out.put((False, failed))
+            return
+
+    def _won(self, url, key, what, timeout: float, fast: bool) -> "_PooledResponse":
+        conn, resp, took, _ = what
+        self.requests += 1
+        self._took[key] = (self._took.get(key) or [])[-8:] + [took]
+        if conn.sock is not None:
+            try:
+                conn.sock.settimeout(min(timeout, STREAM_GAP_S) if fast else timeout)
+            except (OSError, AttributeError):
+                pass
+        if resp.status >= 400:
+            try:
+                detail = resp.read(2000)
+            finally:
+                conn.close()
+            raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, io.BytesIO(detail))
+        return _PooledResponse(self, key, conn, resp)
+
+
+class _Race:
+    """同一个问题先后问出去的几份：谁先回用谁。"""
+
+    def __init__(self, began: float, aborts: int, budget: float):
+        self.began, self.aborts, self.budget = began, aborts, budget
+        self.out: "queue.Queue" = queue.Queue()
+        self.mine: List[object] = []
+        self.left, self.done = 0, False
 
 
 class _PooledResponse:
@@ -793,6 +890,10 @@ class DeepSeekFlashPlanner:
         if c.thinking:
             payload["thinking"] = {"type": c.thinking}
         return payload
+
+    def use_spare(self) -> bool:
+        """换备用的型号来答（见 KeepAliveTransport.use_spare）。"""
+        return self.transport.use_spare(self.config.model)
 
     def warm(self) -> bool:
         """提前连好模型服务（不发内容）。"""

@@ -66,7 +66,7 @@ class EverydayTableTests(unittest.TestCase):
             self.assertTrue(m is None or m.label not in everyday.REPLIES, (s, m))
 
     def test_doc_lists_every_example(self):
-        doc = (Path(__file__).resolve().parents[1] / "docs" / "EVERYDAY.md").read_text("utf-8")
+        doc = (Path(__file__).resolve().parents[1] / "docs" / "EVERYDAY.zh-CN.md").read_text("utf-8")
         for m in everyday.MOVES:
             for say in m.says:
                 self.assertIn(say, doc, m.label)
@@ -366,6 +366,36 @@ class AbortTests(unittest.TestCase):
         srv.close()
         self.assertTrue(out and issubclass(out[0][0], (OSError, Exception)) and out[0][1] < 2.0, out)
         self.assertEqual(t.waiting_s(), 0.0)
+
+
+    def test_dropping_never_hangs(self):
+        """喊停时偶尔断不开（40 次里有 5 次）：等着的那头没醒，照样干等。多试几份。"""
+        import socket
+        left = []
+
+        def one():
+            srv, t = socket.create_server(("127.0.0.1", 0)), KeepAliveTransport()
+
+            def go():
+                try:
+                    t.post(f"http://127.0.0.1:{srv.getsockname()[1]}/x", b"{}", {}, 20)
+                except Exception:  # noqa: BLE001
+                    pass
+
+            th = threading.Thread(target=go, daemon=True)
+            th.start()
+            time.sleep(0.4)
+            t.abort()
+            th.join(3)
+            left.append(th.is_alive())
+            srv.close()
+
+        many = [threading.Thread(target=one) for _ in range(30)]
+        for x in many:
+            x.start()
+        for x in many:
+            x.join()
+        self.assertEqual(left, [False] * 30)
 
 
 class SpokenTests(unittest.TestCase):

@@ -48,6 +48,21 @@ def is_buy(text: str) -> bool:
     return 0 < len(n) <= 16 and bool(BUY_TEXT.search(n)) and not _NOT_BUTTON.search(n)
 
 
+# 装东西、更新、重启：按下去就改了这台电脑。真实出过的错：旁边一句听岔的“三到八嗯”，它按了网页上的「立即安装」
+INSTALL_TEXT = re.compile(r"^(?:(?:立即|马上|现在|一键|开始|继续|确认|同意并|下载并|免费)?(?:安装|更新|升级|重启|重新启动)(?:并(?:重启|重新启动|安装))?(?:更新|应用|软件|电脑|到最新版本?)?"
+                          r"|(?:install|update|upgrade|restart|reboot)(?:now|andrestart|andrelaunch|update|updates|app)?)$", re.I)
+_WANT_INSTALL = re.compile(r"装(?!修|作|饰|备|满|死|傻)|更新|升级|重启|重新启动|重开|\b(?:install|update|upgrade|restart|reboot)\b", re.I)
+_NO_INSTALL = re.compile(r"(?:不是|不要|没让|没叫|没说|别|不用|不想|先不|谁让|不|没).{0,4}(?:安装|装|更新|升级|重启|重新启动)|\b(?:don'?t|do not|never)\b.{0,12}(?:install|update|upgrade|restart|reboot)", re.I)
+
+
+def is_install(text: str) -> bool:
+    return bool(INSTALL_TEXT.search(ocr._norm(text)))
+
+
+def wants_install(said: str) -> bool:
+    return bool(_WANT_INSTALL.search(said)) and not _NO_INSTALL.search(said)
+
+
 def segments(lines: Sequence[ocr.Line]) -> List[Tuple[str, ocr.Box]]:
     """认出来的一行拆成一段段：隔得开的是不同的按钮。"""
     out = []

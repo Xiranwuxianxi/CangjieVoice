@@ -140,7 +140,7 @@ class TestDocsDeclareNoKey(unittest.TestCase):
         self.assertNotIn("`desktop_run` 需要内置模型", s)
 
     def test_readme(self):
-        s = (ROOT / "README.md").read_text(encoding="utf-8")
+        s = (ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
         self.assertIn("免配任何 Key", s)
         self.assertIn("http://127.0.0.1:8765/settings", s)
         self.assertIn("smart_ack", s)
@@ -193,7 +193,7 @@ class TestOneStepStart(unittest.TestCase):
         self.assertIn("禁止只启动服务然后文字反问用户", s)
 
     def test_readme_one_step(self):
-        s = (ROOT / "README.md").read_text(encoding="utf-8")
+        s = (ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
         self.assertIn("启动 CangjieVoice", s)
         self.assertIn("不需要先启动再另说“开始语音”", s)
 
