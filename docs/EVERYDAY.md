@@ -1,311 +1,313 @@
-# 日常电脑操作清单
+# Everyday Computer Actions
 
-一个人每天在电脑上会做的事，按类列在这里：怎么说、它怎么做、验证到什么程度。
+**English** | [简体中文](EVERYDAY.zh-CN.md)
 
-验证程度分四种，写在每节里：
+This page lists the things people do on a computer every day, grouped by type: what to say, how the assistant does it, and how far it has been verified. The assistant understands Chinese speech, so commands are shown in Chinese with an English meaning.
 
-- **真机**：在真实的 Windows 11 电脑上做过，并核对了结果。
-- **离线**：听懂这句话、该按哪个键，都有自动测试；没有逐个在真机上按过。
-- **仿真**：做了假的软件界面，让真的看图模型去看、去点，核对点对了没有。界面是照着画的，跟真软件不完全一样。
-- **看屏幕**：没有固定做法，由看图模型看着屏幕一步步点。软件界面千差万别，不保证每次都成，没成会直说。
+There are four levels of verification. Each section says which one applies:
 
-## 打开东西
+- **Real machine**: done on a real Windows 11 computer, with the result checked.
+- **Offline**: automated tests cover understanding the phrase and choosing the right key. The keys have not been pressed one by one on a real machine.
+- **Simulated**: we built mock app screens, had a real vision model look at them and click, and checked whether it clicked the right thing. The screens are drawn to resemble the real apps and are not exactly the same.
+- **By looking at the screen**: there is no fixed method. The vision model looks at the screen and clicks step by step. App interfaces vary enormously, so it is not guaranteed to work every time. If it fails, it says so.
 
-| 可以这样说 | 怎么做 |
+## Opening things
+
+| You can say | How it works |
 |---|---|
-| “打开微信”“打开B站” | 先找电脑上装的软件，装了就开（已经开着就切过去）；没装就开网页 |
-| “打开B站网页版”“在浏览器打开B站”“打开B站官网” | 直接开网页 |
-| “打开B站客户端” | 只找软件 |
-| “打开 E 盘的 OPC 文件夹”“打开毕业论文” | 直接在硬盘里找，拿不准就问 |
-| “打开打印机设置”“打开显示设置” | 直接到系统设置的那一页 |
+| “打开微信” (open WeChat), “打开B站” (open Bilibili) | Looks for an installed app first. If there is one, opens it (or switches to it if it is already running). If not, opens the website |
+| “打开B站网页版” (open the web version of Bilibili), “在浏览器打开B站” (open Bilibili in the browser), “打开B站官网” (open the Bilibili website) | Opens the website directly |
+| “打开B站客户端” (open the Bilibili desktop app) | Looks for the app only |
+| “打开 E 盘的 OPC 文件夹” (open the OPC folder on drive E), “打开毕业论文” (open my thesis) | Searches the hard drive directly, and asks if it is not sure |
+| “打开打印机设置” (open printer settings), “打开显示设置” (open display settings) | Goes straight to that page in system settings |
 
-这条规则对 `desktop/sites.py` 里登记的约一百四十个服务都一样（视频、音乐、购物、办公、聊天、AI 等）。回答会说清开的是“网页”还是软件。
-没装的常用软件都有网页可去：Word、Excel、PPT 去微软网页版，WPS 去金山文档，微信、QQ、企业微信、腾讯会议、网易云、QQ音乐、爱奇艺、优酷、腾讯视频、剪映、滴答清单、有道词典、饿了么、1688 等去各自官网（有的官网只能下载或要登录）。
-简称也认：“PS”“PR”“AE”“闹钟”。“打开第三页”“打开考研群”“切到二班那个表”说的是眼前软件里的东西，不会当成软件名去找。
-验证：软件和网页的判断在真机上用已安装的软件核对过；测试里有离线用例。
+The same rule applies to all of the roughly 140 services registered in `desktop/sites.py` (video, music, shopping, office, chat, AI and so on). The reply makes clear whether it opened a “网页” (web page) or an app.
+Common apps that are not installed all have a web page to go to. Word, Excel and PPT go to Microsoft's web versions, and WPS goes to Kingsoft Docs (金山文档). WeChat, QQ, WeCom, Tencent Meeting, NetEase Cloud Music, QQ Music, iQIYI, Youku, Tencent Video, Jianying (剪映), Dida (滴答清单), Youdao Dictionary, Ele.me, 1688 and others go to their own official sites (some of these only offer a download or require you to log in).
+Short names work too: “PS”, “PR”, “AE”, “闹钟” (alarm clock). “打开第三页” (open page three), “打开考研群” (open the postgraduate exam group chat) and “切到二班那个表” (switch to the Class 2 sheet) refer to things in the app in front of you, so they are not treated as app names to look up.
+Verified: the choice between app and website was checked on a real machine with the apps installed there; the tests include offline cases.
 
-## 搜东西
+## Searching
 
-| 可以这样说 | 怎么做 |
+| You can say | How it works |
 |---|---|
-| “在B站搜王者荣耀”“去淘宝搜机械键盘” | 直接打开那个网站的搜索结果页 |
-| “百度一下天气预报”“用谷歌搜 OpenAI” | 用指定的搜索引擎 |
-| “搜一下哈尼斯是什么” | 正停在能搜索的网站就在那里搜，否则用必应 |
+| “在B站搜王者荣耀” (search Bilibili for Honor of Kings), “去淘宝搜机械键盘” (search Taobao for mechanical keyboards) | Opens that site's search results page directly |
+| “百度一下天气预报” (look up the weather forecast on Baidu), “用谷歌搜 OpenAI” (search Google for OpenAI) | Uses the search engine you named |
+| “搜一下哈尼斯是什么” (search for what 哈尼斯 is) | If you are on a site that has search, searches there. Otherwise uses Bing |
 
-不在浏览器里时说“搜一下某某”，可能是要在当前软件里搜，所以交给看屏幕的那一路判断。验证：离线。
+If you say “搜一下某某” (search for something) when you are not in a browser, you may mean searching inside the current app, so the decision goes to the part that works by looking at the screen. Verified: Offline.
 
-## 看视频、听歌
+## Watching videos and listening to music
 
-| 可以这样说 | 怎么做 |
+| You can say | How it works |
 |---|---|
-| “暂停”“继续播放” | 先读真实播放状态再动，不会按反 |
-| “不看了”“不想听了”“别放了” | 正在放就暂停；已经停着又说一遍，就关掉这个网页 |
-| “不看了关掉” | 直接关掉这个网页 |
-| “第十六分钟”“跳到两分三十”“快进三十秒”“快退一分钟”“从头放” | 告诉播放器跳过去，再读进度核对 |
-| “下一首”“上一首”“切歌” | 切歌后核对歌名换没换 |
-| “全屏”“退出全屏”“静音” | 前台是浏览器或播放器时按对应的键 |
-| “点开第二个视频”“我想看那个讲猫的视频” | 看屏幕点一次，等新页面出来再判断，不连点 |
+| “暂停” (pause), “继续播放” (resume playing) | Reads the real playback state before acting, so it never toggles the wrong way |
+| “不看了” (I'm done watching), “不想听了” (I don't want to listen any more), “别放了” (stop playing) | Pauses if something is playing. If it is already paused and you say it again, closes the web page |
+| “不看了关掉” (I'm done watching, close it) | Closes the web page directly |
+| “第十六分钟” (minute sixteen), “跳到两分三十” (jump to 2:30), “快进三十秒” (forward thirty seconds), “快退一分钟” (back one minute), “从头放” (play from the start) | Tells the player to jump there, then reads the position to check |
+| “下一首” (next song), “上一首” (previous song), “切歌” (skip this song) | Changes the song, then checks that the title changed |
+| “全屏” (full screen), “退出全屏” (exit full screen), “静音” (mute) | Presses the matching key when a browser or player is in front |
+| “点开第二个视频” (open the second video), “我想看那个讲猫的视频” (I want to watch the one about cats) | Looks at the screen and clicks once, then waits for the new page before judging the result. It does not click repeatedly |
 
-标题像在写文档、写邮件、开会、答题的网页，“不看了”不会顺手关掉。
-验证：暂停、继续、跳转、下一首在真机的 Chrome 上做过；“点一次等结果”是离线，没有在 B 站上重新实测。
+If the page title looks like writing a document, writing an email, a meeting or answering a quiz, “不看了” (I'm done watching) will not close it.
+Verified: pause, resume, jump and next song were done in Chrome on a real machine. “点一次等结果” (click once and wait for the result) is Offline and has not been retested on Bilibili.
 
-## 窗口和标签页
+## Windows and tabs
 
-| 可以这样说 | 怎么做 |
+| You can say | How it works |
 |---|---|
-| “把当前窗口最小化”“关掉记事本”“把计算器放到右边” | 直接收放窗口并核对 |
-| “切到我的队伍那个标签”“关掉这个标签页”“把重复的标签页关掉” | 直接在标签栏上操作并核对 |
-| “现在开着哪些窗口” | 直接说名字 |
+| “把当前窗口最小化” (minimize this window), “关掉记事本” (close Notepad), “把计算器放到右边” (put Calculator on the right) | Moves or closes the window directly and checks the result |
+| “切到我的队伍那个标签” (switch to the "My Team" tab), “关掉这个标签页” (close this tab), “把重复的标签页关掉” (close duplicate tabs) | Works directly on the tab bar and checks the result |
+| “现在开着哪些窗口” (which windows are open) | Reads out their names |
 
-验证：真机。
+Verified: Real machine.
 
-## 电脑本身
+## The computer itself
 
-| 可以这样说 | 怎么做 |
+| You can say | How it works |
 |---|---|
-| “电脑音量调到五十”“电脑声音调到最大” | 改系统音量并读回来核对（不说“电脑”是调助手自己的声音） |
-| “亮度调到 50”“屏幕亮一点”“屏幕太刺眼” | 改屏幕亮度并核对 |
-| “打开深色模式”“换成浅色模式” | 改系统主题 |
-| “打开蓝牙”“关闭 WiFi” | 直接开关；关 WiFi 会让助手断网，先问一句 |
-| “清空回收站” | 先说有几样东西，答应了才清 |
-| “强制关闭某某” | 先提醒没保存的会丢，答应了才结束 |
-| “锁屏”“睡眠”“关机”“重启” | 关机和重启先问，留 20 秒反悔 |
+| “电脑音量调到五十” (set the computer volume to fifty), “电脑声音调到最大” (turn the computer sound up to maximum) | Changes the system volume and reads it back to check (if you don't say “电脑” (computer), it adjusts the assistant's own voice) |
+| “亮度调到 50” (set brightness to 50), “屏幕亮一点” (make the screen a bit brighter), “屏幕太刺眼” (the screen is too glaring) | Changes the screen brightness and checks it |
+| “打开深色模式” (turn on dark mode), “换成浅色模式” (switch to light mode) | Changes the system theme |
+| “打开蓝牙” (turn on Bluetooth), “关闭 WiFi” (turn off WiFi) | Switches it directly. Turning off WiFi would cut the assistant off from the network, so it asks first |
+| “清空回收站” (empty the recycle bin) | Tells you how many items are in it, and empties it only after you agree |
+| “强制关闭某某” (force quit an app) | Warns that unsaved work will be lost, and ends the app only after you agree |
+| “锁屏” (lock the screen), “睡眠” (sleep), “关机” (shut down), “重启” (restart) | Asks first for shut down and restart, and leaves 20 seconds to change your mind |
 
-验证：音量、亮度、蓝牙的写入接口在真机上用“改成现在的值”试过；深色模式、关 WiFi、清空回收站、强制结束只有离线测试，没有真的执行过。
+Verified: the write interfaces for volume, brightness and Bluetooth were tried on a real machine by “改成现在的值” (setting them to their current value). Dark mode, turning off WiFi, emptying the recycle bin and force quitting have only offline tests and have never actually been carried out.
 
-“把你自己关掉”“退出仓颉”会道别后关掉它自己。
+“把你自己关掉” (shut yourself down) and “退出仓颉” (quit Cangjie) make it say goodbye and then close itself.
 
-## 一问就答
+## Quick questions
 
-“现在几点了”“今天星期几”“还有多少电”“D盘还剩多少空间”“内存用了多少”“电脑怎么这么卡”“连的是哪个 WiFi”“网络正常吗”“电脑开机多久了”“电脑音量是多少”。都是读本机的真实数据，不问模型。验证：真机。
+“现在几点了” (what time is it), “今天星期几” (what day is it today), “还有多少电” (how much battery is left), “D盘还剩多少空间” (how much space is left on drive D), “内存用了多少” (how much memory is in use), “电脑怎么这么卡” (why is the computer so slow), “连的是哪个 WiFi” (which WiFi am I on), “网络正常吗” (is the network working), “电脑开机多久了” (how long has the computer been on), “电脑音量是多少” (what is the computer volume). All of these read real data from the computer and do not ask a model. Verified: Real machine.
 
-## 提醒和闹钟
+## Reminders and alarms
 
-| 可以这样说 | 怎么做 |
+| You can say | How it works |
 |---|---|
-| “十分钟后提醒我喝水”“明天早上八点叫我起床”“周五下午三点提醒我交作业” | 到点念出来 |
-| “每天九点提醒我打卡”“工作日早上七点叫我起床” | 重复提醒 |
-| “定个十分钟的闹钟”“倒计时三分钟” | 到点说一声 |
-| “我有哪些提醒”“取消喝水的提醒”“把所有提醒都取消” | 查和取消 |
+| “十分钟后提醒我喝水” (remind me to drink water in ten minutes), “明天早上八点叫我起床” (wake me at eight tomorrow morning), “周五下午三点提醒我交作业” (remind me to hand in my homework at three on Friday afternoon) | Reads it out when the time comes |
+| “每天九点提醒我打卡” (remind me to clock in at nine every day), “工作日早上七点叫我起床” (wake me at seven on workdays) | Repeating reminder |
+| “定个十分钟的闹钟” (set a ten-minute alarm), “倒计时三分钟” (count down three minutes) | Tells you when time is up |
+| “我有哪些提醒” (what reminders do I have), “取消喝水的提醒” (cancel the water reminder), “把所有提醒都取消” (cancel all reminders) | Lists and cancels reminders |
 
-存在配置目录的 `reminders.json`，重启不丢。CangjieVoice 没开的时候不会响，下次打开会补说一句。验证：离线。
+Reminders are stored in `reminders.json` in the config folder and survive a restart. They do not go off while CangjieVoice is closed; it tells you about the missed ones the next time you open it. Verified: Offline.
 
-## 边聊边写代码
+## Writing code while you chat
 
-| 可以这样说 | 怎么做 |
+| You can say | How it works |
 |---|---|
-| “帮我写个番茄钟网页”“写一个批量改文件名的脚本” | 在桌面的“语音写的代码”里新建文件夹，后台写，马上能接着聊 |
-| “在 E 盘写个 C++ 的二叉树算法，用 VS Code” | 写在 E 盘，同时在 VS Code 里打开，看着它写 |
-| “在 autoPost 项目里加个重试功能” | 找到文件夹，问一句对不对，再动手 |
-| “写得怎么样了”“别写了” | 报进度、停下 |
-| “再加个暂停按钮”“打开看看” | 接着改同一个、打开 |
+| “帮我写个番茄钟网页” (write me a Pomodoro timer web page), “写一个批量改文件名的脚本” (write a script to rename files in bulk) | Creates a new folder inside “语音写的代码” (code written by voice) on the desktop and writes in the background. You can keep chatting right away |
+| “在 E 盘写个 C++ 的二叉树算法，用 VS Code” (write a C++ binary tree algorithm on drive E, using VS Code) | Writes it on drive E and opens it in VS Code at the same time, so you can watch it being written |
+| “在 autoPost 项目里加个重试功能” (add a retry feature to the autoPost project) | Finds the folder, asks whether it is the right one, then starts |
+| “写得怎么样了” (how is the code going), “别写了” (stop writing) | Reports progress; stops |
+| “再加个暂停按钮” (add a pause button too), “打开看看” (open it and let me see) | Keeps editing the same project; opens it |
 
-要先装好并登录 Claude Code，用的是你自己的额度。它不能运行命令，所以写完的东西没有运行过，它会照实说。文件夹里的代码会发给 Claude。验证：新写和接着改是真机，其余离线。
+You need to install Claude Code and log in first, and it uses your own quota. It cannot run commands, so the finished code has not been run, and it tells you so. The code in the folder is sent to Claude. Verified: writing something new and continuing to edit it are Real machine; the rest is Offline.
 
-## 一句话一个快捷键
+## One phrase, one shortcut
 
-下面这些不问模型，说完就按。验证：离线（少数在真机上按过）。
+None of the phrases below ask a model. The key is pressed as soon as you finish speaking. Verified: Offline (a few have been pressed on a real machine).
 
-### 浏览器里
+### In the browser
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “恢复标签页”、“恢复刚才的标签页”、“把刚才关掉的网页找回来”、“重新打开刚关的标签页”、“刚才那页关错了” | `ctrl+shift+t` |
-| “打开无痕窗口”、“开个无痕模式”、“新建隐私窗口” | `ctrl+shift+n` |
-| “新开一个浏览器窗口”、“新建窗口” | `ctrl+n` |
-| “收藏这个网页”、“把这页加到书签”、“加个书签” | `ctrl+d` |
-| “打开收藏夹”、“看看我的书签” | `ctrl+shift+o` |
-| “打开历史记录”、“看看浏览记录” | `ctrl+h` |
-| “打开下载记录”、“看看下载列表”、“刚才下载的在哪” | `ctrl+j` |
-| “点地址栏”、“光标放到地址栏” | `ctrl+l` |
-| “复制网址”、“把这个网页的链接复制下来”、“复制一下当前网址” | `ctrl+l`，再按 `ctrl+c`，再按 `esc` |
-| “强制刷新”、“清缓存刷新” | `ctrl+shift+r` |
-| “切到最后一个标签页” | `ctrl+9` |
-| “浏览器全屏”、“网页全屏显示”、“退出浏览器全屏” | `f11` |
-| “打开开发者工具”、“打开控制台” | `f12` |
+| “恢复标签页”, “恢复刚才的标签页”, “把刚才关掉的网页找回来”, “重新打开刚关的标签页”, “刚才那页关错了” (reopen the tab I just closed) | `ctrl+shift+t` |
+| “打开无痕窗口”, “开个无痕模式”, “新建隐私窗口” (open a private window) | `ctrl+shift+n` |
+| “新开一个浏览器窗口”, “新建窗口” (open a new browser window) | `ctrl+n` |
+| “收藏这个网页”, “把这页加到书签”, “加个书签” (bookmark this page) | `ctrl+d` |
+| “打开收藏夹”, “看看我的书签” (open my bookmarks) | `ctrl+shift+o` |
+| “打开历史记录”, “看看浏览记录” (open browsing history) | `ctrl+h` |
+| “打开下载记录”, “看看下载列表” (open the download list), “刚才下载的在哪” (where is the file I just downloaded) | `ctrl+j` |
+| “点地址栏”, “光标放到地址栏” (go to the address bar) | `ctrl+l` |
+| “复制网址”, “把这个网页的链接复制下来”, “复制一下当前网址” (copy this page's address) | `ctrl+l`, then `ctrl+c`, then `esc` |
+| “强制刷新” (force refresh), “清缓存刷新” (clear the cache and refresh) | `ctrl+shift+r` |
+| “切到最后一个标签页” (switch to the last tab) | `ctrl+9` |
+| “浏览器全屏”, “网页全屏显示” (make the browser full screen), “退出浏览器全屏” (exit browser full screen) | `f11` |
+| “打开开发者工具” (open developer tools), “打开控制台” (open the console) | `f12` |
 
-### 随时
+### Anywhere
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “打印”、“把这个打印出来”、“打印一下这页” | `ctrl+p` |
-| “全屏截图”、“把整个屏幕截下来”、“截一张全屏” | `win+printscreen` |
-| “截图”、“截个图”、“截一下屏” | `win+shift+s` |
-| “录屏”、“录一下屏幕”、“录制屏幕” | `win+shift+r` |
-| “打开剪贴板”、“看看剪贴板历史”、“看看我之前复制的” | `win+v` |
-| “打开表情面板”、“发个表情”、“插入表情” | `win+.` |
-| “打开通知中心”、“看看系统通知”、“打开日历” | `win+n` |
-| “打开快捷设置”、“打开控制中心” | `win+a` |
-| “打开开始菜单”、“点一下开始菜单” | `win` |
-| “打开系统搜索”、“打开Windows搜索” | `win+s` |
-| “打开任务视图”、“看看所有窗口” | `win+tab` |
-| “切换窗口”、“切到上一个窗口”、“回到刚才的窗口” | `alt+tab` |
-| “新建一个桌面”、“新建虚拟桌面” | `win+ctrl+d` |
-| “切到下一个桌面”、“下一个虚拟桌面” | `win+ctrl+right` |
-| “切到上一个桌面”、“上一个虚拟桌面” | `win+ctrl+left` |
-| “关掉这个虚拟桌面” | `win+ctrl+f4` |
-| “投屏设置”、“切换投影模式”、“外接屏幕怎么显示” | `win+p` |
-| “投屏到电视”、“无线投屏”、“连接无线显示器” | `win+k` |
-| “切换输入法”、“换个输入法” | `win+space` |
-| “切换中英文”、“切成英文输入”、“换成中文输入” | `shift` |
-| “打开运行窗口”、“打开运行框” | `win+r` |
-| “打开系统菜单” | `win+x` |
-| “打开放大镜”、“屏幕放大镜” | `win+=` |
-| “关闭放大镜”、“关掉放大镜” | `win+esc` |
-| “打开实时字幕”、“关掉实时字幕” | `win+ctrl+l` |
-| “打开右键菜单” | `shift+f10` |
-| “剪切”、“剪切一下” | `ctrl+x` |
-| “只粘贴文字”、“无格式粘贴”、“纯文本粘贴” | `ctrl+shift+v` |
-| “光标到行首” | `home` |
-| “光标到行尾” | `end` |
-| “切换音频输出设备”、“换个扬声器”、“声音换到耳机” | `win+ctrl+v` |
+| “打印”, “把这个打印出来”, “打印一下这页” (print this) | `ctrl+p` |
+| “全屏截图”, “把整个屏幕截下来”, “截一张全屏” (take a screenshot of the whole screen) | `win+printscreen` |
+| “截图”, “截个图”, “截一下屏” (take a screenshot) | `win+shift+s` |
+| “录屏”, “录一下屏幕”, “录制屏幕” (record the screen) | `win+shift+r` |
+| “打开剪贴板” (open the clipboard), “看看剪贴板历史” (show clipboard history), “看看我之前复制的” (show what I copied earlier) | `win+v` |
+| “打开表情面板” (open the emoji panel), “发个表情” (send an emoji), “插入表情” (insert an emoji) | `win+.` |
+| “打开通知中心” (open the notification center), “看看系统通知” (show system notifications), “打开日历” (open the calendar) | `win+n` |
+| “打开快捷设置” (open quick settings), “打开控制中心” (open the control center) | `win+a` |
+| “打开开始菜单”, “点一下开始菜单” (open the Start menu) | `win` |
+| “打开系统搜索”, “打开Windows搜索” (open Windows search) | `win+s` |
+| “打开任务视图” (open Task View), “看看所有窗口” (show all windows) | `win+tab` |
+| “切换窗口” (switch windows), “切到上一个窗口”, “回到刚才的窗口” (go back to the previous window) | `alt+tab` |
+| “新建一个桌面”, “新建虚拟桌面” (create a new virtual desktop) | `win+ctrl+d` |
+| “切到下一个桌面”, “下一个虚拟桌面” (next virtual desktop) | `win+ctrl+right` |
+| “切到上一个桌面”, “上一个虚拟桌面” (previous virtual desktop) | `win+ctrl+left` |
+| “关掉这个虚拟桌面” (close this virtual desktop) | `win+ctrl+f4` |
+| “投屏设置” (projection settings), “切换投影模式” (change the projection mode), “外接屏幕怎么显示” (how should the external display be used) | `win+p` |
+| “投屏到电视” (cast to the TV), “无线投屏” (cast wirelessly), “连接无线显示器” (connect to a wireless display) | `win+k` |
+| “切换输入法”, “换个输入法” (switch input method) | `win+space` |
+| “切换中英文” (switch between Chinese and English), “切成英文输入” (switch to English input), “换成中文输入” (switch to Chinese input) | `shift` |
+| “打开运行窗口”, “打开运行框” (open the Run box) | `win+r` |
+| “打开系统菜单” (open the system menu) | `win+x` |
+| “打开放大镜”, “屏幕放大镜” (open Magnifier) | `win+=` |
+| “关闭放大镜”, “关掉放大镜” (close Magnifier) | `win+esc` |
+| “打开实时字幕” (turn on live captions), “关掉实时字幕” (turn off live captions) | `win+ctrl+l` |
+| “打开右键菜单” (open the right-click menu) | `shift+f10` |
+| “剪切”, “剪切一下” (cut) | `ctrl+x` |
+| “只粘贴文字”, “无格式粘贴”, “纯文本粘贴” (paste as plain text) | `ctrl+shift+v` |
+| “光标到行首” (cursor to the start of the line) | `home` |
+| “光标到行尾” (cursor to the end of the line) | `end` |
+| “切换音频输出设备” (switch the audio output device), “换个扬声器” (use a different speaker), “声音换到耳机” (move the sound to my headphones) | `win+ctrl+v` |
 
-### Word、Excel、PPT、WPS 里都行
+### In Word, Excel, PPT and WPS
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “另存为”、“另存一份” | `f12` |
-| “加粗”、“把这段加粗” | `ctrl+b` |
-| “斜体”、“改成斜体” | `ctrl+i` |
-| “加下划线” | `ctrl+u` |
-| “在文档里查找”、“查找文字” | `ctrl+f` |
-| “打开替换”、“查找替换” | `ctrl+h` |
-| “新建一个文档”、“新建空白文档”、“新建一个表格” | `ctrl+n` |
-| “打开一个文档”、“打开别的文件” | `ctrl+o` |
-| “插入超链接”、“加个链接” | `ctrl+k` |
-| “到文档开头”、“跳到最前面” | `ctrl+home` |
-| “到文档末尾”、“跳到文档最后” | `ctrl+end` |
+| “另存为” (save as), “另存一份” (save a copy) | `f12` |
+| “加粗” (bold), “把这段加粗” (make this paragraph bold) | `ctrl+b` |
+| “斜体”, “改成斜体” (italic) | `ctrl+i` |
+| “加下划线” (underline) | `ctrl+u` |
+| “在文档里查找” (find in the document), “查找文字” (find text) | `ctrl+f` |
+| “打开替换” (open Replace), “查找替换” (find and replace) | `ctrl+h` |
+| “新建一个文档” (new document), “新建空白文档” (new blank document), “新建一个表格” (new spreadsheet) | `ctrl+n` |
+| “打开一个文档” (open a document), “打开别的文件” (open another file) | `ctrl+o` |
+| “插入超链接”, “加个链接” (insert a link) | `ctrl+k` |
+| “到文档开头”, “跳到最前面” (go to the start of the document) | `ctrl+home` |
+| “到文档末尾”, “跳到文档最后” (go to the end of the document) | `ctrl+end` |
 
-### Word、PPT 里
+### In Word and PPT
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “居中”、“把标题居中” | `ctrl+e` |
-| “左对齐” | `ctrl+l` |
-| “右对齐” | `ctrl+r` |
-| “字号调大”、“字体调大一点” | `ctrl+]` |
-| “字号调小”、“字体调小一点” | `ctrl+[` |
+| “居中” (center), “把标题居中” (center the title) | `ctrl+e` |
+| “左对齐” (align left) | `ctrl+l` |
+| “右对齐” (align right) | `ctrl+r` |
+| “字号调大”, “字体调大一点” (make the text bigger) | `ctrl+]` |
+| “字号调小”, “字体调小一点” (make the text smaller) | `ctrl+[` |
 
-### Word、WPS 文字里
+### In Word and WPS Writer
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “两端对齐” | `ctrl+j` |
-| “插入分页符”、“另起一页” | `ctrl+enter` |
-| “设成一级标题”、“改成标题一” | `ctrl+alt+1` |
-| “设成二级标题”、“改成标题二” | `ctrl+alt+2` |
-| “设成三级标题”、“改成标题三” | `ctrl+alt+3` |
-| “改成正文”、“设成正文” | `ctrl+shift+n` |
-| “单倍行距” | `ctrl+1` |
-| “行距调成1.5倍”、“一点五倍行距” | `ctrl+5` |
-| “两倍行距”、“行距调成2倍” | `ctrl+2` |
+| “两端对齐” (justify) | `ctrl+j` |
+| “插入分页符” (insert a page break), “另起一页” (start a new page) | `ctrl+enter` |
+| “设成一级标题”, “改成标题一” (make it Heading 1) | `ctrl+alt+1` |
+| “设成二级标题”, “改成标题二” (make it Heading 2) | `ctrl+alt+2` |
+| “设成三级标题”, “改成标题三” (make it Heading 3) | `ctrl+alt+3` |
+| “改成正文”, “设成正文” (make it body text) | `ctrl+shift+n` |
+| “单倍行距” (single line spacing) | `ctrl+1` |
+| “行距调成1.5倍”, “一点五倍行距” (1.5 line spacing) | `ctrl+5` |
+| “两倍行距”, “行距调成2倍” (double line spacing) | `ctrl+2` |
 
-### 微软 Word 里
+### In Microsoft Word
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “加个批注”、“插入批注” | `ctrl+alt+m` |
+| “加个批注”, “插入批注” (add a comment) | `ctrl+alt+m` |
 
-### Excel、WPS 表格里
+### In Excel and WPS Spreadsheets
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “求和”、“自动求和” | `alt+=` |
-| “加个筛选”、“打开筛选”、“取消筛选” | `ctrl+shift+l` |
-| “新建工作表”、“加一个工作表” | `shift+f11` |
-| “下一个工作表” | `ctrl+pagedown` |
-| “上一个工作表” | `ctrl+pageup` |
+| “求和” (sum), “自动求和” (AutoSum) | `alt+=` |
+| “加个筛选”, “打开筛选” (turn on the filter), “取消筛选” (remove the filter) | `ctrl+shift+l` |
+| “新建工作表”, “加一个工作表” (add a worksheet) | `shift+f11` |
+| “下一个工作表” (next worksheet) | `ctrl+pagedown` |
+| “上一个工作表” (previous worksheet) | `ctrl+pageup` |
 
-### 微软 Excel 里
+### In Microsoft Excel
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “单元格居中” | `alt+h`，再按 `a`，再按 `c` |
-| “单元格左对齐” | `alt+h`，再按 `a`，再按 `l` |
-| “单元格右对齐” | `alt+h`，再按 `a`，再按 `r` |
-| “单元格字号调大” | `alt+h`，再按 `f`，再按 `g` |
-| “单元格字号调小” | `alt+h`，再按 `f`，再按 `k` |
+| “单元格居中” (center the cell) | `alt+h`, then `a`, then `c` |
+| “单元格左对齐” (align the cell left) | `alt+h`, then `a`, then `l` |
+| “单元格右对齐” (align the cell right) | `alt+h`, then `a`, then `r` |
+| “单元格字号调大” (make the cell text bigger) | `alt+h`, then `f`, then `g` |
+| “单元格字号调小” (make the cell text smaller) | `alt+h`, then `f`, then `k` |
 
-### PPT 里
+### In PPT
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “开始放映”、“从头放映幻灯片” | `f5` |
-| “从当前页放映” | `shift+f5` |
-| “新建一页”、“新建幻灯片”、“加一页” | `ctrl+m` |
-| “结束放映”、“退出放映” | `esc` |
+| “开始放映” (start the slide show), “从头放映幻灯片” (play the slides from the beginning) | `f5` |
+| “从当前页放映” (play from the current slide) | `shift+f5` |
+| “新建一页”, “新建幻灯片”, “加一页” (add a slide) | `ctrl+m` |
+| “结束放映”, “退出放映” (end the slide show) | `esc` |
 
-### 文件夹窗口里
+### In a folder window
 
-| 可以这样说 | 实际按的键 |
+| You can say | Keys actually pressed |
 |---|---|
-| “新建文件夹”、“建个文件夹” | `ctrl+shift+n` |
-| “上一级”、“回到上级目录” | `alt+up` |
-| “后退”、“返回上一个文件夹” | `alt+left` |
-| “重命名”、“改个名字” | `f2` |
-| “看看属性”、“这个文件多大” | `alt+enter` |
-| “刷新” | `f5` |
+| “新建文件夹”, “建个文件夹” (create a new folder) | `ctrl+shift+n` |
+| “上一级”, “回到上级目录” (go up one level) | `alt+up` |
+| “后退” (back), “返回上一个文件夹” (go back to the previous folder) | `alt+left` |
+| “重命名”, “改个名字” (rename) | `f2` |
+| “看看属性” (show properties), “这个文件多大” (how big is this file) | `alt+enter` |
+| “刷新” (refresh) | `f5` |
 
-另外还有：复制、粘贴、全选、撤销、重做、保存、换行、清空输入框、回车和任意组合键、滚动和翻页、放大缩小、前进后退、新建和切换标签页、页面内查找、显示桌面、窗口最大化最小化。见 `desktop/instant.py`。
+There are also: copy, paste, select all, undo, redo, save, new line, clear the input box, Enter and any key combination, scrolling and paging, zooming in and out, forward and back, opening and switching tabs, find in page, show desktop, and maximizing and minimizing windows. See `desktop/instant.py`.
 
-## 在微软 Word、Excel、PPT 里直接办的
+## Done directly in Microsoft Word, Excel and PPT
 
-这些不看屏幕、不找菜单，直接对最前面那份文档下指令，做完读回来核对，一般不到一秒。说得绕一点也行，会先由大模型听懂，再走同一套，2–5 秒。WPS 不走这里，还是看屏幕点。
+These do not look at the screen or hunt through menus. The command goes straight to the document in front, and the result is read back and checked, usually in under a second. Roundabout wording is fine too: a large language model works out what you mean first, then the same path is used, which takes 2–5 seconds. WPS does not use this path; it is still clicked by looking at the screen.
 
-| 软件 | 能说的（例子） |
+| App | What you can say (examples) |
 |---|---|
-| Word | 字号改成小四、第二段居中、全文改成宋体、正文首行缩进两个字符、行距调成两倍、改成二级标题、标成黄色、插入三行四列的表格、插入页码、页眉写上课程论文、纸张改成横向、分成两栏、把评价都换成考核、生成目录、跳到第三页、这篇有多少字、导出成 PDF |
-| Excel | 做个柱状图、冻结首行、按总分从高到低排、筛选一下、删除重复的行、把这一行标成黄色、点一下李四的数学、算一下总分的平均值、谁的总分最高、在下面加一行孙七语文90、切到二班那个表、自动调整列宽 |
-| PPT | 打开第三页、结论那一页、复制这一页、标题改成研究现状、标题居中、正文字号改成20号、插入一个文本框、换个深色的主题、加个飞入的动画、全部切换效果都用淡入、一共几页 |
+| Word | 字号改成小四 (set the font size to 小四, 12 pt), 第二段居中 (center the second paragraph), 全文改成宋体 (change the whole document to SimSun), 正文首行缩进两个字符 (indent the first line of body text by two characters), 行距调成两倍 (set double line spacing), 改成二级标题 (make it Heading 2), 标成黄色 (highlight it in yellow), 插入三行四列的表格 (insert a table with three rows and four columns), 插入页码 (insert page numbers), 页眉写上课程论文 (put "课程论文" (course paper) in the header), 纸张改成横向 (change the page to landscape), 分成两栏 (split into two columns), 把评价都换成考核 (replace every "评价" (evaluation) with "考核" (assessment)), 生成目录 (generate a table of contents), 跳到第三页 (go to page three), 这篇有多少字 (how many words are in this document), 导出成 PDF (export as PDF) |
+| Excel | 做个柱状图 (make a column chart), 冻结首行 (freeze the top row), 按总分从高到低排 (sort by total score, high to low), 筛选一下 (apply a filter), 删除重复的行 (delete duplicate rows), 把这一行标成黄色 (mark this row yellow), 点一下李四的数学 (click Li Si's math score), 算一下总分的平均值 (work out the average total score), 谁的总分最高 (who has the highest total score), 在下面加一行孙七语文90 (add a row below: Sun Qi, Chinese 90), 切到二班那个表 (switch to the Class 2 sheet), 自动调整列宽 (auto-fit column width) |
+| PPT | 打开第三页 (open slide three), 结论那一页 (the conclusion slide), 复制这一页 (duplicate this slide), 标题改成研究现状 (change the title to "研究现状" (current state of research)), 标题居中 (center the title), 正文字号改成20号 (set the body text to size 20), 插入一个文本框 (insert a text box), 换个深色的主题 (switch to a dark theme), 加个飞入的动画 (add a Fly In animation), 全部切换效果都用淡入 (use the Fade transition on every slide), 一共几页 (how many slides are there) |
 
-验证：真机。2026-12-22 在微软 Office 里用新建的文件各跑了 17 句，51 句都核对过结果；以前靠看屏幕点，Word 17 句只成 8 句。换成绕一点的说法又试了 20 句，也都成了。
+Verified: Real machine. On 2026-12-22, 17 phrases were run in each of the three Microsoft Office apps on newly created files, and the results of all 51 were checked. When this was done by looking at the screen and clicking, only 8 of the 17 Word phrases worked. Another 20 phrases with more roundabout wording were also tried, and all of them worked.
 
-能撤销：说“撤销”就退回去。例外是 Excel 的底色和换图表类型，做完之后撤销记录会清空。它不会自己保存，也不关你的文档。
+These actions can be undone: say “撤销” (undo) to go back. The exceptions are Excel fill colors and changing the chart type, which clear the undo history once done. It does not save on its own, and it does not close your documents.
 
-## 发 QQ、微信消息
+## Sending QQ and WeChat messages
 
-| 可以这样说 | 怎么做 |
+| You can say | How it works |
 |---|---|
-| “给小雨发消息，今晚吃啥”“微信跟妈妈说我到了” | 找到人、核对名字、打字、发送、核对发出去了 |
-| “给第一个好友发你好” | 按会话列表从上往下数 |
-| “你没发出去” | 先看聊天记录里有没有，没有才补发，不会发两遍 |
+| “给小雨发消息，今晚吃啥” (message Xiaoyu: what's for dinner tonight), “微信跟妈妈说我到了” (tell Mom on WeChat that I've arrived) | Finds the person, checks the name, types, sends, and checks that it was sent |
+| “给第一个好友发你好” (send "hello" to the first friend) | Counts from the top of the chat list |
+| “你没发出去” (you didn't send it) | Checks the chat history first and resends only if the message is not there, so it is never sent twice |
 
-不说用哪个软件时，用眼前开着的那个。名字像的有好几个，会念出来让你选。你说了就直接发，不再问“确定吗”。
+If you don't say which app to use, it uses the one open in front of you. If several names are similar, it reads them out and lets you choose. Once you say it, it sends right away and does not ask “确定吗” (are you sure).
 
-验证：仿真。18 种情形都做对了，一条 2–4 秒。没有在真实账号上系统地测过。
+Verified: Simulated. All 18 scenarios were done correctly, at 2–4 seconds per message. It has not been systematically tested on real accounts.
 
-## 看着屏幕一步步做的
+## Done step by step by looking at the screen
 
-填表，网页上点按钮，软件里找菜单，改文件名、移动和整理文件，写文档、改一段文字，解压，截图后标注，装软件，调软件里的设置，比较两个窗口的内容。验证：看屏幕。
+Filling in forms, clicking buttons on web pages, finding menus in apps, renaming, moving and organizing files, writing documents, editing a piece of text, unzipping, annotating a screenshot after taking it, installing software, changing settings inside apps, and comparing the contents of two windows. Verified: By looking at the screen.
 
-下面 49 句在仿真界面上用真模型做过，最近一轮 48 句点对。平均约 5 秒，简单的 1–3 秒，要翻两层菜单的 8–13 秒：
+The 49 phrases below were run on simulated screens with a real model. In the latest round, 48 of them clicked the right thing. The average is about 5 seconds: 1–3 seconds for simple ones, and 8–13 seconds for those that go through two levels of menus:
 
-| 软件 | 试过的话 |
+| App | Phrases tried |
 |---|---|
-| 视频网站 | 关弹幕、调倍速、调清晰度、点赞、收藏、投币、看第五集、下一集、看评论、评论按最新排、“看那个做红烧肉的” |
-| Word | 插入表格、插入页码、改字体、改字号、生成目录、导出 PDF、纸张横向、两倍行距、“这篇有多少字” |
-| Excel | 做柱状图、冻结首行、切到二班那个表、按总分从高到低排、查某人的分、谁最高、点某一格、删除重复的行 |
-| PPT | 打开第三页、插入文本框、换深色主题、飞入动画、切换效果、“结论那一页” |
-| 微信 | 打开某个群、点开某个人、搜索、回复一句、打视频、发文件（会问哪个文件）、“妈妈发什么了” |
-| 腾讯会议 | 关麦克风、开摄像头、共享屏幕、举手、看成员、录制、打开聊天、退出会议 |
+| Video sites | 关弹幕 (turn off the on-screen scrolling comments), 调倍速 (change the playback speed), 调清晰度 (change the video quality), 点赞 (like), 收藏 (add to favorites), 投币 (give a coin), 看第五集 (watch episode five), 下一集 (next episode), 看评论 (show the comments), 评论按最新排 (sort comments by newest), “看那个做红烧肉的” (watch the one about making braised pork belly) |
+| Word | 插入表格 (insert a table), 插入页码 (insert page numbers), 改字体 (change the font), 改字号 (change the font size), 生成目录 (generate a table of contents), 导出 PDF (export as PDF), 纸张横向 (landscape page), 两倍行距 (double line spacing), “这篇有多少字” (how many words are in this document) |
+| Excel | 做柱状图 (make a column chart), 冻结首行 (freeze the top row), 切到二班那个表 (switch to the Class 2 sheet), 按总分从高到低排 (sort by total score, high to low), 查某人的分 (look up someone's score), 谁最高 (who scored highest), 点某一格 (click a certain cell), 删除重复的行 (delete duplicate rows) |
+| PPT | 打开第三页 (open slide three), 插入文本框 (insert a text box), 换深色主题 (switch to a dark theme), 飞入动画 (Fly In animation), 切换效果 (transition effect), “结论那一页” (the conclusion slide) |
+| WeChat | 打开某个群 (open a group chat), 点开某个人 (open a person's chat), 搜索 (search), 回复一句 (send a reply), 打视频 (make a video call), 发文件 (send a file; it asks which file), “妈妈发什么了” (what did Mom send) |
+| Tencent Meeting | 关麦克风 (turn off the microphone), 开摄像头 (turn on the camera), 共享屏幕 (share the screen), 举手 (raise hand), 看成员 (show participants), 录制 (record), 打开聊天 (open the chat), 退出会议 (leave the meeting) |
 
-真机上另外看过两处：
+Two more things were checked on a real machine:
 
-- **B 站**（没登录的浏览器）：暂停、继续、关弹幕、全屏、快进、看评论、回到最上面、问视频讲什么，都做成了。倍速和清晰度要登录才能改，它会直说。
-- **腾讯会议主窗口**：只看它打算点哪里，没有真的点。加入会议、预定会议、共享屏幕、通讯录、设置都指对了。“打开消息”指错了。会议里面的按钮没在真机上试过。
+- **Bilibili** (in a browser that was not logged in): pause, resume, turning off the on-screen scrolling comments, full screen, fast forward, showing the comments, going back to the top, and asking what the video is about all worked. Playback speed and video quality can only be changed after logging in, and it says so.
+- **Tencent Meeting main window**: we only looked at where it intended to click, without actually clicking. It pointed to the right place for joining a meeting, scheduling a meeting, sharing the screen, contacts and settings. It pointed to the wrong place for “打开消息” (open messages). The buttons inside a meeting have not been tried on a real machine.
 
-钉钉、企业微信、WPS 没在真机上试过。
+DingTalk, WeCom and WPS have not been tried on a real machine.
 
-没选中文字就说“字体改成黑体”，它会改全文，并告诉你改的是全文。
+If you say “字体改成黑体” (change the font to SimHei) with no text selected, it changes the whole document and tells you that it did.
 
-## 做不了，或故意不做的
+## What it can't do, or deliberately doesn't do
 
-- 输入密码、验证码、付款确认：请你自己来。
-- 没装的硬件（没有蓝牙、没有电池）：会直说没有。
-- 自己上网查完再讲给你听：现在只能替你打开搜索结果。
-- 需要管理员确认的弹窗：Windows 不让普通程序点。
-- 多个显示器：只看得到主屏。
+- Entering passwords and verification codes, or confirming payments: please do these yourself.
+- Hardware you don't have (no Bluetooth, no battery): it tells you it isn't there.
+- Looking something up online and then explaining it to you: for now it can only open the search results for you.
+- Pop-ups that need administrator approval: Windows does not let ordinary programs click them.
+- Multiple monitors: it can only see the main screen.
 
-## 想加一条
+## Adding a new one
 
-一句话对应一个快捷键的，加在 `desktop/everyday.py` 的表里：名字、在哪用、按键、做完怎么说、例句、匹配规则。例句会被测试逐条核对，也必须出现在这份文档里，两边不会对不上。新的网站加在 `desktop/sites.py`。
+If one phrase maps to one shortcut, add it to the table in `desktop/everyday.py`: name, where it applies, keys, what to say when done, example phrases, and matching rules. Tests check every example phrase, and each one must also appear in this document, so the two always match. Add new websites in `desktop/sites.py`.

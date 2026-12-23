@@ -17,7 +17,9 @@ import time
 from collections import deque
 from pathlib import Path
 
-DEFAULT_DIR = Path(__file__).resolve().parent / "history"
+import where
+
+DEFAULT_DIR = where.HISTORY
 MAX_ITEMS = 300  # 内存里最多留几条
 RESUME_GAP = 30 * 60  # 重启时，当天最后一条记录在这么多秒内就接着原会话
 

@@ -72,10 +72,23 @@ def union(boxes: Sequence[Box]) -> Box:
     return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
 
 
+def _mac_reader():
+    """macOS 自带的文字识别；不是 macOS 或没装 pyobjc 时返回 None。"""
+    if sys.platform != "darwin":
+        return None
+    try:
+        import Vision  # noqa: F401
+        from .backends.macnative import recognize
+        return recognize
+    except ImportError:
+        return None
+
+
 class ScreenReader:
     def __init__(self, timeout: float = 2.5, start_timeout: float = 6.0):
         self.timeout, self.start_timeout = timeout, start_timeout
-        self.disabled = sys.platform != "win32"
+        self._native = _mac_reader()
+        self.disabled = sys.platform != "win32" and self._native is None
         self._proc, self._fails = None, 0
         self._lines: "queue.Queue[Optional[bytes]]" = queue.Queue()
         self._lock = threading.Lock()
@@ -124,6 +137,13 @@ class ScreenReader:
             gray = _smooth2(gray)
         elif k > 1:
             gray = np.ascontiguousarray(gray.repeat(k, 0).repeat(k, 1))
+        if self._native is not None:
+            with self._lock:
+                try:
+                    found = self._native(gray)
+                except Exception:
+                    return None
+            return [Line(tuple((t, (a // k + x0, b // k + y0, c // k + x0, d // k + y0)) for t, (a, b, c, d) in ln)) for ln in found]
         with self._lock:
             try:
                 self._start()
@@ -246,6 +266,40 @@ def _blank(pixels: np.ndarray, x: int, y: int, r: int = 6) -> bool:
     return bool(p.size) and int((p.max(axis=(0, 1)) - p.min(axis=(0, 1))).max()) <= 28
 
 
+def on_icon(pixels: np.ndarray, x: int, y: int, reach: int = 60) -> Optional[Tuple[int, int]]:
+    """点在一个小图标的边上、或者擦着它：返回它的中心。四周得是空白的，才认得准是单独一个图标；不是就返回 None。"""
+    h, w = pixels.shape[:2]
+    if not (reach <= x < w - reach and reach <= y < h - reach):
+        return None
+    win = pixels[y - reach:y + reach, x - reach:x + reach, :3].astype(np.int16)
+    edge = np.concatenate([win[0], win[-1], win[:, 0], win[:, -1]])
+    mask = np.abs(win - np.median(edge, axis=0)).max(axis=2) > 28
+    ys, xs = np.nonzero(mask[reach - 7:reach + 8, reach - 7:reach + 8])
+    if not len(ys):
+        return None
+    i = int(np.argmin((ys - 7) ** 2 + (xs - 7) ** 2))
+    t, b, l, r = _blob(mask, int(ys[i]) + reach - 7, int(xs[i]) + reach - 7)
+    if min(b - t, r - l) < 10 or max(b - t, r - l) > 72 or max(b - t, r - l) > 1.8 * min(b - t, r - l) or t == 0 or l == 0 or b == 2 * reach - 1 or r == 2 * reach - 1:
+        return None           # 太小的是点，太长的是一行字，伸到边上的是大块内容
+    return x - reach + (l + r) // 2, y - reach + (t + b) // 2
+
+
+def _blob(mask: np.ndarray, y: int, x: int) -> Tuple[int, int, int, int]:
+    """从这一点连出去的那一块（相邻 4 个像素以内算连着）：上 下 左 右。"""
+    blob = np.zeros_like(mask)
+    blob[y, x] = True
+    while True:
+        grown = blob.copy()
+        for d in range(1, 5):
+            grown[d:] |= blob[:-d]; grown[:-d] |= blob[d:]; grown[:, d:] |= blob[:, :-d]; grown[:, :-d] |= blob[:, d:]
+        grown &= mask
+        if grown.sum() == blob.sum():
+            break
+        blob = grown
+    ys, xs = np.nonzero(blob)
+    return int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+
+
 def off_target(pixels: np.ndarray, x: int, y: int, reach: int = 60) -> Optional[Tuple[int, int]]:
     """点在一片空白上、旁边几十个像素就有个图标或按钮：返回它的中心。点在东西上、按钮里面、或旁边什么都没有时返回 None。"""
     h, w = pixels.shape[:2]
@@ -272,18 +326,7 @@ def off_target(pixels: np.ndarray, x: int, y: int, reach: int = 60) -> Optional[
     if not len(ys):
         return None
     i = int(np.argmin((ys - reach) ** 2 + (xs - reach) ** 2))
-    blob, near = np.zeros_like(mask), mask.copy()
-    blob[ys[i], xs[i]] = True
-    while True:      # 相邻 4 个像素以内的算同一个东西
-        grown = blob.copy()
-        for d in range(1, 5):
-            grown[d:] |= blob[:-d]; grown[:-d] |= blob[d:]; grown[:, d:] |= blob[:, :-d]; grown[:, :-d] |= blob[:, d:]
-        grown &= near
-        if grown.sum() == blob.sum():
-            break
-        blob = grown
-    ys, xs = np.nonzero(blob)
-    t, b, l, r = ys.min(), ys.max(), xs.min(), xs.max()
+    t, b, l, r = _blob(mask, int(ys[i]), int(xs[i]))
     if b - t < 10 or r - l < 10 or t == 0 or l == 0 or b == 2 * reach - 1 or r == 2 * reach - 1:
         return None       # 太小的是灰尘和分隔线，伸到边上的是大块内容
     return x - reach + int(l + r) // 2, y - reach + int(t + b) // 2

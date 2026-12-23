@@ -109,6 +109,7 @@ class WordUndoTests(unittest.TestCase):
             office._word(office.parse("加粗", "word"), win, None)
         self.assertEqual(log[-1], "EndCustomRecord")
 
+    @unittest.skipUnless(sys.platform == "win32", "要 Office 的 COM 接口")
     def test_read_only_is_said_out_loud(self):
         win = NS(Application=None, Document=NS(ReadOnly=True, ProtectionType=-1), Selection=None)
         with mock.patch.object(office.com, "window_object", return_value=win):

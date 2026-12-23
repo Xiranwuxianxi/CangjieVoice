@@ -15,9 +15,11 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+import macsys
 from desktop import spoken
 
 WIN = sys.platform.startswith("win")
+MAC = sys.platform == "darwin"
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -65,6 +67,12 @@ def parse(text: str) -> Optional[Do]:
         return Do("volume", 100)
     if full(rf"{_PC}(?:声音|音量)(?:给我)?(?:调|开|弄|放)?(?:到)?最(?:小|低|轻)(?:声)?"):
         return Do("volume", 5)
+    v = rf"{_PC}(?:声音|音量)(?:给我)?(?:再)?(?:调|开|弄|放|变)?(?:得)?"
+    more = r"(?:一?点儿?|一?些)"
+    if full(rf"{v}(?:大|高|响){more}?") or full(rf"{_PC}(?:声音|音量)太(?:小|低|轻)"):
+        return Do("volume-by", 12)
+    if full(rf"{v}(?:小|低|轻){more}?") or full(rf"{_PC}(?:声音|音量)太(?:大|高|响|吵)"):
+        return Do("volume-by", -12)
     # 亮度
     m = full(rf"(?:{_PC}|屏幕的?|显示器的?)?亮度(?:给我)?(?:调整?|开|设置?|弄|变)?(?:到|成|为|至)?\s*{_PCT}")
     if m and (v := _pct(m.group("n"))) is not None:
@@ -132,6 +140,8 @@ def _ps(script: str, timeout: float = 8.0) -> str:
 
 def master_volume(pct: Optional[int] = None) -> int:
     """读 / 设整台电脑的音量（0–100）；设的时候顺便取消静音。"""
+    if MAC:
+        return macsys.master_volume(pct)
     import ctypes as ct
     import uuid
     P, U, F = ct.c_void_p, ct.c_uint32, ct.c_float
@@ -169,6 +179,8 @@ def master_volume(pct: Optional[int] = None) -> int:
 
 
 def brightness(pct: Optional[int] = None, by: Optional[int] = None) -> int:
+    if MAC:
+        return macsys.brightness(pct, by)
     get = "(Get-CimInstance -Namespace root/wmi WmiMonitorBrightness|select -First 1).CurrentBrightness"
     if pct is None and by is None:
         return int(_ps(get))
@@ -179,6 +191,8 @@ def brightness(pct: Optional[int] = None, by: Optional[int] = None) -> int:
 
 
 def dark_mode(on: bool) -> bool:
+    if MAC:
+        return macsys.dark_mode(on)
     import ctypes
     import winreg
     path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
@@ -192,6 +206,8 @@ def dark_mode(on: bool) -> bool:
 
 def radio(kind: str, on: Optional[bool] = None) -> str:
     """kind：Bluetooth / WiFi。返回 On / Off / none（没有这个硬件）。on=None 只读。"""
+    if MAC:
+        return macsys.radio(kind, on)
     script = r"""
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $at=([System.WindowsRuntimeSystemExtensions].GetMethods()|?{$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0]
@@ -208,6 +224,8 @@ SET
 
 
 def bin_count() -> int:
+    if MAC:
+        return macsys.bin_count()
     import ctypes
 
     class Info(ctypes.Structure):
@@ -220,12 +238,16 @@ def bin_count() -> int:
 
 
 def empty_bin() -> bool:
+    if MAC:
+        return macsys.empty_bin()
     import ctypes
     ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 1 | 2 | 4)
     return bin_count() == 0
 
 
 def disks() -> list:
+    if not WIN:      # 不分盘符，就一块
+        return [("", *shutil.disk_usage(os.path.expanduser("~")))]
     return [(c, *shutil.disk_usage(f"{c}:\\")) for c in "CDEFGHIJ" if os.path.exists(f"{c}:\\")]
 
 
@@ -237,6 +259,8 @@ def load() -> str:
     import psutil
     cpu, mem = psutil.cpu_percent(0.4), psutil.virtual_memory()
     by: dict = {}
+    if MAC:
+        by = macsys.memory_by_app()
     if WIN:      # 逐个进程问要 4 秒，tasklist 一次给全
         import csv
         raw = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, timeout=8, creationflags=_HIDDEN).stdout.decode("mbcs", "replace")
@@ -251,7 +275,7 @@ def load() -> str:
 
 
 def net() -> str:
-    raw = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True, timeout=5, creationflags=_HIDDEN).stdout
+    raw = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True, timeout=5, creationflags=_HIDDEN).stdout if WIN else b""      # macOS 要定位权限才给 WiFi 名字，不为这个去要
     for enc in ("utf-8", "gbk"):
         try:
             text = raw.decode(enc)
@@ -293,6 +317,9 @@ def run(do: Do, kill: Optional[Callable[[str], str]] = None) -> str:
         t = time.localtime()
         return f"今天 {t.tm_mon} 月 {t.tm_mday} 号，星期{_WEEK[t.tm_wday]}。"
     if name == "disk":
+        if not WIN:
+            _, total, _used, free = disks()[0]
+            return f"{'这台电脑不分盘，' if v else ''}硬盘还剩 {_gb(free)}{'，快满了' if free < total * 0.08 else ''}。"
         got = [(c, total, free) for c, total, _used, free in disks() if not v or c == v]
         return "，".join(f"{c} 盘还剩 {_gb(free)}{'，快满了' if free < total * 0.08 else ''}" for c, total, free in got) + "。" if got else f"没有 {v} 盘。"
     if name == "load":
@@ -308,8 +335,8 @@ def run(do: Do, kill: Optional[Callable[[str], str]] = None) -> str:
             return "这台电脑没有电池。"
         left = f"，还能用 {b.secsleft / 3600:.1f} 个小时" if not b.power_plugged and 0 < b.secsleft < 86400 else ""
         return f"还有百分之 {round(b.percent)} 的电{'，正插着电源' if b.power_plugged else left}。"
-    if not WIN:
-        raise OSError("只支持 Windows")
+    if not (WIN or MAC):
+        raise OSError("只支持 Windows 和 macOS")
     if name == "net":
         return net()
     if name == "volume":
@@ -317,6 +344,13 @@ def run(do: Do, kill: Optional[Callable[[str], str]] = None) -> str:
         if abs(got - v) > 2:
             raise OSError("音量没变")
         return f"电脑音量到百分之 {got} 了。"
+    if name == "volume-by":
+        was = master_volume()
+        want = min(100, max(0, was + v))
+        got = master_volume(want) if want != was else was
+        if abs(got - want) > 2:
+            raise OSError("音量没变")
+        return f"电脑音量到百分之 {got} 了。" if want != was else "已经最大了。" if v > 0 else "已经没声了。"
     if name == "volume?":
         return f"电脑音量是百分之 {master_volume()}。"
     if name in ("brightness", "brightness-by", "brightness?"):

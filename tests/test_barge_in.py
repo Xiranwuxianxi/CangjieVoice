@@ -63,7 +63,7 @@ class PlayerTests(unittest.TestCase):
         self.assertFalse(play(p, 300).any())
         self.assertTrue(p.busy(0))                       # 没说完，还算在说
         p.resume()
-        self.assertAlmostEqual(float(play(p, 1)[0]) * 2000, 400 - 250 + 1, places=2)
+        self.assertAlmostEqual(float(play(p, 1)[0]) * 2000, 400 - 60 + 1, places=2)
 
     def test_stop_forgets_everything(self):
         p = make_player()
@@ -101,7 +101,7 @@ class HushTests(unittest.TestCase):
         self.feed(0.1, True, 0.03)
         self.assertTrue(self.svc.player.paused)
         self.assertFalse(self.svc.interrupt.is_set())
-        self.feed(0.4, True, 0.03)
+        self.feed(0.5, True, 0.03)
         self.assertTrue(self.svc.interrupt.is_set())
         self.assertEqual(len(self.svc.player.buf), 0)
 
@@ -121,6 +121,23 @@ class HushTests(unittest.TestCase):
         self.assertFalse(self.svc.player.paused)
         self.feed(0.3, True, 0.002)                      # 马上又来一次：不再一卡一卡
         self.assertFalse(self.svc.player.paused)
+
+    def play_out_loud(self, seconds, leak, hot=True, rms=None):
+        """喇叭里放着 0.1 大小的声音，麦克风里剩下 leak 成。"""
+        for _ in range(int(round(seconds / 0.05))):
+            self.svc.far_rms.append((self.now + 0.05, 0.1))
+            self.feed(0.05, hot, 0.1 * leak if rms is None else rms)
+
+    def test_own_voice_in_a_loud_room_does_not_stop_it(self):
+        """第一次真人用时一句话停了好几次：它自己的声音漏回麦克风，被当成有人开口。"""
+        self.play_out_loud(1.0, 0.08, hot=False)         # 先知道自己的声音会漏回来多少
+        self.play_out_loud(3.0, 0.08)
+        self.assertNotIn("hush", self.svc.events)
+        self.assertFalse(self.svc.interrupt.is_set())
+        self.play_out_loud(0.1, 0, rms=0.03)             # 真有人开口，比漏回来的响
+        self.assertTrue(self.svc.player.paused)
+        self.feed(0.5, True, 0.03)
+        self.assertTrue(self.svc.interrupt.is_set())
 
     def test_waits_for_recognition_before_going_on(self):
         self.feed(0.15, True, 0.03)

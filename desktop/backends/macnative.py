@@ -1,0 +1,457 @@
+"""macOS 原生接口（pyobjc）：读控件、列窗口和标签页、认字、压图。只在 macOS 上导入。
+
+原来走 osascript，读一次控件约 0.67 秒、只看得到窗口第一层；这里直接问系统的辅助功能接口，几毫秒到几十毫秒，整棵树都看得到。
+本文件坐标全部是“点”；换算成像素由 macos.py 负责。
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+import ApplicationServices as AX
+import Quartz
+from AppKit import NSRunningApplication, NSScreen, NSWorkspace  # noqa: F401
+from Foundation import NSData, NSMutableData
+
+Box = Tuple[float, float, float, float]      # 左 上 宽 高（点）
+SELF_NAMES = ("cangjievoice",)
+BROWSERS = ("chrome", "safari", "edge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium", "tabbit", "dia")
+CHROMIUM = ("chrome", "edge", "brave", "opera", "vivaldi", "arc", "chromium", "tabbit", "dia")
+
+ROLES = {
+    "AXTextField": "edit", "AXSecureTextField": "edit", "AXTextArea": "edit", "AXSearchField": "searchbox", "AXComboBox": "combobox",
+    "AXPopUpButton": "combobox", "AXButton": "button", "AXMenuButton": "button", "AXDisclosureTriangle": "button", "AXCheckBox": "checkbox",
+    "AXSwitch": "checkbox", "AXRadioButton": "radio", "AXLink": "link", "AXMenuItem": "menuitem", "AXMenuBarItem": "menuitem",
+    "AXRow": "listitem", "AXCell": "listitem", "AXSlider": "button", "AXIncrementor": "button", "AXDockItem": "button",
+}
+_ATTRS = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize", "AXEnabled", "AXChildren",
+          "AXPlaceholderValue", "AXVisibleRows"]
+
+
+def trusted(prompt: bool = False) -> bool:
+    """有没有“辅助功能”权限；prompt=True 时系统会弹窗带用户去打开。"""
+    return bool(AX.AXIsProcessTrustedWithOptions({AX.kAXTrustedCheckOptionPrompt: bool(prompt)}))
+
+
+def screen_allowed(prompt: bool = False) -> bool:
+    return bool(Quartz.CGRequestScreenCaptureAccess() if prompt else Quartz.CGPreflightScreenCaptureAccess())
+
+
+def attr(el, name: str):
+    err, v = AX.AXUIElementCopyAttributeValue(el, name, None)
+    return v if err == 0 else None
+
+
+def set_attr(el, name: str, value) -> bool:
+    return AX.AXUIElementSetAttributeValue(el, name, value) == 0
+
+
+def press(el, action: str = "AXPress") -> bool:
+    return AX.AXUIElementPerformAction(el, action) == 0
+
+
+def _pair(v, kind) -> Optional[Tuple[float, float]]:
+    if v is None:
+        return None
+    try:
+        ok, p = AX.AXValueGetValue(v, kind, None)
+    except (TypeError, ValueError):
+        return None
+    if not ok:
+        return None
+    return (p.x, p.y) if kind == AX.kAXValueCGPointType else (p.width, p.height)
+
+
+def box_of(el) -> Optional[Box]:
+    p, s = _pair(attr(el, "AXPosition"), AX.kAXValueCGPointType), _pair(attr(el, "AXSize"), AX.kAXValueCGSizeType)
+    return (*p, *s) if p and s else None
+
+
+def _text(v) -> str:
+    return v.strip() if isinstance(v, str) else ""
+
+
+@dataclass
+class Node:
+    role: str
+    name: str
+    box: Box
+    enabled: bool = True
+    secure: bool = False
+    multiline: bool = False
+    popup: bool = False
+    value: str = ""
+
+
+_AWAKE: Dict[int, bool] = {}
+
+
+def wake_web(pid: int, name: str) -> None:
+    """Chrome 系浏览器和 Electron 软件平时不交出网页里的控件，说一声它才给。每个进程只说一次。"""
+    if _AWAKE.get(pid):
+        return
+    _AWAKE[pid] = True
+    app = AX.AXUIElementCreateApplication(pid)
+    set_attr(app, "AXManualAccessibility", True)
+    if any(b in name.lower() for b in CHROMIUM):
+        set_attr(app, "AXEnhancedUserInterface", True)
+
+
+_APP_NAMES: Dict[int, str] = {}
+
+
+def app_name(pid: int, shown: str = "") -> str:
+    """这个进程是哪个软件，用 .app 本来的名字：WeChat、Safari、Finder。界面上的中文名（微信、访达）各台机器不一样，共用的判断认不出。"""
+    got = _APP_NAMES.get(pid)
+    if got is None:
+        r = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+        url = r.bundleURL() if r is not None else None
+        got = os.path.basename(str(url.path())).removesuffix(".app") if url is not None else str(r.localizedName() or "") if r is not None else ""
+        if len(_APP_NAMES) > 200:
+            _APP_NAMES.clear()
+        if got:
+            _APP_NAMES[pid] = got
+    return got or shown
+
+
+def is_self(name: str, pid: int = 0) -> bool:
+    return pid == os.getpid() or any(n in (name or "").lower() for n in SELF_NAMES)
+
+
+def onscreen_windows() -> List[dict]:
+    """从最上面到最下面、看得见的普通窗口。不含自己、菜单栏、程序坞。"""
+    raw = Quartz.CGWindowListCopyWindowInfo(
+        Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID) or []
+    out = []
+    for w in raw:
+        if int(w.get("kCGWindowLayer", 0)) != 0 or float(w.get("kCGWindowAlpha", 1)) < 0.05:
+            continue
+        b = w.get("kCGWindowBounds") or {}
+        pid = int(w.get("kCGWindowOwnerPID", 0))
+        name = app_name(pid, str(w.get("kCGWindowOwnerName") or ""))
+        if is_self(name, pid) or b.get("Width", 0) < 60 or b.get("Height", 0) < 40:
+            continue
+        out.append({"pid": pid, "app": name, "title": str(w.get("kCGWindowName") or ""), "num": int(w.get("kCGWindowNumber", 0)),
+                    "box": (float(b["X"]), float(b["Y"]), float(b["Width"]), float(b["Height"]))})
+    return out
+
+
+def front_app() -> Tuple[int, str]:
+    """(进程号, 软件名)。先问系统谁有键盘焦点；焦点在自己身上时，取最上面的别人的窗口。"""
+    err, app = AX.AXUIElementCopyAttributeValue(AX.AXUIElementCreateSystemWide(), "AXFocusedApplication", None)
+    if err == 0 and app is not None:
+        err, pid = AX.AXUIElementGetPid(app, None)
+        if err == 0 and pid:
+            name = app_name(pid)
+            if name and not is_self(name, pid):
+                return int(pid), name
+    ws = onscreen_windows()
+    return (ws[0]["pid"], ws[0]["app"]) if ws else (0, "")
+
+
+def front_window(pid: int):
+    app = AX.AXUIElementCreateApplication(pid)
+    AX.AXUIElementSetMessagingTimeout(app, 0.6)
+    return attr(app, "AXFocusedWindow") or attr(app, "AXMainWindow") or next(iter(attr(app, "AXWindows") or []), None)
+
+
+def window_title(win) -> str:
+    """窗口标题。上面压着保存 / 打开面板时，前面加上那个面板的名字（“存储 - 未命名”），共用的判断靠它知道面板出来了。"""
+    if win is None:
+        return ""
+    title = _text(attr(win, "AXTitle"))
+    sheet = next((k for k in attr(win, "AXChildren") or [] if _text(attr(k, "AXRole")) == "AXSheet"), None)
+    ident = _text(attr(sheet, "AXIdentifier")) if sheet is not None else ""
+    head = "存储" if "save" in ident.lower() else "打开" if "open" in ident.lower() else ""
+    return f"{head} - {title}" if head else title
+
+
+def walk(root, screen: Tuple[float, float], budget: float = 0.35, limit: int = 160, popup: bool = False) -> List[Node]:
+    """一层一层往里看，收能点、能填的控件。到时间或够数就停；看不见的（屏幕外、被滚走的）不收。"""
+    end = time.perf_counter() + budget
+    out: List[Node] = []
+    queue = [(root, (0.0, 0.0, screen[0], screen[1]), popup, 0)]
+    i = 0
+    while i < len(queue) and len(out) < limit and time.perf_counter() < end:
+        el, clip, pop, depth = queue[i]
+        i += 1
+        err, vals = AX.AXUIElementCopyMultipleAttributeValues(el, _ATTRS, 0, None)
+        if err != 0 or vals is None:
+            continue
+        role, sub, title, desc, value, pos, size, enabled, kids, hint, rows = vals
+        role, sub = _text(role), _text(sub)
+        p, s = _pair(pos, AX.kAXValueCGPointType) if not isinstance(pos, str) else None, \
+            _pair(size, AX.kAXValueCGSizeType) if not isinstance(size, str) else None
+        inner = clip
+        if p and s:
+            x0, y0, x1, y1 = max(clip[0], p[0]), max(clip[1], p[1]), min(clip[2], p[0] + s[0]), min(clip[3], p[1] + s[1])
+            seen = x1 - x0 >= 3 and y1 - y0 >= 3
+            if not seen and s[0] > 0 and s[1] > 0 and role not in ("AXGroup", "AXWebArea", "AXUnknown"):
+                continue
+            if role in ("AXWindow", "AXScrollArea", "AXSheet"):
+                inner = (x0, y0, x1, y1)
+            pop = pop or role in ("AXSheet", "AXMenu") or sub in ("AXDialog", "AXSystemDialog")
+            kind = "tab" if sub == "AXTabButton" else ROLES.get(role)
+            if kind and seen and kids is not None:
+                label = _text(title) or _text(desc) or _text(hint) or (_text(value)[:60] if kind in ("link", "menuitem", "combobox") else "")
+                if not label and kind in ("listitem", "link", "button", "menuitem"):
+                    label = first_text(kids, end)
+                if label or kind in ("edit", "searchbox", "combobox", "checkbox"):
+                    secure = role == "AXSecureTextField" or sub == "AXSecureTextField"
+                    out.append(Node(kind, label[:120], (x0, y0, x1 - x0, y1 - y0), enabled is not False and enabled != 0, secure,
+                                    role == "AXTextArea", pop, "" if secure or kind not in ("edit", "searchbox", "combobox") else _text(value)[:200]))
+        if depth < 40:
+            use = rows if isinstance(rows, (list, tuple)) and len(rows) else kids      # 长表格只看露出来的那几行
+            if hasattr(use, "__iter__") and not isinstance(use, str):
+                queue.extend((k, inner, pop, depth + 1) for k in list(use)[:400])
+    return out
+
+
+def first_text(kids, end: float, depth: int = 3) -> str:
+    """一行、一个图标按钮自己没名字时，拿里面的第一段字当名字。"""
+    if not hasattr(kids, "__iter__") or isinstance(kids, str):
+        return ""
+    for k in list(kids)[:6]:
+        if time.perf_counter() > end:
+            return ""
+        err, v = AX.AXUIElementCopyMultipleAttributeValues(k, ["AXTitle", "AXValue", "AXDescription", "AXChildren"], 0, None)
+        if err != 0 or v is None:
+            continue
+        got = _text(v[0]) or _text(v[1]) or _text(v[2]) or (first_text(v[3], end, depth - 1) if depth > 0 else "")
+        if got:
+            return got
+    return ""
+
+
+# ---------------------------------------------------------------- 窗口和标签页
+
+@dataclass
+class Win:
+    handle: int
+    pid: int
+    app: str
+    title: str
+    el: object
+    minimized: bool = False
+
+
+@dataclass
+class Handles:
+    """窗口没有公开的编号，自己发一个：同一个窗口每次拿到同一个号。"""
+    items: Dict[int, Tuple[int, object]] = field(default_factory=dict)
+    last: int = 0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def of(self, pid: int, el) -> int:
+        with self.lock:
+            for h, (p, e) in self.items.items():
+                if p == pid and e == el:
+                    return h
+            self.last += 1
+            self.items[self.last] = (pid, el)
+            if len(self.items) > 300:
+                self.items.pop(next(iter(self.items)))
+            return self.last
+
+    def get(self, handle: int):
+        return self.items.get(int(handle or 0))
+
+
+HANDLES = Handles()
+
+
+def windows(limit: int = 24) -> List[Win]:
+    """全部软件的窗口，最上面的在前，收进程序坞的在后。"""
+    order = onscreen_windows()
+    pids = list(dict.fromkeys(w["pid"] for w in order))
+    for r in NSWorkspace.sharedWorkspace().runningApplications():
+        if r.activationPolicy() == 0 and int(r.processIdentifier()) not in pids and not is_self(str(r.localizedName() or ""), int(r.processIdentifier())):
+            pids.append(int(r.processIdentifier()))
+    found: List[Win] = []
+    for pid in pids:
+        app = app_name(pid)
+        ref = AX.AXUIElementCreateApplication(pid)
+        AX.AXUIElementSetMessagingTimeout(ref, 0.25)
+        for el in attr(ref, "AXWindows") or []:
+            if _text(attr(el, "AXSubrole")) not in ("AXStandardWindow", "AXDialog", "AXFloatingWindow"):
+                continue
+            title = window_title(el) or app
+            found.append(Win(HANDLES.of(pid, el), pid, app, title, el, bool(attr(el, "AXMinimized"))))
+
+    def rank(w: Win) -> int:
+        if w.minimized:
+            return 10_000
+        b = box_of(w.el)
+        for i, o in enumerate(order):
+            if o["pid"] == w.pid and b and all(abs(a - c) <= 3 for a, c in zip(b, o["box"])):
+                return i
+        return 5_000
+    return sorted(found, key=rank)[:limit]
+
+
+def tab_strip(win) -> List[Tuple[object, str, bool]]:
+    """浏览器窗口的标签页 → [(控件, 标题, 是不是正显示)]。"""
+    todo, seen = [(win, 0)], 0
+    while todo and seen < 400:
+        el, depth = todo.pop(0)
+        seen += 1
+        err, v = AX.AXUIElementCopyMultipleAttributeValues(el, ["AXRole", "AXChildren", "AXTabs"], 0, None)
+        if err != 0 or v is None:
+            continue
+        role, kids, tabs = v
+        if role == "AXWebArea":
+            continue
+        kids = list(kids) if hasattr(kids, "__iter__") and not isinstance(kids, str) else []
+        if role == "AXTabGroup":
+            items = list(tabs) if hasattr(tabs, "__iter__") and not isinstance(tabs, str) else kids
+            out = []
+            for t in items:
+                if _text(attr(t, "AXRole")) != "AXRadioButton":
+                    continue
+                on = attr(t, "AXValue")
+                out.append((t, _text(attr(t, "AXTitle")) or _text(attr(t, "AXDescription")), bool(on) if isinstance(on, (int, bool)) else False))
+            if out:
+                return out
+        if depth < 9:
+            todo.extend((k, depth + 1) for k in kids[:60])
+    return []
+
+
+def close_tab(tab) -> bool:
+    return any(press(k) for k in attr(tab, "AXChildren") or [] if _text(attr(k, "AXRole")) == "AXButton") or press(tab, "AXClose")
+
+
+def web_url(win) -> str:
+    doc = _text(attr(win, "AXDocument"))
+    if doc.startswith("http"):
+        return doc
+    todo, n = [(win, 0)], 0
+    while todo and n < 300:
+        el, depth = todo.pop(0)
+        n += 1
+        if _text(attr(el, "AXRole")) == "AXWebArea":
+            u = attr(el, "AXURL")
+            return str(u.absoluteString()) if u is not None and hasattr(u, "absoluteString") else str(u or "")
+        if depth < 12:
+            todo.extend((k, depth + 1) for k in list(attr(el, "AXChildren") or [])[:40])
+    return ""
+
+
+def raise_window(pid: int, el, wait: float = 0.8) -> bool:
+    """拿到最前面并核对。"""
+    if el is not None:
+        if attr(el, "AXMinimized"):
+            set_attr(el, "AXMinimized", False)
+        press(el, "AXRaise")
+        set_attr(el, "AXMain", True)
+    app = AX.AXUIElementCreateApplication(pid)
+    set_attr(app, "AXFrontmost", True)
+    r = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if r is not None:
+        r.activateWithOptions_(2)
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        if front_app()[0] == pid:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def work_area(box: Optional[Box]) -> Box:
+    """窗口所在屏幕去掉菜单栏和程序坞后的范围（左上角为原点）。"""
+    screens = list(NSScreen.screens())
+    top = screens[0].frame().size.height
+    def area(s):
+        f = s.visibleFrame()
+        return f.origin.x, top - f.origin.y - f.size.height, f.size.width, f.size.height
+    if box:
+        cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
+        for s in screens:
+            f = s.frame()
+            if f.origin.x <= cx < f.origin.x + f.size.width and top - f.origin.y - f.size.height <= cy < top - f.origin.y:
+                return area(s)
+    return area(screens[0])
+
+
+def put_window(el, x: float, y: float, w: float, h: float) -> None:
+    pos = AX.AXValueCreate(AX.kAXValueCGPointType, Quartz.CGPointMake(x, y))
+    size = AX.AXValueCreate(AX.kAXValueCGSizeType, Quartz.CGSizeMake(w, h))
+    set_attr(el, "AXPosition", pos)
+    set_attr(el, "AXSize", size)
+    set_attr(el, "AXPosition", pos)      # 有的软件先认大小再认位置
+
+
+# ---------------------------------------------------------------- 焦点里的字、粘贴
+
+def focused():
+    err, el = AX.AXUIElementCopyAttributeValue(AX.AXUIElementCreateSystemWide(), "AXFocusedUIElement", None)
+    return el if err == 0 else None
+
+
+def focused_value() -> Optional[str]:
+    """正在打字的那个框里有什么；密码框和读不到的返回 None。"""
+    el = focused()
+    if el is None or _text(attr(el, "AXSubrole")) == "AXSecureTextField" or _text(attr(el, "AXRole")) == "AXSecureTextField":
+        return None
+    v = attr(el, "AXValue")
+    return str(v) if isinstance(v, str) else None
+
+
+# ---------------------------------------------------------------- 图：压缩、认字
+
+def _cgimage(data: bytes, w: int, h: int, channels: int):
+    d = NSData.dataWithBytes_length_(data, len(data))
+    p = Quartz.CGDataProviderCreateWithCFData(d)
+    if channels == 1:
+        return Quartz.CGImageCreate(w, h, 8, 8, w, Quartz.CGColorSpaceCreateDeviceGray(), 0, p, None, False, 0)
+    return Quartz.CGImageCreate(w, h, 8, 32, w * 4, Quartz.CGColorSpaceCreateDeviceRGB(), Quartz.kCGImageAlphaNoneSkipLast, p, None, False, 0)
+
+
+def encode_jpeg(rgb, quality: int = 80) -> bytes:
+    import numpy as np
+    h, w = rgb.shape[:2]
+    rgba = np.full((h, w, 4), 255, np.uint8)
+    rgba[..., :3] = rgb
+    out = NSMutableData.data()
+    dst = Quartz.CGImageDestinationCreateWithData(out, "public.jpeg", 1, None)
+    Quartz.CGImageDestinationAddImage(dst, _cgimage(rgba.tobytes(), w, h, 4), {Quartz.kCGImageDestinationLossyCompressionQuality: quality / 100.0})
+    if not Quartz.CGImageDestinationFinalize(dst):
+        raise OSError("JPEG 压缩失败")
+    return bytes(out)
+
+
+def recognize(gray) -> List[List[Tuple[str, Tuple[int, int, int, int]]]]:
+    """系统自带的文字识别（本机、不联网）→ 每行 [(字, (左, 上, 右, 下)), …]，坐标是这张图上的像素。"""
+    import Vision
+    h, w = gray.shape
+    req = Vision.VNRecognizeTextRequest.alloc().init()
+    req.setRecognitionLevel_(0)      # 0 = 精确档；快速档不认中文
+    req.setRecognitionLanguages_(["zh-Hans", "en-US"])
+    req.setUsesLanguageCorrection_(False)
+    ok, err = Vision.VNImageRequestHandler.alloc().initWithCGImage_options_(_cgimage(gray.tobytes(), w, h, 1), {}).performRequests_error_([req], None)
+    if not ok:
+        raise OSError(f"文字识别失败：{err}")
+    lines = []
+    for ob in req.results() or []:
+        top = ob.topCandidates_(1)
+        if not top:
+            continue
+        t, words = top[0], []
+        s, i = str(t.string()), 0
+        while i < len(s):
+            j = i + 1
+            if s[i].isascii() and not s[i].isspace():      # 英文和数字按整个词，中文按单个字
+                while j < len(s) and s[j].isascii() and not s[j].isspace():
+                    j += 1
+            if not s[i].isspace():
+                r, _ = t.boundingBoxForRange_error_((i, j - i), None)
+                b = r.boundingBox() if r is not None else ob.boundingBox()
+                words.append((s[i:j], (int(b.origin.x * w), int((1 - b.origin.y - b.size.height) * h),
+                                       int((b.origin.x + b.size.width) * w), int((1 - b.origin.y) * h))))
+            i = j
+        if words:
+            lines.append(words)
+    return lines

@@ -14,7 +14,9 @@ import threading
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
-MODELS = Path(__file__).resolve().parent / "models"
+import where
+
+MODELS = where.MODELS
 CACHE = "homophone.tsv"
 VERSION = b"#1\n"
 MAX_LEN = 8
@@ -45,6 +47,8 @@ class Homophones:
     # ------------------------------------------------ 词典
     def _sources(self) -> Tuple[Optional[Path], Optional[Path]]:
         words = next(iter(sorted(self.models.glob("*/dict/jieba.dict.utf8"))), None)
+        if words is None and self.models == Path(MODELS) and where.zh_words().is_file():
+            words = where.zh_words()      # 默认的语音合成模型包里没有词频表：用程序自带的
         lex = [p for p in sorted(self.models.glob("*/lexicon.txt"))]
         return words, (lex[0] if lex else None)
 

@@ -14,9 +14,10 @@ import sherpa_onnx
 import asr_homophone
 import asr_names
 import asr_sound
+import where
 
 ROOT = Path(__file__).resolve().parent
-M = ROOT / "models"
+M = where.MODELS
 NAMES_LEXICON = ROOT / "assets" / "lexicon-names.txt"  # 常用产品名的读音（音标与 matcha-zh-en 自带词典一致）
 SR = 16000  # ASR / VAD 采样率
 
@@ -485,7 +486,7 @@ def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.Offlin
     elif name == "matcha-zh-en":
         d = "matcha-icefall-zh-en"
         lex = _p(d, "lexicon.txt")
-        en_lex = M / d / "lexicon-us-en.txt"
+        en_lex = where.en_lexicon()
         if en_lex.is_file():
             lex = lex + "," + str(en_lex)
             if NAMES_LEXICON.is_file():  # Kaggle、Microsoft 这些词典里没有的名字：不补上会被直接跳过不念

@@ -102,7 +102,7 @@ class TestRunnerCliAndMcpForms(unittest.TestCase):
         rep = runner.type_text("hello world", replace=True, enter=True)
         self.assertTrue(rep.ok)
         self.assertTrue(rep.timing["zero_capture"])
-        self.assertEqual([r.command.to_dsl() for r in rep.results], ["press ctrl+a", "press backspace", 'type "hello world"', "press enter"])
+        self.assertEqual([r.command.to_dsl() for r in rep.results], [f"press {'cmd' if sys.platform == 'darwin' else 'ctrl'}+a", "press backspace", 'type "hello world"', "press enter"])
         self.assertEqual(b.typed, ["hello world"])
 
         # L1 硬拒绝仍然拦截危险命令

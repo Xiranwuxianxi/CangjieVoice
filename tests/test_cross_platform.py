@@ -101,7 +101,8 @@ class MainRsTest(unittest.TestCase):
         self.assertIn('"python.exe"', fns["windows"])
         unix = fns["unix"]
         self.assertIn('"bin"', unix)
-        self.assertLess(unix.index('"python3"'), unix.index('"python"'))
+        venv = unix[unix.index('".venv"'):]
+        self.assertLess(venv.index('"python3"'), venv.index('"python"'))
         self.assertIn('PathBuf::from("python3")', unix)  # 系统 python3 兜底
 
     def test_kill_per_platform(self):

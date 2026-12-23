@@ -36,12 +36,21 @@ def _patch(px: np.ndarray, x: int, y: int, r: int = 24) -> np.ndarray:
     return px[max(0, y - r):y + r, max(0, x - r):x + r, :3].astype(np.int16)
 
 
+def _inward(box, x: int, y: int) -> Tuple[int, int]:
+    """离边太近（不到四分之一）的那个方向挪到正中：边上常有一圈点不动的空隙，长条的东西不横着乱跑。"""
+    l, t, w, h = box
+    nx = x if l + w / 4 <= x <= l + w * 3 / 4 else l + w // 2 if w <= 400 else x
+    ny = y if t + h / 4 <= y <= t + h * 3 / 4 else t + h // 2
+    return nx, ny
+
+
 class Aimer:
     def __init__(self, clock=time.monotonic):
         self.reader: Optional[ocr.ScreenReader] = None     # 没接上时只用控件清单和图标
         self.clock = clock
         self.dead: List[_Dead] = []
         self._shot: Optional[tuple] = None
+        self.on_it = False        # 上一次 aim 的点本来就落在一个单独的图标上
         self.sure = True          # 上一次 aim 有没有凭据（控件名、屏幕上的字）；没有就是全凭模型看图
 
     @staticmethod
@@ -62,13 +71,13 @@ class Aimer:
 
     def aim(self, frame, elements, x: int, y: int, label: str) -> Tuple[int, int]:
         """真正该点的位置；不用挪就原样返回。"""
-        self.sure = True
+        self.sure, self.on_it = True, False
         px, name = self._pixels(frame), ocr._norm(ocr._KIND.sub("", (label or "").strip()))
         hit = elements.hit(x, y)
         if px is None or (hit is not None and hit.is_input) or (label or "").rstrip().endswith("框"):
             return x, y
         if hit is not None and len(name) >= 2 and name in ocr._norm(hit.name) and hit.bounds[3] <= 120:
-            return x, y           # 已经点在它身上
+            return _inward(hit.bounds, x, y)           # 已经点在它身上；擦着边的往里挪
         near = []
         for e in elements:
             n = ocr._norm(e.name)
@@ -86,7 +95,19 @@ class Aimer:
                 if lines and ocr.matches(lines, label):
                     return ocr.locate(px, lines, label, x, y) or (x, y)
         self.sure = False
-        return ocr.off_target(px, x, y) or (x, y)
+        if hit is not None and max(hit.bounds[2:]) <= 120:      # 没写字的小按钮，系统知道它的准确位置
+            return hit.center
+        near = ocr.on_icon(px, x, y)
+        self.on_it = near is not None
+        near = near or ocr.off_target(px, x, y)
+        if near is None and hit is None and self.reader is not None and len(name) >= 4 and not name.isascii() and ocr._blank(px, x, y):
+            # 点在一片空白上，附近也没有这几个字：坐标整个飘了。整屏只有一处写着它，就是那儿
+            at = {b for b, _ in ocr.matches(self.reader.read(px) or [], label) if b[3] - b[1] >= 12}
+            if len(at) == 1:
+                l, t, r, b = at.pop()
+                self.sure = True
+                return (l + r) // 2, (t + b) // 2
+        return near or (x, y)
 
     def clicked(self, frame, x: int, y: int, label: str) -> None:
         self._shot = (frame, x, y, label or "")

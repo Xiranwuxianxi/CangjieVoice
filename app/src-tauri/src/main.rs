@@ -13,6 +13,9 @@ use std::os::windows::process::CommandExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
+#[cfg(target_os = "macos")]
+mod mac;
+
 use tauri::{Manager, RunEvent, WebviewWindow};
 
 const PORT: u16 = 8765;
@@ -52,10 +55,30 @@ fn find_root() -> Option<PathBuf> {
             return Some(h);
         }
     }
+    if let Some(r) = bundled_root() {
+        return Some(r);
+    }
     if let Some(found) = exe_dir().as_deref().and_then(search_up) {
         return Some(found);
     }
     std::env::current_dir().ok().and_then(|d| search_up(&d))
+}
+
+/// 打好包的 .app 里自带的那份：Contents/Resources/app
+fn bundled_root() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let r = exe_dir()?.parent()?.join("Resources").join("app");
+    r.join("server.py").is_file().then_some(r)
+}
+
+/// 装好的 .app 不能往自己里面写东西（会弄坏签名，更新时也会丢）：模型、记录、日志都放这里
+fn data_dir() -> Option<PathBuf> {
+    bundled_root()?;
+    let d = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/AgentVoice");
+    std::fs::create_dir_all(&d).ok()?;
+    Some(d)
 }
 
 /// exe 所在目录。Unix 上先解析符号链接（如 /usr/local/bin 下的软链接）；
@@ -76,6 +99,10 @@ fn find_python(root: &Path) -> PathBuf {
 /// 虚拟环境里的 Python 解释器；没有虚拟环境时用系统 python3
 #[cfg(unix)]
 fn find_python(root: &Path) -> PathBuf {
+    // 打好包的 .app：Python 就在 Contents/Resources/python 里
+    if let Some(p) = root.parent().map(|d| d.join("python").join("bin").join("python3")).filter(|p| p.is_file()) {
+        return p;
+    }
     let bin = root.join(".venv").join("bin");
     ["python3", "python"]
         .iter()
@@ -101,7 +128,8 @@ fn spawn_server() {
         return;
     }
     let Some(root) = find_root() else { return };
-    let (out, err) = log_stdio(&root);
+    let data = data_dir();
+    let (out, err) = log_stdio(data.as_deref().unwrap_or(&root));
     let mut cmd = Command::new(find_python(&root));
     cmd.args(["-X", "faulthandler"])
         .arg(root.join("server.py"))
@@ -110,6 +138,10 @@ fn spawn_server() {
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err);
+    if let Some(d) = &data {
+        cmd.env("AV_DATA_DIR", d).env("PYTHONDONTWRITEBYTECODE", "1").env("PYTHONNOUSERSITE", "1");
+        cmd.env_remove("PYTHONHOME").env_remove("PYTHONPATH");
+    }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     // 独立进程组：退出时可以按组结束服务及其子进程，终端的 Ctrl+C 也不会直接打到它
@@ -173,7 +205,11 @@ fn place(window: WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), St
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        mac::place(&window, x, y, w, h)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         window.set_size(tauri::PhysicalSize::new(w, h)).map_err(|e| e.to_string())?;
         window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())
@@ -205,8 +241,23 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
-        .invoke_handler(tauri::generate_handler![place, pointer_inside])
+        .invoke_handler(tauri::generate_handler![
+            place,
+            pointer_inside,
+            #[cfg(target_os = "macos")]
+            mac::appear,
+            #[cfg(target_os = "macos")]
+            mac::vanish,
+            #[cfg(target_os = "macos")]
+            mac::tray_state,
+            #[cfg(target_os = "macos")]
+            mac::open_page,
+            #[cfg(target_os = "macos")]
+            mac::close_page
+        ])
         .setup(|_app| {
+            #[cfg(target_os = "macos")]
+            mac::setup(_app)?;
             std::thread::spawn(spawn_server);
             Ok(())
         })
@@ -214,6 +265,10 @@ fn main() {
         .expect("failed to build app");
 
     app.run(|_h, ev| {
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = ev {
+            mac::reopen(_h);
+        }
         if let RunEvent::Exit = ev {
             stop_spawned_server();
         }

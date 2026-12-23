@@ -58,3 +58,4 @@ openai ˈ O p ə n ˌ A ˈ I
 modelscope m ˈ ɑ d ə l s k ˌ O p
 workbuddy w ˈ ɜ ɹ k b ˌ ʌ d i
 opencode ˈ O p ə n k ˌ O d
+wifi w ˈ I f ˌ I

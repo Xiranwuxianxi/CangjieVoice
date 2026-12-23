@@ -1,0 +1,394 @@
+"""这句话是不是对电脑说的。全在本机判断，不问模型：不是对电脑说的就当没听见，不显示、不记录、不发出去、不出声。
+
+麦克风一直开着，听到的大多不是口令：跟人聊天、讲解录屏、打电话、自言自语、旁边的视频。原来每句都交给大模型去想
+“是不是在跟我说”，既花钱，又常常想错了蹦出来接话。这里反过来：**像是在让电脑做事，才放行**，拿不准就不理。
+
+放行的四种情况：
+1. 明明白白在叫它：“仓颉，……”“电脑，……”。这时说什么都行，聊天、提问也行。
+2. 整句是让电脑做的事：“打开微信”“声音小一点”“把这段翻译成英文”。
+3. 它刚办完事或刚问了一句，接着说的短话：“不是这个”“下一个”“对”“发给王伟”。这些话平时单独听到不算。
+4. 刚打开收音的一分钟里，打招呼、问听不听得到：“你好”“听得到吗”。这时候多半是在试它；过了这一分钟就不算了。
+
+挡掉的线索主要看“是在让谁做”：讲给观众听的（我们、大家、接下来）、说过去的事（昨天、已经、的时候）、
+聊看法（觉得、其实、好像）、问人的（吗、呢、怎么）、让人搭把手的（帮我拿一下杯子）。
+
+按住说话、打字、点名叫它都不经过这里。
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Callable, Dict, Optional, Set
+
+FOLLOW_S = 15.0        # 办完一件事之后这么久内，短的接话算数
+ANSWER_S = 25.0        # 它问了一句之后，等回答的时间
+HELLO_S = 60.0         # 刚打开收音这么久内，“你好”“听得到吗”是在试它
+BUSY_S = 90.0          # 交给它一件事之后最多当它还在忙这么久（忙的时候“停”“不对”都算数）
+MAX_PLAIN = 48         # 没点名、又没有明确说法的长句，多半是在跟人说话
+
+_PUNCT = r"[\s，,。.、！!？?；;：:~～…“”\"'‘’（）()]"
+_FILL = re.compile(rf"^(?:(?:嗯+|呃+|额+|啊+|哦+|噢+|唉+|哎+|诶+|欸+|喂|好了?|行了?|对了?|ok|okay|那个|那就?|然后|现在|麻烦了?|再){_PUNCT}*)+(?=\S{{2}})", re.I)
+_END = re.compile(rf"{_PUNCT}+$")
+
+# ---------------------------------------------------------------- 点名
+
+_NAME = re.compile(rf"^(?:嘿|嗨|喂|hey|hi|你好|哎|诶)?{_PUNCT}*(?:仓颉|苍颉|仓杰|苍杰|仓结|藏颉|cang\s*jie)(?:助手|语音|同学)?{_PUNCT}*", re.I)
+_PC_CALL = re.compile(rf"^(?:嘿|嗨|喂|hey|hi|你好|哎|诶)?{_PUNCT}*电脑(?:助手)?(?:{_PUNCT}+|(?=(?:你|帮我|给我|请)))(?!.{{0,4}}(?:坏|卡|慢|死机|太|好|真))", re.I)
+
+# 试它在不在、听不听得到。只在刚打开收音时算数
+_HI = r"(?:喂|嘿|嗨|哈喽|哈[啰罗]|你好|您好|早上好|下午好|晚上好|hello|hi|hey)"
+_HEAR = (r"(?:(?:你|您)?(?:现在)?(?:能不能|可不可以|能|可以)?(?:听得到|听不听得到|听到|听得见|听见|听得清|听清楚?|在听|在不在|在)(?:了)?(?:我)?(?:在)?(?:说话|讲话|说的?话|的?声音)?(?:了)?(?:吗|么|嘛|没有?|不)?"
+         r"|can you hear me|are you there|(?:你)?(?:怎么|为什么|为啥|咋)(?:还)?(?:没反应|没有反应|不说话|不理我|听不到我?(?:说话)?)|(?:说话|回答我?)(?:呀|啊))")
+_HELLO = re.compile(rf"^(?!(?:在|听到|听见)$)(?:{_HI}(?:呀|啊|吗)?{_PUNCT}*)+{_HEAR}?$|^(?!(?:在|听到|听见)$){_HEAR}$", re.I)
+_MISHEARD_HI = re.compile(r"^(?:wait|way|wei)$", re.I)      # 单独一声“喂”常被听成 Wait
+_CAN_HEAR = re.compile(r"听|hear", re.I)
+
+
+def hello_reply(text: str) -> str:
+    return "听得到，你说。" if _CAN_HEAR.search(text or "") else "我在，你说。"
+
+
+# ---------------------------------------------------------------- 不是对电脑说的
+
+_VIEWERS = re.compile(
+    r"我们|咱们|咱(?!俩)|大家|各位|观众|朋友们|同学们|宝子们|家人们|屏幕前|弹幕里|评论区(?:告诉|留言|见|扣)|这节课|这期|本期|下期|这一步|第[一二三四五]步|首先|"
+    r"(?:接下来|这时候|这个时候)(?!打开|关|把|帮)|可以看到|就能看到|会看到|看到没有?|演示|给你们|教你们?|你们|就可以了|就行了|就好了|就会|就能|就出来|是这样|这样子?(?:的话|就|呢)|"
+    r"的话(?!筒|题|费|剧)|也就是说|换句话说|需要注意|注意一下|记得(?!提醒)|千万|一定要|点赞|关注一下|一键三连|如果你|假如|要是你")
+_PAST = re.compile(
+    r"昨天|前天|昨晚|上次|上回|那天|那次|当时|后来|以前|从前|之前(?!那|的)|刚刚我|刚才我|去年|上周|上个月|小时候|的时候|已经|早就|一直(?!往|向|到|按|播|放|翻|滚)|老是|总是|每次|每天都|经常|有时候|"
+    r"本来|结果(?!页|里|按|导|发|放|保存|复制|贴)|原来是|从来|没想到|差点|终于|居然|竟然|果然|过(?:了)?(?:一次|几次|吧|啊|的|没有?|吗|呢)?$|(?:打开|关|发|删|点|存|搜|下载|装|写|改|弄|看|听|说|买|做|用)过")
+_TALKING = re.compile(
+    r"觉得|感觉|认为|以为|听说|据说|其实|反正|毕竟|所以说|因为|不然|要不然|否则|说实话|老实说|说白了|就是说|我是说你|怪不得|难怪|好像|似乎|估计|可能|应该|说不定|大概是|"
+    r"哈哈|呵呵|嘿嘿|天哪|天啊|我的天|哎呀|哎哟|妈呀|卧槽|我去|牛[逼啊]|真的假的|不会吧|是吧|对吧|对不对|好不好$|行不行$|懂不懂|知道吗|知道不|你说呢|"
+    r"(?:真|太|好|挺|蛮|超|特别|非常|这么|那么)(?:好[看吃玩用听]|难|贵|便宜|累|烦|慢|快|热|冷|吵|厉害|可爱|离谱|搞笑|麻烦|方便|复杂|简单|多|久)(?:了|啊|呀|的|吧|哦)*$|(?:吧|嘛|呗|啦|咯|哦|喔|耶|哟)$")
+_ASKING = re.compile(r"(?:吗|呢|么|不|没有|没)$|什么|怎么|咋|为啥|为什么|干嘛|干吗|谁|哪[里儿个些天种]|哪$|几[点号个次岁]|多少|多[大久长高远]|是不是|有没有|要不要|会不会|能不能(?!帮|把|给|打|关|再|调|放|切)|可不可以(?!帮|把|给|打|关)|行吗|好吗|对吗")
+# 主语是别人，或在说自己的事
+_WHO = re.compile(
+    r"^(?:他|她|它们?|他们|她们|人家|有人|别人|老板|老师|经理|客户|医生|妈妈?|爸爸?|老公|老婆|宝宝|宝贝|孩子|哥|姐|弟|妹|爷爷|奶奶|阿姨|叔叔|师傅|小[^\s把将点说搜红]{1,2}(?=你|，|,|帮|把|在|说|去|来)|老[王李张刘陈杨赵黄周吴](?=你|，|,|\S))"
+    r"|^我(?!想?要?(?:打开|关掉|听|看|搜|查|放|切)|要(?:搜|看|听|打开|用)|想(?:听|看|搜|查|打开|用))(?!的?(?:电脑|桌面|屏幕|文档|下载))"
+    r"|^(?:这|那)(?:是|不是|都|就|才|也|种|时|样|么|边(?!的)|家|位|事|天|会儿|玩意|东西(?!删|关|发))|^(?:不是|没有|没事|没关系|不用|不要|不行|不好|不过|但是|可是|而且|虽然|还是|就是|只是|因为|所以|除了|到底|究竟)(?!这个$|那个$)")
+# “你……”：叫得出具体动作、又不是在催人、问人，才可能是对电脑说的
+_YOU_PERSON = re.compile(r"^你(?!帮|给我(?:打开|放|搜|关|切|找|调)|把|打开|关掉|关了|关闭|搜|点|切|放大|缩小|播放|暂停|往[上下]|翻)|^你.{0,12}(?:没|不|是|在|有|去|来|吃|说|想|知道|看见|记得|别|先|快|自己|回头|待会|等会|等下|明天|晚上|下午|到家|有空)")
+
+# 让人搭把手：东西是摸得着的，或动作电脑做不了
+_THINGS = re.compile(
+    r"门(?!户|店|票)|窗户|窗帘|灯(?!片)|空调|风扇|暖气|冰箱|洗衣机|电视|水龙头|水壶|杯子?|碗|筷|盘子|锅|火(?!狐|车|山|绒)|煤气|饭|菜(?!单|谱|鸟)|汤|水果|苹果(?=给|洗|拿|切|递)|牛奶|咖啡|奶茶|外卖(?!平台|软件)|零食|"
+    r"衣服|裤子|鞋|袜|外套|帽子|伞|包包|书包|袋子|箱子|椅子|凳子|桌子|沙发|床|被子|枕头|毛巾|纸巾|垃圾(?!邮件|箱|桶|文件|短信)|地(?:扫|拖)|拖把|扫把|钥匙|钱包|手机(?!版|号|壁纸|网|投|照片)|充电器|充电宝|数据线|耳机(?!音量)|快递|包裹|药|孩子|(?<!酷)狗|猫(?!眼)|花浇|(?<!购物)车(?!票|型|载|次)|作业本|笔(?!记)|本子|剪刀|胶水|尺子|盒|瓶|吸管|勺|刀")
+_HANDS = re.compile(r"(?:帮我|给我|替我|你|把.{1,8}|去|来|顺便|麻烦)*(?:拿|递|端|倒(?!序|计|放|退)|捡|抱|背(?!景)|扶|搬|抬|洗|擦|扫(?!描|码)|拖(?!到|进|动|拽)|叠|晾|晒|煮|炒|烧|热一下|喂|哄|浇|修|按摩|捶|签(?:个|一下)?(?:字|收)|取(?!消|色)|送(?!达)|接(?:一下)?(?:孩子|人|电话)|叫(?:一下|醒|他|她|个车)|喊|等(?:我|一下我|会儿)|让(?:一下|开)|过来|过去|坐|站|走|跑|睡(?!眠)|起床|吃|喝|尝|穿|脱|戴)")
+
+# ---------------------------------------------------------------- 是对电脑说的
+
+_WHEN = r"(?:[\d一两二三四五六七八九十半几]+个?(?:半)?(?:秒钟?|分钟|小时|钟头|刻钟)(?:之后|以后|后)?|今晚|明天|明早|待会儿?|等会儿?|(?:早上|上午|中午|下午|晚上)?[\d一两二三四五六七八九十]+点(?:半|钟|整|[\d一二三四五六七八九十]+分)?)"
+_APPS = r"(?:微信|qq|钉钉|飞书|抖音|快手|小红书|微博|知乎|淘宝|京东|拼多多|美团|b站|哔哩哔哩|优酷|爱奇艺|腾讯视频|网易云(?:音乐)?|qq音乐|酷狗|百度|必应|谷歌|google|chrome|safari|edge|浏览器|word|excel|ppt|powerpoint|wps|文档|表格|访达|finder|备忘录|邮件|邮箱|日历|地图|电脑|网页|桌面|地址栏|搜索框|输入框|文件夹|剪贴板)"
+_LEAD = r"(?:你|请|麻烦你?|劳驾|帮忙|帮我|帮(?=[^\s我]{0,3}把)|给我|替我|直接|马上|赶紧|快点?|立刻|现在|就|再|先|往[上下左右]边?|重新|继续|接着|顺便|自动|强制|定时|稍微|慢一?点儿?|快一?点儿?|一直|全部|都|让电脑|让它|" + _WHEN + r"|" + _APPS + r"(?:上面?|里面?|中|这边)?(?!的)|能不能|能|可以|可不可以|我(?:想|要|想要)|我(?=[看听]?一?下)|听我说|把它|，|,|\s)*"
+_ACT = (
+    r"打开|进(?:入|一?下|到)|降(?:低|到)|升(?:高|到)|起草|拟(?:一|个)|回绝|婉拒|睡眠|截(?:取|下)|求(?:个|一下)?(?:和|平均)|不要(?:自动|休眠|锁屏|息屏|弹)|关(?=微信|qq|浏览器|窗口|标签)|连(?=wifi|蓝牙|热点)|开启|启动|开(?:一?下|个|一个|到|始(?:录|播|放|计时|共享|下载)|弹幕|字幕|声音|静音|麦|摄像头|会员|评论)|关(?:闭|掉|了|上|一下|弹幕|字幕|声音|静音|麦|摄像头|评论)|共享屏幕|联系客服|组合|退出|退回|切换?(?:到|回|成|一下)|切[^，。]{0,8}(?:窗口|标签|输入法|模式|桌面)|跳(?:到|转|过)|回到|返回|后退|前进|刷新|重新加载|"
+    r"(?:往|向|朝)[上下左右](?:翻|滚|滑|拉|划|移|挪|一点)|滚(?:动)?(?:到|一下)?|翻(?:到|页|译|一[页下])|上翻|下翻|放大|缩小|调[大小高低亮暗到成整一]|最[小大]化|全屏|分屏|靠[左右]|置顶|"
+    r"点(?:一?下|击|开|那个|这个|第|左|右|上|下|最|中间|确定|取消|保存|登录|发送|关闭|播放|暂停|赞|(?=[「“\"\w]))|单击|双击|右键|右击|选(?:中|择|上|第|那个|这个|一下)|全选|勾(?:选|上)|取消(?:勾选|静音|全屏|选中|关机|收藏|关注|订阅)?|拖(?:动|到|进|拽)|"
+    r"输入|打字|打上|写上|写(?:一|个|封|段|篇|份|条|句)|填(?:上|写|入|一下|到)|粘贴|贴(?:到|上|过去)|复制|拷贝|剪切|撤销|撤回|重做|恢复|保存|另存|存(?:到|成|为|一下|个|进)|删(?:除|掉|了|一下|去)|清(?:空|除|理|掉)|重命名|改(?:成|为|名|一下|到)|换(?:成|到|个|一[个首集张])|替换|"
+    r"新建|新开|新增|创建|建(?:一?个|好)|截(?:图|屏|个|一[张个下])|录(?:屏|个屏|一段)|搜(?:索|一?下|搜|个|到)?|百度(?:一下|搜)|谷歌(?:一下|搜)|查(?:找|询|看|一?下|查|个)?|找(?:一?下|到|出|找|个|出来)?|"
+    r"播放|播(?:一?下|第|个)|放(?:一?[首下个集段]|点|到|大|歌|音乐|第|周杰伦)|暂停|停(?:止|一下|掉|了)|继续(?:播|放|往|读|写)?|下[一]?[首集个页张](?!说|讲|人)|上[一]?[首集个页张](?!说|讲|人)|快进|快退|倒退|倍速|静音|循环|单曲|随机|收藏|点赞|关注|订阅|"
+    r"加(?:粗|个|一[行列页个]|上|到|入|大|购)|斜体|下划线|居中|(?:左|右|两端|垂直|水平)对齐|插入|排序|按.{1,10}(?:排|分)|筛选|求和|合并|拆分|冻结|标(?:红|黄|成|注|记|一下|出)|设(?:置|成|为|一下|个|到)|"
+    r"发(?:给|送|到|一[条个份封下]|个|条|封|消息|邮件|微信)|回(?:复|一下|他|她)|转发|写(?:邮件|信)|翻译|总结|概括|整理|归类|归档|汇总|提取|列(?:出|个|一下)|对比|比较一下|计算|算(?!了|是|不)(?:一?下|出|个)?|统计|检查|校对|润色|改写|生成|画(?:个|一)|做(?:个|成|一[个张份])|"
+    r"导出|导入|下载|上传|安装|卸载|更新|升级|解压|压缩|打包|打印|扫描|连(?:接|上|一下)|断开|锁(?:屏|定|上)|关机|重启|注销|睡眠|休眠|待机|息屏|熄屏|投屏|提醒|定(?:个|一个)|设(?:个|一个)?(?:闹钟|提醒)|倒计时|记(?:住|下|一下|录)|读(?:一?下|出|给)|念(?:一?下|出|给)|看(?:一?下|看)?|显示|隐藏|展开|收起|折叠|移(?:动|到|走)|挪(?:到)?|登录|提交|确认|同意|接受|拒绝|允许|签到|播报")
+_ORDER = re.compile(rf"^{_LEAD}(?:{_ACT})", re.I)
+_BA = re.compile(rf"^{_LEAD}(?:把|将)(?P<o>.{{1,24}}?)(?:都|全部?|全都|给我|再|重新|往[上下左右]|从.{{1,10}})*(?:{_ACT}|弄|搞|做|变|合|调|发|存|放|排|关|开|删|改|贴|填|写|移|拉|读|念|算|标|去掉|叉掉|拿掉|切|换|拖|传|加|缩|放)", re.I)
+_IN = re.compile(rf"^{_LEAD}(?:在|用|去|到|从|给|按|对|跟|和|以|照着?|根据)(?P<o>.{{1,20}}?)(?:里面?|上面?|中|那里|这里|里头|旁边|下面|后面|前面|最后|开头|末尾)?(?:帮我|给我|再|都|直接|重新)*(?:{_ACT}|发|写|填|打|存|放|贴)", re.I)
+# 东西放前面说的：“声音小一点”“微信关掉”“字体大一号”
+_ABOUT = (r"声音|音量|亮度|屏幕|字(?:体|号)?|页面|网页|窗口|画面|视频|弹幕|字幕|倍速|速度|播放|歌|音乐|背景|颜色|行距|间距|格式|标题|正文|表格|单元格|这[一]?[行列页段张个句]|第.{1,3}[行列页段张个条集首章]|"
+          r"标签页?|文件夹?|文档|桌面|壁纸|输入法|麦克风|摄像头|蓝牙|wi-?\s?fi|网络|热点|勿扰|深色|浅色|夜间|暗色|模式|截图|微信|浏览器|软件|程序|应用|清晰度|画质|分辨率|缩进|电脑|鼠标|光标|回收站|废纸篓|剪贴板|亮|暗|价格|日期|图片|照片")
+_CHANGE = (r"(?:再|都|全|给我|帮我|稍微|往[上下左右]|调|改|变|弄|换|开|关|放|设|切|搞|点|得|到|成|为)*(?:打开|关掉|关了|关闭|关上|不要.{1,6}|别.{1,6}|降.{0,5}|升.{0,5}|加.{1,6}|写.{1,16}|开|关|大|小|高|低|亮|暗|快|慢|粗|细|宽|窄|深|浅|停|满|最大|最小|居中|加粗|删掉|删了|删除|隐藏|清空|"
+           r"去掉|成.{1,8}|到.{1,8}|为.{1,8}|.{1,4}个?字符|收藏|复制|保存|撤销|放大|缩小|刷新|切换|静音|暂停|继续|全屏|合并|排序|对齐|标红|标黄|翻译|导出|打印|连上|断开|\d+(?:\.\d+)?倍?%?|百分之.{1,4}|[一两二三四五六七八九十]+(?:倍|号|成)?)(?:速|频|色|体|键|来|去)?(?:一?点儿?|一?些|一下|一号|一倍|两号|一行|一格)?")
+_THING_FIRST = re.compile(rf"^(?:把|将|这个|那个|当前|现在的?|电脑的?(?=.)|系统的?|整个|所有的?|全部的?)*(?:.{{0,8}}?)(?:{_ABOUT})(?:的)?(?:声音|音量|颜色|大小|亮度|字体|窗口|页面)?{_CHANGE}(?:了|吧|来|啊)?$", re.I)
+_SHORT = re.compile(
+    r"^(?:全屏|退出全屏|截图|截屏|截个[图屏]|录屏|静音|取消静音|暂停|播放|继续播放?|锁屏|撤销|重做|全选|复制|粘贴|剪切|保存|刷新|后退|前进|返回|回车|确认|删除|换行|空格|退格|加粗|斜体|居中|下划线|倍速|求和|分屏|"
+    r"(?:下|上)一?(?:页|首|集|个视频|首歌|个标签页?|张|曲|步)|往[上下左右](?:翻|滚|滑|拉|划)?(?:一?点儿?|一?下|一?页|一?些)?|(?:大|小)声一?点儿?|(?:再)?(?:大|小|响|轻)一?点儿?声|(?:翻|滚|回|跳|拉|划)到(?:最)?(?:顶部?|底部?|上面|下面|开头|末尾)|(?:两|一点五|一点二五|二|三|\d(?:\.\d+)?)倍速?(?:播放)?|点赞|投币|收藏|关注|举手|自动换行|全部(?:删除|关掉|关闭|选中|展开)|到[a-z]\d+|(?:快|慢)一?点放?|"
+    r"(?:深色|浅色|夜间|暗色|勿扰|专注|飞行)模式|(?:双|单)击|右键|新标签页?|显示桌面|回到桌面|不看了|别放了|别播了)(?:一下|吧|了)?$", re.I)
+# 写给别人的话、要写的内容里什么词都可能有：动作已经说清楚了，后面的内容不拿来判断
+_CARRIES = re.compile(rf"^{_LEAD}(?:用(?:微信|qq|钉钉|飞书|邮件))?(?:(?:给|跟|向|和|回复?|发给|通知|告诉)(?P<w>(?!你|咱)[^，,。：:的]{{1,8}}?)(?:发|回|写|打|留|说|讲)(?:一?[个条封句声下]|微信|消息|信息|邮件|qq|短信|私信|语音|说)*|(?:起草|拟|回绝|婉拒|回复)|(?:在.{{1,8}})?加(?:上)?一[句段行]|(?:标题|正文|主题|内容|备注)(?:写|改成|填|就写)|(?:输入|打字|写上|打上|填上|写入|记下|记一下|搜索|翻译(?:一下)?|百度(?:一下)?|(?:微信|qq|钉钉|飞书)(?:上|里)?(?:给|跟|告诉|回复?).{{1,8}}?(?:说|发|讲)))", re.I)
+
+# 接着上一件事说的短话
+_FOLLOW = re.compile(
+    r"^(?:不|不对|不是(?:这个|那个|的|这样)?.{0,10}|错了|点错了.{0,8}|弄错了|不要这个|换一?个|换别的|另一?个.{0,4}|另外.{0,8}|(?:再|还要?)(?:来|往|大|小|多|少|快|慢|高|低|亮|暗|试|找|看|点|翻).{0,8}|"
+    r"第.{1,3}[个条行页张集首项](?:.{0,6})?|(?:上|下|左|右|前|后|中间|最)(?:面|边|一)?(?:的)?(?:那?一?个|那?一?条)?|就?(?:这|那)个(?:吧|就行)?|继续|接着(?:来|做|弄)?|然后.{2,16}|"
+    r"没(?:有)?(?:打开|关掉|成功|反应|点到|弄好|发出去|变|看到|保存).{0,6}|(?:还是|又)(?:没|不|错).{0,8}|(?:大|小|多|少|快|慢|高|低)(?:一?点儿?|一?些)|多了|少了|太(?:大|小|快|慢|亮|暗|响|吵)了?|够了|可以了|"
+    r"取消|算了.{0,4}|不用了|别(?:发|关|删|点|弄|动|放|开|写|搜)了?.{0,4}|撤回来?|改回(?:来|去)|还原|关掉|关了|打开它?|发(?:吧|出去)?|删(?:了|掉)吧?|都要|都不要|全部|(?:不用了?[，, ]?)?(?:多?谢谢?|辛苦)(?:你|啦|了)?)$")
+_ANSWER = re.compile(r"^(?:是的?|对的?|好的?|行|可以|嗯+|没错|要|要的|确认|确定|发吧|删吧|关吧|不是?|不要|不用|不行|先不|别|取消|算了|第.{1,3}[个条]|.{1,12})$")
+_STOP = re.compile(r"^(?:停|停下|停一下|停停停|别说了|别念了|闭嘴|安静|等等|等一下|取消|不对|不是|错了|别|算了|别动|别弄了|够了|stop|wait|cancel|no)(?:吧|了|啊)?$", re.I)
+_GLUED = re.compile(r"(?:然后|还有|接着|帮我|给我|把|声音|音量|亮度|这个|那个|当前|打开|搜索?|发给|告诉|跟|和|到|在|输入|写)$")
+
+
+_front_backend = None
+
+
+_QUIET = re.compile(rf"^{_LEAD}(?:把)?(?:你的?|你自己的?)?(?:(?:关掉|关闭|关了|关上|停止|停掉)(?:一下)?(?:你的?)?(?:收音|听音|接收声音|声音接收|听写功能|耳朵)(?:功能)?|(?:收音|声音接收|耳朵)(?:功能)?(?:给我)?(?:关掉|关闭|关了|关上|停掉)|(?:先|都)?(?:别|不要|不用)(?:再)?听(?:我说话?|我们说话?)?|静音(?:你的)?麦克风|(?:关掉|关闭|关了)你的?麦克风)(?:了|吧|啦)*$")
+
+
+def wants_quiet(text: str) -> bool:
+    """“别听了”“把收音关掉”：他要它把耳朵关上。“关闭麦克风”不算，那多半说的是会议软件。"""
+    return _QUIET.match(_END.sub("", str(text or "").strip())) is not None
+
+
+_HUH = re.compile(r"没(?:太)?听(?:清|懂|明白)|听不(?:清|懂)|没(?:太)?(?:明白|懂)|再说一[遍次]|^你(?:是|这)(?:想|要|说|指).{0,40}[？?吗呢]")
+
+
+def only_confused(said: str) -> bool:
+    """它这句只是在说“没听清，你是要……？”。本来就没把握是不是对它说的，这种话就不要说出来了。"""
+    return _HUH.search(str(said or "").strip()) is not None
+
+
+def chat_in_front() -> bool:
+    """最前面是不是微信、QQ 这类聊天软件。只在听到“跟他说……”时才查；查不了就当不是。"""
+    try:
+        from desktop import backends, deepseek
+        global _front_backend
+        _front_backend = _front_backend or backends.create_backend()
+        return bool(deepseek._CHAT.search(_front_backend.foreground_info()[1] or ""))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@dataclass(frozen=True)
+class Verdict:
+    ok: bool
+    why: str
+    text: str           # 去掉“仓颉，”之后真正要办的话
+    sure: bool = True   # 很有把握。没把握的先不露面，真动手了再出来
+
+
+# ---------------------------------------------------------------- 小分类器
+# 规则认得准但认不全，再加一个很小的词表模型（attention_data/train.py 训练，一百多 KB，一句不到两毫秒）一起定。
+
+PASS = 1.0              # 过了这个分才放行
+SURE = 3.0
+PIECE = 3.5             # 半句话（“会议室当中”“一些听觉的特质”）里没有一个动作，分数再高一截才信
+AGAIN = -1.0            # 差一点没放行的，十几秒内又说一遍：多半真是对它说的
+_model: Optional[Dict[str, float]] = None
+_DOES = re.compile(r"[打开关翻放停调改换删选填抄写转发存搜查找点按播切传导缩分移拖拉加减设录截读念听看用算排并标画贴拷复建做弄搞办叫讲说问告帮给请把让去来回退进出连断锁静暂继取消撤恢安装卸整理清空提醒总结译访屏音亮暗响剪裁领润比求刷投挪往拆]|(?:星期|礼拜|周)几")
+_TALK_EN = re.compile(r"\b(?:he|she|they|we|you guys|yesterday|was|were|did|think|guess|maybe|because|today we|in this video)\b|[?？]$", re.I)
+_HAN = re.compile(r"[\u4e00-\u9fff]")
+# 整句英文：得是以动作开头的，才像在让电脑做事；旁边的声音常被听成零碎英文（“John.”“Ooh,”）
+_DO_EN = re.compile(r"^(?:(?:please|now|then|and|just|can you|could you|would you|will you|help me(?: to)?|i want(?: you)? to|let'?s|ok(?:ay)?|hey)[\s,]+)*"
+                    r"(?:open|close|quit|exit|launch|start|run|play|pause|resume|stop|skip|next|previous|search|google|find|look up|click|double|right|press|tap|select|scroll|swipe|page|zoom|turn|volume|mute|unmute|"
+                    r"copy|paste|cut|undo|redo|save|delete|remove|rename|move|create|new|add|insert|type|write|send|reply|email|translate|summari[sz]e|read|show|hide|go|switch|back|forward|refresh|reload|"
+                    r"minimi[sz]e|maximi[sz]e|full ?screen|lock|sleep|restart|shut|download|upload|print|set|remind|take|make|change|increase|decrease|lower|raise|louder|quieter|bookmark|screenshot|sort|fill|format|bold)\b", re.I)
+
+
+def features(s: str) -> Set[str]:
+    t = "^" + re.sub(r"[\s，,。.、！!？?；;：:~…“”\"']+", " ", s.lower()).strip() + "$"
+    f = {t[i:i + n] for n in (1, 2, 3) for i in range(len(t) - n + 1)}
+    f |= {"H:" + t[1:1 + n] for n in (1, 2, 3, 4)} | {"T:" + t[-1 - n:-1] for n in (1, 2, 3)}
+    v = Gate().plain(_END.sub("", _FILL.sub("", s)).strip() or s)
+    return f | {f"L:{min(8, len(t) // 4)}", "R:" + v.why, "OK" if v.ok else "NO"}
+
+
+def score(s: str, model: Optional[Dict[str, float]] = None) -> Optional[float]:
+    """有多像对电脑说的。模型文件不在就返回 None，只按规则来。"""
+    global _model
+    if model is None:
+        if _model is None:
+            try:
+                _model = json.loads((Path(__file__).resolve().parent / "attention_data" / "model.json").read_text("utf-8"))
+            except (OSError, ValueError):
+                _model = {}
+        model = _model
+    if not model:
+        return None
+    return model.get("", 0.0) + sum(model.get(k, 0.0) for k in features(s))
+
+
+def _parsed(s: str) -> str:
+    """现成的口令解析器认得整句的，就是口令。返回是哪一类；都不认得返回空串。"""
+    import pc
+    import power
+    import reminders
+    from desktop import everyday, window_words
+    from desktop.instant import InstantRouter
+    if (do := pc.parse(s)) is not None and do.name not in ("time", "date"):      # “几点了”“今天几号”多半是问人的
+        return "pc"
+    if power.parse(s):
+        return "power"
+    if window_words.parse(s) is not None:
+        return "window"
+    if "提醒" in s and reminders.parse(s) is not None or re.search(r"(?:点|后).{0,3}叫我", s) and reminders.parse(s) is not None:
+        return "remind"
+    if everyday.find(s.lower(), ("web", "files", "office", "word", "sheet", "ppt", "text")) is not None:
+        return "key"
+    for proc in ("Safari", ""):
+        m = InstantRouter().route(s, "macos", proc, "")
+        if m is not None and m.label not in ("web-search", "click-here", "type-text", "replace-text", "press", "clear-field", "scroll-repeat"):
+            return m.label
+    return ""
+
+
+def _alike(a: str, b: str) -> bool:
+    from difflib import SequenceMatcher
+    a, b = re.sub(r"\W", "", a), re.sub(r"\W", "", b)
+    return min(len(a), len(b)) >= 3 and SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.7
+
+
+class Gate:
+    """一句话进来，判断要不要理。clock 可注入，方便离线测试。"""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic, in_chat: Callable[[], bool] = lambda: False):
+        self.clock, self.in_chat = clock, in_chat      # in_chat：最前面是不是聊天软件（“跟他说……”要看这个）
+        self.acted_at = -1e9          # 最近一次放行
+        self.replied_at = -1e9        # 它最近一次说完话
+        self.sure = True              # 最近放行的那句有没有把握
+        self.asked = False            # 它最后那句是不是在问
+        self.open_ask = False         # 问的是“要说什么”这种，答什么都行
+        self.called_at = -1e9         # 最近一次点名叫它
+        self.opened_at = -1e9         # 收音是什么时候打开的
+        self.half = ""                # 上一句放行的话只说了一半
+        self.tail = (-1e9, "")        # 上一句没放行、但明显没说完的（“帮我把”停一下“音量调小”）
+        self.near = (-1e9, "")        # 上一句没放行的，看他是不是又说了一遍
+        self.dropped = 0
+
+    # -- 外面告诉它发生了什么
+    def engaged(self, within: float = 60.0) -> bool:
+        """正跟它打着交道：刚让它做过事，或它刚说过话。"""
+        return self.clock() - max(self.acted_at, self.replied_at) < within
+
+    def opened(self) -> None:
+        """收音刚打开。"""
+        self.opened_at = self.clock()
+
+    def took(self, text: str, sure: bool = True) -> None:
+        self.sure = sure
+        self.acted_at, self.asked, self.open_ask, self.tail = self.clock(), False, False, (-1e9, "")
+        self.half = text if _GLUED.search(_END.sub("", text)) else ""
+
+    def replied(self, said: str) -> None:
+        self.replied_at = self.clock()
+        s = str(said or "").strip()
+        self.sure = self.sure or not only_confused(s)      # 真办成了事，说明就是对它说的
+        # 没把握的一句引出来的反问不算数：不然旁边随便一句话都成了“回答”，越接越远
+        self.asked = self.sure and bool(re.search(r"[？?]$|(?:吗|呢|哪个|哪一个|谁)[。.]?$", s)) and self.clock() - self.acted_at < 300
+        self.open_ask = self.asked and re.search(r"什么|哪|谁|怎么", s) is not None
+
+    # -- 判断
+    def judge(self, text: str, peek: bool = False) -> Verdict:
+        """peek：话还没说完，先看一眼，不留记录。"""
+        text = str(text or "").strip()
+        v, now = self._judge(text), self.clock()
+        if not v.ok and self.tail[1] and now - self.tail[0] < 4.0:      # 跟上半句接起来再看
+            v2 = self._judge(self.tail[1] + text)
+            v = v2 if v2.ok else v
+        if not peek:
+            self.tail = (now, _END.sub("", text)) if not v.ok and len(text) < 20 and _GLUED.search(_END.sub("", text)) else (-1e9, "")
+            self.dropped += not v.ok
+            self.near = (-1e9, "") if v.ok else (now, _END.sub("", _FILL.sub("", text)).strip())
+            if v.why == "called":
+                self.called_at = now
+        return v
+
+    def _judge(self, raw: str) -> Verdict:
+        now = self.clock()
+        for pat in (_NAME, _PC_CALL):
+            m = pat.match(raw)
+            if m:
+                rest = raw[m.end():].strip()
+                return Verdict(True, "called", rest or "在吗")
+        if now - self.opened_at < HELLO_S and _HELLO.match(_END.sub("", raw)):
+            return Verdict(True, "hello", raw)
+        s = _END.sub("", _FILL.sub("", raw)).strip()
+        if not s:
+            return Verdict(False, "empty", raw)
+        busy = self.replied_at < self.acted_at and now - self.acted_at < BUSY_S
+        if not busy and now - self.opened_at < HELLO_S and _MISHEARD_HI.match(s):
+            return Verdict(True, "hello", raw)
+        if (busy or now - self.replied_at < FOLLOW_S and self.replied_at > 0) and _STOP.match(s):
+            return Verdict(True, "stop", raw)
+        # 问了一句，听到的却是一整串不像吩咐的英文：多半是旁边的声音
+        noise = not _HAN.search(s) and len(s.split()) > 3 and not _DO_EN.match(s)
+        if noise and self.asked:
+            return Verdict(False, "piece", raw)
+        if self.asked and self.open_ask and now - self.replied_at < ANSWER_S and len(s) <= 60 and not _VIEWERS.search(s):
+            return Verdict(True, "answer", raw)
+        if now - self.called_at < 120 and self.engaged(20.0) and len(s) <= 30 and _ASKING.search(s) and not _VIEWERS.search(s) and not re.match(r"^(?:他|她|你们)", s):
+            return Verdict(True, "talk", raw)          # 点名聊起来了，接着问不用再叫
+        if re.match(r"^(?:你?(?:跟|给|对|向|告诉|回复?|发给))(?:他|她)", s) and not re.search(r"[吗呢吧]$", s) and (self.engaged(30.0) or self.in_chat()):
+            return Verdict(True, "message", raw)
+        if self.half and now - self.acted_at < 6.0:
+            return Verdict(True, "rest", raw)
+        if self.asked and now - self.replied_at < ANSWER_S and len(s) <= 12 and _ANSWER.match(s) and not _VIEWERS.search(s) and not re.search(r"[吗呢吧]$", s):
+            return Verdict(True, "answer", raw)
+        if self.sure and now - max(self.acted_at, self.replied_at) < FOLLOW_S and len(s) <= 18 and _FOLLOW.match(s) and not _VIEWERS.search(s):
+            return Verdict(True, "follow", raw)
+        if (v := self.plain(s, raw)).why == "quiet":
+            return v
+        return self.weigh(s, raw, v)
+
+    def weigh(self, s: str, raw: str, v: Verdict) -> Verdict:
+        """规则和小分类器一起定。"""
+        n = score(raw)
+        if n is None:
+            return v
+        if not v.ok and (v.why == "plain" and n < PIECE and not _DOES.search(s) if _HAN.search(s) else not _DO_EN.match(s)):
+            return replace(v, ok=False, why="piece")
+        if not _HAN.search(s) and len(s.split()) >= 2 and _DO_EN.match(s) and not _TALK_EN.search(s):
+            return Verdict(True, "order", raw, sure=n >= PASS)
+        if n >= PASS:
+            return Verdict(True, v.why if v.ok else "likely", raw, sure=v.ok and n >= SURE)
+        if n >= AGAIN and self.near[1] and self.clock() - self.near[0] < 15.0 and _alike(self.near[1], s):
+            return Verdict(True, "again", raw)
+        return replace(v, ok=False, why="unlikely" if v.ok else v.why)
+
+    def plain(self, s: str, raw: str = "") -> Verdict:
+        """不看上下文，光看这一句。"""
+        raw = raw or s
+        if wants_quiet(s):
+            return Verdict(True, "quiet", raw)
+        # “打开勿扰模式，我要开会了”“页面放大一点看不清”：要做的事在前半句，后半句是为什么，不拿来判断
+        head = re.split(r"[，,。；;！!]|(?<=[^\s]{4})\s+", s)[0].strip()
+        if head != s and len(head) >= 3 and not _VIEWERS.search(s) and not re.search(r"^(?:你|那|这|他|她|我)", head):
+            v = self.one(head, raw)
+            if v.ok and (v.why != "short" or len(head) >= 4):
+                return v
+        return self.one(s, raw)
+
+    def one(self, s: str, raw: str) -> Verdict:
+        no = lambda why: Verdict(False, why, raw)      # noqa: E731
+        m = _CARRIES.match(s)
+        if m and not re.match(r"^(?:你|让|叫)", s) and not re.fullmatch(r"他|她|你|我|他们|她们|你们|大家|人家|别人", m.group("w") or ""):
+            return Verdict(True, "message", raw)
+        if s in ("点赞", "三连", "一键三连"):
+            return Verdict(True, "short", raw)
+        if "叫我" in s and _parsed(s) == "remind":
+            return Verdict(True, "remind", raw)
+        if _VIEWERS.search(s):
+            return no("viewers")
+        if _PAST.search(re.sub(r"(?:昨天|前天|昨晚|上次|上回|上周|上个月|去年|刚刚?才?|之前|以前|当时).{0,6}的(?!时候)", "", s) if _ORDER.match(s) or _BA.match(s) else s):
+            return no("past")
+        soft = re.sub(r"(?:吧|哦|啊|呗|嘛)$", "", s)       # “把它关了吧”的“吧”只是语气
+        if _TALKING.search(s) and not (soft != s and not _TALKING.search(soft) and (_SHORT.match(re.sub(r"^先", "", soft)) or _BA.match(soft) or _ORDER.match(soft))):
+            return no("talking")
+        if _WHO.search(s) or _YOU_PERSON.search(s):
+            return no("person")
+        if _THINGS.search(s) and not re.search(r"搜|查|播|下载|图片|视频|表格|文档|文件|网页|淘宝|京东|外卖平台", s):
+            return no("things")
+        if _HANDS.match(s):
+            return no("hands")
+        if re.match(r"^(?:算了.{0,3}不|说点|点击(?:此处|这里|下方|下面|链接)|下一个(?:同学|人|问题|话题|环节|节目|是)|你把那|.{0,12}(?:黑板|同学|领取|老铁|下单|直播间))", s):
+            return no("others")
+        kind = _parsed(s)
+        if kind:
+            return Verdict(True, kind, raw)
+        if _SHORT.match(s):
+            return Verdict(True, "short", raw)
+        asks = _ASKING.search(s)
+        if asks and not re.match(rf"^{_LEAD}(?:帮我|给我|搜|查|用.{{1,6}}(?:搜|查)|看看?(?:屏幕|这|是?哪个(?:软件|程序|文件|窗口|标签)|电脑|内存|硬盘|磁盘|电量)|(?:这台|我的?)?电脑(?:的)?(?:ip|内存|硬盘|电量|系统|型号|配置))", s, re.I):
+            return no("asking")
+        if re.search(r"了(?:没有?|吗|呢|啊|呀|吧|哦)?$", s) and not re.search(r"(?:关|删|退|停|撤|去掉|别.{0,3}|不.{0,2})(?:掉)?了$|^(?:帮我|给我|请)*把[^我他她你]*[^好完吗]了吧?$", s):
+            return no("past")
+        if len(s) > MAX_PLAIN and not re.match(r"^(?:请|麻烦|帮我|把)", s):
+            return no("long")
+        if asks:
+            return Verdict(True, "lookup", raw)
+        for pat, why in ((_BA, "do"), (_ORDER, "order"), (_THING_FIRST, "adjust"), (_IN, "in")):
+            if pat.match(s):
+                return Verdict(True, why, raw)
+        return no("plain")

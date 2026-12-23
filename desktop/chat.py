@@ -261,6 +261,7 @@ class Chat:
                  note: Callable[[str], None] = lambda text: None):
         self.box, self._look, self.do, self.shot, self.sleep, self.stop, self.note = box, look, do, shot, sleep, stop, note
         self.edge = 0
+        self.draft_only = False              # 只把字写进输入框，发送由用户自己按（macOS 版这样做）
         self.others: List[str] = []          # 列表里其他人的名字
 
     def see(self, box: Optional[Box] = None, scale: int = 2) -> List[Seg]:
@@ -444,6 +445,8 @@ class Chat:
                     self.do("press", 0, 0, "backspace")
                 return Sent(False, f"输入框里还有没发的字：“{spot.text[:max(4, extra)]}”。你先处理一下，我怕把它弄没了。", name)
         self.note("打字")
+        if self.draft_only:
+            return Sent(True, f"写好了，{'在' + short(name) + '的' if name else '在'}输入框里，你看一眼再发。", name)
         for how in ("enter", "button"):
             if how == "button":
                 at = button.center if button is not None else self.send_button(low)

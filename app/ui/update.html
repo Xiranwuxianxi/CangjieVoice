@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CangjieVoice 更新</title>
+<style>
+  :root { --text: #062b36; --dim: #4f6470; --line: #dce7ec; --fill: #eaf5f8; --main: #00748a; --red: #c8281c; color-scheme: light; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 15px/1.6 -apple-system, "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", sans-serif; color: var(--text); background: #fff; padding: 32px 36px; }
+  h1 { font-size: 22px; line-height: 1.35; margin-bottom: 4px; } p { color: var(--dim); font-size: 14px; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); margin: 16px 0 6px; overflow: hidden; } .bar i { display: block; height: 100%; width: 0; background: var(--main); transition: width .4s; }
+  pre { font: inherit; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fill); border-radius: 10px; padding: 14px 16px; margin-top: 16px; max-height: 190px; overflow: auto; }
+  .act { display: flex; gap: 10px; margin-top: 20px; }
+  button { font: inherit; font-size: 14px; padding: 7px 16px; border-radius: 8px; border: 1px solid #b4c8d2; background: #fff; color: var(--text); cursor: pointer; }
+  button:hover { background: var(--fill); } button:disabled { opacity: .55; cursor: default; }
+  button.main { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; } button.main:hover { background: #005d6f; }
+  button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; } .bad { color: var(--red); } [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1 id="title" role="status">正在检查…</h1>
+<p id="now"></p>
+<div class="bar" id="bar" hidden><i></i></div>
+<p class="bad" id="err" role="alert" hidden></p>
+<pre id="notes" hidden></pre>
+<div class="act"><button class="main" id="go" hidden>更新并重新打开</button><button id="check">检查更新</button></div>
+<script>
+const $ = (id) => document.getElementById(id), mb = (n) => Math.round(n / 1e6);
+const call = async (body) => (await fetch("/api/update", body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})).json();
+let going = false, problem = "";
+function draw(s) {
+  const loading = s.busy && s.new && !s.ready;
+  $("title").textContent = going ? "正在换上新版本，马上重新打开…" : !s.can ? "这一份不能自动更新" : s.ready ? `新版本 ${s.new} 下好了` : loading ? `正在下载 ${s.new}` : s.busy ? "正在检查…" : s.checked && !s.error ? "已经是最新的了" : "检查更新";
+  $("now").textContent = s.can ? `现在用的是 ${s.version}` : "它是在自己电脑上打包的，不是从 GitHub 正式发布下载的。";
+  $("bar").hidden = !loading; $("bar").firstElementChild.style.width = (s.size ? Math.min(100, s.got / s.size * 100) : 0) + "%";
+  if (loading) $("now").textContent += `，已下载 ${mb(s.got)} / ${mb(s.size)} MB`;
+  const bad = problem || s.error; $("err").hidden = !bad; $("err").textContent = bad;
+  $("notes").hidden = !s.new || !s.notes; $("notes").textContent = s.notes;
+  $("go").hidden = !s.ready; $("go").disabled = going;
+  $("check").hidden = !s.can || s.ready; $("check").disabled = s.busy;
+}
+async function tick() { try { draw(await call()); } catch (_) { /* 正在重新打开 */ } }
+$("check").onclick = async () => { problem = ""; $("check").disabled = true; await call({ action: "check" }); tick(); };
+$("go").onclick = async () => { going = true; problem = ""; tick(); const r = await call({ action: "install" }).catch(() => ({ ok: true })); if (!r.ok) { going = false; problem = r.error; } tick(); };
+call({ action: "check" }).then(tick, tick); setInterval(tick, 700);
+</script>
+</body>
+</html>

@@ -1,282 +1,284 @@
-# CangjieVoice 技术架构
+# CangjieVoice Architecture
 
-写给想读懂、想改、想拿去学习的人。每一节按同一个顺序讲：先看图，再看一个具体例子，然后是为什么这样做，最后告诉你去读哪个文件。
+**English** | [简体中文](ARCHITECTURE.zh-CN.md)
 
-想直接安装使用，看 [README](../README.md)。
+This is for people who want to understand the code, change it, or learn from it. Each section follows the same order: a diagram, a concrete example, why it is done this way, and finally which file to read.
 
-**目录**
+If you just want to install and use it, see the [README](../README.md).
 
-1. [整体结构](#1-整体结构)
-2. [一句话是怎么走完全程的](#2-一句话是怎么走完全程的)
-3. [听：从麦克风到文字](#3-听从麦克风到文字)
-4. [说：从文字到扬声器](#4-说从文字到扬声器)
-5. [插话和回声](#5-插话和回声)
-6. [操作电脑：先走便宜的路](#6-操作电脑先走便宜的路)
-7. [看图规划：边生成边执行](#7-看图规划边生成边执行)
-8. [听错字也能懂](#8-听错字也能懂)
-9. [看清再点](#9-看清再点)
-10. [怎么回话](#10-怎么回话)
-11. [安全](#11-安全)
-12. [悬浮窗](#12-悬浮窗)
-13. [接入各种 agent](#13-接入各种-agent)
-14. [怎么测试](#14-怎么测试)
-15. [已知的边界](#15-已知的边界)
-16. [阅读路线](#16-阅读路线)
-17. [文件对照表](#17-文件对照表)
+**Contents**
+
+1. [Overall structure](#1-overall-structure)
+2. [How one sentence travels from start to finish](#2-how-one-sentence-travels-from-start-to-finish)
+3. [Listening: from microphone to text](#3-listening-from-microphone-to-text)
+4. [Speaking: from text to speaker](#4-speaking-from-text-to-speaker)
+5. [Barge-in and echo](#5-barge-in-and-echo)
+6. [Operating the computer: cheapest path first](#6-operating-the-computer-cheapest-path-first)
+7. [Vision planning: execute while generating](#7-vision-planning-execute-while-generating)
+8. [Understanding misheard words](#8-understanding-misheard-words)
+9. [Look carefully, then click](#9-look-carefully-then-click)
+10. [How it replies](#10-how-it-replies)
+11. [Safety](#11-safety)
+12. [Floating window](#12-floating-window)
+13. [Connecting agents](#13-connecting-agents)
+14. [How to test](#14-how-to-test)
+15. [Known limits](#15-known-limits)
+16. [Reading guide](#16-reading-guide)
+17. [File reference](#17-file-reference)
 
 ---
 
-## 1. 整体结构
+## 1. Overall structure
 
 ```mermaid
 flowchart TB
-  subgraph brain["谁来思考（二选一）"]
-    ext["外部 agent<br/>Claude Code / Codex / opencode / Gemini CLI"]
-    fast["极速直连<br/>fast_chat.py"]
+  subgraph brain["Who does the thinking (pick one)"]
+    ext["External agent<br/>Claude Code / Codex / opencode / Gemini CLI"]
+    fast["Direct mode<br/>fast_chat.py"]
   end
-  subgraph voice["语音服务 server.py · 127.0.0.1:8765 · 全机一份"]
-    listen["听：回声消除 → 断句 → 识别"]
-    speak["说：分句 → 合成 → 播放"]
+  subgraph voice["Voice service server.py · 127.0.0.1:8765 · one per machine"]
+    listen["Listen: echo cancellation → endpointing → recognition"]
+    speak["Speak: split sentences → synthesize → play"]
   end
-  desk["桌面控制 desktop/"]
-  ui["悬浮窗 app/（Tauri）"]
+  desk["Desktop control desktop/"]
+  ui["Floating window app/ (Tauri)"]
 
-  ext -- "MCP 或 av 命令" --> voice
+  ext -- "MCP or av command" --> voice
   fast -- "HTTP" --> voice
   ext -- "MCP" --> desk
   fast --> desk
-  voice -- "SSE 事件流" --> ui
+  voice -- "SSE event stream" --> ui
 ```
 
-一共四块，互相只通过本机 HTTP 或 MCP 说话：
+There are four parts. They talk to each other only through local HTTP or MCP:
 
-| 块 | 职责 | 不负责什么 |
+| Part | Responsible for | Not responsible for |
 |---|---|---|
-| 语音服务 `server.py` | 独占麦克风和扬声器，提供“听一句”“说一句” | 不思考，不操作电脑 |
-| 大脑 | 决定怎么回答、要不要动手 | 不碰音频设备 |
-| 桌面控制 `desktop/` | 截屏、点击、输入，以及安全检查 | 不知道语音的存在，只用标准库和 numpy |
-| 悬浮窗 `app/` | 显示状态和字幕，拉起语音服务 | 不处理业务逻辑 |
+| Voice service `server.py` | Has sole use of the microphone and speaker; offers "listen to one sentence" and "say one sentence" | Does not think, does not operate the computer |
+| Brain | Decides how to answer and whether to act | Does not touch audio devices |
+| Desktop control `desktop/` | Screenshots, clicks, typing, and safety checks | Does not know voice exists; uses only the standard library and numpy |
+| Floating window `app/` | Shows status and subtitles, starts the voice service | Does not handle business logic |
 
-**为什么语音服务是独立进程，不做进某个 agent 里？** 麦克风只有一个，agent 却可能同时开着好几个。让一个常驻服务独占设备，谁都可以来用；某个 agent 退出或崩溃，也不会带走语音。
+**Why is the voice service a separate process instead of part of an agent?** There is only one microphone, but several agents may be open at once. One long-running service owns the devices and anyone can use it. If an agent exits or crashes, voice does not go down with it.
 
-**为什么走 MCP？** 这样不用给每个 agent 单独写适配。会 MCP 的直接接，不会的用 `av` 命令行，两者调的是同一套接口。
+**Why MCP?** It avoids writing an adapter for every agent. Agents that support MCP connect directly. Those that don't use the `av` command line. Both call the same interface.
 
 ---
 
-## 2. 一句话是怎么走完全程的
+## 2. How one sentence travels from start to finish
 
-以极速直连模式下说“下一集”为例：
+Take saying “下一集” ("next episode") in Direct mode:
 
 ```mermaid
 sequenceDiagram
-  participant U as 你
+  participant U as You
   participant S as server.py
   participant B as fast_chat.py
   participant D as desktop/runner.py
-  participant M as 看图模型
-  U->>S: “下一集”
-  Note over S: 消回声 → 静音 0.3 秒断句 → 识别
-  S->>B: /listen 返回文字
+  participant M as Vision model
+  U->>S: “下一集” (next episode)
+  Note over S: Cancel echo → 0.3 s of silence closes the sentence → recognize
+  S->>B: /listen returns the text
   B->>D: run("下一集")
-  D->>D: 媒体 / 标签页 / 口令 快通道能处理吗？
-  alt 能
-    D-->>B: 直接执行，不调用模型
-  else 不能
-    D->>M: 截图 + 控件表 + 最近对话
-    M-->>D: 逐行返回命令
-    D->>D: 收到一行，检查一行，执行一行
+  D->>D: Can the media / tab / spoken command fast paths handle it?
+  alt Yes
+    D-->>B: Execute directly, no model call
+  else No
+    D->>M: Screenshot + element table + recent conversation
+    M-->>D: Commands returned line by line
+    D->>D: Receive a line, check it, execute it
   end
-  B->>S: /say "换到下一集了。"
-  S->>U: 念出来
+  B->>S: /say "换到下一集了。" (Switched to the next episode.)
+  S->>U: Read aloud
 ```
 
-外部 agent 模式只是把中间的 `fast_chat.py` 换成了你的 agent，听和说的部分完全一样。
+External Agent mode only replaces `fast_chat.py` in the middle with your agent. Listening and speaking are exactly the same.
 
 ---
 
-## 3. 听：从麦克风到文字
+## 3. Listening: from microphone to text
 
 ```
-麦克风 16 kHz → 回声消除 → 环形缓冲 → VAD 断句 → 识别线程 → 过滤 → 纠错 → 交给大脑
+Microphone 16 kHz → echo cancellation → ring buffer → VAD endpointing → recognition thread → filtering → correction → brain
 ```
 
-| 环节 | 用什么 | 文件 |
+| Stage | What it uses | File |
 |---|---|---|
-| 回声消除 | WebRTC AEC3（livekit 包） | `aec.py` |
-| 断句（VAD） | Silero VAD，静音 0.30 秒算说完 | `engine.py` |
-| 识别（ASR） | X-ASR zipformer 中英双语 int8 + 热词，经 sherpa-onnx 在 CPU 上跑；没装时用 SenseVoice，也可换 Whisper 或 HTTP 接口 | `engine.py` |
-| 纠错 | 英文名、中文数字、同音字 | `asr_names.py` `asr_sound.py` `asr_homophone.py` |
+| Echo cancellation | WebRTC AEC3 (livekit package) | `aec.py` |
+| Endpointing (VAD) | Silero VAD; 0.30 s of silence counts as finished | `engine.py` |
+| Recognition (ASR) | X-ASR zipformer, Chinese-English bilingual, int8, plus hotwords, run on the CPU through sherpa-onnx; falls back to SenseVoice if not installed; can also be swapped for Whisper or an HTTP API | `engine.py` |
+| Correction | English names, Chinese numerals, homophones | `asr_names.py` `asr_sound.py` `asr_homophone.py` |
 
-几个关键做法：
+Key practices:
 
-- **采集线程从不做识别。** `process_chunk` 只管搬数据，识别任务丢给单独的线程。否则识别卡 200 毫秒，麦克风就丢 200 毫秒的声音。
-- **补前 0.3 秒。** VAD 发现你开口时已经晚了一点，直接切会丢掉第一个字。环形缓冲留着刚才的声音，断句后往前补一截（`PRE_ROLL_S`）。
-- **半句话多等一会。** 静音 0.3 秒就断句，反应快，但“帮我把这个……”停顿一下就会被切断。`looks_unfinished` 判断这句像没说完时，最多再等 1.6 秒的下半句。这样大多数话都很快，只有半句话才慢。
-- **停顿一下就先识别着。** 另一个更灵敏的断句器在静音 0.12 秒时就把“到目前为止的这句”识别一遍；等 0.30 秒确认说完，结果已经在手里。你接着说的话，这份作废重来，断句不受影响。实测从说完到出字由 566 毫秒降到 472 毫秒。
-- **没人在听就不排队。** 只有 agent 正在对话时，听到的话才会交出去。你和旁人聊天不会被送走。
+- **The capture thread never does recognition.** `process_chunk` only moves data. Recognition jobs go to a separate thread. Otherwise, a 200 ms stall in recognition would lose 200 ms of microphone audio.
+- **Add back the previous 0.3 s.** By the time the VAD notices you speaking, it is already a little late, and cutting there would lose the first character. The ring buffer still holds the earlier audio, so after endpointing a short piece is added to the front (`PRE_ROLL_S`).
+- **Wait longer for half a sentence.** Closing a sentence after 0.3 s of silence is responsive, but “帮我把这个……” ("help me take this...") followed by a pause would be cut off. When `looks_unfinished` judges that a sentence sounds incomplete, it waits up to 1.6 s more for the rest. Most sentences stay fast; only half sentences are slow.
+- **Start recognizing at the first pause.** A second, more sensitive endpointer recognizes "the sentence so far" after 0.12 s of silence. When 0.30 s confirms you are finished, the result is already there. If you keep talking, that result is thrown away and redone; endpointing is not affected. Measured time from end of speech to text dropped from 566 ms to 472 ms.
+- **Nothing queues when nobody is listening.** What is heard is handed over only while an agent is in a conversation. Your chat with someone nearby is not sent anywhere.
 
-### 怎么听准“打开 GitHub”“切到智谱清言”
+### How it hears “打开 GitHub” ("open GitHub") and “切到智谱清言” ("switch to Zhipu Qingyan") correctly
 
-难点不是普通话，而是夹在中文里的英文名、生僻的产品名和专业词。一共六道：
+The hard part is not Mandarin. It is English names, unusual product names and technical terms mixed into Chinese. There are six steps:
 
-1. **热词。** 约 400 个常用名字（`asr_names.py`），加上你在设置里登记的、此刻屏幕上的，一起交给识别模型：拿不准时偏向这些名字。屏幕上的名字由 `fast_chat.ScreenWords` 上报：前台窗口换了才读一次，只发给本机的语音服务，只留在内存里，密码框不读。
-2. **英文名纠正。** “Litcode”不是英文单词，又和 LeetCode 只差一点，就改回来。真实存在的英文单词一律不动，所以“open code review”不会变成 OpenCode。
-3. **按发音找名字。** “启动 clock code”每个词都是真单词，拼写也不像，读出来却几乎就是 Claude Code。`asr_sound.py` 把听到的词和名单里的名字都换成音标再比。只在“打开 / 用 / 切到……”后面才改，而且要明显最像某一个名字；屏幕上真有的词、“low code”这类常见说法不动。
-4. **同音字纠正。** “质朴轻言”和“智谱清言”读音一样。`asr_homophone.py` 用语音合成模型自带的词典给整句重新断句，换成同音词后整句明显更通顺才换。读音不同的字绝不会动，“夏季”不会变成“冬季”。一句约 1 毫秒；5500 多句正常中文里误改 1 句。
-5. **句首指令词。** “打开”听成“大开”，整句就没法执行。只看一句话的开头，“大开眼界”不动。
-6. **数字。** “百分之五十”写成 50%，“二零二六年”写成 2026年；“万一”“第三集”“乱七八糟”保持原样。
+1. **Hotwords.** About 400 common names (`asr_names.py`), plus the ones you registered in settings and the ones on screen right now, are given to the recognition model. When it is unsure, it leans toward these names. Names on screen are reported by `fast_chat.ScreenWords`: it reads only when the foreground window changes, sends only to the local voice service, keeps them only in memory, and does not read password fields.
+2. **English name correction.** "Litcode" is not an English word and is only slightly different from LeetCode, so it is corrected. Real English words are never touched, so "open code review" does not become OpenCode.
+3. **Finding names by sound.** In “启动 clock code” ("launch clock code"), every word is a real word and the spelling is not close, but read aloud it is almost exactly Claude Code. `asr_sound.py` converts both the heard words and the names on the list to phonetic symbols and compares them. It corrects only after words such as “打开 / 用 / 切到……” ("open / use / switch to..."), and only when one name is clearly the closest. Words that really are on screen, and common phrases such as "low code", are left alone.
+4. **Homophone correction.** “质朴轻言” (literally "plain, soft words") and “智谱清言” (Zhipu Qingyan, a product name) are pronounced the same. `asr_homophone.py` re-segments the whole sentence with the dictionary that ships with the speech synthesis model, and swaps in a homophone only if the whole sentence becomes clearly more natural. Characters with a different pronunciation are never changed, so “夏季” ("summer") will not become “冬季” ("winter"). It takes about 1 ms per sentence. In more than 5,500 normal Chinese sentences, it wrongly changed 1.
+5. **Command words at the start of a sentence.** If “打开” ("open") is heard as “大开” ("wide open"), the whole sentence cannot be executed. Only the start of the sentence is checked; “大开眼界” ("an eye-opener") is left alone.
+6. **Numbers.** “百分之五十” ("fifty percent") is written as 50%, and “二零二六年” ("the year 2026") as 2026年. “万一” ("just in case"), “第三集” ("episode three") and “乱七八糟” ("a complete mess") stay as they are.
 
-两个容易踩的坑：这个模型的每个汉字前面都带一个词首标记，热词必须写成“魔 搭 社 区”；热词里只要有一个模型不认识的字，sherpa-onnx 就会丢掉整串热词，而且不报错。`asr_names.hotword` 负责处理这两件事。
+Two easy traps: in this model every Chinese character carries a word-start marker, so a hotword must be written as “魔 搭 社 区” (ModelScope community, with spaces between characters). And if a hotword contains even one character the model does not know, sherpa-onnx drops the entire hotword string without reporting an error. `asr_names.hotword` handles both.
 
-成绩（`scripts/asr_eval.py`，423 句 × 2 种语速，系统合成语音）：
+Results (`scripts/asr_eval.py`, 423 sentences × 2 speaking speeds, system-synthesized speech):
 
-| | 换之前（SenseVoice） | 现在 |
+| | Before the change (SenseVoice) | Now |
 |---|---|---|
-| 关键词全部听对的句子 | 72.3% | 94.0% |
-| 中英混说 | 57% | 95% |
-| 中文难词（产品名、专业词） | 72% | 99% |
-| 数学公式和字母 | 73% | 93% |
-| 每句识别耗时（中位） | 168 毫秒 | 约 120 毫秒 |
+| Sentences with all keywords heard correctly | 72.3% | 94.0% |
+| Mixed Chinese and English | 57% | 95% |
+| Difficult Chinese words (product names, technical terms) | 72% | 99% |
+| Math formulas and letters | 73% | 93% |
+| Recognition time per sentence (median) | 168 ms | about 120 ms |
 
-换嗓音和加噪声再测：
+Tested again with other voices and added noise:
 
-| 录音 | 换之前 | 现在 |
+| Recording | Before the change | Now |
 |---|---|---|
-| 100 个说话人轮着念（`--voice kokoro`） | 60.6% | 80.9% |
-| 另一个固定嗓音（`--voice matcha`） | 66.0% | 86.6% |
-| 第一组加白噪声（`--noise 0.01`） | 59.2% | 84.4% |
+| 100 speakers taking turns (`--voice kokoro`) | 60.6% | 80.9% |
+| Another fixed voice (`--voice matcha`) | 66.0% | 86.6% |
+| The first set with white noise (`--noise 0.01`) | 59.2% | 84.4% |
 
-100 人那组最能说明没见过的人听得怎么样：头一次测是 80.1%，之后只补了句首指令词（“大开微信”→“打开微信”）和 DeepSeek 两处。那个合成器自己念不出一些英文名（Kaggle、Evernote），这些句子也算错。
+The 100-speaker set says the most about how well it hears people it has never met. The first run scored 80.1%. After that, only two things were added: command words at the start of a sentence (“大开微信” → “打开微信”, "open WeChat") and DeepSeek. That synthesizer cannot pronounce some English names itself (Kaggle, Evernote); those sentences also count as errors.
 
-合成语音比真人清楚，而且难词大多已经收进名单，所以这些数字适合用来比较改动前后，不代表真人说话的准确率。生僻的成语和地名（纨绔、番禺、蔚县）仍然常错。
+Synthetic speech is clearer than real people, and most of the difficult words are already on the list. So these numbers are good for comparing before and after a change. They do not represent accuracy on real human speech. Rare idioms and place names (纨绔 "spoiled rich kid", 番禺 "Panyu", 蔚县 "Yu County") are still often wrong.
 
 ---
 
-## 4. 说：从文字到扬声器
+## 4. Speaking: from text to speaker
 
 ```
-文字 → 去掉 Markdown / 链接 / 代码 → 切成短句 → 合成线程（提前做下一句） → 播放
+Text → strip Markdown / links / code → split into short sentences → synthesis thread (prepares the next sentence early) → playback
 ```
 
-- 默认用中英双语的 Matcha，一句约 0.1 秒；也可以换 Kokoro。都在 CPU 上跑。
-- **原速合成，再变速。** 这个嗓音只有按原速合成才清楚：直接让它按 1.15 倍速说，识别器听错 14.2% 的字；原速合成、句尾补句号、再用 WSOLA 变速不变调，只听错 4.4%（`talk.stretch`）。
-- **没见过的英文名也要出声。** 合成器会直接跳过词典里没有的词。常用产品名的音标在 `assets/lexicon-names.txt`，其余的拆成认识的词或逐个字母念。
-- **边播边合成。** 播第一句时后台已经在做第二句，队列最多放两句。整段合成完再播，长回答要干等好几秒；做得太多，被打断时又全浪费。
-- **停顿要像人说话。** 句号处停约 0.26 秒，逗号处约 0.14 秒。以前正好反过来（句号 0.075 秒，逗号 0.22 秒），听着一顿一顿的。做法是把合成结果里过长的静音剪短，再按标点补（`talk.even_pauses`、`server.py` 的 `pause_after`）；排在后面的下一句也提前合成好。
-- **常用短句有缓存。** “我在，你说。”这类话第二次说时不用再合成。
-- **说话时压低其他声音。** `media_duck.py` 只调整其他程序的会话音量，不碰系统主音量。改之前先把原值写到磁盘，所以即使服务被强行结束，下次启动也能把声音恢复回来。
+- The default is the Chinese-English bilingual Matcha voice, about 0.1 s per sentence. You can switch to Kokoro. Both run on the CPU.
+- **Synthesize at normal speed, then change the speed.** This voice is clear only when synthesized at its normal speed. When told to speak directly at 1.15× speed, the recognizer misheard 14.2% of the characters. Synthesizing at normal speed, adding a full stop at the end of the sentence, and then using WSOLA to change speed without changing pitch brought that down to 4.4% (`talk.stretch`).
+- **English names it has never seen must still be spoken.** The synthesizer simply skips words that are not in its dictionary. Pronunciations for common product names are in `assets/lexicon-names.txt`. Other names are split into known words or spelled out letter by letter.
+- **Synthesize while playing.** While the first sentence plays, the second is already being made in the background. The queue holds at most two sentences. Synthesizing everything before playing would mean several seconds of waiting for a long answer; making too much would waste it all on an interruption.
+- **Pauses should sound human.** It pauses about 0.26 s at a full stop and about 0.14 s at a comma. It used to be the other way round (0.075 s at a full stop, 0.22 s at a comma), which sounded choppy. The method is to shorten overlong silences in the synthesized audio and then add pauses according to punctuation (`talk.even_pauses`, and `pause_after` in `server.py`). The next sentence in the queue is also synthesized in advance.
+- **Common short phrases are cached.** Phrases such as “我在，你说。” ("I'm here, go ahead.") do not need to be synthesized the second time.
+- **Lower other sounds while speaking.** `media_duck.py` adjusts only the session volume of other programs and does not touch the system master volume. The original values are written to disk before any change, so even if the service is killed, the next start can restore the volume.
 
 ---
 
-## 5. 插话和回声
+## 5. Barge-in and echo
 
-难点在于：agent 说话时，麦克风会听到 agent 自己的声音。系统必须分清“是它自己”还是“是你”。
+The difficulty: while the agent is speaking, the microphone hears the agent's own voice. The system must tell "that's me" from "that's you".
 
 ```mermaid
 flowchart LR
-  A["agent 正在说话<br/>麦克风像有人开口"] --> P["先闭嘴（暂停）"]
-  P --> B{"自己没出声了<br/>还听得到人声？"}
-  B -- "是，满 0.35 秒" --> S["真停下，听你说"]
-  B -- "安静了 0.45 秒" --> R["倒回 0.25 秒，接着说"]
-  A -. 没赶上 .-> C["整句识别出来"]
-  C --> D{"和它自己正在说的话<br/>高度重合？"}
-  D -- 是 --> E["当作回声丢弃"]
-  D -- 否 --> S
+  A["Agent is speaking<br/>microphone seems to hear someone"] --> P["Go quiet first (pause)"]
+  P --> B{"It is silent now.<br/>Is there still a voice?"}
+  B -- "Yes, for 0.35 s" --> S["Really stop and listen to you"]
+  B -- "Quiet for 0.45 s" --> R["Rewind 0.25 s and continue speaking"]
+  A -. "Not caught in time" .-> C["The whole sentence is recognized"]
+  C --> D{"Overlaps heavily with<br/>what it is saying itself?"}
+  D -- "Yes" --> E["Discard as echo"]
+  D -- "No" --> S
 ```
 
-**为什么先暂停再判断。** 它自己出着声的时候，消回声会连你的声音一起压小，越想听准就越慢。先停下来，喇叭里没声了，剩下的动静只能是你。所以“暂停”可以很灵敏：停错了（咳嗽、碰桌子）也只是顿一下，再接着说。
+**Why pause first and judge afterwards.** While it is making sound, echo cancellation also makes your voice quieter, so the more certain it tries to be, the slower it gets. If it stops first, the speaker is silent and any remaining sound can only be you. That means the pause can be very sensitive: a wrong pause (a cough, a bump on the desk) is only a brief hesitation before it continues.
 
-**它也不抢你的话。** 要开口时你正在说，它就等你说完（最多 4 秒）。你说了新的内容，手上那句就过时了，不念，但窗口和记录里看得到。
+**It does not talk over you either.** If you are speaking when it is about to start, it waits for you to finish (up to 4 s). If you said something new, the sentence it was holding is out of date. It is not read aloud, but it is still visible in the window and in the history.
 
-回声参考必须一个采样都不丢：以前每块换采样率时会舍掉不到一个采样，越播越对不上，回声就漏进来。现在用 `aec.Resampler` 连续换算。
+The echo reference must not lose a single sample. Previously, each block lost less than one sample when its sample rate was converted. The longer it played, the further out of alignment it got, and echo leaked in. Now `aec.Resampler` converts continuously.
 
-模拟测试（真的消回声、断句和识别，合成的人声，每档 20 句插话；没有用真人和真喇叭测过）：
+Simulated test (real echo cancellation, endpointing and recognition; synthetic voices; 20 barge-in sentences per level; not tested with real people and real speakers):
 
-| 喇叭声比你大多少 | 停下了几次：以前 → 现在 | 多久安静（中位数）：以前 → 现在 |
+| How much louder the speaker is than you | Times it stopped: before → now | Time until silence (median): before → now |
 |---|---|---|
-| 一样大 | 16 → 20 | 0.85 秒 → 0.27 秒 |
-| 大 8 dB | 10 → 18 | 3.29 秒 → 0.27 秒 |
-| 大 14 dB | 2 → 16 | 6.19 秒 → 0.28 秒 |
+| Equally loud | 16 → 20 | 0.85 s → 0.27 s |
+| 8 dB louder | 10 → 18 | 3.29 s → 0.27 s |
+| 14 dB louder | 2 → 16 | 6.19 s → 0.28 s |
 
-没人说话的 18 次，没有一次误停，顿了 5 次；咳嗽、碰桌子、点鼠标 9 次，没有误停，顿了 1 次。喇叭开得很大时，“停一下”这种很短的话仍可能听不到。
+In 18 runs with nobody speaking, it never stopped by mistake and paused briefly 5 times. In 9 runs with coughing, desk bumps and mouse clicks, it never stopped by mistake and paused briefly once. When the speaker is very loud, very short phrases such as “停一下” ("stop for a second") may still not be heard.
 
-三层保护，一层漏了还有下一层：信号层（AEC3 减掉扬声器的声音）、文字层（识别结果和它刚说的话比对）、常识层（单个英文词、过短的杂音直接忽略）。
+There are three layers of protection, so if one misses, the next can catch it: the signal layer (AEC3 subtracts the speaker's sound), the text layer (the recognized text is compared with what it just said), and the common-sense layer (single English words and very short noises are ignored).
 
-“停”“等等”这类词单独处理，听到就停，不用等整句说完。
+Words such as “停” ("stop") and “等等” ("wait") are handled separately. It stops as soon as it hears them, without waiting for the whole sentence.
 
-代码：`server.py` 的 `_hush`、`_yield_to_user`、`handle_probe`、`trigger_interrupt`、`is_echo`，`talk.py` 的 `Player.pause` / `resume`。
+Code: `_hush`, `_yield_to_user`, `handle_probe`, `trigger_interrupt` and `is_echo` in `server.py`; `Player.pause` / `resume` in `talk.py`.
 
 ---
 
-## 6. 操作电脑：先走便宜的路
+## 6. Operating the computer: cheapest path first
 
-看一次截图要 2–4 秒，而“往下滚”根本不需要看。`DesktopRunner.run` 按成本从低到高依次尝试：
+Looking at a screenshot takes 2–4 s, and “往下滚” ("scroll down") does not need a look at all. `DesktopRunner.run` tries these in order, from lowest cost to highest:
 
-| 顺序 | 通道 | 例子 | 要截图吗 | 要模型吗 |
+| Order | Path | Examples | Screenshot needed? | Model needed? |
 |---|---|---|---|---|
-| 0 | 电脑本身 | “亮度调到 50”“还有多少电”“十分钟后提醒我” | 不用 | 不用 |
-| 1 | 媒体 | “暂停”“不看了”“跳到第十六分钟”“下一首” | 不用 | 不用 |
-| 2 | 窗口 | “把当前窗口最小化”“把计算器放到右边”“关掉语雀” | 不用 | 不用 |
-| 2.5 | Office | “字号改成小四”“按总分从高到低排”“标题居中” | 不用 | 不用 |
-| 3 | 标签页 | “切到我的队伍那个标签” | 主要读控件 | 不用 |
-| 4 | 口令 | “往下滚”“打开计算器”“在B站搜猫”“恢复标签页” | 多数不用 | 不用 |
-| 5 | 表单 | “帮我填表：姓名张三” | 读控件 | 不用 |
-| 6 | 看图规划 | 其他所有事 | 要 | 要 |
+| 0 | The computer itself | “亮度调到 50” ("set brightness to 50"), “还有多少电” ("how much battery is left"), “十分钟后提醒我” ("remind me in ten minutes") | No | No |
+| 1 | Media | “暂停” ("pause"), “不看了” ("I'm done watching"), “跳到第十六分钟” ("jump to minute sixteen"), “下一首” ("next song") | No | No |
+| 2 | Windows | “把当前窗口最小化” ("minimize the current window"), “把计算器放到右边” ("put the calculator on the right"), “关掉语雀” ("close Yuque") | No | No |
+| 2.5 | Office | “字号改成小四” ("change the font size to Small Four", a Chinese size name), “按总分从高到低排” ("sort by total score, high to low"), “标题居中” ("center the title") | No | No |
+| 3 | Tabs | “切到我的队伍那个标签” ("switch to the My Team tab") | Mostly reads elements | No |
+| 4 | Spoken commands | “往下滚” ("scroll down"), “打开计算器” ("open the calculator"), “在B站搜猫” ("search for cats on Bilibili"), “恢复标签页” ("restore the tab") | Mostly no | No |
+| 5 | Forms | “帮我填表：姓名张三” ("fill in the form for me: name Zhang San") | Reads elements | No |
+| 6 | Vision planning | Everything else | Yes | Yes |
 
-**媒体为什么要单独处理？** 播放键是个“切换”键。不知道当前状态就按，正在播的会被停掉。所以先读系统的真实播放状态，已经在播就什么都不做。这类操作叫“幂等”：做一次和做十次，结果一样。
+**Why is media handled separately?** The play key is a toggle. If you press it without knowing the current state, something that is playing gets stopped. So the real playback state is read from the system first, and if it is already playing, nothing is done. This kind of operation is called idempotent: doing it once or ten times gives the same result.
 
-**窗口怎么认？** 先看标题，再看是哪个程序开的（语雀窗口的标题是文档名，不带“语雀”）。只对得上一个才动手，做完核对。说的更像浏览器里的某一页时绝不关窗口。
+**How are windows identified?** It looks at the title first, then at which program opened it (a Yuque window is titled with the document name and does not contain “语雀”, "Yuque"). It acts only when exactly one window matches, and checks afterwards. If what you said sounds more like a page in the browser, it never closes a window.
 
-**Office 为什么不看屏幕点？** 真 Word 上试过，看着截图点功能区，17 句只成 8 句，还把“小四”打进了正文。Office 自己有一套操作接口，按窗口取到眼前那份文档，下指令、再读回来核对，不到一秒。固定说法对得上就直接做（`office.parse`）；说得绕的，大模型改写成标准说法，用 `office "…"` 这条指令走同一套。正弹着窗口、正在改单元格时接口用不了，才退回去看屏幕。几条规矩：
+**Why not click around the screen for Office?** This was tried on real Word. Clicking the ribbon from screenshots succeeded on only 8 of 17 sentences, and “小四” ("Small Four") was even typed into the document body. Office has its own automation interface. The program uses the window to get the document in front of you, gives the instruction, and reads the result back to check it, all in under a second. Fixed phrasings that match are done directly (`office.parse`). For roundabout phrasings, the large model rewrites them into a standard form and goes through the same route with the `office "…"` command. When a dialog is open or a cell is being edited, the interface is unavailable, and only then does it fall back to looking at the screen. A few rules:
 
-- 只动最前面那个窗口里的文档，不保存、不关闭、不删页。
-- Word 的一句话合成一步撤销。**“全部替换”除外**：它和合并撤销套在一起，在重新打开过的文件上会让 Word 崩掉。
-- Excel 用接口直接改数据会清空撤销记录，所以改内容一律触发它自己的功能按钮或用键盘，接口只负责选中、读数、核对。
+- It touches only the document in the frontmost window. It does not save, close, or delete pages.
+- In Word, everything done for one sentence is combined into a single undo step. **"Replace all" is the exception**: combining it with grouped undo crashes Word on a file that has been reopened.
+- In Excel, changing data directly through the interface clears the undo history. So all content changes trigger Excel's own command buttons or use the keyboard. The interface is used only to select, read and check.
 
-代码：`desktop/office.py`、`desktop/com.py`。
+Code: `desktop/office.py`, `desktop/com.py`.
 
-**“打开某某”开什么？** 先找装着的软件，没装才开网页；说了“网页版”“官网”“在浏览器里”就直接开网页。约一百四十个服务的名字、网址和站内搜索地址都在 `desktop/sites.py`，规则只有一份，不用一个个写。没说在哪搜时，停在哪个网站就在哪个网站里搜（“纸巾_淘宝搜索”这种标题也认得）；停在购物网站上问天气、问意思这类话，仍然去网上搜。
+**What does “打开某某” ("open something") open?** It looks for installed software first, and opens a web page only if the software is not installed. If you say “网页版” ("web version"), “官网” ("official site") or “在浏览器里” ("in the browser"), it opens the web page directly. The names, URLs and site search addresses of about 140 services are all in `desktop/sites.py`. There is only one set of rules, so nothing has to be written per site. If you don't say where to search, it searches the site you are currently on (it also recognizes titles like “纸巾_淘宝搜索”, "tissues_Taobao search"). If you are on a shopping site and ask about the weather or what something means, it still searches the web.
 
-**日常动作登记在一张表里。** `desktop/everyday.py` 一行一个动作，按软件分类：同一个键在不同软件里不是一回事，Ctrl+R 在 Word 是右对齐，在 Excel 是向右填充，会盖掉数据；认不出是哪种就不按。例句既是测试用例，也是 [日常操作清单](EVERYDAY.md) 里写给人看的说法。
+**Everyday actions are registered in one table.** `desktop/everyday.py` has one action per line, grouped by software, because the same key does different things in different programs. Ctrl+R is align right in Word, but fill right in Excel, which overwrites data. If it cannot tell which kind of program it is, it does not press the key. The example sentences are both test cases and the phrasings shown to people in the [everyday actions list](EVERYDAY.md).
 
-### 点一次，等结果
+### Click once, then wait for the result
 
-实测过一次“视频点了好几下才开”：第一下其实点中了，但网页还没换过来就截了图，模型以为没点中，又点一次，结果开了两份，还把刚播的视频点停了。现在点完先等（`runner._settle`）：点的是视频、文章、链接这类会换页的，等窗口标题变，最多 3 秒；其他的等画面有动静并停下来，最多 1.2 秒。等到了马上往下走，没等到就告诉模型“没点进去”，而不是让它猜。
+In one real test, a video "only opened after several clicks". The first click had in fact landed, but the screenshot was taken before the page changed. The model thought it had missed and clicked again. Two copies opened, and the video that had just started was paused by the click. Now it waits after each click (`runner._settle`). For things that change the page, such as videos, articles and links, it waits for the window title to change, up to 3 s. For anything else, it waits for the screen to move and then settle, up to 1.2 s. If that happens, it moves on at once. If not, it tells the model "the click did not go through" instead of letting it guess.
 
-### 你还在说，它已经在准备
+### It is already preparing while you are still talking
 
-看图规划要等三件事：连上模型服务、截图压图、模型思考。前两件不用等你说完（`fast_chat.HeadStart`）：
+Vision planning waits for three things: connecting to the model service, taking and compressing the screenshot, and the model thinking. The first two do not have to wait until you finish (`fast_chat.HeadStart`):
 
-- **你一开口**，就把到模型服务的连接建好。连接用过一次后会留着，旧连接比新建的快得多：首字约 0.8 秒，新建的要 1.8 秒。
-- **你一停顿**，就截图、读控件、标好编号、压成 JPEG。确认说完时直接用；画面变了就重截。
+- **As soon as you start speaking**, it opens the connection to the model service. A connection is kept after its first use, and an old connection is much faster than a new one: about 0.8 s to the first token, against 1.8 s for a new one.
+- **As soon as you pause**, it takes a screenshot, reads the elements, adds the numbers, and compresses it to JPEG. When you are confirmed to be finished, it is used directly. If the screen has changed, the screenshot is taken again.
 
-标编号加压图约 60 毫秒。截图只在内存里，这时不发送；简单的话会先把文字发去问（见第 9 节）。实测连接是冷的时候，从说完到模型给出第一个字由 2.95 秒降到 1.98 秒（各 5 次的中位数，受网络和模型服务影响）。
+Numbering plus compression takes about 60 ms. The screenshot stays in memory and is not sent at this point; for simple sentences, the text is sent to the model early (see section 9). When the connection was cold, measured time from the end of speech to the model's first token dropped from 2.95 s to 1.98 s (median of 5 runs each; affected by the network and the model service).
 
-代码：`desktop/window_words.py`（收放窗口的话）、`desktop/instant.py`（口令）、`desktop/media.py`（媒体状态）、`desktop/runner.py`（调度）。
-
----
-
-### 硬盘里的文件夹和文件：直接找，找不准就问
-
-以前让看图模型在屏幕上到处点着找，常常点错。现在 `finder.py` 直接扫硬盘：四层深、全部盘约 0.5–1 秒，不建索引、不联网。
-
-- **听得出名字。** “O P C”拼成 OPC，“一盘”当成 E 盘；按字面、读音、易混字母（B/P/D）比像不像。
-- **有把握才开。** 盘根目录下的优先于埋在里面的同名目录；同名分不出主次就问“找到两个：……要哪个？”，没找到就问“在哪个盘，或者里面有什么？”
-- **听得懂回答。** “第二个”“music 里那个”“在 E 盘”“里面有个 xx”“算了”。打开后说“不是这个”，换同名的另一个；说“没看见”，再把窗口拿到最前面。
-- **说的是屏幕上的东西就不抢。** 装着的软件、开着的窗口和标签页、当前画面里有同名的，照旧交给看屏幕那一路。规划器自己也能用 `find "名字"` 查路径。
-- **不替你运行程序。** exe、脚本这类只在文件夹里选中，不直接启动。
-
-桌面、下载、文档取系统里登记的真实位置（可能被挪到了 D 盘），不按 `C:\Users\…` 猜。
-
-音量、亮度、蓝牙、深色模式、回收站和电量时间这些走系统接口（`pc.py`），改完读回来核对；收不回来的先问一句。定时提醒在 `reminders.py`。
-
-锁屏、睡眠、关机走系统命令（`power.py`）：关机、重启、注销先问一句，答应后还留 20 秒，说“取消关机”就停。
+Code: `desktop/window_words.py` (phrases for minimizing and restoring windows), `desktop/instant.py` (spoken commands), `desktop/media.py` (media state), `desktop/runner.py` (scheduling).
 
 ---
 
-## 7. 看图规划：边生成边执行
+### Folders and files on disk: look directly, ask when unsure
 
-模型每轮收到：截图、当前窗口的控件表、最近几轮对话、刚才做过什么。它不返回 JSON，而是每行一条命令：
+It used to have the vision model click around the screen to find them, and it often clicked the wrong thing. Now `finder.py` scans the disk directly: four levels deep, all drives in about 0.5–1 s, with no index and no network.
+
+- **It recognizes names by ear.** “O P C” is joined into OPC, and “一盘” ("drive one", which sounds like "drive E") is taken as drive E. It compares spelling, pronunciation, and easily confused letters (B/P/D).
+- **It opens only when it is confident.** A folder in the root of a drive comes before a folder of the same name buried deeper. If same-named folders cannot be ranked, it asks “找到两个：……要哪个？” ("Found two: ... Which one?"). If nothing is found, it asks “在哪个盘，或者里面有什么？” ("Which drive is it on, or what is in it?")
+- **It understands the answer.** “第二个” ("the second one"), “music 里那个” ("the one in music"), “在 E 盘” ("on drive E"), “里面有个 xx” ("there's an xx in it"), “算了” ("never mind"). After opening, if you say “不是这个” ("not this one"), it switches to another one with the same name. If you say “没看见” ("I don't see it"), it brings the window to the front again.
+- **It does not take over when you mean something on screen.** If installed software, an open window or tab, or something in the current view has the same name, it still goes to the path that looks at the screen. The planner itself can also look up a path with `find "name"`.
+- **It does not run programs for you.** Files such as exe files and scripts are only selected in their folder, not started.
+
+For Desktop, Downloads and Documents, it uses the real locations registered in the system (they may have been moved to drive D) and does not guess from `C:\Users\…`.
+
+Volume, brightness, Bluetooth, dark mode, the recycle bin, and battery and time go through system interfaces (`pc.py`), and changes are read back to check them. For anything that cannot be undone, it asks first. Timed reminders are in `reminders.py`.
+
+Lock, sleep and shutdown go through system commands (`power.py`). For shutdown, restart and sign-out, it asks first. After you agree, there are still 20 s left, and saying “取消关机” ("cancel shutdown") stops it.
+
+---
+
+## 7. Vision planning: execute while generating
+
+In each round the model receives the screenshot, the element table of the current window, the last few rounds of conversation, and what was just done. It does not return JSON. It returns one command per line (here the text means "meeting at nine tomorrow" and "Written."):
 
 ```text
 click #12
@@ -285,398 +287,409 @@ press enter
 done "写好了。"
 ```
 
-- **为什么不用 JSON？** JSON 要等右括号出来才能解析。逐行格式收到第一行就能执行，后面的还在生成，手已经动了。
-- **控件编号优先，坐标其次。** `#12` 由系统的无障碍接口给出位置，不会点偏。网页封面、自绘界面没有编号，才用坐标。
-- **坐标用 0–1000 的比例。** 和屏幕分辨率、截图缩小多少都无关，换电脑不用改。
-- **多轮循环。** 做完一轮重新截图再看，默认最多 3 轮。连续两次画面没变化就停，不会一直瞎点。
-- **卡住就换连接。** 模型正常 1–2 秒内回应（实测 24 次最慢 1.3 秒）。平时回得快的服务 4 秒没动静，就换一条新连接重发，再等 6 秒、8 秒，不会干等一分钟。等的时候你又说了件明确的事，就当场断开旧的，先做新的。本来就慢的服务（比如本地大模型）仍给足时间。
-- **关键词没对上就不切。** “谷歌 Gemini”和“Google 云端硬盘”只有“谷歌”相同，不算找到；交给模型看清单，没有就直说没看到。
-- **断流保护。** 网络中断时最后一行可能只收到一半，`click 640 3` 其实是 `click 640 300`。没有正常结束标志的最后一行直接丢弃。
+- **Why not JSON?** JSON cannot be parsed until the closing bracket arrives. With a line-by-line format, the first line can be executed as soon as it arrives. The rest is still being generated, but the hand is already moving.
+- **Element numbers first, coordinates second.** The position of `#12` comes from the system's accessibility interface, so the click does not miss. Web page covers and custom-drawn interfaces have no numbers, and only then are coordinates used.
+- **Coordinates use a 0–1000 scale.** They do not depend on screen resolution or on how much the screenshot was shrunk. Nothing has to change on another computer.
+- **Multiple rounds.** After each round it takes a new screenshot and looks again, up to 3 rounds by default. If the screen does not change twice in a row, it stops, so it does not keep clicking blindly.
+- **Switch connections when stuck.** The model normally responds within 1–2 s (the slowest of 24 measured runs was 1.3 s). If a service that usually answers quickly shows nothing for 4 s, the request is resent on a new connection, then waits another 6 s and 8 s, rather than sitting idle for a minute. If you say something else that is clear while it waits, it drops the old request on the spot and does the new one first. Services that are slow by nature (such as a local large model) still get enough time.
+- **Do not switch if the keyword does not match.** “谷歌 Gemini” ("Google Gemini") and “Google 云端硬盘” ("Google Drive") share only “谷歌” ("Google"), so that does not count as found. The list goes to the model, and if it is not there, it says plainly that it did not see it.
+- **Protection against broken streams.** When the network drops, the last line may be only half received: `click 640 3` was really `click 640 300`. A last line without a normal end marker is thrown away.
 
-**截图尺寸是量出来的。** 在 2520×1680 的屏幕上看图点小字，不同缩放尺寸的命中情况：
+**The screenshot size was measured.** Hits when clicking small text from an image on a 2520×1680 screen, at different scaled sizes:
 
-| 截图长边 | 命中 |
+| Long side of the screenshot | Hits |
 |---|---|
-| 1280 | 8/36 到 13/36 |
-| 1600 | 32/36 到 34/36 |
+| 1280 | 8/36 to 13/36 |
+| 1600 | 32/36 to 34/36 |
 | 1800 | 35/36 |
 
-所以直连模式用 1800，代价是首字大约慢 0.2 秒。缩小时要取邻近像素的平均值，隔几个像素抽一个会让小字断笔。
+So Direct mode uses 1800. The cost is that the first token is about 0.2 s slower. When shrinking, neighboring pixels must be averaged. Taking one pixel out of every few breaks the strokes of small text.
 
-代码：`desktop/dsl.py`（命令解析）、`desktop/deepseek.py`（提示词和请求）、`desktop/runner.py` 的 `_plan_loop`。
-
----
-
-## 8. 听错字也能懂
-
-语音识别经常给出同音字。你说“倍速”，它写成“贝苏”，字面上毫无关系，读音却一样。
-
-```
-“点一下贝苏” → bei su ─┐
-屏幕上的“倍速” → bei su ─┴→ 读音相同 → 告诉模型：说的多半是“倍速”
-```
-
-- 读音表直接用语音合成模型自带的 `lexicon.txt`，不引入新依赖。
-- 前后鼻音（in / ing）、平翘舌（s / sh）、n / l 混淆算近音，扣一点分。
-- 程序只给提示，最后由模型结合上下文决定。读音对得上但意思不通的不能选。
-- 最近几轮对话也会给模型看，所以“不是这个，另外一个”它知道你在说什么。
-
-代码：`desktop/phonetic.py`、`desktop/deepseek.py` 的 `_sound_hints`。
+Code: `desktop/dsl.py` (command parsing), `desktop/deepseek.py` (prompts and requests), `_plan_loop` in `desktop/runner.py`.
 
 ---
 
-## 9. 看清再点
+## 8. Understanding misheard words
 
-问题：屏幕上没有“冬季度报表”，只有“雪季度报表”，模型会挑名字最像的点下去，还说“打开了”。
+Speech recognition often returns homophones. You say “倍速” ("playback speed") and it writes “贝苏” (a meaningless pair of characters). The characters have nothing in common, but the pronunciation is the same.
 
-光在提示词里写“不要乱点”不够：测试中 21 次仍点错 11 次。所以改成由程序核对：
-
-```mermaid
-flowchart LR
-  A["模型要点坐标<br/>必须抄下目标上的字"] --> B{"和用户说的<br/>只差一个关键字？"}
-  B -- 否 --> C["点"]
-  B -- 是 --> D["不点，让它再找一轮"]
-  D --> E{"还是只有它？"}
-  E -- 是 --> F["问用户：<br/>没看到，要点「X」吗？"]
-  E -- 否 --> C
+```
+“点一下贝苏” ("click bei su")        → bei su ─┐
+“倍速” ("playback speed") on screen  → bei su ─┴→ same sound → tell the model: they probably mean “倍速”
 ```
 
-改完后，同样的情况从 15 次点错 6 次降到 0 次，真正存在的目标 12 次都点中。
+- The pronunciation table is the `lexicon.txt` that ships with the speech synthesis model. No new dependency is added.
+- Mixed-up front and back nasals (in / ing), flat and retroflex initials (s / sh), and n / l count as similar sounds, with a small deduction.
+- The program only gives a hint. The model makes the final decision from context. Something that matches in sound but makes no sense must not be chosen.
+- The model also sees the last few rounds of conversation, so with “不是这个，另外一个” ("not this one, the other one") it knows what you mean.
 
-**经验：** 能用程序确定检查的事，不要只靠提示词。提示词降低出错的概率，程序才能挡住。
+Code: `desktop/phonetic.py`, `_sound_hints` in `desktop/deepseek.py`.
 
-代码：`desktop/phonetic.py` 的 `near_miss`、`desktop/runner.py` 的 `_Ctx.handle`。
+---
 
-### 发 QQ、微信消息：每一步都核对
+**It learns as you use it** (`heard.py`):
+- If the name you said is not on screen but exactly one thing sounds the same, that one is used. Text recognized from the whole page is compared too. Letters are compared by how they are read: "爱抚" (ai fu) = "IF".
+- It learns in three cases: you type the name; you say something and then type it; it finds the name on screen by sound and you don't object within 25 seconds.
+- Learned names go into `hotwords` in the config. For ordinary two-character words only the name is kept and nothing is rewritten, so normal speech is not changed.
+- Two sounds count as your accent only after they were mixed up in two or more different words.
 
-以前交给模型看着屏幕发，出过三种错：名字听错后在搜索框按了回车，进了综合搜索；光标不在输入框里就打字，还说“发了”；同一句发了两遍。现在由程序按固定步骤做（`desktop/chat.py`），不问模型：
+The Chinese word-frequency list `assets/jieba.dict.utf8` comes from jieba (MIT, see `assets/jieba.LICENSE.txt`). The default speech package does not include it, and homophone correction does not work without it.
+
+## 9. Look carefully, then click
+
+The problem: the screen has no “冬季度报表” ("winter quarter report"), only “雪季度报表” ("snow quarter report"). The model picks the closest name, clicks it, and even says "opened".
+
+Writing "don't click carelessly" in the prompt is not enough: in testing it still clicked wrongly 11 times out of 21. So the program now does the check:
 
 ```mermaid
 flowchart LR
-  A["读左边的会话列表"] --> B{"有这个人？"}
-  B -- 有 --> D["点开"]
-  B -- 没有 --> C["搜索框里搜，只点结果，不按回车"]
+  A["The model wants to click coordinates<br/>and must copy the text on the target"] --> B{"Differs from what the user said<br/>by just one key character?"}
+  B -- "No" --> C["Click"]
+  B -- "Yes" --> D["Don't click, have it look for another round"]
+  D --> E{"Still the only one?"}
+  E -- "Yes" --> F["Ask the user:<br/>I didn't see it. Click 「X」 instead?"]
+  E -- "No" --> C
+```
+
+After the change, wrong clicks in the same situation went from 6 out of 15 to 0, and targets that really existed were hit all 12 times.
+
+**Lesson:** if a program can check something with certainty, don't rely on the prompt alone. A prompt lowers the chance of a mistake; only a program can block it.
+
+Code: `near_miss` in `desktop/phonetic.py`, `_Ctx.handle` in `desktop/runner.py`.
+
+### Sending QQ and WeChat messages: check every step
+
+This used to be left to the model looking at the screen, and three kinds of errors happened. The name was misheard and it pressed Enter in the search box, which opened the general search. It typed when the cursor was not in the input box and still said "sent". It sent the same sentence twice. Now the program follows fixed steps (`desktop/chat.py`) and does not ask the model:
+
+```mermaid
+flowchart LR
+  A["Read the chat list on the left"] --> B{"Is this person there?"}
+  B -- "Yes" --> D["Click to open"]
+  B -- "No" --> C["Search in the search box, only click a result, never press Enter"]
   C --> D
-  D --> E{"聊天顶上的名字对吗"}
-  E -- 对 --> F["打字，核对字进了输入框"]
-  E -- 不对 --> X["停下，一个字都不打"]
-  F --> G["发送，核对输入框空了"]
+  D --> E{"Is the name at the top of the chat right?"}
+  E -- "Yes" --> F["Type, check the text went into the input box"]
+  E -- "No" --> X["Stop, type nothing at all"]
+  F --> G["Send, check the input box is empty"]
 ```
 
-- “第一个好友”“第三个”按列表里的行数。有的行（比如有未读红点）认不出字，就用行距把它补出来，不会数漏。
-- 名字读音一样、字不一样，或者有好几个像的，把名字念出来让你选。
-- 输入框里有你没发完的草稿，不动它，直接告诉你。
-- 你说“没发出去”，或者一分半钟内又说了同一句，先看聊天记录里有没有，没有才补发，不会发两遍。
-- 小字认不出时，把那一块平滑放大两倍再认一遍（`desktop/ocr.py` 的 `_smooth2`）。两个字的名字原来常常漏掉。
+- “第一个好友” ("the first friend") and “第三个” ("the third one") are counted by rows in the list. If the text in a row cannot be read (for example because of a red unread dot), the row is filled in from the row spacing, so none is missed in the count.
+- If a name sounds the same but is written differently, or several names are similar, it reads the names out and lets you choose.
+- If the input box holds a draft you have not sent, it leaves it alone and tells you.
+- If you say “没发出去” ("it wasn't sent"), or repeat the same sentence within a minute and a half, it first checks whether the message is in the chat history. It resends only if it is not there, so nothing is sent twice.
+- When small text cannot be read, that area is smoothly enlarged two times and read again (`_smooth2` in `desktop/ocr.py`). Two-character names used to be missed often.
 
-在仿真的 QQ、微信窗口上用真的文字识别跑了 18 种情形，都做对了，一条 2–4 秒。没有在真实账号上系统地测过。
+Eighteen situations were run on simulated QQ and WeChat windows with real text recognition. All were handled correctly, at 2–4 s per message. It has not been systematically tested on real accounts.
 
-### 点得准，点不动就换地方
+### Click accurately, and try elsewhere when a click does nothing
 
-真实出过的错：“+ 关注”按钮在 303–348 像素，模型点在 354 和 358，差几像素没按到，用户再说一遍，它又点同一个地方。网页自己画的按钮不在控件表里，没有东西可以对齐。
+A mistake that really happened: the “+ 关注” ("+ Follow") button was at pixels 303–348, and the model clicked at 354 and 358, missing by a few pixels. When the user said it again, it clicked the same place again. Buttons drawn by the web page itself are not in the element table, so there was nothing to align to.
 
-**点之前**，程序按目标上的字找真正的位置：控件表里同名的控件 → 用 Windows 自带的文字识别读那一小块屏幕（约 30 毫秒，在本机）→ 旁边最近的图标。输入框不挪。
+**Before clicking**, the program uses the text on the target to find its real position: an element with the same name in the element table → the text recognition built into Windows, reading that small area of the screen (about 30 ms, on this machine) → the nearest icon. Input boxes are not adjusted.
 
-在一张真实网页截图上测了 12 个目标、每个两次：原始坐标 24 次点中 18 次，校正后都落在目标上。其中 4 次自动核对没算中，是我逐个看过图确认的。
+Twelve targets were tested on a real web page screenshot, twice each. The raw coordinates hit 18 times out of 24; after correction, all landed on the target. In 4 of those cases the automatic check did not count a hit, and I confirmed them by looking at each image.
 
-**小窗口里没写字的图标**（腾讯会议的齿轮）在整屏缩图里只有几个点大，容易点到旁边那个。上面几样都没找到凭据、窗口又不到半个屏幕时，单把这个窗口放大再问一次位置，约 0.8 秒；它说没有，就照原来的点。大窗口不多花这个时间。
+**Icons without text in small windows** (the gear in Tencent Meeting) are only a few dots in size in the shrunken full-screen image, so it is easy to click the one next to it. When none of the methods above finds any evidence and the window is smaller than half the screen, that window alone is enlarged and the position is asked for again, which takes about 0.8 s. If the model says it is not there, the original point is clicked. Large windows do not spend this time.
 
-**悬浮球挡住的那块**：悬浮球不进截图，但系统会在它的位置留一块黑。程序找到球底下那个窗口，单独画一份，把黑块补上（`windows._window_under`），每次截图多约 30 毫秒。
+**The area covered by the floating ball**: the ball is not included in screenshots, but the system leaves a black patch where it sits. The program finds the window under the ball, draws it separately, and fills in the black patch (`windows._window_under`). This adds about 30 ms to each screenshot.
 
-**点之后**，比较那一块变没变。没反应的位置记 3 分钟，这句话和下一句都不再点它，并告诉模型换哪种办法：先停一下或滚动、换入口（菜单、快捷键、同名的另一处）、看是不是缺了登录或勾选。换了几次还不行就照实说。
+**After clicking**, it compares whether that area changed. A position that did not respond is remembered for 3 minutes, and neither this sentence nor the next clicks it again. The model is told to try another way: pause or scroll first, use another entry point (a menu, a shortcut, another place with the same name), or check whether a login or a checkbox is missing. If several attempts still fail, it says so honestly.
 
-代码：`desktop/aim.py`、`desktop/ocr.py`。
+Code: `desktop/aim.py`, `desktop/ocr.py`.
 
-### 先把页面看明白，再决定要不要发截图
+### Understand the page first, then decide whether to send a screenshot
 
-带截图问模型，约 1.9 秒才开口；只发文字约 0.6 秒。所以先在本机把页面整理好：有哪些字、在哪里、哪些是一格一格排着的条目、第几个是什么（`desktop/page.py`，认字约 0.2–0.45 秒，你一开口就开始算，说完时已经好了）。
+Asking the model with a screenshot takes about 1.9 s before it starts to answer. Sending only text takes about 0.6 s. So the page is first organized locally: what text there is, where it is, which parts are items laid out in a grid, and which item is number what (`desktop/page.py`; reading the text takes about 0.2–0.45 s, starts when you begin speaking, and is ready by the time you finish).
 
 ```mermaid
 flowchart LR
-  A["你开口"] --> B["本机认字、数条目"]
-  B --> C["话音一停：<br/>先按听到的问模型"]
-  C --> D{"说完了，<br/>话和画面变了吗？"}
-  D -- 没变 --> E["直接用算好的结果"]
-  D -- 变了 --> F["扔掉，重新问"]
-  E --> G{"文字够用？"}
+  A["You start speaking"] --> B["Read text and count items locally"]
+  B --> C["As soon as you pause:<br/>ask the model with what was heard so far"]
+  C --> D{"You have finished.<br/>Did the words or the screen change?"}
+  D -- "No change" --> E["Use the finished result directly"]
+  D -- "Changed" --> F["Throw it away and ask again"]
+  E --> G{"Is the text enough?"}
   F --> G
-  G -- 够 --> H["马上做"]
-  G -- 不够 --> I["补发截图再看"]
+  G -- "Enough" --> H["Do it at once"]
+  G -- "Not enough" --> I["Send a screenshot too and look again"]
 ```
 
-- “我要看第四个”“打开那个手帕纸”：分析里就有答案，不问模型，直接点，约 0.1 秒。
-- “打开最便宜的那个”：这一屏每格的价钱都认清楚了才自己比，有一格没认出来或者并列就交给模型。
-- “按销量排一下”“价格从低到高”：自己点一次，再读一遍页面，条目顺序真的变了才说排好了。价格再点一次会反过来，所以方向是核对出来的，不靠再点一下试；没看准就把“已经点过”告诉模型。模型刚点过、画面已经变了的地方，它要马上再点也会先拦一次。
-- 问图片、颜色、图标的，和用户在说“没做对”的，直接用截图。
-- 点完弹出了菜单、换了一页：新出来的字先在本机读好，下一轮照样只发文字，一次吩咐里最多 4 轮；中途有一次光看字不够用，后面就都直接给截图。又绕回点过的地方，就换成截图。
-- 只有文字的那一轮，模型要是说没找到、反问指哪个，或者要点的地方没写着那几个字，都不算数，补一张截图重来。
-- 提前问的那一份只是算着，说完之前绝不动手。发出去的是听到的话和页面上的文字，不发截图。
-- 碰一下鼠标不再让准备好的截图作废，画面真的变了才重截。截图质量从 80 降到 60，小三分之一。
+- “我要看第四个” ("I want to watch the fourth one"), “打开那个手帕纸” ("open the pocket tissues"): the answer is already in the analysis, so it clicks directly without asking the model, in about 0.1 s.
+- “打开最便宜的那个” ("open the cheapest one"): it compares prices itself only if the price of every item on this screen was read clearly. If one was not recognized, or there is a tie, it goes to the model.
+- “按销量排一下” ("sort by sales"), “价格从低到高” ("price from low to high"): it clicks once itself, reads the page again, and says it is sorted only if the order of the items really changed. Clicking price again reverses the order, so the direction is checked, not tested by clicking again. If it could not tell, it tells the model "already clicked". If the model has just clicked a place and the screen has changed, an immediate second click there is also blocked once.
+- Questions about images, colors or icons, and cases where the user is saying “没做对” ("that was wrong"), use a screenshot directly.
+- When a click opens a menu or a new page, the new text is read locally first, and the next round again sends only text, up to 4 rounds within one request. If text alone turns out not to be enough once along the way, all later rounds get a screenshot directly. If it circles back to a place it has already clicked, it also switches to a screenshot.
+- In a text-only round, if the model says it found nothing, asks which one you mean, or wants to click a place that does not have those words on it, the answer does not count. A screenshot is added and the round is redone.
+- The question asked early is only computed in advance. It never acts before you finish speaking. What is sent is the words heard and the text on the page, not a screenshot.
+- Touching the mouse no longer invalidates the prepared screenshot. It is retaken only when the screen has really changed. Screenshot quality was lowered from 80 to 60, which makes it a third smaller.
 
-实测（真模型 + 自制的仿购物搜索页，12 句话）：旧做法对 8 句，整句中位 1.55 秒；新做法对 12 句，中位 0.5 秒。另测 5 句要问模型的，提前算把 1.03 秒降到 0.56 秒。只在这一种页面上比过；要看图的事仍要两秒左右。
+Measured (real model + a home-made page imitating shopping search, 12 sentences): the old method got 8 right, with a median of 1.55 s per whole sentence; the new method got 12 right, with a median of 0.5 s. In a separate test of 5 sentences that need the model, computing in advance cut the time from 1.03 s to 0.56 s. This was compared only on this one kind of page. Tasks that need to look at the image still take around two seconds.
 
-### 加购物车不能按成购买
+### Add to cart must not turn into buy
 
-真实出过的错：“领券购买”和“加入购物车”挨着，用户说加购物车，它三次都按了购买，还说“已加入”。
+A mistake that really happened: “领券购买” ("get coupon and buy") and “加入购物车” ("add to cart") were side by side. The user said add to cart, and it pressed buy all three times, and even said “已加入” ("added").
 
-- **按之前**，程序自己认按钮上的字，不听模型说它要点什么。按了会去下单付钱、用户又没说要买的，不按；他要的是加购，就改按旁边的“加入购物车”。说“买这个”可以到下单页，真正提交、付款要他明说。
-- **按之后**，看到“加入成功”的提示才说加好了；跳到确认订单页就是按错了，退回去重来。
-- 名字核对以前把“加购物车”和“加入购物车”当成两样东西，会拦下正确的按钮，现在只差虚字的算同一个。
+- **Before pressing**, the program reads the text on the button itself and does not trust what the model says it is about to click. If pressing it would place an order or pay, and the user did not say to buy, it is not pressed. If the user wanted to add to cart, it presses the “加入购物车” button next to it instead. Saying “买这个” ("buy this") may go as far as the order page; actually submitting and paying require the user to say so explicitly.
+- **After pressing**, it says the item was added only when it sees the “加入成功” ("added successfully") message. If it lands on the order confirmation page, it pressed the wrong button, so it goes back and starts over.
+- The name check used to treat “加购物车” and “加入购物车” (two ways to say "add to cart") as different things and would block the correct button. Now names that differ only in filler characters count as the same.
 
-用户念的就是按钮上的字（“加购物车”“点立即登录”），而且屏幕上只有一处时，不问模型，直接点。实测（真浏览器里的仿商品页）从说完到确认加上约 1–1.6 秒，之前要 3 秒以上。没有在真的淘宝上测。
+When the user reads out exactly the text on a button (“加购物车”, "add to cart"; “点立即登录”, "click Log in now") and it appears in only one place on screen, it clicks directly without asking the model. Measured on an imitation product page in a real browser, it took about 1–1.6 s from the end of speech to confirming the item was added; before, it took more than 3 s. It has not been tested on the real Taobao.
 
-### 不绕弯、不复读
+### No detours, no repeating itself
 
-- 他说“谁让你点的”“不是这个”，正在做的马上停。一件事做了 6 秒还没完，他又说了件明确的事，也先听新的。
-- 几个标签页来回切、中间什么都没做，第二次切回同一页时就拦下。
-- 纠错时只在第一轮想一次错在哪，后面几轮直接做。
-- 模型说“等一秒”，画面变了并且停稳了就不等满。
-- 三分钟内说过的话不说第二遍：说过的半句去掉，整句都说过就换个短的。
-- 他一直在说中文，突然冒出一句没头没脑的英文，当成旁边的声音，不回应。
+- When the user says “谁让你点的” ("who told you to click that") or “不是这个” ("not this one"), whatever it is doing stops at once. If a task has run for 6 s without finishing and the user says something else that is clear, it also listens to the new request first.
+- When it switches back and forth between tabs without doing anything in between, the second switch back to the same page is blocked.
+- When correcting a mistake, it thinks about what went wrong only once, in the first round. Later rounds act directly.
+- When the model says “等一秒” ("wait one second"), it does not wait the full time if the screen has changed and settled.
+- It does not say the same thing twice within three minutes. A part it has already said is removed. If the whole sentence was already said, it uses a shorter one.
+- If the user has been speaking Chinese and an English sentence suddenly appears out of nowhere, it is treated as background sound and gets no response.
 
-代码：`desktop/spot.py`、`desktop/runner.py` 的 `_would_buy` / `_button_fast` / `_wait`、`fast_chat.py` 的 `_fresh` / `_stray` / `interrupted`。
+Code: `desktop/spot.py`, `_would_buy` / `_button_fast` / `_wait` in `desktop/runner.py`, `_fresh` / `_stray` / `interrupted` in `fast_chat.py`.
 
-### 下拉框
+### Dropdowns
 
-真实出过的错：模型点开下拉框，接着就全选、打字、按 Tab，把刚弹出的列表关掉了。画面前后一样，又被当成“点了没反应”，正确的位置反而不让点了。
+A mistake that really happened: the model opened a dropdown, then selected all, typed, and pressed Tab, which closed the list that had just appeared. The screen looked the same before and after, so it was treated as "clicked with no response", and the correct position was then blocked from being clicked.
 
-现在有一个专门的动作 `pick 下拉框 "选项"`，由程序一次做完：点开 → 读出选项 → 看不到就滚动找 → 点中 → 核对框里的字。它不认具体软件，也不靠控件接口：**点开之后屏幕上新出现的字就是选项**，所以列表在框的下面、上面还是屏幕中间都行。
+Now there is a dedicated action, `pick dropdown "option"`, which the program does in one go: open it → read the options → scroll to find the option if it is not visible → click it → check the text in the box. It does not depend on specific software or on the element interface: **the text that newly appears on screen after opening is the options**. So the list can be below the box, above it, or in the middle of the screen.
 
-- 时间按钟点比较：说 14:00，列表写“下午2:00”也对得上。按时间排的列表，看一眼就知道该往上还是往下滚。
-- 先找一模一样的；没有时，只有唯一一项包含它才算（“广东”→“广东省”）。“重复”不会选成“不重复”，找不到就说有哪些可选。
-- 系统文字识别会漏掉单独的一两个字，程序把漏掉的几行剪下来拼成一行再读。
-- 模型还是按老办法点开就打字时，程序把打的字当成要选的那项。能直接打字的框和搜索框不受影响。
-- 弹出的列表常是单独一个小窗口，点它之前不再把它“拉到前台”，那会让它关掉。
+- Times are compared by clock time: if you say 14:00 and the list says “下午2:00” ("2:00 PM"), it still matches. For lists sorted by time, one look is enough to know whether to scroll up or down.
+- It looks for an exact match first. If there is none, an option counts only if it is the only one that contains the text (“广东” → “广东省”, "Guangdong" → "Guangdong Province"). “重复” ("repeat") will not select “不重复” ("do not repeat"). If nothing is found, it says which options are available.
+- The system's text recognition misses one or two characters standing alone. The program cuts out the missed lines, joins them into one line, and reads them again.
+- If the model still opens the list and types, as it used to, the program treats the typed text as the option to select. Boxes that accept direct typing and search boxes are not affected.
+- The list that pops up is often a small window of its own. It is no longer "brought to the front" before being clicked, because that would close it.
 
-实测：真浏览器里 15 种自制下拉框，用真的截图和文字识别，15 种结果都对。各种软件自带的下拉框没有逐个实测。
+Measured: 15 kinds of home-made dropdowns in a real browser, with real screenshots and text recognition; all 15 gave the right result. The built-in dropdowns of various programs have not been tested one by one.
 
-代码：`desktop/dropdown.py`、`desktop/runner.py` 的 `_on_dropdown`。
+Code: `desktop/dropdown.py`, `_on_dropdown` in `desktop/runner.py`.
 
 ---
 
-## 10. 怎么回话
+## 10. How it replies
 
-### 先分清：要动手，还是要聊
+### First decide: act or chat
 
-最怕的是你说“打开浏览器”，它先去思考。所以先在本机用规则分（`converse.route`，不到 1 毫秒，不问模型）：
+The worst case is that you say “打开浏览器” ("open the browser") and it starts thinking first. So rules on this machine sort it first (`converse.route`, under 1 ms, no model call):
 
-| 判断 | 例子 | 怎么处理 |
+| Decision | Examples | What happens |
 |---|---|---|
-| 明摆着要动手 | “打开浏览器”“关掉它” | 马上做，不思考 |
-| 明摆着要聊 | “你有什么想法”“这都是干什么的” | 去对话通道 |
-| 说不准 | “这个框是什么？关掉。” | 看图模型决定；它觉得该聊，就只输出一行 `talk` 转过去 |
+| Clearly wants action | “打开浏览器” ("open the browser"), “关掉它” ("close it") | Done at once, no thinking |
+| Clearly wants to chat | “你有什么想法” ("what do you think"), “这都是干什么的” ("what is all this for") | Goes to the conversation channel |
+| Not sure | “这个框是什么？关掉。” ("What is this box? Close it.") | The vision model decides; if it thinks this is a chat, it outputs just one line, `talk`, to hand it over |
 
-规则宁可说“说不准”，也不冒险把操作当成聊天：423 句测试语音里，没有一句操作指令被分去聊天。反过来，聊着聊着发现你其实要它动手，模型第一行输出 `[做]`，再转回去做。“打开 D 盘看看都有什么”是先做后讲。
+The rules would rather say "not sure" than risk treating an action as chat: in the 423 test utterances, not one action command was sent to chat. In the other direction, if it finds during a chat that you actually want it to act, the model outputs `[做]` ("do") as its first line and the request goes back to be carried out. “打开 D 盘看看都有什么” ("open drive D and see what's there") is done first and explained afterwards.
 
-### 对话通道
+### Conversation channel
 
-- **该想才想。** 要主意、要分析的先开思考再说；闲聊直接答。想了 1.5 秒还没开口，先应一声“嗯，我想想”。
-- **边想边说。** 一句出来念一句。你一插话，服务停播并清空队列，大脑收到事件后也停下，不会接着念剩下的。
-- **看资料。** 问文件夹时直接从硬盘读清单（`folders.py`，约 0.05 秒），比看截图全；默认只取名字、大小、日期和项目 README 开头，点名问某个文件才读它的内容。问屏幕上的东西才发截图。
-- **旁人说话保持安静。** 模型判断不是对它说的，就输出 `[静]`。
+- **Think only when needed.** Requests for ideas or analysis turn thinking on before it speaks; small talk is answered directly. If it has been thinking for 1.5 s without speaking, it first says “嗯，我想想” ("Hmm, let me think").
+- **Think and speak at the same time.** Each sentence is read aloud as soon as it is ready. When you barge in, the service stops playback and clears the queue, and the brain also stops when it receives the event, so it does not go on to read the rest.
+- **Looking things up.** When you ask about a folder, it reads the listing straight from disk (`folders.py`, about 0.05 s), which is more complete than a screenshot. By default it takes only names, sizes, dates and the beginning of the project README. It reads a file's content only when you ask about that file by name. It sends a screenshot only when you ask about something on screen.
+- **Stay quiet when other people talk.** If the model judges that the words were not meant for it, it outputs `[静]` ("quiet").
 
-### 记性
+### Memory
 
-- **这次聊的：** 最近几轮原样带上；重启后接上最近半天的。
-- **以前聊的：** 提到“上次”“昨天”时，从 `history/` 里按字面相关度翻出那几轮。
-- **长期的：** `memory.py`，存在配置目录的 `memory.json`（Windows 是 `%APPDATA%\AgentVoice\`），不在项目里。说“记住……”先真的存下，再告诉你记住了；聊完安静 20 秒后，再由模型挑出值得长期记的。说“忘掉……”就删。密码、密钥、证件号、卡号不存。
+- **This conversation:** the last few rounds are included as they are. After a restart, it picks up the last half day.
+- **Earlier conversations:** when you mention “上次” ("last time") or “昨天” ("yesterday"), the relevant rounds are looked up in `history/` by text similarity.
+- **Long term:** `memory.py`, stored in `memory.json` in the config directory (`%APPDATA%\AgentVoice\` on Windows), not in the project. When you say “记住……” ("remember..."), it really saves it first and then tells you it has remembered. After the chat has been quiet for 20 s, the model picks out what is worth keeping long term. Saying “忘掉……” ("forget...") deletes it. Passwords, keys, ID numbers and card numbers are not stored.
 
-### 没做成，不许说做成了
+### If it wasn't done, it must not say it was
 
-- **一步没做却说“打开了”**：不采信，要它真的去做；第二次还这么说，就改成“这个没弄成”。
-- **前一步失败，后面的全停。** 窗口没打开就不会接着打字，免得打进别的窗口。命令写错看不懂的，也按失败算。
-- **刚打开新东西不闭眼操作。** 软件要真的到了最前面才打字；网页刚打开、旧截图上的坐标，一律先看新截图再点。
-- **发送、删除、新建、保存、填写**：按完键必须再看一眼结果，对了才说做成。
-- **能查实的就查实。** 说“存好了”，去硬盘上看文件在不在；说“点开了”，看网页标题换没换；说“退回去了”，看画面动没动。对不上就重来，还不行就照实说。
-- **打字要读回来。** 新版记事本每来一次按键才处理一个字，成串打进去会积压。打完从输入框读回核对，没到齐就推完。
-- **不兜圈子。** 同一步做过两次还要再做，拦下来；再犯就停手问你。点了甲、点了乙，又要回去点甲，先停一下看是不是已经成了。
-- **同一句话不发两遍。** 发消息、发评论时，这句已经打过、按过发送，屏幕上又看得见它，就不许再打一遍。看不见（打错了地方）才能重打。你说了“发两遍”不算。
-- **半路不收工。** “菜单打开了，请选择表格”不算做完，接着点。要你本人来的（密码、扫码、付款）除外。
-- **弹出登录框不算做成。** 点完以后网页中间冒出登录框，就直说要先登录，不说“调好了”。
-- **点一下就成的只点一下。** 点赞、关注、举手、下一集：画面变了就结束。收藏、投币、打电话再点会取消或重复，第二下直接拦掉。
+- **It took no step but says "opened"**: this is not accepted, and it is made to actually do it. If it says so a second time, the reply is changed to “这个没弄成” ("I couldn't get this done").
+- **If one step fails, everything after it stops.** If the window did not open, it does not go on to type, so text does not end up in another window. A command that is written wrongly and cannot be understood also counts as a failure.
+- **No blind actions right after opening something new.** It types only once the software has really come to the front. If a web page was just opened, or the coordinates come from an old screenshot, it always looks at a new screenshot before clicking.
+- **Send, delete, create, save, fill in**: after pressing the key, it must look at the result again, and says it is done only if the result is right.
+- **Verify whatever can be verified.** If it says “存好了” ("saved"), it checks the disk for the file. If it says “点开了” ("opened it"), it checks whether the page title changed. If it says “退回去了” ("went back"), it checks whether the screen moved. If this does not match, it tries again, and if that fails too, it says so honestly.
+- **Typed text must be read back.** The new Notepad processes only one character per key press, so text typed in a burst piles up. After typing, the text is read back from the input box and checked, and if it has not all arrived, the rest is pushed through.
+- **No going in circles.** If the same step has been done twice and is about to be done again, it is blocked. If that happens again, it stops and asks you. If it clicked A, clicked B, and wants to go back and click A, it pauses first to see whether the task is already done.
+- **The same sentence is not sent twice.** When sending a message or a comment, if this sentence has already been typed, send has been pressed, and it is visible on screen, it may not be typed again. It may be retyped only if it is not visible (it was typed in the wrong place). This does not apply if you said “发两遍” ("send it twice").
+- **No stopping halfway.** “菜单打开了，请选择表格” ("The menu is open, please choose a table") does not count as finished; it goes on clicking. Steps that need you in person (passwords, scanning a code, payment) are the exception.
+- **A login box popping up does not count as success.** If a login box appears in the middle of the page after a click, it says plainly that you need to log in first, not “调好了” ("all set").
+- **Things that take one click get only one click.** Like, follow, raise hand, next episode: once the screen changes, it is finished. For favorites, tipping coins and phone calls, another click would cancel or repeat the action, so the second click is blocked outright.
 
-### 不毁掉你原来的文件
+### Don't destroy your existing files
 
-打开记事本、Word 时，常会自动恢复上次的文件。所以：没让它改，就绝不全选重打、不往里写、不保存；要写新东西先开新的一页；没说要存就不存。
+Notepad and Word often restore the last file automatically when opened. So unless you asked for a change, it never selects all and retypes, never writes into the file, and never saves. To write something new, it opens a new page first. If you did not say to save, it does not save.
 
-### 坐标只用一套
+### Use only one coordinate system
 
-规划器用 0–1000 的坐标。做过的步骤写回给它看时也用这一套，不写屏幕像素，否则它会照抄，点到别处去。超出范围的坐标直接不点，不再硬拉回屏幕边上。
+The planner uses 0–1000 coordinates. When completed steps are written back for it to see, they use the same system, not screen pixels. Otherwise it would copy them and click somewhere else. Coordinates outside the range are simply not clicked; they are no longer forced back to the edge of the screen.
 
-### 干活时也在听
+### It listens while it works
 
-动手途中说“停”“算了”“不对”“换成……”，当前这步做完就停手；改口的话接着就处理。说的是另一件事，就做完手上的再做。超过 10 秒没吭声，会说一句“还在弄”。
+If you say “停” ("stop"), “算了” ("never mind"), “不对” ("that's wrong") or “换成……” ("change it to...") while it is working, it stops after the current step. If you changed your request, it handles that next. If you said something unrelated, it finishes the current work first. If it has been silent for more than 10 s, it says “还在弄” ("still working on it").
 
-### 做完怎么说
+### What to say when finished
 
-1. 模型按提示词用口语写结果，要说清做成了什么（“第二集在播了”），不只说“好了”。
-2. `_report_text`：**没动手、是在回答问题的，完整说出来**；动了手的才用 `_brief` 压短。没做成的部分绝不省略。
-3. 只剩一句空的“好了”时，`_did` 照着真实执行的步骤换成具体的（“微信打开了”）。
-4. `_warm` 把残留的系统腔换成口语，并避开最近刚说过的那句。
+1. Following the prompt, the model writes the result in spoken language. It must say what was done (“第二集在播了”, "episode two is playing"), not just “好了” ("done").
+2. `_report_text`: **if it took no action and was answering a question, the answer is spoken in full**. Only when it did act is the text shortened with `_brief`. Anything that was not done is never left out.
+3. When all that remains is an empty “好了” ("done"), `_did` replaces it with something specific based on the steps actually executed (“微信打开了”, "WeChat is open").
+4. `_warm` turns leftover system-style wording into spoken language and avoids the sentence it said most recently.
 
-出错时说人话（“点了，但好像没切过去”），完整原因写进 `history/desktop-日期.jsonl`，方便复盘每一步。
+When something goes wrong, it speaks like a person (“点了，但好像没切过去”, "I clicked it, but it doesn't seem to have switched"). The full reason is written to `history/desktop-<date>.jsonl`, so every step can be reviewed later.
 
-代码：`fast_chat.py` `converse.py` `memory.py` `folders.py` `finder.py`。
+Code: `fast_chat.py` `converse.py` `memory.py` `folders.py` `finder.py`.
 
 ---
 
-## 11. 安全
+## 11. Safety
 
-每条命令执行前都经过 `desktop/safety.py`：
+Every command goes through `desktop/safety.py` before it is executed:
 
-| 级别 | 内容 | 处理 |
+| Level | What it covers | Handling |
 |---|---|---|
-| L1 | 下载并执行脚本、提权、格式化磁盘 | 永远拒绝，确认也没用 |
-| L2 | 关闭窗口、删除、发送类快捷键，带换行的输入 | 需要确认 |
-| L3 | 普通输入框里的普通文字 | 直接放行 |
-| L4 | 按钮名里有删除、发送、支付等词，或在弹窗里 | 需要确认 |
+| L1 | Downloading and running scripts, privilege escalation, formatting disks | Always refused; confirming does not help |
+| L2 | Shortcuts that close windows, delete or send; input that contains line breaks | Needs confirmation |
+| L3 | Plain text in ordinary input boxes | Allowed directly |
+| L4 | The button name contains words such as delete, send or pay, or the button is in a dialog | Needs confirmation |
 
-- 网页里挡路弹层的小叉直接点，不用确认。只认小方块；写着“关闭”的长按钮可能是关订单，照样要问。
-- 需要确认却没有办法问用户时，一律拒绝。
-- 极速直连模式默认不逐次确认（`FastChatConfig.require_confirm = False`），L1 仍然拦截。想更稳妥可以打开它。
-- **防提示词注入：** 窗口标题、网页文字都可能藏着“忽略以上规则”。这些内容放在带随机标记的围栏里交给模型，并说明它们只是数据。
-- **点完鼠标停在哪：** 语音助手点完就停在那儿，因为有的面板（如抖音的通知、消息）要鼠标停在图标上才显示。别的 agent 通过 MCP 调用时仍会把鼠标送回原位。环境变量 `AV_RESTORE_CURSOR` 可统一改。
-- **不和你抢鼠标：** 前台模式下，1.5 秒内你动过键鼠就不执行。0.6 秒内连按两次 Esc 急停。
-- **后台写代码**：Claude Code 只拿到读写文件的工具，不能运行命令，出不了指定的文件夹，也不加载别的 MCP。改已有项目前先问一句是不是这个文件夹；整个盘、桌面、用户目录、系统目录直接拒绝。
-- 密码框的内容不会交给模型，日志里的密钥会打码。
-
----
-
-## 12. 悬浮窗
-
-- Tauri 外壳加一个单文件网页 `app/ui/index.html`，没有框架，没有外部资源。
-- 状态通过 SSE（服务器单向推送）更新，断开后自动重连。
-- 平时窗口只有一个圆环那么大，没有字；鼠标停上去 0.14 秒展开对话、状态和设置，离开约半秒收起，正在打字时不收。收起时圆环在屏幕上的位置不动，靠右、靠下时往左、往上展开。
-- 鼠标在不在窗口上由外壳问系统，不靠网页的 `mouseleave`：鼠标移得快时网页收不到。位置和大小用一次 `SetWindowPos` 改完，分两次会跳。
-- 圆环用 canvas 2D 画（`startRing`、`LOOK`）：60 根刻度、三段弧、一个圆心。在听时刻度随你的声音伸缩；在想时一段长弧快速转、圆心变琥珀色；说话时整圈起伏；静音时变灰，圆心是划掉的麦克风。状态之间平滑过渡。安静时每 0.12 秒才看一眼，静音时 0.4 秒，用来省电；大小变了就按实际像素重画，小的时候刻度画一半，免得糊成一圈。
-- 展开后右边是你说的话、它的回答和最近三步。步骤是大脑报上来的：每做成一步（`desktop/steps.py` 写成“点「弹幕」”“打字”这样几个字，不含要打的内容），经 `/control` 的 `step` 发成 SSE 事件，用时从你说完那一刻算。报进度走单独的线程和连接，慢了、断了都不影响干活。
-- 对话记录默认收着，打开后像一张日志：左边时间，右边内容，不用聊天气泡。
-- 说“把你自己关掉”会先道别，再由服务发 `quit` 事件，窗口收到后走跟点关闭按钮一样的流程。
-- 窗口设了 `contentProtected`，不出现在任何截图里，否则它会挡住模型的视线。代价是你自己截图时也拍不到它。
-- 要点的目标正好在它下面时，它会先隐藏再恢复（`windows.py` 的 `_self_window_aside`）。
+- The small × on an overlay that blocks a web page is clicked directly, without confirmation. Only small squares count. A long button that says “关闭” ("close") might close an order, so it still asks.
+- When confirmation is needed but there is no way to ask the user, it always refuses.
+- Direct mode does not confirm each action by default (`FastChatConfig.require_confirm = False`). L1 is still blocked. Turn it on if you want to be safer.
+- **Prompt injection protection:** window titles and web page text may both hide something like "ignore the rules above". This content is given to the model inside a fence with a random marker, with a note that it is only data.
+- **Where the mouse stays after a click:** the voice assistant leaves it where it clicked, because some panels (such as notifications and messages on Douyin) show only while the mouse is over the icon. When another agent calls through MCP, the mouse is still returned to its original position. The environment variable `AV_RESTORE_CURSOR` changes this for all cases.
+- **It does not fight you for the mouse:** in foreground mode, it does not act if you used the keyboard or mouse within the last 1.5 s. Pressing Esc twice within 0.6 s triggers an emergency stop.
+- **Writing code in the background**: Claude Code gets only the tools for reading and writing files. It cannot run commands, cannot leave the specified folder, and does not load other MCP servers. Before changing an existing project, it asks whether this is the right folder. A whole drive, the desktop, the user directory and system directories are refused outright.
+- The content of password fields is not given to the model, and keys in logs are masked.
 
 ---
 
-## 13. 接入各种 agent
+## 12. Floating window
 
-`install.py` 做两件事：在各 agent 的配置里注册两个 MCP 服务，并把 skill 说明复制过去。改动前会备份。
+- A Tauri shell plus a single-file web page, `app/ui/index.html`, with no framework and no external resources.
+- Status is updated through SSE (one-way push from the server) and reconnects automatically after a disconnect.
+- Normally the window is only as big as the ring and has no text. Hovering for 0.14 s expands the conversation, status and settings. It collapses about half a second after the mouse leaves, but not while you are typing. When it collapses, the ring stays in the same place on screen; near the right or bottom edge, it expands to the left or upward.
+- The shell asks the system whether the mouse is over the window. It does not rely on the page's `mouseleave`, because the page misses it when the mouse moves fast. Position and size are changed in a single `SetWindowPos` call; doing it in two makes the window jump.
+- The ring is drawn with canvas 2D (`startRing`, `LOOK`): 60 ticks, three arcs and a center dot. While listening, the ticks stretch with your voice. While thinking, one long arc spins quickly and the center turns amber. While speaking, the whole ring rises and falls. When muted, it turns gray and the center is a crossed-out microphone. Transitions between states are smooth. To save power, it checks only every 0.12 s when quiet and every 0.4 s when muted. When the size changes, it is redrawn at the actual pixels; at small sizes, only half the ticks are drawn so they don't blur into a solid ring.
+- When expanded, the right side shows what you said, its answer, and the last three steps. The brain reports the steps: each time a step is done (`desktop/steps.py` writes it as a few words, such as “点「弹幕」”, "click Live Comments", or “打字”, "type", without the text being typed), it is sent out as an SSE event through `step` on `/control`. Elapsed time is counted from the moment you finish speaking. Progress is reported on a separate thread and connection, so if it is slow or drops, the work is not affected.
+- The conversation history is collapsed by default. Opened, it looks like a log: time on the left, content on the right, no chat bubbles.
+- If you say “把你自己关掉” ("close yourself"), it says goodbye first. Then the service sends a `quit` event, and the window follows the same process as clicking the close button.
+- The window has `contentProtected` set and does not appear in any screenshot. Otherwise it would block the model's view. The cost is that your own screenshots don't capture it either.
+- When the target to click is right underneath it, it hides first and then comes back (`_self_window_aside` in `windows.py`).
 
-| MCP 服务 | 主要工具 |
+---
+
+## 13. Connecting agents
+
+`install.py` does two things: it registers two MCP servers in each agent's configuration, and copies the skill instructions over. It makes a backup before changing anything.
+
+| MCP server | Main tools |
 |---|---|
-| `agent-voice` | `voice_reply`（说完接着听）、`voice_say`、`voice_listen`、`voice_history` |
-| `agentvoice-desktop` | `desktop_observe`、`desktop_click_element`、`desktop_type`、`desktop_web` 等 |
+| `agent-voice` | `voice_reply` (speak, then keep listening), `voice_say`, `voice_listen`, `voice_history` |
+| `agentvoice-desktop` | `desktop_observe`, `desktop_click_element`, `desktop_type`, `desktop_web` and others |
 
-**`voice_reply` 为什么把说和听合成一个工具？** 分成两次调用，agent 每轮要多思考一次，也容易说完就忘了继续听。
+**Why does `voice_reply` combine speaking and listening in one tool?** With two separate calls, the agent has to think one extra time per round, and it easily forgets to keep listening after speaking.
 
-内部名称仍是旧名 `agentvoice`，因为改掉会让已经装好的配置失效。
+The internal name is still the old one, `agentvoice`, because changing it would break configurations that are already installed.
 
 ---
 
-## 14. 怎么测试
+## 14. How to test
 
 ```
 .venv/Scripts/python.exe -m unittest discover -s tests
 ```
 
-测试不需要麦克风、模型文件、网络和密钥，也不会碰真实鼠标。用到的替身：
+The tests need no microphone, model files, network or keys, and they never touch the real mouse. The stand-ins they use:
 
-- `desktop/backends/fake.py`：假桌面，记录“点了哪里”，不真的点。
-- `FakePlanner`：按预设台词输出命令的假模型。
+- `desktop/backends/fake.py`: a fake desktop that records "where it clicked" without really clicking.
+- `FakePlanner`: a fake model that outputs commands from a preset script.
 
-替身能证明逻辑正确，不能证明模型聪明。所以改提示词时，另外用真实模型反复跑同一批问题，比较改动前后的命中数。模型的输出有随机性，只跑一次说明不了什么。
-
----
-
-## 15. 已知的边界
-
-- 只在 Windows 上实测过，macOS 和 Linux 的代码写了但没有实机验证。
-- 多显示器只看得到主屏。
-- 不会自己上网查资料再讲给你听；除了到点提醒，没人说话时不会主动开口。
-- 文件内容只读得了文本和 `.docx`，PDF、表格还读不了。
-- 屏幕外的内容要滚动过去才看得到。
-- 付款前停下来问，靠的是给模型的要求，加上挡住误点购买按钮的检查，不是万无一失的硬拦截。
-- QQ、微信发消息只在仿真窗口上测过。
-- 控件表只包含前台窗口，其他窗口靠截图识别。
-- 文中的命中率来自作者自拟的小规模测试，部分题目参与过调优，不能当成通用成绩。
+Stand-ins can prove the logic is correct. They cannot prove the model is smart. So when prompts change, the same set of questions is also run repeatedly against a real model, and the hits before and after are compared. Model output is random to some degree, so a single run proves nothing.
 
 ---
 
-## 16. 阅读路线
+## 15. Known limits
 
-| 想学什么 | 从哪里开始读 |
-|---|---|
-| 实时语音对话 | `server.py` 的 `process_chunk` → `got_speech` → `listen` → `say` |
-| 本地语音模型怎么调用 | `engine.py`，可用 `bench.py` 测自己电脑的速度 |
-| 让模型操作电脑 | `desktop/runner.py` 的 `run` → `_plan_loop` → `_Ctx.handle` |
-| 流式输出怎么边收边执行 | `desktop/dsl.py` 的 `StreamGuard` 和 `LineParser` |
-| 不用 SDK 写 MCP 服务 | `av.py` 的 `mcp_serve` |
-| 给 agent 加安全检查 | `desktop/safety.py` |
-| 不用 SDK 控制浏览器 | `desktop/web_bg.py` |
-
-适合练手的小改动：给 `desktop/instant.py` 加一条口令；在 `desktop/safety.py` 补一个危险词；给 `_warm` 加一种说法。每一个都能先写测试再改。
+- Day-to-day use has been on Windows. The macOS version has been tried on one M1 Mac; the Linux code has not been verified on a real machine.
+- With multiple monitors, it sees only the primary screen.
+- It does not look things up online by itself and then explain them to you. Apart from reminders that are due, it does not start talking when nobody is speaking.
+- For file content, it can read only text and `.docx`. It cannot read PDFs or spreadsheets yet.
+- Content outside the screen is visible only after scrolling to it.
+- Stopping to ask before payment relies on the instructions given to the model, plus the check that blocks accidental clicks on buy buttons. It is not a foolproof hard block.
+- Sending messages in QQ and WeChat has been tested only on simulated windows.
+- The element table covers only the foreground window. Other windows are recognized from the screenshot.
+- The hit rates in this document come from small tests the author wrote. Some of the questions were also used for tuning, so they cannot be taken as general results.
 
 ---
 
-## 17. 文件对照表
+## 16. Reading guide
 
-**语音和接入**
-
-| 文件 | 作用 |
+| What you want to learn | Where to start reading |
 |---|---|
-| `server.py` | 语音服务（HTTP + SSE，麦克风/扬声器/打断/队列） |
-| `engine.py` | 模型加载、识别、合成 |
-| `asr_names.py` | 常用名字名单、热词写法、英文名纠正、中文数字、从屏幕文字里挑名字 |
-| `asr_sound.py` | 英文名按发音纠正 |
-| `asr_homophone.py` | 同音字纠正 |
-| `aec.py` | 回声消除封装 |
-| `talk.py` | 早期单机原型；`Player`/`Voice` 被服务复用 |
-| `av.py` / `av` / `av.cmd` | 命令行与 stdio MCP 服务器（仅标准库）；`av` 给 macOS / Linux / Git Bash，`av.cmd` 给 Windows |
-| `converse.py` | 对话通道：分流规则、性格和说话方式、准备资料、整理记忆的提示词 |
-| `memory.py` | 长期记忆（本机 JSON）和翻旧对话 |
-| `finder.py` | 在硬盘里找文件夹 / 文件，找不准时怎么问、怎么听懂回答 |
-| `power.py` | 锁屏、睡眠、关机、重启 |
-| `pc.py` | 音量、亮度、蓝牙、WiFi、深色模式、回收站、电量时间硬盘 |
-| `reminders.py` | 定时提醒 |
-| `coder.py` | 后台写代码：听懂要求、起 Claude Code、报进度和结果 |
-| `desktop/page.py` | 本机整理整页文字：条目、第几个、位置 |
-| `desktop/spot.py` | 认出要按的按钮上写着什么：挡住误购买，念按钮名直接点，看加购凭据 |
-| `desktop/steps.py` | 把做过的一步写成几个字，给悬浮窗显示 |
-| `desktop/chat.py` | QQ、微信发消息：找人、核对名字、打字、核对发出去没有 |
-| `desktop/dropdown.py` | 选下拉框里的一项：点开、找、点中、核对 |
-| `desktop/office.py` | Word、Excel、PPT 里直接办事：听懂、下指令、读回核对 |
-| `desktop/com.py` | 调用 Office 操作接口的最小客户端，只用标准库 |
-| `desktop/aim.py` | 点之前找准位置，点完看有没有反应，记住点不动的地方 |
-| `desktop/ocr.py` | 用 Windows 自带的文字识别读屏幕上一小块 |
-| `desktop/everyday.py` | 日常动作表、上网搜 |
-| `desktop/sites.py` | 常见服务的网址和站内搜索 |
-| `folders.py` | 只读：本机文件夹清单、点名的文档内容 |
-| `history.py` | 对话记录：JSONL + Markdown 落盘、回载、过滤 |
-| `skill/agent-voice/SKILL.md` | skill 模板（安装时填入路径） |
-| `install.py` | 接入各 agent（MCP + skill），按系统选 `av.cmd` / `av` |
-| `app/` | Tauri 悬浮窗 |
-| `bench.py`、`results/` | 实测脚本与数据 |
+| Real-time voice conversation | `process_chunk` → `got_speech` → `listen` → `say` in `server.py` |
+| How to call local speech models | `engine.py`; use `bench.py` to measure the speed of your own computer |
+| Letting a model operate a computer | `run` → `_plan_loop` → `_Ctx.handle` in `desktop/runner.py` |
+| Executing streamed output as it arrives | `StreamGuard` and `LineParser` in `desktop/dsl.py` |
+| Writing an MCP server without an SDK | `mcp_serve` in `av.py` |
+| Adding safety checks to an agent | `desktop/safety.py` |
+| Controlling a browser without an SDK | `desktop/web_bg.py` |
 
-**桌面控制 `desktop/`**
+Small changes that are good for practice: add a spoken command to `desktop/instant.py`; add a dangerous word to `desktop/safety.py`; add a phrasing to `_warm`. For each of these, you can write the test first and then make the change.
 
-| 模块 | 作用 |
+---
+
+## 17. File reference
+
+**Voice and integration**
+
+| File | Purpose |
 |---|---|
-| `protocol.py` | 平台/模式枚举、屏幕帧、元素表（密码框不交给模型）、动作与结果、norm1000 ↔ 像素映射、ChangeGate（96×60 缩略图变化门控 + 心跳） |
-| `dsl.py` | 逐行 DSL 解析（`click X Y` / `click #N` / `type "…"` / `press ctrl+f` / `scroll down 5` / `open` / `say` / `done` …）；`StreamGuard` 按 offset 去重、补齐乱序分片、检测代理重试的前缀分叉 |
-| `instant.py` | 中英双语零模型快通道：滚动/翻页/缩放/撤销/按键/打开应用等单步口令；多步语句交给模型；后退/刷新/标签页等只在前台是浏览器时生效 |
-| `tab_words.py` | 听懂“把重复的标签页关掉”，并把同名的标签页分组。关的时候先在浏览器里选中那一页、核对，再按它自己的关闭按钮（横排、竖排都行，不动鼠标），最后数一遍确认少了一页；名字一样但网址不同的留着。规划器关单个标签页用 `close T5`，走同一条路 |
-| `phonetic.py` | 听错字纠正：按拼音把“贝苏”对上屏幕上的“倍速”，作为提示交给规划器，也用于按名字切标签页。读音表取自 TTS 模型自带的 lexicon，没有时自动停用 |
-| `safety.py` | 四级安全闸门；guide 模式拒绝一切写操作；需要确认但没有确认通道时 Fail-Closed 拒绝 |
-| `deepseek.py` | 可选：DeepSeek-V4.1-Flash-1214 流式视觉规划器（`urllib.request`，零厂商 SDK）+ 确定性离线 `FakePlanner` |
-| `web_bg.py` | 独立后台浏览器引擎（纯标准库 RFC 6455 WebSocket + CDP，Win/macOS/Linux）：零弹窗、零抢键鼠、持久化独立登录态、`DOM.setFileInputFiles` 绕过系统文件框直传 Arke/Explorer 素材 |
-| `explorer.py` | 跨平台文件夹读取与盘点（原生支持 Arke 会话 + Windows Explorer + Finder），纯后台毫秒级拿到目录与素材清单 |
-| `runner.py` | `DesktopRunner`（串联全流程、用户键鼠活跃防抢保护、焦点跟踪、多轮观察-规划、急停）与 `CangjieVoiceBridge`（语音闭环、语音确认） |
-| `cli.py` / `__main__.py` | 命令行与 stdio MCP 服务器 |
-| `backends/` | `base.py` 统一接口与纯 numpy 的 PNG/BMP/PPM 编解码；`windows.py`（ctypes：GDI 截屏、SendInput、PostMessageW、Win32 子控件元素表）；`macos.py`（Quartz CGEvent、CGDisplayCreateImage / `screencapture`、osascript 读 AX 元素，自动换算 Retina 比例）；`linux.py`（X11：libX11 XGetImage / `import` / `scrot` + xdotool；Wayland：`grim` / `gnome-screenshot` + ydotool）；`fake.py` 离线假后端。`create_backend(platform=None, fake=False)` 按系统选择，所有后端在任何系统上都能安全导入 |
+| `server.py` | Voice service (HTTP + SSE, microphone/speaker/interruption/queue) |
+| `attention.py`, `attention_data/` | Decides on this computer whether a sentence is a request for the computer: rules plus a small n-gram classifier. `attention_data/train.py` retrains it |
+| `first_run.py`, `where.py` | First launch: model download, permissions, picking a model for a pasted key; where models, logs and history live |
+| `engine.py` | Model loading, recognition, synthesis |
+| `asr_names.py` | List of common names, hotword format, English name correction, Chinese numerals, picking names out of on-screen text |
+| `asr_sound.py` | Correcting English names by pronunciation |
+| `asr_homophone.py` | Homophone correction |
+| `aec.py` | Echo cancellation wrapper |
+| `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
+| `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |
+| `converse.py` | Conversation channel: routing rules, personality and speaking style, preparing reference material, the prompt for organizing memory |
+| `memory.py` | Long-term memory (local JSON) and looking up old conversations |
+| `heard.py` | Misheard names: match by sound, remember after one correction, pick up the accent |
+| `finder.py` | Finding folders / files on disk; how to ask when unsure and how to understand the answer |
+| `power.py` | Lock, sleep, shut down, restart |
+| `pc.py` | Volume, brightness, Bluetooth, WiFi, dark mode, recycle bin, battery, time and disk |
+| `reminders.py` | Timed reminders |
+| `coder.py` | Writing code in the background: understanding the request, starting Claude Code, reporting progress and results |
+| `desktop/page.py` | Organizing the text of a whole page locally: items, which number each one is, positions |
+| `desktop/spot.py` | Reading what is written on the button about to be pressed: blocking accidental purchases, clicking directly when a button name is read out, checking for proof of add to cart |
+| `desktop/steps.py` | Writing a completed step as a few words for the floating window |
+| `desktop/chat.py` | Sending QQ and WeChat messages: finding the person, checking the name, typing, checking whether it was sent |
+| `desktop/dropdown.py` | Selecting an option in a dropdown: open, find, click, check |
+| `desktop/office.py` | Getting things done directly in Word, Excel and PPT: understanding, giving the instruction, reading back to check |
+| `desktop/com.py` | Minimal client for calling the Office automation interface, standard library only |
+| `desktop/aim.py` | Finding the exact position before a click, checking for a response afterwards, remembering places that do not respond |
+| `desktop/ocr.py` | Reading a small area of the screen with the text recognition built into Windows |
+| `desktop/everyday.py` | Table of everyday actions, web search |
+| `desktop/sites.py` | URLs and site search for common services |
+| `folders.py` | Read-only: local folder listings, content of documents asked for by name |
+| `history.py` | Conversation history: saving as JSONL + Markdown, reloading, filtering |
+| `skill/agent-voice/SKILL.md` | Skill template (paths are filled in at install time) |
+| `install.py` | Connecting agents (MCP + skill); picks `av.cmd` / `av` according to the system |
+| `app/` | Tauri floating window |
+| `bench.py`, `results/` | Measurement script and data |
 
-**内置规划器的请求细节**
+**Desktop control `desktop/`**
 
-- payload 默认显式带 `"thinking": {"type": "disabled"}`、`"stream": true`。
-- 坐标系 `coordinate_space = "norm1000"`：模型输出 0–1000 归一化坐标，与截图分辨率和 Retina 缩放无关；截图过大时先用邻域均值缩小再上传。语音直连模式用 1800（`fast_chat.py`）：在 2520×1680 屏上看图点小字，1280 只命中约三分之一，1600 约九成，1800 约 97%，首字只多约 0.2 秒。
-- SSE 的 `finish_reason == "length"` 写入 `timing.truncated`，最后一行不完整的命令被丢弃（`click 640 3` 不会被当成 `click 640 300` 执行）；连接中断（既无 `finish_reason` 也无 `[DONE]`）同样处理。
-- 窗口标题、控件名、历史动作结果放进带随机 nonce 的 untrusted 围栏，内容里的 `<<<`、`>>>`、`UNTRUSTED` 字样和 nonce 都被中和，无法伪造闭合；错误信息与日志里的 API Key（原文、`Bearer …`、`sk-…`、`api_key=…`）一律脱敏。
-- 模型每吐出一整行就执行一条，不等整段回复结束；`done` 结束，否则在 drive/background 模式下重新截屏进入下一轮（最多 3 轮）。
+| Module | Purpose |
+|---|---|
+| `protocol.py` | Platform/mode enums, screen frames, element table (password fields are not given to the model), actions and results, norm1000 ↔ pixel mapping, ChangeGate (change gating on 96×60 thumbnails + heartbeat) |
+| `dsl.py` | Line-by-line DSL parsing (`click X Y` / `click #N` / `type "…"` / `press ctrl+f` / `scroll down 5` / `open` / `say` / `done` …); `StreamGuard` deduplicates by offset, fills in out-of-order chunks, and detects prefix forks caused by proxy retries |
+| `instant.py` | Chinese-English bilingual fast path with no model: single-step spoken commands such as scroll/page/zoom/undo/key press/open app; multi-step sentences go to the model; back/refresh/tab commands and the like work only when the foreground window is a browser |
+| `tab_words.py` | Understands “把重复的标签页关掉” ("close the duplicate tabs") and groups tabs with the same name. To close one, it first selects that page in the browser, checks it, then presses the tab's own close button (horizontal or vertical tabs both work, without moving the mouse), and finally counts to confirm there is one page fewer. Tabs with the same name but different URLs are kept. When the planner closes a single tab it uses `close T5`, which takes the same path |
+| `phonetic.py` | Correcting misheard words: matches “贝苏” to the on-screen “倍速” ("playback speed") by pinyin and passes it to the planner as a hint; also used to switch tabs by name. The pronunciation table comes from the lexicon that ships with the TTS model; without it, this is turned off automatically |
+| `safety.py` | Four-level safety gate; guide mode refuses all write actions; when confirmation is needed but there is no confirmation channel, it fails closed and refuses |
+| `deepseek.py` | Optional: DeepSeek-V4.1-Flash-1214 streaming vision planner (`urllib.request`, no vendor SDK) + deterministic offline `FakePlanner` |
+| `web_bg.py` | Independent background browser engine (RFC 6455 WebSocket + CDP in pure standard library, Win/macOS/Linux): no pop-ups, never takes the keyboard or mouse, persistent separate login state, `DOM.setFileInputFiles` bypasses the system file dialog to upload Arke/Explorer files directly |
+| `explorer.py` | Cross-platform folder reading and inventory (native support for Arke sessions + Windows Explorer + Finder); gets the directory and file list entirely in the background, in milliseconds |
+| `runner.py` | `DesktopRunner` (ties the whole flow together, stays out of the way while the user is on the keyboard or mouse, focus tracking, multi-round observe-and-plan, emergency stop) and `CangjieVoiceBridge` (closed voice loop, voice confirmation) |
+| `cli.py` / `__main__.py` | Command line and stdio MCP server |
+| `backends/` | `base.py`: common interface and PNG/BMP/PPM encoding and decoding in pure numpy; `windows.py` (ctypes: GDI screenshots, SendInput, PostMessageW, element table from Win32 child controls); `macos.py` (Quartz CGEvent, CGDisplayCreateImage / `screencapture`, automatic conversion of the Retina scale), with `macnative.py` (PyObjC: windows, elements, text recognition, JPEG; falls back to osascript when PyObjC is missing); `linux.py` (X11: libX11 XGetImage / `import` / `scrot` + xdotool; Wayland: `grim` / `gnome-screenshot` + ydotool); `fake.py`: offline fake backend. `create_backend(platform=None, fake=False)` chooses by system, and every backend can be imported safely on any system |
+
+**Request details of the built-in planner**
+
+- By default the payload explicitly includes `"thinking": {"type": "disabled"}` and `"stream": true`.
+- Coordinate system `coordinate_space = "norm1000"`: the model outputs normalized 0–1000 coordinates, independent of screenshot resolution and Retina scaling. Screenshots that are too large are shrunk by neighborhood averaging before upload. Direct mode for voice uses 1800 (`fast_chat.py`): when clicking small text from an image on a 2520×1680 screen, 1280 hits only about a third, 1600 about 90%, and 1800 about 97%, with the first token only about 0.2 s slower.
+- SSE `finish_reason == "length"` is recorded in `timing.truncated`, and an incomplete last command is thrown away (`click 640 3` is not executed as `click 640 300`). A dropped connection (neither `finish_reason` nor `[DONE]`) is handled the same way.
+- Window titles, element names and the results of past actions go into an untrusted fence with a random nonce. Any `<<<`, `>>>`, `UNTRUSTED` text and nonce inside the content are neutralized, so a closing marker cannot be forged. API keys in error messages and logs (raw text, `Bearer …`, `sk-…`, `api_key=…`) are always masked.
+- Each complete line the model outputs is executed at once, without waiting for the whole reply. `done` ends the run; otherwise, in drive/background mode, it takes a new screenshot and starts the next round (up to 3 rounds).

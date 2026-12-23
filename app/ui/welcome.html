@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>欢迎使用 CangjieVoice</title>
+<style>
+  :root { --text: #062b36; --dim: #4f6470; --line: #dce7ec; --fill: #eaf5f8; --main: #00748a; --ok: #1c7c46; --red: #c8281c; color-scheme: light; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 15px/1.6 -apple-system, "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", sans-serif; color: var(--text); background: #fff; padding: 36px 40px 44px; max-width: 680px; margin: auto; }
+  h1 { font-size: 26px; line-height: 1.3; margin-bottom: 6px; }
+  .lead { color: var(--dim); margin-bottom: 26px; }
+  section { border-top: 1px solid var(--line); padding: 20px 0 22px; }
+  h2 { font-size: 17px; display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  h2 .state { margin-left: auto; font-size: 13px; font-weight: 500; color: var(--dim); } h2 .state.ok { color: var(--ok); }
+  p, .hint { color: var(--dim); font-size: 14px; }
+  .row { display: flex; align-items: center; gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+  .row:last-child { border: 0; padding-bottom: 0; } .row div { flex: 1; } .row b { display: block; font-weight: 600; }
+  button { font: inherit; font-size: 14px; padding: 7px 16px; border-radius: 8px; border: 1px solid #b4c8d2; background: #fff; color: var(--text); cursor: pointer; }
+  button:hover { background: var(--fill); } button:disabled { opacity: .55; cursor: default; }
+  button.main { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; } button.main:hover { background: #005d6f; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; }
+  .done { color: var(--ok); font-size: 14px; }
+  .who { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; } .who button[aria-pressed=true] { border-color: var(--main); background: var(--fill); box-shadow: inset 0 0 0 1px var(--main); }
+  .key { display: flex; gap: 8px; margin-top: 8px; } input { flex: 1; min-width: 0; font: inherit; font-size: 14px; padding: 8px 12px; border-radius: 8px; border: 1px solid #b4c8d2; color: var(--text); background: #fff; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); margin: 12px 0 6px; overflow: hidden; } .bar i { display: block; height: 100%; width: 0; background: var(--main); transition: width .4s; }
+  .msg { min-height: 22px; margin-top: 8px; font-size: 14px; } .msg.bad { color: var(--red); } .msg.ok { color: var(--ok); }
+  .end { background: var(--fill); border-radius: 12px; padding: 18px 20px; margin-bottom: 26px; } .end button { margin-top: 14px; padding: 9px 22px; font-size: 15px; }
+  .saved { display: flex; align-items: center; gap: 14px; margin-top: 4px; } .saved p { flex: 1; } .end ul { padding-left: 20px; margin-top: 6px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1 id="title">两件事，做完就能用</h1>
+<p class="lead" id="lead">开权限、贴密钥，先做哪件都行。</p>
+
+<div class="end" id="end" hidden>
+  <ul><li>“打开微信”“电脑声音小一点”“把这段翻译成英文”</li><li>你和别人聊天、讲解录屏时，它不会插话</li><li>不想让它听：点菜单栏的话筒，或按 ⌃⌥空格。再按一次又打开</li></ul>
+  <button class="main" id="begin">开始用</button>
+</div>
+
+<section>
+  <h2>语音模型 <span class="state" id="modelState"></span></h2>
+  <p id="modelText">已经自动开始下载，不用管它，下面两件可以先做。只下载一次；以后听和说都在这台电脑上完成，声音不会上传。</p>
+  <div class="bar" id="bar" hidden><i></i></div>
+  <div class="msg" id="modelMsg" role="status"></div>
+  <button id="retry" hidden>重试</button>
+</section>
+
+<section id="sPerm" hidden>
+  <h2>允许它听和操作 <span class="state" id="permState"></span></h2>
+  <div id="perms"></div>
+  <p class="hint" id="permHint" hidden>在弹出的系统设置里，把 CangjieVoice 的开关打开。</p>
+  <p class="hint" id="lateHint" hidden>开关已经打开了，重开一次就生效。 <button class="main" id="again">帮我重开</button></p>
+</section>
+
+<section>
+  <h2>接一个模型 <span class="state" id="keyState"></span></h2>
+  <div class="saved" id="saved" hidden><p>密钥已经存在这台电脑里，重开、更新都不用再贴。</p><button id="change">换一个</button></div>
+  <div id="form" hidden>
+  <p>选一家，贴上密钥，就会自动连。型号会自动挑能看图、反应快的。密钥只存在这台电脑里。</p>
+  <div class="who" id="who" role="group" aria-label="选一家模型服务"></div>
+  <input id="url" type="url" placeholder="接口地址，例如 https://…/v1" aria-label="接口地址" autocomplete="off" spellcheck="false" hidden>
+  <div class="key"><input id="key" type="password" placeholder="贴上 API Key" aria-label="API Key" autocomplete="off" spellcheck="false"><button class="main" id="go">连接</button></div>
+  </div>
+  <div class="msg" id="keyMsg" role="status"></div>
+</section>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const PERMS = { mic: ["麦克风", "听你说话"], ax: ["辅助功能", "替你点击、打字"], screen: ["屏幕录制", "看懂屏幕上有什么。画面只在你让它做事时发给你选的模型"] };
+let picked = "", drawn = false, busy = false, asked = false, changing = false, seen = false, muted = false;
+const call = async (body) => (await fetch("/api/setup", body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})).json();
+let leaving = false;
+// 接上了就不再摆着空的输入框，免得以为要重贴；还差什么写在最上面
+function drawTop(r) {
+  const left = [];
+  if (Object.values(r.permissions || {}).some((v) => !v)) left.push("开权限");
+  if (!r.key.ok) left.push("贴密钥");
+  if (!r.models.ready) left.push("等语音模型下好");
+  $("title").textContent = r.done ? "都好了，直接说话就行" : left.length === 1 ? `还差一件：${left[0]}` : left.length === 2 ? "两件事，做完就能用" : "三件事，做完就能用";
+  $("lead").textContent = r.done ? "比如这样说：" : left.length > 1 ? left.join("、") + "，先做哪件都行。" : r.key.ok ? "密钥已经存好了，不用再贴。" : "做完就能用。";
+  $("end").hidden = !r.done; $("begin").textContent = muted ? "打开收音，开始用" : "开始用";
+  $("saved").hidden = !r.key.ok || changing; $("form").hidden = r.key.ok && !changing;
+  $("change").textContent = "换一个";
+}
+const mb = (n) => Math.round(n / 1e6);
+
+function drawPerms(p, late) {
+  const names = Object.keys(PERMS).filter((k) => k in p);
+  $("sPerm").hidden = !names.length;
+  const left = names.filter((k) => !p[k]).length, sig = JSON.stringify([p, late]);
+  $("permState").textContent = left ? left === late.length ? "重开一次就好" : `还差 ${left} 个` : "都有了"; $("permState").className = "state" + (left ? "" : " ok");
+  $("permHint").hidden = !(asked && left > late.length); $("lateHint").hidden = !late.length; $("again").disabled = busy || leaving;      // 正在连模型时重开，刚贴的密钥就白贴了
+  if ($("perms").dataset.sig === sig) return;
+  $("perms").dataset.sig = sig;
+  $("perms").replaceChildren(...names.map((k) => {
+    const row = document.createElement("div"); row.className = "row";
+    const d = document.createElement("div"), b = document.createElement("b"); b.textContent = PERMS[k][0]; d.append(b, PERMS[k][1]); row.append(d);
+    if (p[k] || late.includes(k)) { const s = document.createElement("span"); s.className = "done"; s.textContent = p[k] ? "已允许" : "已打开"; row.append(s); }
+    else { const x = document.createElement("button"); x.textContent = "去允许"; x.onclick = async () => { asked = true; await call({ action: "permission", which: k }); tick(); }; row.append(x); }
+    return row;
+  }));
+}
+function drawWho(presets) {
+  if (drawn) return; drawn = true;
+  $("who").replaceChildren(...Object.entries(presets).map(([id, p]) => {
+    const b = document.createElement("button"); b.textContent = p.label; b.dataset.id = id; b.setAttribute("aria-pressed", "false");
+    b.onclick = () => { picked = id; for (const o of $("who").children) o.setAttribute("aria-pressed", String(o === b)); $("url").hidden = !p.needs_url; $("key").hidden = !!p.no_key; (p.needs_url && !$("url").value ? $("url") : $("key")).focus(); if ($("key").value.trim() || p.no_key) ready(); };
+    return b;
+  }));
+}
+function drawModels(m) {
+  const pct = m.total ? Math.min(100, m.got / m.total * 100) : 0;
+  $("modelState").textContent = m.ready ? "好了" : ""; $("modelState").className = "state" + (m.ready ? " ok" : "");
+  if (m.ready) $("modelText").textContent = "已经下好了。听和说都在这台电脑上完成，声音不会上传。"; $("modelMsg").hidden = !!m.ready;
+  $("bar").hidden = !!m.ready; $("bar").firstElementChild.style.width = pct + "%";
+  $("modelMsg").className = "msg" + (m.error ? " bad" : "");
+  $("modelMsg").textContent = m.ready ? "" : m.error || (m.total ? `已下载 ${mb(m.got)} / ${mb(m.total)} MB` : "正在连接…");
+  $("retry").hidden = !m.error || m.busy;
+}
+async function tick() {
+  try {
+    const r = await call();
+    drawPerms(r.permissions || {}, r.restart || []); drawWho(r.presets); drawModels(r.models);
+    $("keyState").textContent = r.key.ok ? `已接上 ${r.key.model}` : ""; $("keyState").className = "state ok";
+    if (r.models.ready) muted = !!(await (await fetch("/state")).json()).muted;
+    drawTop(r);
+    if (r.done && !seen) { seen = true; scrollTo({ top: 0, behavior: "smooth" }); call({ action: "seen" }); }
+  } catch (_) { /* 模型下好后服务会重启一下，等它回来 */ }
+}
+// 有的密钥一看开头就知道是哪家；认不准的不猜，免得把密钥发给别家
+const OWNER = [[/^sk-ant-/, "anthropic"], [/^sk-or-/, "openrouter"], [/^sk-proj-/, "openai"], [/^AIza/, "gemini"]];
+function ready() { if (picked && ($("url").hidden || $("url").value.trim())) go(); }
+$("key").addEventListener("paste", () => setTimeout(() => {
+  const k = $("key").value.trim(), hit = OWNER.find(([re]) => re.test(k)), b = hit && [...$("who").children].find((x) => x.dataset.id === hit[1]);
+  if (b && picked !== hit[1]) return b.click();
+  if (picked) return ready();
+  $("keyMsg").textContent = "这是哪家的密钥？在上面点一下那家，就开始连"; $("keyMsg").className = "msg bad";
+}));
+async function go() {
+  if (busy) return;
+  const say = (t, c = "") => { $("keyMsg").textContent = t; $("keyMsg").className = "msg " + c; };
+  if (!picked) return say("在上面点一下你用的是哪家", "bad");
+  if (!$("key").hidden && !$("key").value.trim()) return say("还没贴密钥", "bad");
+  busy = $("go").disabled = $("again").disabled = true; say("正在试哪个型号能看图、反应快…");
+  try {
+    const r = await call({ action: "connect", preset: picked, api_key: $("key").value, base_url: $("url").hidden ? "" : $("url").value });
+    if (r.ok) { $("key").value = ""; changing = false; say(`接上了：${r.model}，看一张图 ${(r.ms / 1000).toFixed(1)} 秒`, "ok"); } else say(r.error, "bad");
+  } catch (_) { say("没连上本机服务，等几秒再试", "bad"); }
+  busy = $("go").disabled = false; tick();
+}
+$("go").onclick = go;
+$("key").onkeydown = (e) => { if (e.key === "Enter") go(); };
+$("change").onclick = () => { changing = true; $("saved").hidden = true; $("form").hidden = false; $("keyMsg").textContent = ""; };
+$("begin").onclick = async () => { $("begin").disabled = true; try { await call({ action: "finish" }); } finally { $("begin").disabled = false; } };
+$("again").onclick = async () => { leaving = $("again").disabled = true; await call({ action: "restart" }); };
+$("retry").onclick = async () => { await call({ action: "download" }); tick(); };
+tick(); setInterval(tick, 1500);
+</script>
+</body>
+</html>

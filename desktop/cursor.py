@@ -909,7 +909,7 @@ def _run_macos_overlay_main(theme: str = "cyan", idle_hide_s: float = 2.5) -> in
     try:
         pool = call(vp, [], call(vp, [], cls(b"NSAutoreleasePool"), b"alloc"), b"init")
         app = call(vp, [], cls(b"NSApplication"), b"sharedApplication")
-        call(ctypes.c_bool, [ctypes.c_long], app, b"setActivationPolicy:", 2)  # Accessory: 无 Dock 图标
+        call(ctypes.c_bool, [ctypes.c_long], app, b"setActivationPolicy:", 1)  # Accessory: 无 Dock 图标（2 是不许有窗口，什么都显示不出来）
 
         screen = call(vp, [], cls(b"NSScreen"), b"mainScreen")
         if not screen:
@@ -985,7 +985,7 @@ def _run_macos_overlay_main(theme: str = "cyan", idle_hide_s: float = 2.5) -> in
             ox, oy = macos_window_origin(px, py, screen_h_pt, scale)
             call(None, [_NSPoint], win, b"setFrameOrigin:", _NSPoint(ox, oy))
             if not visible:
-                call(None, [vp], win, b"orderFrontRegardless:", None)
+                call(None, [], win, b"orderFrontRegardless")      # 没有参数，名字后面不能带冒号：带了一画就崩
                 visible = True
 
         def do_hide():
@@ -997,6 +997,7 @@ def _run_macos_overlay_main(theme: str = "cyan", idle_hide_s: float = 2.5) -> in
         date_cls = cls(b"NSDate")
         mode_str = call(vp, [ctypes.c_char_p], cls(b"NSString"), b"stringWithUTF8String:", b"kCFRunLoopDefaultMode")
         while True:
+            turn = call(vp, [], call(vp, [], cls(b"NSAutoreleasePool"), b"alloc"), b"init")      # 每圈清一次临时对象，不然一直涨内存
             ev = None
             try:
                 ev = ev_q.get(timeout=0.016)
@@ -1056,6 +1057,7 @@ def _run_macos_overlay_main(theme: str = "cyan", idle_hide_s: float = 2.5) -> in
                        app, b"nextEventMatchingMask:untilDate:inMode:dequeue:", 0xFFFFFFFFFFFFFFFF, until, mode_str, True)
             if nse:
                 call(None, [vp], app, b"sendEvent:", nse)
+            call(None, [], turn, b"drain")
         do_hide()
         cg.CGColorSpaceRelease(cs)
         call(None, [], pool, b"drain")

@@ -1,79 +1,106 @@
 <div align="center">
-<img src="app/src-tauri/icons/128x128.png" width="88" alt="CangjieVoice 图标">
+<img src="app/src-tauri/icons/128x128.png" width="88" alt="CangjieVoice icon">
 
-# CangjieVoice 仓颉
+# CangjieVoice
 
-**住在你电脑里的语音助手。动嘴，它动手。**
+**A voice assistant that lives on your computer. You talk, it does the work.**
 
-[它能做什么](#它能做什么) · [装起来](#装起来) · [常用口令速查](#常用口令速查) · [为什么快](#为什么快) · [技术架构](docs/ARCHITECTURE.md)
+**English** | [简体中文](README.zh-CN.md)
+
+[What it can do](#what-it-can-do) · [Install](#install) · [Quick commands](#quick-commands) · [Why it is fast](#why-it-is-fast) · [Architecture](docs/ARCHITECTURE.md)
 </div>
 
-你说“给小雨发消息，今晚吃啥”，它打开 QQ、找到小雨、打字、发出去，看到消息真的出现了才告诉你“发了”。
+You say “给小雨发消息，今晚吃啥” ("message Xiaoyu: what's for dinner tonight?"). It opens QQ, finds Xiaoyu, types the message and sends it. It says "sent" only after it sees the message appear on screen.
 
-它是一个**独立的桌面程序**，像电影里的贾维斯那样一直待在桌面上：不用按键，直接说；它说话时你随时能插嘴；说错了改口，它马上停手重来。听和说全在你自己的电脑上完成，不需要显卡；看屏幕、想办法这一步，用你自己配的一个能看图的大模型。
+It is a **standalone desktop app** that stays on your desktop, a bit like Jarvis in the films. There is no key to press and no wake word: just talk. It acts on requests meant for the computer and stays quiet while you chat with someone or narrate a screen recording. You can cut in while it is speaking, and if you change your mind mid-sentence it stops at once and starts over. Listening and speaking both run on your own computer, with no graphics card needed. For looking at the screen and working out what to do, it uses a vision-capable model that you configure yourself.
 
-![悬浮窗的样子：左边是展开后的面板，右边是四种状态](docs/img/window.png)
+> **Language:** the assistant listens and replies in Chinese, and its interface is in Chinese. It copes with English words mixed into Chinese speech, but it is not built for all-English conversation. This page shows commands in Chinese with their English meaning.
 
-<sub>界面效果图，对话是示例。平时桌面上只有右边那样一个小圆环，鼠标停上去才展开。圆环的刻度跟着你的声音伸缩，右边一行行写着它做到了哪一步、花了几秒。</sub>
+![The floating window: the expanded panel on the left, the four states on the right](docs/img/window.png)
 
-## 它能做什么
+<sub>Interface mock-up with sample conversations. Normally only a small ring like the ones on the right sits on your desktop; it expands when you hover over it. The ticks move with your voice, and the panel lists each step it has done and how many seconds it took. The four states, top to bottom: listening, thinking, speaking, muted.</sub>
 
-| | 你可以这样说 |
+## What it can do
+
+| | Things you can say |
 |---|---|
-| **打开、切换** | “打开 B 站”“切到我的队伍那个标签”“把重复的标签页关掉”“打开 E 盘的毕业论文” |
-| **搜东西** | “在淘宝搜机械键盘”“百度一下天气预报” |
-| **看视频、听歌** | “倍速调到 1.5”“跳到第十六分钟”“把弹幕关了”“下一首” |
-| **发消息** | “给小雨发消息，今晚吃啥”“跟第一个好友说我到了” |
-| **Word、Excel、PPT** | “标题改成黑体二号”“按总分从高到低排”“给每页加上页码” |
-| **管电脑** | “把当前窗口最小化”“声音小一点”“十分钟后提醒我关火” |
-| **聊天、出主意** | “帮我想个答辩开场白”“桌面上那份论文写到哪了” |
+| **Open and switch** | “打开 B 站” (open Bilibili), “切到我的队伍那个标签” (switch to the "my team" tab), “把重复的标签页关掉” (close duplicate tabs), “打开 E 盘的毕业论文” (open the thesis on drive E) |
+| **Search** | “在淘宝搜机械键盘” (search Taobao for mechanical keyboards), “百度一下天气预报” (look up the weather forecast on Baidu) |
+| **Video and music** | “倍速调到 1.5” (set speed to 1.5×), “跳到第十六分钟” (jump to minute 16), “把弹幕关了” (turn off the scrolling comments), “下一首” (next song) |
+| **Messages** | “给小雨发消息，今晚吃啥” (message Xiaoyu: what's for dinner tonight?), “跟第一个好友说我到了” (tell the first contact I've arrived) |
+| **Word, Excel, PowerPoint** | “标题改成黑体二号” (set the heading to Heiti, size 22 pt), “按总分从高到低排” (sort by total score, high to low), “给每页加上页码” (add page numbers) |
+| **The computer itself** | “把当前窗口最小化” (minimise this window), “声音小一点” (turn it down a bit), “十分钟后提醒我关火” (remind me to turn off the stove in ten minutes) |
+| **Chat and ideas** | “帮我想个答辩开场白” (help me with an opening line for my thesis defence), “桌面上那份论文写到哪了” (how far along is the paper on my desktop?) |
 
-完整的清单，以及每一类验证到什么程度，写在[日常操作清单](docs/EVERYDAY.md)里。
+The full list, and how far each kind has been verified, is in [Everyday actions](docs/EVERYDAY.md).
 
-它守几条规矩：
+It keeps to a few rules:
 
-- **没做成就说没做成。** 做完会回头看一眼屏幕，看不到结果就不说“好了”。
-- **拿不准才问，而且带着候选问。** “有王伟、王薇，发给哪个？”，不会只丢一句“没听清”。
-- **你说了就是同意了**，发消息、删除不再反复确认。只有付款、关机重启、清空回收站、强制结束程序、关掉 WiFi 这几件会停下来问一句；密码和验证码永远由你自己输。
-- **随时能叫停。** 说“停”，或者 0.6 秒内连按两下 Esc。
+- **If it didn't work, it says so.** It looks at the screen again after acting. If it can't see the result, it doesn't say "done".
+- **It asks only when unsure, and offers choices.** "There's Wang Wei (王伟) and Wang Wei (王薇). Which one?", never just "I didn't catch that".
+- **Saying it is agreeing to it.** Sending messages and deleting things are not confirmed again. Only a few things make it stop and ask: paying, shutting down or restarting, emptying the recycle bin, force-quitting a program and turning off Wi-Fi. You always type passwords and verification codes yourself.
+- **It minds its own business.** A small model on your computer (about 1–2 ms per sentence) decides whether you were asking the computer to do something. If not, nothing is sent anywhere and it says nothing. To ask it a question, start with “电脑” (computer): “电脑，明天天气怎么样”.
+- **You can stop it at any time.** Say “停” (stop), or press Esc twice within 0.6 seconds.
 
-## 为什么快
+## Why it is fast
 
-很多语音方案是给 agent 套一层语音：你说一句话，agent 先想要不要调用工具，再调用、等返回、再想下一步。每一步都绕这么一圈，“往下翻一点”也得等好几秒。
+Many voice setups put a voice layer on top of an agent. You say something, the agent decides whether to call a tool, calls it, waits for the result, then thinks about the next step. Every step takes that detour, so even “往下翻一点” (scroll down a bit) takes several seconds.
 
-CangjieVoice 不绕。它自己就是大脑，能不问模型的就不问：
+CangjieVoice skips the detour. It is its own brain, and it doesn't ask a model when it doesn't have to:
 
 ```mermaid
 flowchart LR
-    A[你说话] --> B[本机识别]
-    B --> C{认得这件事吗}
-    C -->|认得| D[本机直接做]
-    C -->|不认得| E[看图模型看一眼屏幕]
-    E --> F[边想边动手]
-    D --> G[核对结果，开口告诉你]
+    A[You speak] --> B[On-device recognition]
+    B --> C{Known action?}
+    C -->|Yes| D[Done locally]
+    C -->|No| E[Vision model looks at the screen]
+    E --> F[Acts while it is still thinking]
+    D --> G[Checks the result, then tells you]
     F --> G
 ```
 
-| 这类事 | 走哪条路 | 要多久 |
+| Kind of task | Route | How long |
 |---|---|---|
-| 音量、窗口、标签页、滚动、快捷键、站内搜索 | 本机直接做，不问模型 | 说完约 0.3 秒开始识别，识别 0.1–0.25 秒，然后就动手 |
-| QQ、微信发消息 | 本机认字，按固定步骤核对着做，聊天内容不发给模型 | 2–4 秒 |
-| 没见过的界面 | 直接把屏幕发给看图模型 | 每看一眼 2–4 秒，49 句日常吩咐的中位数约 5 秒 |
+| Volume, windows, tabs, scrolling, shortcuts, in-site search | Done locally, no model | Recognition starts about 0.3 s after you stop talking and takes 0.1–0.25 s, then it acts |
+| QQ and WeChat messages | Reads the screen locally and follows fixed, checked steps; chat content is not sent to the model | 2–4 s |
+| Interfaces it hasn't seen | Sends the screen to the vision model | 2–4 s per look; median about 5 s over 49 everyday requests |
 
-发消息和 49 句日常吩咐的数字来自仿真界面，不是真实软件。真实使用一整天的记录里，262 次回应的中位数是 3.7 秒，最慢的一成超过 16 秒，大多是要在陌生网页上一步步找的事。
+The figures for messaging and for the 49 everyday requests come from simulated interfaces, not real software. In a log of one full day of real use, the median of 262 responses was 3.7 s. The slowest tenth took more than 16 s, mostly tasks that meant searching step by step through unfamiliar web pages.
 
-## 装起来
+**When the model stalls, another one answers.** A hosted model that usually replies in a second sometimes hangs for ten or more. After about twice the usual wait, the same question also goes to a second vision model from the same provider, and whichever replies first is used. The backup is found and tested automatically with the same key. This costs an extra request only when the first one is late.
 
-目前只在 **Windows 11** 上实测过。macOS 和 Linux 的代码写了，还没有真机跑过，见[跨平台说明](docs/ADVANCED.md#跨平台)。
+## Install
 
-### 1. 准备
+It runs on **Windows 11** and on **Macs with Apple silicon** (macOS 14 or later; tried on one M1 with macOS 26.5). Code for Linux exists but has not been run on a real machine; see [Cross-platform](docs/ADVANCED.md#cross-platform).
 
-- Python 3.12 或更高（`python --version` 看一下）
-- [Git](https://git-scm.com)（自带下载脚本要用的 Git Bash）
-- [Node.js](https://nodejs.org) 和 [Rust](https://rustup.rs)，用来编译悬浮窗
-- 16 GB 内存，约 3 GB 空闲硬盘（语音模型下载 1.8 GB，整理后占 1.1 GB）。不需要显卡
+### Mac
 
-### 2. 下载、安装
+Build the app and disk image with one command (needs [Rust](https://rustup.rs) and the Xcode command line tools):
+
+```bash
+./packaging/macos/build.sh
+```
+
+Open `dist/CangjieVoice-macOS-arm64.dmg` and drag the app to Applications. Python is inside; the speech models (270 MB) download themselves on first launch. A guide window then asks for two things: permissions and an API key (a vision model is picked and tested for you).
+
+The app is not signed with an Apple developer certificate, so macOS blocks the first launch. Allow it once under System Settings › Privacy & Security › Open Anyway.
+
+On a Mac a small ring stays in front while it is listening, and goes away when you turn listening off. For the first minute after you turn listening on, it also answers “你好” (hello) and “听得到吗” (can you hear me). **⌃⌥Space** turns listening off and on; hold it to say one sentence while listening is off. The menu bar microphone does the same. When listening is off, the microphone is really released. In WeChat and QQ it fills in the message and leaves pressing Send to you.
+
+**Updates.** A version downloaded from a GitHub release looks for newer ones by itself: once after it starts, then every six hours. When one is downloaded it asks, and replaces itself only when you click. You can also use the menu bar microphone › 检查更新 (Check for updates). Only published releases count. Commits, drafts and pre-releases do not. A copy you built yourself does not update.
+
+**Publishing a version.** Create a release in the repository with a tag like `v1.2.3` and publish it. [GitHub builds the installer](.github/workflows/release-macos.yml) and attaches it to that release. To keep users from having to allow permissions again after each update, store one fixed code-signing certificate in the repository secrets: `MAC_CERT_P12` (base64) and `MAC_CERT_PASSWORD`.
+
+### Windows
+
+### 1. What you need
+
+- Python 3.12 or later (check with `python --version`)
+- [Git](https://git-scm.com) (it includes Git Bash, which the download script needs)
+- [Node.js](https://nodejs.org) and [Rust](https://rustup.rs), to build the floating window
+- 16 GB of memory and about 3 GB of free disk space (the speech models are a 1.8 GB download and take 1.1 GB once unpacked). No graphics card needed
+
+### 2. Download and install
 
 ```powershell
 git clone https://github.com/Xiranwuxianxi/CangjieVoice.git
@@ -83,7 +110,7 @@ python -m venv .venv
 & "C:\Program Files\Git\bin\bash.exe" scripts/download_models.sh
 ```
 
-### 3. 编译悬浮窗
+### 3. Build the floating window
 
 ```powershell
 cd app
@@ -91,86 +118,94 @@ npm install
 npx tauri build --no-bundle
 ```
 
-提示 Rust 版本太低时，先运行 `$env:CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="fallback"` 再编译。
+If it says your Rust version is too old, run `$env:CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS="fallback"` first and build again.
 
-编译好的程序是 `app\src-tauri\target\release\cangjievoice.exe`，双击就能启动，语音服务会跟着起来。不要把它挪出这个文件夹；想放桌面就建个快捷方式。
+The program is `app\src-tauri\target\release\cangjievoice.exe`. Double-click it to start; the voice service starts with it. Don't move it out of that folder. If you want it on your desktop, make a shortcut.
 
-### 4. 配一个能看图的模型
+### 4. Set up a model that can see images
 
-这一步决定它聪不聪明、快不快。打开悬浮窗上的齿轮，或者访问 `http://127.0.0.1:8765/settings`，在「模型与 API」里填三样：
+This step decides how smart and how fast it is. Click the gear on the floating window, or open `http://127.0.0.1:8765/settings`, and fill in three things under 「模型与 API」 (Model and API):
 
-| 填什么 | 说明 |
+| Field | What it is |
 |---|---|
-| Base URL | 模型服务的地址。OpenAI 兼容、Anthropic、Gemini 三种接口都行 |
-| API Key | 你自己的密钥，只存在本机的配置文件里 |
-| 模型名 | **必须是能看图的多模态模型**。纯文字模型看不见屏幕，只能聊天和做本机认得的事 |
+| Base URL | The address of the model service. OpenAI-compatible, Anthropic and Gemini interfaces all work |
+| API Key | Your own key, stored only in a configuration file on this computer |
+| 模型名 (model name) | **Must be a multimodal model that accepts images.** A text-only model can't see the screen, so it can only chat and do the actions the computer already knows |
 
-挑模型时，**快比大重要**：它看一眼屏幕就要动手，首字延迟直接就是你等的时间。选带 flash、mini 这类字样、支持图片输入和流式输出的型号，并把“慢思考”关掉。作者日常用的是 `deepseek-v4.1-flash-1214`，首字约 1.5 秒。注意有几个预设自动带出的模型名（百炼、DeepSeek 官方、Ollama）是纯文字模型，点「检测模型列表」换成能看图的。填完点「测试连接」，再点「保存并立即生效」。
+When choosing a model, **fast matters more than big**. It acts as soon as it has looked at the screen, so the time to the first token is time you spend waiting. Pick a model with a name like "flash" or "mini" that supports image input and streaming, and turn off extended thinking. The author uses `deepseek-v4.1-flash-1214` day to day, with a first token in about 1.5 s. Note that some presets (Bailian, DeepSeek official and Ollama) fill in a text-only model. Click 「检测模型列表」 (detect models) and choose one that can see images. Then click 「测试连接」 (test connection), and 「保存并立即生效」 (save and apply).
 
-然后确认「语音大脑模式」选的是**极速直连模式**（默认就是）。现在直接说话就行。
+Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极速直连模式** (Direct mode), which is the default. Now just talk.
 
-## 常用口令速查
+## Quick commands
 
-| 想要 | 说 |
+| You want to | Say or do |
 |---|---|
-| 叫停 | “停” |
-| 改口 | 直接说新的，不用等它做完 |
-| 它没做对 | “不是这个”“没打开”，它会换个办法，不会再点同一处 |
-| 让它记住 | “记住我的导师姓周”；不想要了说“忘掉……” |
-| 静音 | 点一下圆环，再点一下恢复 |
-| 不方便说话 | 展开面板，点键盘图标打字 |
-| 关掉它 | “把你自己关掉” |
+| Stop it | “停” (stop) |
+| Change your mind | Just say the new thing; no need to wait for it to finish |
+| Tell it that it got something wrong | “不是这个” (not this one) or “没打开” (it didn't open). It tries another way and won't click the same spot again |
+| Make it remember something | “记住我的导师姓周” (remember that my supervisor's surname is Zhou). To undo it, say “忘掉……” (forget …) |
+| Stop or resume listening | Click the ring, or say “别听了” (stop listening). On a Mac, also ⌃⌥Space or the menu bar icon |
+| Ask a question | “电脑，……” (computer, …). To have it answer every sentence, change 「什么话才理」 on the settings page |
+| Type instead of talking | Expand the panel and click the keyboard icon |
+| Close it | “把你自己关掉” (close yourself) |
 
-人名总是听错？在设置页的「语音热词/人名纠偏」里每行写一条 `错词=正词`，保存就生效。也可以用命令行：`av hotword add 错词 正词`。
+Does it keep mishearing a name or a technical term? It learns:
 
-## 你的数据去了哪
+- When the characters are wrong but the sound is right, it looks for something on screen that sounds the same: "青茶山爱抚" is the tab called "青茶山IF". If you don't object, it remembers, and recognizes the name directly next time.
+- When nothing matches, it opens the typing box and asks you to write the name. Write it once: it remembers, then finishes what you asked for without you repeating it.
+- It picks up your accent from the words you corrected. If two or more words show that you say h as f, it treats those two sounds as close from then on.
+- Learned names stay in the local config. See, edit or delete them on the settings page under 「语音热词/人名纠偏」 (hotwords and name correction), or say "忘掉青茶山IF这个名字" (forget the name …). To add your own, write one `wrong=right` pair per line, or run `av hotword add <wrong> <right>`.
 
-- **声音**：只在本机识别，不上传，也不存录音。
-- **文字和截图**：要动脑或看屏幕时，你的话、当时的屏幕截图、屏幕上认出的字会发给**你自己配置的那个模型服务**，不经过别人。用本机识别就能办的事不发。
-- **聊天软件**：用“给某某发消息”走的是本机流程，聊天内容不发给模型。如果你让它“看看妈妈发了什么”，那就要看屏幕，会发截图。
-- **对话记录**：存在本机 `history/`，默认留 30 天。密钥存在本机配置文件，页面上只显示打码后的样子。
+## Where your data goes
 
-## 还不够好的地方
+- **Sound**: recognised on your computer only. It is not uploaded and no recording is kept.
+- **Text and screenshots**: when it has to think or look at the screen, your words, a screenshot taken at that moment and the text read from the screen go to **the model service you configured**, and to nobody else. Anything it can handle locally is not sent.
+- **Chat apps**: “给某某发消息” (message so-and-so) runs locally, and chat content is not sent to the model. If you ask it to “看看妈妈发了什么” (see what Mum sent), it has to look at the screen, so a screenshot is sent.
+- **Conversation history**: stored on your computer in `history/`, for 30 days by default. Keys are stored in a local configuration file, and the settings page only shows them masked.
 
-- QQ、微信发消息在仿真窗口里测过 18 种情形，还没有在真实账号上系统地测过。
-- 陌生的软件界面要靠模型看着点，不保证每次都成。
-- 付款前会停下来问，靠的是给模型的要求和防误点购买的检查，不是万无一失的硬拦截。大额支付别让它代劳。
-- 中文里夹英文时，单词有时会听错。
-- 只看得到主屏幕，多显示器的副屏看不见。
-- 悬浮窗不会出现在你的截图和录屏里。这是故意的，否则它会挡住模型的视线。
+## What still needs work
 
-占用：语音服务约 1.1 GB 内存，悬浮窗约 230 MB；没人说话时 CPU 接近 0（i5-13500H，16 GB 内存实测）。
+- Sending messages in QQ and WeChat has been tested in 18 situations with simulated windows, but not systematically with real accounts.
+- Telling requests from chatter is a judgement and will sometimes be wrong. On 350 made-up test sentences it missed 6% of requests and reacted to 1.5% of chatter; there are no figures for real conversations yet.
+- The Mac version is new. Opening apps, windows, typing and clicking were tried on one Mac; Office, browsers and chat apps have not been checked systematically there.
+- In unfamiliar software it relies on the model to look and click, so it won't succeed every time.
+- It stops to ask before paying. That depends on instructions to the model plus a check against clicking "buy" by mistake; it is not a watertight block. Don't let it handle large payments.
+- English words inside Chinese sentences are sometimes misheard.
+- It only sees the main display, not additional monitors.
+- The floating window doesn't appear in your screenshots or screen recordings. This is deliberate: otherwise it would block the model's view.
 
-## 能接进 Claude Code、Codex 吗
+Resource use: about 1.1 GB of memory for the voice service and 230 MB for the floating window. CPU use is close to 0 when nobody is speaking (measured on an i5-13500H with 16 GB of memory).
 
-能，但**不推荐**。经过 agent 会多出一轮轮的工具调用，延迟明显更长，远不如直接用它舒服。
+## Can I connect it to Claude Code or Codex?
 
-如果你就是想用说话的方式跟写代码的 agent 聊，运行 `python install.py` 注册，再切到「外部 Agent 模式」。这时 agent 自己当大脑，免配任何 Key。之后对 agent 说“启动 CangjieVoice”就能直接开聊，不需要先启动再另说“开始语音”。即时短承接（`smart_ack`）等可选功能才用得到模型。细节在[进阶文档](docs/ADVANCED.md)。
+Yes, but it is **not recommended**. Going through an agent adds round after round of tool calls. The delay is clearly longer, and it is far less pleasant than using the app directly.
 
-## 想改它、想学它
+If what you want is to talk to a coding agent, run `python install.py` to register it, then switch to 「外部 Agent 模式」 (External Agent mode). The agent is then the brain, and no API key is needed. Tell the agent “启动 CangjieVoice” (start CangjieVoice) and you can talk straight away, without a separate “开始语音” (start voice). Only optional features such as the short instant acknowledgements (`smart_ack`) use a model. Details are in [Advanced](docs/ADVANCED.md).
 
-- [技术架构](docs/ARCHITECTURE.md)：一句话怎么走完全程，每个设计为什么这么做，附阅读路线
-- [日常操作清单](docs/EVERYDAY.md)：能做的事和验证程度，以及怎么加一条新的
-- [进阶](docs/ADVANCED.md)：给 agent 用、命令行、跨平台
+## Change it, learn from it
 
-跑测试，不需要麦克风、模型、外网和密钥，也不碰真实鼠标键盘：
+- [Architecture](docs/ARCHITECTURE.md): how one sentence travels through the whole system, why each part is designed that way, and a reading path
+- [Everyday actions](docs/EVERYDAY.md): what it can do, how far each action is verified, and how to add a new one
+- [Advanced](docs/ADVANCED.md): use with agents, command line, cross-platform
+
+Run the tests. They need no microphone, model, internet access or keys, and never touch your real mouse or keyboard (on a Mac: `.venv/bin/python -m unittest discover -s tests`):
 
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-## 许可证
+## License
 
 Copyright 2026 Xiranya
 
-本项目的代码按 [Apache License 2.0](LICENSE) 开源：可以使用、修改、分发和商用，分发时保留版权与许可声明，并标明你改过的文件。
+The code in this project is open source under the [Apache License 2.0](LICENSE). You may use, modify, distribute and sell it. When you distribute it, keep the copyright and license notices and mark the files you changed.
 
-语音模型和第三方依赖**不在此列**，各自遵守原作者的条款。下载脚本会取回这些模型：
+The speech models and third-party dependencies are **not covered** by this license; each follows its author's own terms. The download script fetches these models:
 
-| 模型 | 用途 | 条款 |
+| Model | Used for | Terms |
 |---|---|---|
-| X-ASR zipformer | 语音识别 | Apache-2.0，见[上游项目](https://github.com/Gilgamesh-J/X-ASR) |
-| SenseVoice | 语音识别后备 | [FunASR 模型协议](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)，需注明来源和作者、保留模型名 |
-| Kokoro v1.1 | 语音合成后备 | Apache-2.0 |
-| matcha-icefall-zh-en | 语音合成（默认） | 模型包内未写明，商用前请到[模型页面](https://modelscope.cn/models/dengcunqin/matcha_tts_zh_en_20251010)确认 |
-| matcha-icefall-zh-baker | 语音合成后备 | 训练数据集**仅限非商业使用** |
+| X-ASR zipformer | Speech recognition | Apache-2.0, see the [upstream project](https://github.com/Gilgamesh-J/X-ASR) |
+| SenseVoice | Speech recognition (fallback) | [FunASR model license](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE); you must credit the source and author and keep the model name |
+| Kokoro v1.1 | Speech synthesis (fallback) | Apache-2.0 |
+| matcha-icefall-zh-en | Speech synthesis (default) | Not stated in the model package; check the [model page](https://modelscope.cn/models/dengcunqin/matcha_tts_zh_en_20251010) before commercial use |
+| matcha-icefall-zh-baker | Speech synthesis (fallback) | Training data is **for non-commercial use only** |

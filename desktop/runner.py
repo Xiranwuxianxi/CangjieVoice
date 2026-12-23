@@ -35,6 +35,7 @@ from . import phonetic
 from . import upload as _upload
 from . import apps, sites, tab_words, window_words
 from .ocr import _norm as ocr_key
+from heard import plain
 from .apps import candidate_names, norm_key
 from .backends.base import DesktopBackend
 from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
@@ -199,15 +200,26 @@ _ORDER = re.compile(r"开|切|关|点|发|输入|填|写|放大|缩小|收|删|�
 # 做完必须亲眼看过结果才能说成了的事：发错人、删错东西、建错地方，光凭“按过键了”说不准
 _MUST_SEE = re.compile(r"发给|发送|发到|发条|发个|回复|提交|发布|删|清空|保存|存[到成为]|新建|建[一个]|重命名|改名|移动?到|挪到|复制到|放到.{1,12}(?:里|盘|文件夹)|安装|卸载|填")
 # ---- 不能毁掉用户原有的内容：记事本、Word 会自动恢复上次的文件，“打开记事本写句话”不能写进、更不能盖掉那份旧文件
-_EDITOR = re.compile(r"notepad|winword|\bwps|excel|powerpnt|typora|obsidian|sublime|markdown|wordpad|^et\.|^wpp\.|^code\.|cursor\.", re.I)
+_EDITOR = re.compile(r"notepad|textedit|microsoft (?:word|powerpoint)|^(?:pages|numbers|keynote)|visual studio code|winword|\bwps|excel|powerpnt|typora|obsidian|sublime|markdown|wordpad|^et\.|^wpp\.|^code\.|cursor\.", re.I)
+# Mac 上这些键是 Cmd 加，模型顺手写成 Ctrl 时改过来；终端里 Ctrl 有别的意思，不改
+_CTRL_ON_MAC = frozenset("acvxzsnfwtlpbiuok")
+
+
+def _mac_keys(keys, frame):
+    if frame is None or not keys or keys[0] != "ctrl" or keys[-1] not in _CTRL_ON_MAC \
+            or any(k not in ("ctrl", "shift") for k in keys[:-1]) or re.search(r"terminal|iterm|终端|warp|ghostty", frame.process_name or "", re.I):
+        return keys
+    return ("cmd", *keys[1:])
+
+
 _BLANK = re.compile(r"^\W*(?:无标题|未命名|untitled|新建|文档\s?\d|document\s?\d|演示文稿\s?\d|presentation\s?\d|工作簿\s?\d|book\s?\d)", re.I)
-_DIALOG = re.compile(r"^(?:另存为|保存|打开|选择|浏览|save|open|browse|select)", re.I)
+_DIALOG = re.compile(r"^(?:另存为|存储|保存|打开|选择|浏览|前往|save|open|browse|select)", re.I)
 _REPLACE = re.compile(r"全部|全选|清空|替换|重写|重新写|改成|改为|换成|覆盖|删|都不要|从头")
 _SAVE = re.compile(r"存|save", re.I)
 _WANT_FILE = re.compile(r"存|save|放[到在进]|文件|文档|建[一个份]|[做写]一?[个份篇]", re.I)
 _SAVE_AS = re.compile(r"存(?:到|在|进|为|成)|另存|文件名|名字?叫|命名|起名|取名")
 _THIS_DOC = re.compile(r"这[个份篇里页]|当前|光标|接着|继续|后面|末尾|最后|开头|前面|原来的|上次")
-_PATH = re.compile(r"^\s*[A-Za-z]:[\\/]")
+_PATH = re.compile(r"^\s*(?:[A-Za-z]:[\\/]|(?:~|/(?:Users|Volumes|home|tmp|private|var))/)")
 _WINDOW_BUTTON = re.compile(r"\s*(?:最小化|最大化|还原|向下还原|minimi[sz]e|maximi[sz]e|restore)", re.I)
 _OPEN_ITEM = re.compile(r"(?:点开|打开|点一?下|点击|进|看).{0,12}(?:第.{1,3}[个条篇]|结果|链接)|(?:第.{1,3}[个条篇]|结果|链接).{0,6}(?:点开|打开|点一?下|点进去)")
 # 点了会换一页的东西：点完得等新页面出来，才知道点没点中
@@ -229,9 +241,18 @@ _TAP = re.compile(r"(?:点(?:一?个|一下)?赞|关注|举(?:一?个|一下)?�
 _NO_TWICE = re.compile(_TAP.pattern + r"|收藏|投(?:一?个|两个)?币|(?:视频|语音)(?:电话|通话)|打(?:一?个|一下)?(?:视频|电话|语音)")
 # 往前 / 往后挪一格：动了一下就是办完了，看着新画面再点又多挪一格
 _STEP = re.compile(r"(?:帮我|给我|请|麻烦|切到?|切换到?|换到?|跳到?|播放?|放|看|去|到|点|翻到?|来|\s)*(?:下|上)一?(?:集|首|曲|个视频|条|张|页|章|节|题|步|封|期|关|话|回)(?:吧|啊|呀)?[。.!！]*")
+# 只让点一下、点完就没别的事的话：点中了、画面也动了就是办完，不用再问一遍模型（多等几秒，还可能又点一次）
+_ONE_CLICK = re.compile(r"(?:请|麻烦|你|帮我|给我|就|呃|嗯|，|,|\s)*(?P<how>点(?:一下|一点|开|进|击|选|中)?|按(?:一下|下)?|选中?|打开|进)"
+                        r"(?!.*(?:然后|再|；|;|[，,].*(?:点|开|按|切|看|写|放|说|告诉|别|不)|里的|里面|菜单|下面的|搜|输入|填|写|发|关|删|买|加|直到|几[下次]|[两二三四五六七八九十\d]+[下次遍]))[^？?]{1,24}")
+_GOING_IN = ("打开", "点开", "进", "点进")      # 要的是打开它，不只是点一下
+_BY_LOOKS = re.compile(r"第[一二两三四五六七八九十\d]+|最[左右上下前后]|[左右]数|图标|那个|这个|[圆方三]角?[形块圈]")     # 说的是样子和位置，不是名字
+_WHICH_ONE = re.compile(r"第[一二两三四五六七八九十\d]+|最[左右上下前后]|[左右]数|倒数|旁边|[左右上下]边")
 _THAT_ONE = re.compile(r"(?:打开|点开|点进|进)(?:一下)?(?:.*(?:那个|这个|那条|这条)|最(?!近|新版|小化|大化))")
 RETRY_ON = "用户在说上次没做对。错在哪你已经想过了：不要再写 think，也不要重复上面做过的步骤，直接做下一步。"
 _SEARCHY = re.compile(r"搜|查找|地址|网址|提问|search|find|address|url|ask", re.I)     # 带联想词的搜索框也叫 combobox，但它是用来打字的
+NOTHING_DONE = "这次没弄成，是我这边没处理好，不是你说错了。你再说一遍"      # 用户开口要的事，绝不能回一句“没有需要执行的操作”
+ONLY_COMMANDS = ("[上一轮写的不是命令，一步都没有执行。这一轮直接写命令，每行一条，第一个词就是命令，例如 go T2 / open \"https://search.bilibili.com/all?keyword=词\" / "
+                 "click 250 80 \"目标上的字\" / done \"一句话\"。不要写解释，不要写标签，不要抄这些方括号里的话]")
 WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|pick|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find|(?:left|right)\s+w\d)\b", re.I)
 
 TAB_MIN_SCORE = 0.5
@@ -314,7 +335,7 @@ class RunReport:
         if self.done:
             parts.insert(0, self.done)
         if not parts:
-            parts.append("这个没弄成，换个说法再试试" if writes and self.mode != ExecutionMode.DRY_RUN.value else "没有需要执行的操作" if not self.spoken else "")
+            parts.append("这个没弄成，换个说法再试试" if writes and self.mode != ExecutionMode.DRY_RUN.value else NOTHING_DONE if not self.spoken else "")
         return "，".join(p for p in parts if p) + ("。" if parts and parts[-1] else "")
 
     def to_dict(self) -> dict:
@@ -610,6 +631,7 @@ class DesktopRunner:
         self.prefetch = bool(prefetch)
         self._guess: Optional[_Guess] = None        # 提前问的那一份
         self.page: Optional[pages.Page] = None      # 最近一次页面分析
+        self.exact = ""      # 用户刚打字写明的名字：标签页不叫这个就不切
         self._page_lock = threading.Lock()
 
     # ------------------------------------------------------------ 虚拟光标偏好热生效
@@ -727,7 +749,7 @@ class DesktopRunner:
         if page is None or page.nth(text) or page.named(text) or page.extreme(text) or spot.named_button(text) or spot.sort_key(text) or not self.text_first_decision(elements, text, page)[0]:
             return False
         req = PlanRequest(task=text, frame=frame, elements=elements, history=[], mode=self.mode, round=1, vision=False, dialogue=list(dialogue),
-                          scene=self._scene(), can_talk=can_talk, memory=memory, page=page.prompt())
+                          scene=self._scene(), can_talk=can_talk, memory=memory, page=page.prompt(), lines=page.lines())
         self._guess = _Guess(req, page, self.planner.stream(req))
         return True
 
@@ -1345,6 +1367,7 @@ class DesktopRunner:
             return len(ctx.rep.results) > before and ctx.rep.results[-1].status == "executed"
 
         c = chat.Chat(box, lambda b, k: self.aimer.reader.read(grab(), b, k), do, grab, stop=lambda: self.cancel.is_set() or self.backend.emergency_stop(), note=self.step)
+        c.draft_only = getattr(self.backend, "name", "") == "macos"
         return c.send(want, again)
 
     def step(self, text: str, live: bool = False) -> None:
@@ -1558,6 +1581,26 @@ class DesktopRunner:
         rep.extra["tab_hint"] = f"[程序试过直接切到标签页 {tab.ref}「{tab.name[:40]}」但没成功，换个办法]"
         return True, None
 
+    @staticmethod
+    def _one_click_done(said: str, cmd: ActionCommand, big: bool, proc: str, title: str) -> bool:
+        """他只要点这一下，点的又确实是他说的那个：画面动了就算办完。"""
+        m = _ONE_CLICK.fullmatch(said.rstrip("。.!！吧啊呀 "))
+        if m is None or cmd.verb not in ("click", "double"):
+            return False
+        opens = "开" in m["how"] or "进" in m["how"]
+        if opens and (not big or _is_browser(proc, title or "") or cmd.verb == "click" and re.search(r"访达|finder|explorer|资源管理", proc or "", re.I)):
+            return False        # 要“打开”的：只是选中变了个色不算；网页和文件夹另有办法核对
+        return bool(cmd.label) and phonetic.related(said, cmd.label) or bool(_BY_LOOKS.search(said))
+
+    @staticmethod
+    def _landed(ctx: "_Ctx", cmd: ActionCommand, text: str) -> bool:
+        """他只要点这一下，而且系统说得清：点的就是叫这个名字、能点的按钮。画面没动静也算点到了，不再点第二次（“提交”点两次就交了两份）。"""
+        m = _ONE_CLICK.fullmatch(text.rsplit("当前用户要求：", 1)[-1].strip().rstrip("。.!！吧啊呀 "))
+        el = ctx.elements.hit(cmd.x, cmd.y) if cmd.has_point else None
+        flat = lambda s: re.sub(r"[\W_]+", "", str(s or "").lower())      # noqa: E731
+        return m is not None and m["how"] not in _GOING_IN and el is not None and el.enabled \
+            and "button" in (el.role or "").lower() and bool(flat(cmd.label)) and flat(el.name) == flat(cmd.label)
+
     def _settle(self, ctx: "_Ctx", cmd: Optional[ActionCommand], text: str) -> str:
         """点完等结果出来再看：网页开得慢时，马上截图还是旧的，会以为没点中又点一次——结果开了两份，
         或者点在刚打开的播放器上把它停了。返回要告诉规划器的话。"""
@@ -1568,6 +1611,10 @@ class DesktopRunner:
         page = browser and cmd.button == "left" and not cmd.keys and bool(_GOES_IN.search(text))
         t0, calm, last = time.perf_counter(), 0, None
         base = thumbnail_gray(before.pixels) if before.pixels is not None else None
+        one = _ONE_CLICK.fullmatch(text.rsplit("当前用户要求：", 1)[-1].strip().rstrip("。.!！吧啊呀 "))
+        part = near = None      # 只点一下就完事的话：点的那一小块变了、停住了就行，不用等整个画面
+        if one is not None and one["how"] not in _GOING_IN and cmd.has_point and before.pixels is not None:
+            part = np.s_[max(0, cmd.y - 60):cmd.y + 60, max(0, cmd.x - 130):cmd.x + 130, :3]
         while time.perf_counter() - t0 < (self.page_wait_s if page else self.look_wait_s):
             if self.cancel.is_set():
                 return ""
@@ -1583,13 +1630,19 @@ class DesktopRunner:
                     return ""
                 self.invalidate_frame()
                 try:
-                    now = thumbnail_gray(self.observe()[0].pixels)
+                    shot = self.observe()[0].pixels
+                    now = thumbnail_gray(shot)
                 except Exception:
                     return ""
                 # 有一块明显变了（弹出了菜单、面板），而且停下来了
                 moved = float(np.mean(np.abs(now - base) > 8)) >= 0.01
                 calm = calm + 1 if moved and last is not None and float(np.mean(np.abs(now - last))) < 1.0 else 0
                 last = now
+                if part is not None and shot.shape == before.pixels.shape:
+                    here = shot[part].astype(np.int16)
+                    if near is not None and (np.abs(here - before.pixels[part]).max(axis=2) > 24).sum() >= 60 and (np.abs(here - near).max(axis=2) > 24).sum() < 20:
+                        return ""
+                    near = here
                 if calm:
                     return ""
             time.sleep(0.1)
@@ -2046,10 +2099,25 @@ class DesktopRunner:
         if ctx.rep.done:
             ctx.rep.route, ctx.finished = "button", True
             return True
+        if self._landed(ctx, last.command, text):
+            ctx.rep.done = f"点了「{name}」，画面没什么变化。"
+            ctx.rep.route, ctx.finished = "button", True
+            return True
         ctx.notes.append(f"[刚才已经替你点过「{name}」，还没看到做成的凭据。先看新截图：弹出了选规格、登录就接着弄；真的没点上再点一次]")
         return False
 
     # ------------------------------------------------------------ 规划循环
+    def _said_nothing(self, parser, results, history: List[str]) -> bool:
+        """这一轮一条命令都没给出来（全是解释、标签，或者干脆是空的）：说清格式，并换备用的型号来答。
+        不把它写的原话放回去：看见了只会照着再写一遍。"""
+        if parser is None or any(r.command.verb not in ("think", "look") for r in results):
+            return False
+        swap = getattr(self.planner, "use_spare", None)
+        if callable(swap):
+            swap()
+        self.remember(history, ONLY_COMMANDS, NOTE_CHARS)
+        return True
+
     def remember(self, history: List[str], line: str, limit: int = HISTORY_ITEM_CHARS) -> None:
         """滑动窗口：只留最近 max_history 条精简摘要（每条截到 HISTORY_ITEM_CHARS 字），永不无限增长。"""
         line = re.sub(r"\s+", " ", str(line)).strip()
@@ -2132,7 +2200,8 @@ class DesktopRunner:
                               mode=mode, round=rnd, vision=False if round_text_only else None,
                               dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON,
                               can_talk=self.can_talk, memory=self.memory, direct=not ctx.no_office,
-                              page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "")
+                              page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "",
+                              lines=page.lines() if page is not None and page.same(ctx.frame) else [])
             guard = StreamGuard()
             parser = None
             first_round_results = len(rep.results)
@@ -2208,7 +2277,7 @@ class DesktopRunner:
                     rep.timing["vision_upgrade"] = "look" if ctx.look else "no-hit"
                     if rnd > 1:
                         text_rounds = 99      # 中途光看字不够用：这件事后面都直接给截图，别来回多绕一趟
-                    if not ctx.look:
+                    if not ctx.look and not self._said_nothing(parser, round_results, history):
                         self.remember(history, "[无图规划没有可执行的动作，改用截图]")
                     budget += 1  # 升级轮不占原本的轮数
                     continue
@@ -2258,10 +2327,13 @@ class DesktopRunner:
                 continue
             if not executed:
                 self._feedback(False)
-                if parser is not None and parser.errors and not round_results and reflect_errors < 2 and rnd < budget:
-                    # 这一轮输出全都解析不了，等于什么都没做：说清格式让它重来，不能当成“处理好了”
+                if reflect_errors < 2 and rnd < budget and round_results and all(r.command.verb == "wait" for r in round_results):
+                    reflect_errors += 1      # 它只是想等页面出来：等过了就再看一眼，别当成办完了
+                    self.invalidate_frame()
+                    ctx.frame, ctx.elements = self.observe()
+                    continue
+                if reflect_errors < 2 and rnd < budget and self._said_nothing(parser, round_results, history):
                     reflect_errors += 1
-                    self.remember(history, f"[上一轮输出无法识别，没有执行：{parser.errors[0][0][:60]}] 请只输出规定格式的命令，每行一条")
                     continue
                 break
             reflect_errors = 0
@@ -2318,6 +2390,13 @@ class DesktopRunner:
                 break
             if (how == "changed" or ctx.frame.window_title != prev_title) and did and did[-1].verb in ("click", "press") and not ctx.round_failed and not self.retry and _STEP.fullmatch(said):
                 rep.done = "好了。"
+                break
+            if how == "dead" and len(did) == 1 and not ctx.round_failed and not self.retry and self._landed(ctx, did[0], said):
+                rep.done = f"点了「{did[0].label[:14]}」，画面没什么变化。"
+                break
+            if (how == "changed" or ctx.frame.window_title != prev_title) and len(did) == 1 and not ctx.round_failed and not self.retry \
+                    and self._one_click_done(said, did[0], decision.changed or ctx.frame.window_title != prev_title, ctx.frame.process_name, prev_title):
+                rep.done = "点开了。" if "开" in _ONE_CLICK.match(said)["how"] or "进" in _ONE_CLICK.match(said)["how"] else "点了。"
                 break
             if said_so:
                 self.remember(history, said_so, NOTE_CHARS)
@@ -2495,7 +2574,10 @@ class _Ctx:
         small = 200 <= r - l and 200 <= b - t and (r - l) * (b - t) <= 0.5 * self.frame.width * self.frame.height
         if not small or not (l <= cmd.x < r and t <= cmd.y < b):
             return
-        name = _NAMELESS.sub("", (cmd.label or spot.said_now(self.rep.text)).strip(" 。，！？"))
+        said = spot.said_now(self.rep.text)
+        if self.r.aimer.on_it and _WHICH_ONE.search(said):
+            return      # “第三个三角形”“最右边那个”：它是数着位置找的，又正好落在一个图标上。单拿“三角形”再问，反而会挪到别的三角形去
+        name = _NAMELESS.sub("", (cmd.label or said).strip(" 。，！？"))
         if not 1 < len(name) <= 8:
             return
         self.peeked += 1
@@ -2570,7 +2652,7 @@ class _Ctx:
                 return ""        # 文件真的在硬盘上了
             self.unsaved = self.unsaved + 1 if self.can_look else 3
             if self.unsaved <= 2:
-                return "[硬盘上还没有这个文件，没存上，没有采信。看截图：保存窗口出来了没有、路径打到哪去了；打进正文里的先 ctrl+z 撤掉，再从菜单 文件→另存为 弄]"
+                return "[硬盘上还没有这个文件，没存上，没有采信。看截图：保存窗口出来了没有、路径打到哪去了；打进正文里的先撤销，再从菜单 文件→另存为（Mac 是 文件→存储）弄]"
         opens = _OPEN_ITEM.search(said) or (_GOES_IN.search(self.rep.text) and re.search(r"点开|打开了|进去了|在播", text)
                                             and wrote and wrote[-1].command.verb in ("click", "double"))
         if wrote and opens and not self._new_page(self.r.page_wait_s if self.r.page_wait_s < 1.5 else 1.5):
@@ -2716,6 +2798,13 @@ class _Ctx:
         read = self.r.aimer.reader.read
         if not spot.is_buy(name):
             name = spot.under(read(self.frame.pixels, (x - 200, y - 50, x + 200, y + 50), 2) or [], x, y)
+        if not spot.wants_install(said) and spot.is_install(name or cmd.label or ""):
+            name = name or cmd.label
+            self.round_failed = True
+            self.held += 1
+            self.notes.append(f"[没有按：那个按钮写的是「{name[:16]}」，按了会在电脑上装东西或者重启，用户没说要。换别的办法；真的只能这样就先问他]")
+            self._add(ActionResult(cmd, "skipped", f"「{name[:16]}」会装东西或重启，用户没说要", "L0"))
+            return True
         if not spot.is_buy(name) and (name or not spot.is_buy(cmd.label or "")):
             return False
         name = name or cmd.label
@@ -2839,7 +2928,7 @@ class _Ctx:
         paths = [r.command.text.strip() for r in self.rep.results if r.status == "executed" and r.command.verb == "type" and _PATH.match(r.command.text or "")]
         if not paths:
             return None
-        p = paths[-1]
+        p = os.path.expanduser(paths[-1])
         end = time.perf_counter() + 1.5
         while True:
             for q in (p, p + ".txt", p + ".docx", p + ".md"):
@@ -2857,11 +2946,12 @@ class _Ctx:
         fg = self.r._foreground_fast()
         if fg is None or not _EDITOR.search(fg[1]) or _DIALOG.match(fg[0].strip()):
             return ""
-        title = fg[0].strip()
+        title, mac = fg[0].strip(), self.frame.platform is Platform.MACOS
+        mod = "cmd" if mac else "ctrl"
         said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
         if cmd.verb == "type" and _PATH.match(cmd.text or "") and "\n" not in (cmd.text or ""):
             return "保存 / 打开的窗口没有出来，光标还在正文里，路径会打进正文；从菜单 文件→另存为 打开它（快捷键可能被别的软件占了）"
-        if list(cmd.keys) in (["ctrl", "shift", "s"],):
+        if list(cmd.keys) in (["ctrl", "shift", "s"],) and not mac:
             return ("ctrl+shift+s 常被截图软件占用，会弹出一层截图画面把键盘鼠标都挡住（出现了就按 esc 关掉）；"
                     + ("Word / Excel / PPT 另存为按 f12" if re.search(r"winword|excel|powerpnt|wps", fg[1], re.I) else "没存过的新页直接按 ctrl+s 就会弹出保存窗口，已有文件从菜单 文件→另存为"))
         doc = re.split(r"\s+-\s+", title.lstrip("*● "))[0][:40].strip()
@@ -2872,15 +2962,15 @@ class _Ctx:
         mine = any(phonetic.related(x, doc) for x in [said] + [r.command.text or "" for r in self.rep.results if r.command.verb in ("open", "type")])
         done = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write]
         whole = bool(done) and done[-1].verb == "press" and list(done[-1].keys) in (["ctrl", "a"], ["cmd", "a"])
-        wipes = cmd.verb == "type" or list(cmd.keys) in (["backspace"], ["delete"], ["ctrl", "x"])
+        wipes = cmd.verb == "type" or list(cmd.keys) in (["backspace"], ["delete"], ["ctrl", "x"], ["cmd", "x"])
         if whole and wipes and not _REPLACE.search(said):
-            return f"「{doc}」是用户原有的文件，全选再输入会把里面的内容全冲掉；要写新的先按 ctrl+n 新开一页"
+            return f"「{doc}」是用户原有的文件，全选再输入会把里面的内容全冲掉；要写新的先按 {mod}+n 新开一页"
         if cmd.verb == "type" and not mine and not _THIS_DOC.search(said) and any(c.verb == "open" for c in done) \
                 and not any(c.verb == "press" and list(c.keys) in (["ctrl", "n"], ["cmd", "n"]) for c in done):
-            return f"现在开着的是用户原有的文件「{doc}」，不能写在这里面；先按 ctrl+n 新开一页再写"
+            return f"现在开着的是用户原有的文件「{doc}」，不能写在这里面；先按 {mod}+n 新开一页再写"
         if list(cmd.keys) in (["ctrl", "s"], ["cmd", "s"]):
             if _SAVE_AS.search(said) and not mine:
-                return f"ctrl+s 会盖掉用户原有的「{doc}」；要存成新文件就从菜单 文件→另存为"
+                return f"{mod}+s 会盖掉用户原有的「{doc}」；要存成新文件就从菜单 文件→另存为"
         return ""
 
     def _not_ready(self, cmd: ActionCommand) -> str:
@@ -3162,8 +3252,11 @@ class _Ctx:
         if cmd.verb == "office":
             self._office(cmd)
             return
+        if cmd.source == "model" and cmd.verb == "press" and getattr(self.r.backend, "name", "") == "macos":
+            cmd.keys = _mac_keys(cmd.keys, self.frame)
         if cmd.source == "model" and cmd.verb == "type" and _PATH.match(cmd.text or "") and "\n" not in cmd.text:
-            cmd.text = cmd.text.replace("/", "\\")     # 保存 / 打开窗口不认 D:/x/y，会报“文件名无效”
+            if cmd.text.lstrip()[1:2] == ":":
+                cmd.text = cmd.text.replace("/", "\\")     # 保存 / 打开窗口不认 D:/x/y，会报“文件名无效”
         if self.mode.executes and cmd.source == "model" and self.round_failed and not self.mismatch and (cmd.is_write or cmd.verb == "wait"):
             # 前一步没成功：窗口没打开就接着打字、点击，会打到别的地方去
             self.held += cmd.is_write
@@ -3222,6 +3315,7 @@ class _Ctx:
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double", "go"):
             name = target.name if (cmd.element_id is not None and target is not None) else cmd.label
             said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
+            said = phonetic.respell(said, name or "")
             explored = bool(name) and not phonetic.related(said, name)
             if self._closes_something_else(cmd, target, name, said):
                 self.round_failed = True
@@ -3229,6 +3323,12 @@ class _Ctx:
                 self._add(ActionResult(cmd, "skipped", f"用户没说要关东西，不点「{name[:20]}」；找不到目标就直接问他", "L0"))
                 return
             here = cmd.verb == "go" and getattr(self.scene.get(cmd.text) if self.scene is not None else None, "foreground", False)
+            exact = self.r.exact
+            if exact and name and not here and cmd.verb == "go" and str(cmd.text or "").upper().startswith("T") and plain(exact) not in plain(name):
+                # 他刚打字写明了名字，这一页不叫这个：不拿别的标签页顶替，更不能说“切过去了”
+                self.rep.done, self.finished = f"没看到开着「{exact[:14]}」，要我去网上搜吗？", True
+                self._add(ActionResult(cmd, "skipped", "不是他写明的那个名字", "L0"))
+                return
             if name and not here and not (spot.wants_cart(said) and "购物车" in name) and phonetic.near_miss(said, name):     # 已经在最前面的窗口，切过去不会错
                 if name in self.challenged:  # 找过一轮还是只有它：不替用户做主，问一句（用户答“对”时不会再拦）
                     self.rep.done = f"没看到，要点「{name[:14]}」吗？"

@@ -15,7 +15,7 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   [hidden] { display: none !important; }
   html, body { background: transparent; overflow: hidden; height: 100%;
-    font: 13px/1.45 "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font: 13px/1.45 -apple-system, "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
     color: var(--text); user-select: none; -webkit-user-select: none; }
   button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
   svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -155,7 +155,7 @@
 <body>
 <div class="card rest" id="card" data-state="offline">
  <div class="bar" data-tauri-drag-region>
-  <div class="orb" id="orb" role="button" tabindex="0" aria-label="静音或取消静音" title="静音 / 取消静音">
+  <div class="orb" id="orb" role="button" tabindex="0" aria-label="开关收音" title="点一下：开 / 关收音">
    <canvas id="orbgl" width="112" height="112" aria-hidden="true"></canvas>
    <svg class="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/><path class="slash" d="M4 4l16 16"/></svg>
   </div>
@@ -188,7 +188,7 @@
         <input class="volslider" id="vol" type="range" min="0" max="150" step="5" value="100" style="--pct:66.7%" aria-label="CangjieVoice 独立音量" />
         <span class="volpct" id="volpct">100%</span>
       </div>
-<button class="btn" id="mute" type="button" title="静音麦克风" aria-label="静音麦克风" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-3 0h6"/></svg></button>
+<button class="btn" id="mute" type="button" title="开 / 关收音" aria-label="开关收音" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-3 0h6"/></svg></button>
 <button class="btn" id="stop" type="button" title="停止播报" aria-label="停止播报" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
 <button class="btn" id="chatbtn" type="button" title="打字开关" aria-label="打字开关" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 9h.01M11 9h.01M15 9h.01M18 9h.01M7 12h.01M11 12h.01M15 12h.01M7 15h10"/></svg></button>
 <button class="btn" id="hist" type="button" title="对话记录" aria-label="对话记录" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5z"/></svg></button>
@@ -205,7 +205,8 @@
 <script>
 const API = "http://127.0.0.1:8765";
 const BALL = 64, DEFAULT_W = 400, H_SMALL = 220, H_CHAT = 270, H_BIG = 420, H_HIST = 360, MIN_W = 370;   // 收起时的圆环窗口；展开后的宽和三种高度；记录开着时最矮多少
-const DWELL = 140, LEAVE = 450;      // 停多久才展开（路过不算）、离开多久才收起
+const MAC = /Mac/.test(navigator.platform) && !!window.__TAURI__;      // macOS 悬浮窗：平时收着，有事才出来
+const DWELL = MAC ? 320 : 140, LEAVE = 450;      // 停多久才展开（路过不算）、离开多久才收起
 const SIZE_KEY = "agentvoice.winSize.v3";
 const $ = (id) => document.getElementById(id);
 const card = $("card"), orb = $("orb");
@@ -238,8 +239,8 @@ function renderVol(pct) {
 }
 
 const label = {
-  offline: "语音服务未连接", idle: "等 agent 接入", listening: "在听",
-  thinking: "思考中…", speaking: "正在说", muted: "麦克风已静音",
+  setup: "正在准备，看一下引导窗口", offline: "语音服务未连接", idle: "等 agent 接入", listening: "在听",
+  thinking: "思考中…", speaking: "正在说", muted: "收音已关",
 };
 
 function render() {
@@ -257,7 +258,49 @@ function render() {
   if (typeof st.volume_pct === "number") renderVol(st.volume_pct);
   else if (typeof st.volume === "number") renderVol(st.volume * 100);
   renderBrainMode();
+  if (MAC) sync(s);
 }
+
+// macOS：收音开着时小圆环一直浮在最前面，看得见就是在听；关掉收音，露个脸就收起来（菜单栏图标还在）。
+// 收音关着时，接了活、要说话才出来，办完过几秒自己收。出来时不抢键盘焦点。
+const LINGER = 5000, PEEK = 1800, RAISE = 3000;
+let shown = false, hideAt = 0, raisedAt = -1e9, wasMuted = null, wasUp = false;
+const shell = (cmd, args) => window.__TAURI__.core.invoke(cmd, args).catch(() => {});
+function peek(ms) {
+  hideAt = Math.max(hideAt, performance.now() + ms);
+  if (!shown || performance.now() - raisedAt > 1000) { shown = true; raisedAt = performance.now(); shell("appear"); }      // 露着也再叫一次：换了桌面、被系统收过，自己是不知道的
+}
+function sync(s) {
+  const up = s !== "offline", muted = !!st.muted;
+  if (wasUp !== up || wasMuted !== muted) {
+    shell("tray_state", { muted, offline: !up });
+    if (up) peek(wasUp && wasMuted !== muted ? PEEK : LINGER);      // 刚开好、刚开关了收音：露个脸
+    wasUp = up; wasMuted = muted;
+  }
+  if (s === "speaking") peek(LINGER);
+}
+// 还有没弄好的（模型、权限、密钥）就把引导窗口打开，只问一次
+let guided = false;
+async function guide() {
+  if (!MAC || guided) return;
+  guided = true;
+  try {
+    const r = await (await fetch(API + "/api/setup")).json();
+    if (!r.done || r.again) shell("open_page", { name: "welcome" });
+  } catch (_) { guided = false; }
+}
+if (MAC) {
+  setInterval(() => {
+    if (wasMuted === false) { if (!shown || performance.now() - raisedAt > RAISE) peek(0); return; }      // 在听（跟服务断开一会儿也算）：一直在最前面，隔几秒再叫一次，免得被别的窗口盖住
+    if (!shown || expanded || over || working || performance.now() < hideAt) return;
+    shown = false; shell("vanish");
+  }, 200);
+  window.__TAURI__.event.listen("tray", (e) => {
+    present().then(() => e.payload === "type" && setTyping(true));
+    if (e.payload === "reopen") { guided = false; guide(); }      // 又点了一次图标：没弄好的接着弄
+  });
+}
+let working = false;      // 正在办一件事：不收
 
 function renderBrainMode() {
   const mode = st.brain_mode === "external" ? "external" : "direct";
@@ -432,9 +475,11 @@ async function inside() {
   const tw = tauriWin();
   return tw ? tw.call("pointer_inside").catch(() => over) : over;
 }
+let holdAt = 0;      // 不是鼠标停上来才展开的（菜单、引导页、重新点图标）：鼠标不在上面也先开一会儿，不然刚跳出来就缩回去
+const present = () => { peek(8000); holdAt = performance.now() + 8000; return expand(); };
 setInterval(async () => {
   if (!expanded) return;
-  if (await inside() || writing()) { outSince = 0; return; }
+  if (await inside() || writing() || performance.now() < holdAt) { outSince = 0; return; }
   const now = performance.now();
   if (!outSince) outSince = now;
   else if (now - outSince >= LEAVE) { outSince = 0; collapse(); }
@@ -487,12 +532,17 @@ function connect() {
   es.onmessage = (m) => {
     const e = JSON.parse(m.data);
     switch (e.type) {
-      case "state": st = e; if (e.speaking) thinkingAgent = ""; break;
+      case "state": st = e; guide(); if (e.speaking) thinkingAgent = ""; break;
       case "user": if ($("badge").textContent.endsWith("秒")) $("badge").textContent = "";
-        caption(e.queued ? "user" : "ignored", e.text); break;
-      case "step": addStep(e); break;
+        caption(e.queued ? "user" : "ignored", e.text);
+        if (MAC && e.queued) { working = true; clearTimeout(workTimer); workTimer = setTimeout(() => { working = false; }, 90000); if (e.sure !== false) peek(LINGER); } break;
+      case "step": addStep(e); if (MAC && (shown || !e.live)) peek(LINGER); break;
+      case "ignored": if (e.why === "unsure") { thinkingAgent = ""; working = false; } break;
+      case "update": if (MAC) shell("open_page", { name: "update" }); break;      // 新版本下好了：开个小窗口问一声
+      case "mic_error": caption("agent", e.text); if (MAC) { peek(12000); expand(); } break;
+      case "ptt": if (MAC && e.down) peek(LINGER); break;
       case "delivered": thinkingAgent = e.agent; lastAgent = e.agent; break;
-      case "agent": thinkingAgent = ""; if (steps.length && steps[steps.length - 1].live) steps.pop(); lastAgent = e.agent; caption("agent", e.text, e.agent); break;
+      case "agent": thinkingAgent = ""; if (steps.length && steps[steps.length - 1].live) steps.pop(); lastAgent = e.agent; caption("agent", e.text, e.agent); working = false; if (MAC) peek(LINGER); break;
       case "latency": $("badge").textContent = `${Number(e.s).toFixed(1)} 秒`; $("badge").title = "你说完到 agent 开口（含 agent 思考）"; break;
       case "interrupted": $("badge").textContent = "你插话了"; break;
       case "echo": break;
@@ -503,7 +553,11 @@ function connect() {
         renderHist(); break;
       case "level": if (st.state === "listening")
         faceLevel = Math.min(e.rms * 9, 1); break;
-      case "quit": $("close").click(); return;      // “把你自己关掉”
+      case "guide_done": if (MAC) { shell("close_page", { name: "welcome" }); caption("agent", "直接说话就行"); present(); } break;      // 引导页点了“开始用”：换到这里来
+      case "ask_name":      // 名字没听准：打开打字框，请他写一遍
+        $("txt").placeholder = `“${e.heard}”准确怎么写？打在这里，按回车`;
+        (window.__TAURI__ ? present() : Promise.resolve()).then(() => { holdAt = performance.now() + 60000; setTyping(true); }); break;
+      case "quit": quit(); return;      // “把你自己关掉”
     }
     render();
   };
@@ -523,12 +577,14 @@ orb.addEventListener("pointerup", () => { grab = null; });
 orb.onclick = () => { if (!dragged) post(st.muted ? "unmute" : "mute"); dragged = false; };
 orb.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); orb.click(); } };
 
+const TYPE_HINT = $("txt").placeholder;
 async function sendText(e) {
   if (e) e.preventDefault();
   const inp = $("txt");
   const text = (inp.value || "").trim();
   if (!text) return;
   inp.value = "";
+  inp.placeholder = TYPE_HINT; holdAt = 0;
   $("send").disabled = true;
   try {
     await fetch(API + "/input", {
@@ -582,7 +638,7 @@ function openSettings() {
     window.open("/settings", "_blank", "noopener");
     return;
   }
-  post("open_settings");
+  if (MAC) shell("open_page", { name: "settings" }); else post("open_settings");
 }
 $("setbtn").onclick = openSettings;
 
@@ -615,6 +671,7 @@ $("composer").onsubmit = sendText;
 $("txt").addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     e.preventDefault();
+    $("txt").placeholder = TYPE_HINT; holdAt = 0;
     setTyping(false);
     return;
   }
@@ -625,7 +682,9 @@ $("txt").addEventListener("keydown", (e) => {
 });
 $("copy").onclick = copyHist;
 $("newsess").onclick = () => post("new_session");
-$("close").onclick = () => window.__TAURI__ ? window.__TAURI__.window.getCurrentWindow().close() : window.close();
+const quit = () => window.__TAURI__ ? window.__TAURI__.window.getCurrentWindow().close() : window.close();
+$("close").onclick = () => { holdAt = 0; return MAC ? collapse() : quit(); };      // Mac 上 × 只是收起来：真要退出在菜单栏图标里，免得点一下整个就没了
+if (MAC) $("close").title = "收起（退出在菜单栏图标里）", $("close").setAttribute("aria-label", "收起");
 
 // ---------- 圆环 ----------
 // 每种状态：弧的颜色、圆心的颜色、圆心大小、三段弧各多长（度）、弧多粗。切换时都是渐变过去的
@@ -634,7 +693,7 @@ const LOOK = {
   speaking: ["#00a3bf", "#00a3bf", 19, [104, 60, 104], 6], idle: ["#7fc8d6", "#7fc8d6", 10, [60, 60, 60], 4],
   muted: ["#a9b8bf", "#7d8e97", 25, [120, 120, 120], 2.5], offline: ["#a9b8bf", "#a9b8bf", 7, [120, 120, 120], 2.5],
 };
-let faceLevel = 0;
+let faceLevel = 0, workTimer = 0;
 (function startRing() {
   const cv = $("orbgl"), c = cv.getContext("2d");
   if (!c) return;
@@ -690,9 +749,9 @@ let faceLevel = 0;
     turn = (turn + speed * dt) % TAU;
     ticks.forEach((t, i) => { const [on, len] = tick(i, s, now); t.on = go(t.on, on, .03); t.len = go(t.len, len, .15); });
     draw();
-    // 省电：在动的时候 30 帧；安静听着每 0.12 秒看一眼；睡着了 0.4 秒看一眼
-    const wait = busy || !still && (s === "speaking" || s === "thinking") ? 33 : asleep || still ? 400 : 120;
-    setTimeout(() => requestAnimationFrame(frame), wait - 8);
+    // 在动的时候跟着屏幕刷新走（定时再等下一帧会忽快忽慢，看着一顿一顿）；安静听着每 0.12 秒看一眼；睡着了 0.4 秒看一眼
+    const moves = busy || !still && (s === "speaking" || s === "thinking"), wait = MAC && !shown ? 1000 : moves ? (MAC ? 0 : 33) : asleep || still ? 400 : 120;
+    if (wait) setTimeout(() => requestAnimationFrame(frame), wait - 8); else requestAnimationFrame(frame);
   }
   new ResizeObserver(() => {      // 圆环变大变小时按实际像素重画，刻度才清楚
     const w = Math.max(32, Math.round(cv.clientWidth * devicePixelRatio));

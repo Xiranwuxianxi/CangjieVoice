@@ -49,7 +49,7 @@ class SpeedAndPrecisionTests(unittest.TestCase):
             self.assertLess(time.perf_counter() - start, .1)
 
     def test_document_quick_reference_is_near_front(self):
-        readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+        readme = (Path(__file__).resolve().parents[1] / "README.zh-CN.md").read_text(encoding="utf-8")
         self.assertLess(readme.index("常用口令速查"), 1000)
 
     def test_media_and_window_phrases(self):

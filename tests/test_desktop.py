@@ -1121,7 +1121,7 @@ class TestCLIAndMCP(unittest.TestCase):
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "desktop_observe", "arguments": {"image": True}}},
-            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "desktop_act", "arguments": {"dsl": "click #1\npress alt+f4", "mode": "drive"}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "desktop_act", "arguments": {"dsl": "click #1\npress " + ("cmd+q" if sys.platform == "darwin" else "alt+f4"), "mode": "drive"}}},
             {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "desktop_run", "arguments": {"text": "search 天气"}}},
             {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "desktop_status", "arguments": {}}},
             {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "nope", "arguments": {}}},
@@ -1155,7 +1155,7 @@ class TestCLIAndMCP(unittest.TestCase):
 # ======================================================================== 代码卫生
 class TestHygiene(unittest.TestCase):
     def test_no_placeholders_and_only_allowed_imports(self):
-        allowed_third_party = {"numpy", "psutil"}
+        allowed_third_party = {"numpy", "psutil", "macsys", "heard", "ApplicationServices", "Quartz", "AppKit", "Foundation", "Vision"}      # 后几个是 pyobjc，只在 macOS 上装
         stdlib = set(getattr(sys, "stdlib_module_names", ()))
         for path in sorted((ROOT / "desktop").rglob("*.py")):
             src = path.read_text(encoding="utf-8")
