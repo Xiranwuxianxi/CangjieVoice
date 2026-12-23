@@ -111,6 +111,7 @@ class Player:
     REWIND, PAUSE_MAX = 0.06, 6.0      # 接着说时倒回多少秒；最多停多久（麦克风那边出了岔子也不会一直哑着）
     paused, paused_n = False, 0
     past = np.zeros(0, np.float32)     # 刚放过的一小段
+    mute_only = False                  # 没有能出声的设备
 
     def __init__(self, sr: int, out_path: str = "", on_played=None, volume: float = 1.0):
         self.sr, self.buf, self.lock = sr, np.zeros(0, np.float32), threading.Lock()
@@ -120,9 +121,13 @@ class Player:
         self.out_path, self.rec = out_path, []
         if out_path:
             return
-        self.stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32", callback=self._cb,
-                                      blocksize=OUT_BLOCK, latency=OUT_LATENCY)
-        self.stream.start()
+        try:
+            self.stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32", callback=self._cb,
+                                          blocksize=OUT_BLOCK, latency=OUT_LATENCY)
+            self.stream.start()
+        except sd.PortAudioError as e:      # 没接音箱、耳机：照样能用，回话只显示字
+            self.mute_only = True
+            print(f"没找到能出声的设备，回话只显示字；接上音箱或耳机后重开我就有声音了：{e}", flush=True)
 
     @staticmethod
     def _clamp_volume(v: float) -> float:
@@ -165,6 +170,8 @@ class Player:
             vol = self.volume
             self.rec.append(np.clip(a * vol, -1.0, 1.0) if vol != 1.0 else a)
             self.last_audio = time.perf_counter() + len(a) / self.sr  # 假装播放完的时间
+            return
+        if self.mute_only:      # 没人来取，攒着就会一直以为“还在说”
             return
         with self.lock:
             self.buf = np.concatenate([self.buf, a])

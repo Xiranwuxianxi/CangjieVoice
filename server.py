@@ -802,7 +802,7 @@ class VoiceService:
             threading.Thread(target=wav_source, args=(self.a.wav, q, done), daemon=True).start()
         else:
             self.mic_q = q
-            self._mic_power()
+            self._mic_on()
         self.start_asr_worker()
         while True:
             self.process_chunk(q.get())
@@ -831,6 +831,13 @@ class VoiceService:
                 raise
             self.mic_stream = stream
 
+    def _mic_on(self) -> None:
+        try:
+            self._mic_power()
+        except Exception as e:  # noqa: BLE001 没有麦克风、没给权限
+            print(f"麦克风没打开：{e!r}", flush=True)
+            self.emit("mic_error", text="麦克风没打开。看看系统设置里有没有允许我用麦克风。")
+
     def set_listening(self, on: bool) -> None:
         """开 / 关收音。关了以后什么都听不到，也就不会接话；记住这个选择，下次打开还是这样。"""
         self._cancel_think_ack()
@@ -841,11 +848,7 @@ class VoiceService:
         self.early_start = self.early_job = None
         if getattr(self.player, "paused", False):
             self.player.resume()
-        try:
-            self._mic_power()
-        except Exception as e:  # noqa: BLE001 没有麦克风、没给权限
-            print(f"麦克风没打开：{e!r}", flush=True)
-            self.emit("mic_error", text="麦克风没打开。看看系统设置里有没有允许我用麦克风。")
+        self._mic_on()
         self._save_volume()
 
     def process_chunk(self, chunk: np.ndarray, now: float | None = None):
