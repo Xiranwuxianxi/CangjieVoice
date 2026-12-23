@@ -158,3 +158,19 @@ npx tauri build --no-bundle
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s tests
 ```
+
+## 许可证
+
+Copyright 2026 Xiranya
+
+本项目的代码按 [Apache License 2.0](LICENSE) 开源：可以使用、修改、分发和商用，分发时保留版权与许可声明，并标明你改过的文件。
+
+语音模型和第三方依赖**不在此列**，各自遵守原作者的条款。下载脚本会取回这些模型：
+
+| 模型 | 用途 | 条款 |
+|---|---|---|
+| X-ASR zipformer | 语音识别 | Apache-2.0，见[上游项目](https://github.com/Gilgamesh-J/X-ASR) |
+| SenseVoice | 语音识别后备 | [FunASR 模型协议](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)，需注明来源和作者、保留模型名 |
+| Kokoro v1.1 | 语音合成后备 | Apache-2.0 |
+| matcha-icefall-zh-en | 语音合成（默认） | 模型包内未写明，商用前请到[模型页面](https://modelscope.cn/models/dengcunqin/matcha_tts_zh_en_20251010)确认 |
+| matcha-icefall-zh-baker | 语音合成后备 | 训练数据集**仅限非商业使用** |
