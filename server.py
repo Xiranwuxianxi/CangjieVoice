@@ -2218,6 +2218,7 @@ def main():
     print(f"CangjieVoice 就绪 http://127.0.0.1:{a.port}（模型加载 {svc.load_s:.1f}s）", flush=True)
     print(f"对话记录：{svc.history.file_path('md') or '只留在内存（--no-history）'}", flush=True)
     print(f"配置后台：http://127.0.0.1:{a.port}/settings（配置文件 {svc.settings.path or '仅内存'}）", flush=True)
+    first_run.greet(a.port, svc.settings)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

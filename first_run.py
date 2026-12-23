@@ -20,6 +20,7 @@ import tarfile
 import threading
 import time
 import urllib.request
+import webbrowser
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -420,6 +421,20 @@ def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[st
     return {"ok": False, "error": "unknown action"}
 
 
+def installed() -> bool:
+    """是不是安装包装的（自带 Python 就在旁边）；从源码跑的不算。"""
+    return (where.ROOT.parent / "python").is_dir() and where.DATA != where.ROOT
+
+
+def greet(port: int, store, models: Optional[Models] = None) -> bool:
+    """Windows 和 Linux 装好后还差模型或密钥：用浏览器打开引导页，每次启动只开一次。macOS 由悬浮窗自己开窗口。"""
+    if sys.platform == "darwin" or not installed() or os.environ.get("AV_GREETED") or status(store, models)["done"]:
+        return False
+    os.environ["AV_GREETED"] = "1"      # 模型下好后服务会原地重来一遍，那时不再开第二个
+    threading.Thread(target=webbrowser.open, args=(f"http://127.0.0.1:{port}/welcome",), daemon=True).start()
+    return True
+
+
 def wait_for_models(port: int, store, make_handler, server_cls) -> bool:
     """模型没下好就先开个小服务，把引导页和进度给出来；下好了把端口让给语音服务。"""
     models = Models()
@@ -430,6 +445,7 @@ def wait_for_models(port: int, store, make_handler, server_cls) -> bool:
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     models.start()
+    greet(port, store, models)
     while not models.ready() or models.busy:
         time.sleep(0.5)
     srv.shutdown()

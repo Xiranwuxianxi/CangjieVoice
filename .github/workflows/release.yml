@@ -1,0 +1,131 @@
+# 在 GitHub 上正式发布一个版本（Release，标签写成 v1.2.3）时，自动打好 macOS、Windows、Linux 三个安装包，一起挂到这个版本下面。
+# 平时提交代码不会触发。也可以在 Actions 页面手动跑一次试打包：只能在那次运行里下载，不会发布。
+# 每个包都会在 GitHub 的机器上真的装一遍、打开、等语音模型载入，有一个不行就都不发布。
+name: Installers
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.event.release.tag_name || github.run_id }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-15, file: CangjieVoice-macOS-arm64.dmg }
+          - { name: Windows, os: windows-2022, file: CangjieVoice-Windows-x64-setup.exe }
+          - { name: Linux, os: ubuntu-22.04, file: CangjieVoice-Linux-x64.deb }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check the tag
+        if: github.event_name == 'release'
+        run: |
+          [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::标签要写成 v1.2.3 这样，现在是 $TAG"; exit 1; }
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          echo "RELEASE_REPO=$GITHUB_REPOSITORY" >> "$GITHUB_ENV"
+
+      # 可选：仓库里存了 MAC_CERT_P12（base64）和 MAC_CERT_PASSWORD，就用这张固定的证书签
+      - name: Import the signing certificate
+        if: runner.os == 'macOS'
+        env:
+          P12: ${{ secrets.MAC_CERT_P12 }}
+          P12_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+        run: |
+          [ -n "$P12" ] || { echo "没有证书，用临时签名"; exit 0; }
+          KC="$RUNNER_TEMP/sign.keychain-db"; PW="$(uuidgen)"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$PW" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$PW" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$PW" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" login.keychain-db
+          ID="$(security find-identity -p codesigning "$KC" | awk '/[0-9A-F]{40}/ {print $2; exit}')"
+          [ -n "$ID" ] || { echo "::error::证书里没有能签软件的身份"; exit 1; }
+          echo "SIGN_IDENTITY=$ID" >> "$GITHUB_ENV"
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: packaging/macos/build.sh dist
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: packaging/windows/build.sh dist
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libwebkit2gtk-4.1-dev libgtk-3-dev build-essential xvfb dbus-x11
+          packaging/linux/build.sh dist
+
+      - name: Install and open it (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/mnt" "dist/${{ matrix.file }}"
+          ditto "$RUNNER_TEMP/mnt/CangjieVoice.app" /Applications/CangjieVoice.app
+          codesign --verify --deep --strict /Applications/CangjieVoice.app
+          python3 packaging/smoke.py /Applications/CangjieVoice.app/Contents/MacOS/cangjievoice
+
+      - name: Install and open it (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          MSYS2_ARG_CONV_EXCL='*' "dist/${{ matrix.file }}" /S
+          PYTHONUTF8=1 python packaging/smoke.py "$(cygpath -w "$LOCALAPPDATA")\Programs\CangjieVoice\CangjieVoice.exe"
+
+      - name: Install and open it (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -yq "./dist/${{ matrix.file }}"
+          dbus-run-session -- xvfb-run -a python3 packaging/smoke.py cangjievoice
+
+      - name: Service log
+        if: always()
+        run: |
+          cat "$HOME/Library/Application Support/AgentVoice/server.log" "$HOME/.local/share/agentvoice/server.log" "${LOCALAPPDATA:-/none}/AgentVoice/server.log" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.file }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" dist/CangjieVoice-* --clobber --repo "$GITHUB_REPOSITORY"

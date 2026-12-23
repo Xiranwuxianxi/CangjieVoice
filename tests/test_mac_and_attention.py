@@ -529,5 +529,44 @@ class OneClickTests(unittest.TestCase):
         self.assertTrue(phonetic.near_miss("打开冬季度报表", "雪季度报表"))
 
 
+class InstalledGuideTests(unittest.TestCase):
+    """Windows、Linux 的安装包：第一次打开时用浏览器打开引导页。"""
+
+    def greet(self, platform, done, installed=True, env=None):
+        with mock.patch.object(first_run.sys, "platform", platform), mock.patch.object(first_run, "installed", return_value=installed), \
+                mock.patch.object(first_run, "status", return_value={"done": done}), mock.patch.dict(first_run.os.environ, env or {}), \
+                mock.patch.object(first_run.webbrowser, "open") as opened, mock.patch.object(first_run.threading, "Thread") as thread:
+            if not env:
+                first_run.os.environ.pop("AV_GREETED", None)
+            thread.side_effect = lambda target, args, daemon: mock.Mock(start=lambda: target(*args))
+            got = first_run.greet(8765, None)
+            self.assertEqual(got, opened.called)
+            return [c.args[0] for c in opened.call_args_list]
+
+    def test_opens_once_until_set_up(self):
+        for platform in ("win32", "linux"):
+            self.assertEqual(self.greet(platform, False), ["http://127.0.0.1:8765/welcome"])
+            self.assertEqual(self.greet(platform, True), [])
+            self.assertEqual(self.greet(platform, False, env={"AV_GREETED": "1"}), [])
+
+    def test_stays_quiet_on_mac_and_from_source(self):
+        self.assertEqual(self.greet("darwin", False), [])
+        self.assertEqual(self.greet("win32", False, installed=False), [])
+
+    def test_source_checkout_is_not_installed(self):
+        self.assertFalse(first_run.installed())
+
+    def test_every_package_is_built_tried_and_published(self):
+        root = Path(first_run.__file__).resolve().parent
+        flow = (root / ".github" / "workflows" / "release.yml").read_text("utf-8")
+        import updates
+        self.assertIn(updates.ASSET, flow)      # 名字对不上，自动更新就找不到新版本
+        for system in ("macos", "windows", "linux"):
+            text = (root / "packaging" / system / "build.sh").read_text("utf-8")
+            name = next(f for f in ("CangjieVoice-macOS-arm64.dmg", "CangjieVoice-Windows-x64-setup.exe", "CangjieVoice-Linux-x64.deb") if system in f.lower())
+            self.assertIn(name, text)
+            self.assertIn(name, flow)
+        self.assertNotIn("push:", flow)      # 提交代码不打包，只认正式发布
+
 if __name__ == "__main__":
     unittest.main()

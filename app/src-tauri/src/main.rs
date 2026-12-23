@@ -64,19 +64,24 @@ fn find_root() -> Option<PathBuf> {
     std::env::current_dir().ok().and_then(|d| search_up(&d))
 }
 
-/// 打好包的 .app 里自带的那份：Contents/Resources/app
+/// 安装包里自带的那份：macOS 在 Contents/Resources/app，Windows 和 Linux 在 exe 旁边的 app。旁边还得有自带的 Python 才算
 fn bundled_root() -> Option<PathBuf> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let r = exe_dir()?.parent()?.join("Resources").join("app");
-    r.join("server.py").is_file().then_some(r)
+    let base = if cfg!(target_os = "macos") { exe_dir()?.parent()?.join("Resources") } else { exe_dir()? };
+    let r = base.join("app");
+    (r.join("server.py").is_file() && base.join("python").is_dir()).then_some(r)
 }
 
-/// 装好的 .app 不能往自己里面写东西（会弄坏签名，更新时也会丢）：模型、记录、日志都放这里
+/// 装好的软件不往自己里面写东西（会弄坏签名、没有权限，更新时也会丢）：模型、记录、日志都放这里
 fn data_dir() -> Option<PathBuf> {
     bundled_root()?;
-    let d = PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/AgentVoice");
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let d = if cfg!(windows) {
+        env("LOCALAPPDATA")?.join("AgentVoice")
+    } else if cfg!(target_os = "macos") {
+        env("HOME")?.join("Library/Application Support/AgentVoice")
+    } else {
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share")))?.join("agentvoice")
+    };
     std::fs::create_dir_all(&d).ok()?;
     Some(d)
 }
@@ -90,16 +95,19 @@ fn exe_dir() -> Option<PathBuf> {
     exe.parent().map(Path::to_path_buf)
 }
 
-/// 虚拟环境里的 Python 解释器
+/// 安装包自带的 Python；从源码跑时用虚拟环境里的
 #[cfg(windows)]
 fn find_python(root: &Path) -> PathBuf {
+    if let Some(p) = root.parent().map(|d| d.join("python").join("python.exe")).filter(|p| p.is_file()) {
+        return p;
+    }
     root.join(".venv").join("Scripts").join("python.exe")
 }
 
 /// 虚拟环境里的 Python 解释器；没有虚拟环境时用系统 python3
 #[cfg(unix)]
 fn find_python(root: &Path) -> PathBuf {
-    // 打好包的 .app：Python 就在 Contents/Resources/python 里
+    // 安装包：Python 就在 app 旁边的 python 里
     if let Some(p) = root.parent().map(|d| d.join("python").join("bin").join("python3")).filter(|p| p.is_file()) {
         return p;
     }
