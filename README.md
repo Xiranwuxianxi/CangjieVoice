@@ -83,9 +83,17 @@ Each published version has three installers on the [releases page](https://githu
 | Windows (64-bit) | `CangjieVoice-Windows-x64-setup.exe` | Double-click it; no administrator rights needed. If you see "Windows protected your PC", choose More info › Run anyway |
 | Debian / Ubuntu (x86_64) | `CangjieVoice-Linux-x64.deb` | `sudo apt install ./CangjieVoice-Linux-x64.deb`, Ubuntu 22.04 or later |
 
-The warnings appear because the installers are not signed with a paid developer certificate. The first launch downloads the speech models (270 MB) and opens a guide where you connect a model. The Windows and Linux versions do not update themselves yet; install a newer version over the old one, and your settings and history are kept.
+The warnings appear because the installers are not signed with a paid developer certificate. The first launch downloads the speech models (270 MB) and opens a guide where you connect a model.
 
-**Publishing a version (for maintainers).** Create a release with a tag like `v1.2.3` and publish it. [GitHub builds the installers](.github/workflows/release.yml): each one is installed and opened on a GitHub machine until its speech models load, and all three are attached to the release only if every one passes. To try a build first, open the Actions page, choose Installers and click Run workflow; nothing is published. To keep Mac users from having to allow permissions again after each update, store one fixed code-signing certificate in the repository secrets: `MAC_CERT_P12` (base64) and `MAC_CERT_PASSWORD`.
+**Updates.** A version from the releases page looks for newer ones by itself: once after it starts, then every six hours. Choose what happens on the settings page under 「软件更新」 (Updates), where you can also check at any time:
+
+- **提醒我** (remind me, the default): downloads the new version, then asks. It is installed only when you click.
+- **自动更新** (automatic): downloads it, waits until nobody has used the app for ten minutes, then replaces itself and reopens. This works on Windows. On a Mac it needs a fixed signing certificate, because otherwise every update resets the permissions; on Linux installing needs your password. In both cases it still asks first.
+- **不检查** (never check): does not look by itself.
+
+Only published releases count. Commits, drafts and pre-releases do not. Settings, keys and history are kept. A copy you built yourself does not update.
+
+**Publishing a version (for maintainers).** Create a release with a tag like `v1.2.3` and publish it. [GitHub builds the installers](.github/workflows/release.yml): each one is installed and opened on a GitHub machine until its speech models load, then updated from an older copy, and all three are attached to the release only if every one passes. To try a build first, open the Actions page, choose Installers and click Run workflow; nothing is published. To keep Mac users from having to allow permissions again after each update, store one fixed code-signing certificate in the repository secrets: `MAC_CERT_P12` (base64) and `MAC_CERT_PASSWORD`.
 
 The rest of this section is for installing from source.
 
@@ -102,8 +110,6 @@ Open `dist/CangjieVoice-macOS-arm64.dmg` and drag the app to Applications. Pytho
 The app is not signed with an Apple developer certificate, so macOS blocks the first launch. Allow it once under System Settings › Privacy & Security › Open Anyway.
 
 On a Mac a small ring stays in front while it is listening, and goes away when you turn listening off. For the first minute after you turn listening on, it also answers “你好” (hello) and “听得到吗” (can you hear me). **⌃⌥Space** turns listening off and on; hold it to say one sentence while listening is off. The menu bar microphone does the same. When listening is off, the microphone is really released. In WeChat and QQ it fills in the message and leaves pressing Send to you.
-
-**Updates.** A version downloaded from a GitHub release looks for newer ones by itself: once after it starts, then every six hours. When one is downloaded it asks, and replaces itself only when you click. You can also use the menu bar microphone › 检查更新 (Check for updates). Only published releases count. Commits, drafts and pre-releases do not. A copy you built yourself does not update.
 
 ### Windows
 
