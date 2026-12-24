@@ -365,8 +365,11 @@ pub fn close_page(app: AppHandle, name: String) {
 /// 程序开着时又点了一次它的图标：把小窗叫出来，不然看着像没反应。引导开着、或者还没弄好，就把引导叫到前面
 pub fn reopen(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main").filter(|_| !QUIET.load(Ordering::SeqCst)) {
-        appear(w.clone());
-        let _ = w.emit("tray", "reopen");
+        // 又开了一份时，是在别的线程上叫到这里的：窗口只能在主线程动，不然整个程序会崩
+        let _ = app.run_on_main_thread(move || {
+            appear(w.clone());
+            let _ = w.emit("tray", "reopen");
+        });
     }
     let app = app.clone();
     std::thread::spawn(move || {

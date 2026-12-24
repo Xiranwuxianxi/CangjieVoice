@@ -88,6 +88,18 @@ class Quit(Mac):
         rep, p = self.run_it("退出登录", b)
         self.assertEqual((len(p.requests), b.did), (1, []))
 
+    def test_leaving_a_mode_is_not_quitting_an_app(self):
+        """在 Word 里说“退出预览”：装着的“预览”没开也不归它管，更不能把它退了。"""
+        apps.default_index().refresh()
+        apps.default_index()._entries += [(apps.norm_key(k), apps.ResolvedApp("app_name", n, k, True)) for k, n in (("预览", "Preview"), ("文本编辑", "TextEdit"), ("腾讯会议", "TencentMeeting"))]
+        for said in ("退出预览", "退出编辑", "退出会议"):
+            with self.subTest(said=said):
+                b = Desk(windows=("报告 - Word",))
+                rep, p = self.run_it(said, b, 'done "没看到。"\n')
+                self.assertEqual((len(p.requests), b.asked, b.did), (1, [], []))
+        b = Desk()
+        self.assertEqual(self.run_it("退出腾讯会议", b)[0].done, "腾讯会议没开着。")
+
     def test_saying_it_is_quitting_is_not_quitting(self):
         for said, claim in (("退出 CC Switch", "好的，正在退出 CC Switch。"), ("把那个切换工具退了", "这就退出它。"), ("把 CC Switch 关掉", "关掉了。")):
             with self.subTest(claim=claim):
@@ -224,7 +236,7 @@ class Open(Mac):
         self.assertIn("还没开起来", self.swap(starts=False)[0])
 
     def test_a_plain_yes_does_it(self):
-        for said, swaps in (("好", 1), ("换吧", 1), ("不用", 0)):
+        for said, swaps in (("好", 1), ("换吧", 1), ("换成装好的", 1), ("不用", 0), ("换一首歌", 0)):
             with self.subTest(said=said), mock.patch.object(osjobs, "from_installer", return_value=("CC Switch", OLD, NEW, "")), mock.patch.object(osjobs, "MAC", True):
                 me = Brain(desk_runner(Desk())[0])
                 me.pc = mock.Mock(parse=pc.parse, question=pc.question, run=mock.Mock(return_value="换好了。"))
@@ -302,6 +314,15 @@ class Eject(Mac):
                 me.pc.run.assert_not_called()
                 me.turn(answer)
                 self.assertEqual([c[0][0].value for c in me.pc.run.call_args_list], [want] if want else [])
+
+    def test_yes_is_not_which_one(self):
+        """问弹哪张，他只答“好”：再问一遍，接着答的第几张还算数。"""
+        me = Brain(desk_runner(Desk())[0])
+        me.pc = mock.Mock(parse=pc.parse, question=pc.question, run=mock.Mock(return_value="弹出来了。"))
+        me.turn("弹出 CC Switch")
+        self.assertIn("弹哪张", me.turn("好")["reply"])
+        me.turn("第二张")
+        self.assertEqual([(c[0][0].name, c[0][0].value) for c in me.pc.run.call_args_list], [("eject", ("CC Switch 1",))])
 
     def test_a_disk_in_use_says_by_what(self):
         self.using = {"CC Switch": ["CC Switch"]}

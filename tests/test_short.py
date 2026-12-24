@@ -778,6 +778,16 @@ class NotGettingAnywhere(Base):
         self.assertEqual((rep.errors, len(p.requests)), ([], 3))
         self.assertRegex(rep.done, "没弄成.*？$")
 
+    def test_a_late_answer_that_works_is_carried_through(self):
+        """挂断的时候它刚好开口、还真做成了一步：接着做完，别撂在一半。"""
+        def slow(req):
+            if len(p.requests) == 3:
+                time.sleep(0.6)
+            return ["click 9999 1\n", "click 9999 1\n", "scroll down 3\n", 'done "到底了。"\n'][len(p.requests) - 1]
+        s, r, p = self.go(nothing_s=0.4, hang_up=lambda: None)
+        p.responses = slow
+        self.assertEqual((r.run(SAID).done, len(s.log)), ("到底了。", 1))
+
     def test_a_long_job_that_moves_on_is_not_cut(self):
         def step(req):
             time.sleep(0.03)

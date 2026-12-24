@@ -617,6 +617,8 @@ def _scene_hint(frame: ScreenFrame) -> str:
     return "当前未打开文件管理器：优先考虑网站或在线内容，在写作或聊天界面也可能是文章或消息，请结合屏幕判断。"
 
 
+# “退出预览”“退出编辑”“退出会议”：多半是眼前这个软件里的一种状态，不是要退掉叫“预览”“文本编辑”“腾讯会议”的软件
+_A_MODE = re.compile(r"(?:打印)?预览|编辑|会议|设置|查找|搜索|通话|电话|游戏|直播|翻译|阅读|放映|朗读|录音|录屏|截图")
 YIELD_MS, YIELD_BACK_MS, YIELD_MOST_S = 400, 1200, 30.0      # 刚动过键鼠算“他在用”；停手多久接着做；最多等多久
 YIELD_FIRST_S = 8.0      # 一步都还没做成时最多等这么久：没有做到一半的东西，不值得让他干等半分钟
 
@@ -1828,6 +1830,8 @@ class DesktopRunner:
 
     def _quit_unseen(self, name: str, rep: RunReport) -> Optional[RunReport]:
         """要退出的软件没有窗口：可能只在菜单栏里待着，按名字正常退。没开着就直说；不是软件的名字返回 None。"""
+        if _A_MODE.fullmatch(name):
+            return None
         app = apps.default_index().resolve(name, wait=False)
         own = app.known and app.kind not in ("url", "path") and _called_that(name, app)
         keys = {norm_key(n) for p in ("win32", "darwin", "linux") for n in candidate_names(name, p)} | ({norm_key(app.target), norm_key(app.label)} if own else set())
@@ -2974,7 +2978,7 @@ class DesktopRunner:
                         self.remember(history, "[无图规划没有可执行的动作，改用截图]")
                     budget += 1  # 升级轮不占原本的轮数
                     continue
-            if ctx.finished or rep.errors or rep.stopped or late.is_set() or not mode.executes:
+            if ctx.finished or rep.errors or rep.stopped or late.is_set() and not ctx.got_somewhere() or not mode.executes:      # 时候到了它才开口、还真做成了一步：接着做完
                 break
             executed = [r for r in round_results if r.status == "executed" and r.command.is_write]
             denied = any(r.status in ("denied", "blocked") and r.command.is_write for r in round_results)

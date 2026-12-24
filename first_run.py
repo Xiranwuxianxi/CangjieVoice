@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import http.client
 import json
@@ -208,13 +209,19 @@ def permissions(ask: str = "") -> Dict[str, bool]:
     return out
 
 
+@functools.lru_cache(maxsize=1)
+def _capture():
+    """只载入一次：每载入一次要占 50 毫秒 CPU，引导开着时一秒要查好几回，收音会跟着卡。"""
+    import objc
+    ns: Dict[str, Any] = {}
+    objc.loadBundle("AVFoundation", ns, "/System/Library/Frameworks/AVFoundation.framework")
+    return ns["AVCaptureDevice"]
+
+
 def _mic_state() -> int:
     """0 还没问过，2 不允许，3 允许；-1 查不出来。"""
     try:
-        import objc
-        ns: Dict[str, Any] = {}
-        objc.loadBundle("AVFoundation", ns, "/System/Library/Frameworks/AVFoundation.framework")
-        return int(ns["AVCaptureDevice"].authorizationStatusForMediaType_("soun"))
+        return int(_capture().authorizationStatusForMediaType_("soun"))
     except Exception as e:  # noqa: BLE001
         print(f"查麦克风权限失败：{e!r}", flush=True)
         return -1
@@ -356,7 +363,7 @@ class Flow:
 
     def _run(self) -> None:
         while True:
-            time.sleep(0.6)
+            time.sleep(0.6 if self.clock() - self.at < 120 else 3.0)      # 他走开了、关了引导：每查一次要另起一个小进程，慢点查
             with self._lock:
                 if not self.on:
                     self._watching = False
@@ -615,7 +622,7 @@ def wait_for_models(port: int, store, make_handler, server_cls) -> bool:
     models.start()
     greet(port, store, models)
     FLOW.resume()
-    while not models.ready() or models.busy:
+    while not models.ready() or models.busy or _linking:      # 正在接模型：这时重来，刚贴的密钥就白贴了
         time.sleep(0.5)
     srv.shutdown()
     srv.server_close()

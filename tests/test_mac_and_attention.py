@@ -450,6 +450,31 @@ class GuideComesBackTests(unittest.TestCase):
         self.assertIn('$("form").hidden = r.key.ok && !changing', page)
 
 
+class GuideCostTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有")
+    def test_asking_about_the_microphone_is_cheap(self):
+        """引导开着时一秒要查好几回：系统的那个库只载入一次，不然每回占 50 毫秒，收音跟着卡。"""
+        import objc
+        first_run._capture.cache_clear()
+        with mock.patch.object(objc, "loadBundle", side_effect=objc.loadBundle) as load:
+            for _ in range(3):
+                self.assertIn(first_run._mic_state(), (0, 1, 2, 3))
+        self.assertEqual(load.call_count, 1)
+
+    def test_models_wait_for_the_key_being_connected(self):
+        """语音模型下好时他正在接模型：等接完再重来，刚贴的密钥不能白贴。"""
+        me, ended = object(), []
+        models = mock.Mock(busy=False, ready=mock.Mock(side_effect=[False] + [True] * 99))
+        server = mock.Mock()
+        first_run._linking.add(me)
+        self.addCleanup(first_run._linking.discard, me)
+        with mock.patch.object(first_run, "Models", return_value=models), mock.patch.object(first_run, "greet"), mock.patch.object(first_run.FLOW, "resume"), \
+                mock.patch.object(first_run.time, "sleep", lambda s: ended.append(server.shutdown.called) or len(ended) > 2 and first_run._linking.discard(me)):
+            self.assertTrue(first_run.wait_for_models(1, None, mock.Mock(), mock.Mock(return_value=server)))
+        self.assertEqual(ended, [False] * 3)
+        server.shutdown.assert_called_once()
+
+
 class OneGoTests(unittest.TestCase):
     """真实出过的错：在系统设置里开了开关，引导没再出来，人找不到它。现在由服务盯着，一口气带到底。"""
 

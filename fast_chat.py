@@ -1213,7 +1213,7 @@ class FastVoiceBrain:
                 do = sure[1]
             elif sure[1].name == "eject-which" and (got := pc.osjobs.pick_disk(text, sure[1].value)) is not None:
                 do = pc.Do("eject", got)
-            elif sure[1].name == "swap-copy" and re.match(r"^(?:换|退掉|要换)", text.strip()):
+            elif sure[1].name == "swap-copy" and re.fullmatch(r"(?:要|就)?(?:换|退掉)(?:了|掉|成|上|它|旧的|装好的|新的|那个|那份|一下|吧|啊|呀|[，,。.!！\s])*", text.strip()):
                 do = sure[1]
             elif _NOT_THAT.match(text.strip()):
                 text = _NOT_THAT.sub("", text.strip())
@@ -1236,7 +1236,7 @@ class FastVoiceBrain:
             if do is None:
                 return None
         try:
-            if do.risky and (sure is None or do is not sure[1]):
+            if do.risky and (sure is None or do is not sure[1] or do.name == "eject-which"):      # 问弹哪张，他只答“好”：还得再问，也还等着他答
                 ask = self.pc.question(do)
                 if ask:
                     self._sure_pc = (self.clock(), do)
