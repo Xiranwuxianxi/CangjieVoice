@@ -41,6 +41,16 @@ def differs(a: np.ndarray, b: np.ndarray, level: float = 6.0) -> np.ndarray:
     return np.abs(a - b) > level
 
 
+def popped(old: np.ndarray, new: np.ndarray, cmd) -> bool:
+    """点的那一处之外冒出来好几行东西：白底上弹个白菜单，整张图平均下来几乎没变，要这样看。按钮自己变个色、光标闪、时钟走字不算。"""
+    h, w = new.shape[:2]
+    d = differs(glance(old), glance(new))
+    if getattr(cmd, "has_point", False):
+        x, y = int(cmd.x * SMALL_W / w), int(cmd.y * SMALL_H / h)
+        d[max(0, y - 2):y + 3, max(0, x - 9):x + 10] = False
+    return int(d.sum()) >= 12 and int(d.any(axis=1).sum()) >= 4
+
+
 def shrink(px: np.ndarray, side: int) -> np.ndarray:
     """按整数倍抽点缩小：给模型看个大概，不求字清楚。"""
     k = max(1, int(np.ceil(max(px.shape[:2]) / side)))

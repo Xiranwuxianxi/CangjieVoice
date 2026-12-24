@@ -1706,7 +1706,7 @@ class DesktopRunner:
                 except Exception:
                     return ""
                 # 有一块明显变了（弹出了菜单、面板），而且停下来了
-                moved = float(np.mean(np.abs(now - base) > 8)) >= 0.01
+                moved = float(np.mean(np.abs(now - base) > 8)) >= 0.01 or shot.shape == before.pixels.shape and watching.popped(before.pixels, shot, cmd)
                 calm = calm + 1 if moved and last is not None and float(np.mean(np.abs(now - last))) < 1.0 else 0
                 last = now
                 if part is not None and shot.shape == before.pixels.shape:

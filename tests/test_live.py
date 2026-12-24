@@ -216,6 +216,23 @@ class WatchTests(unittest.TestCase):
         self.assertIn("请先选择颜色", history[-1])
 
 
+class PoppedTests(unittest.TestCase):
+    """白底上弹出白菜单，也要马上看出来，不能干等。"""
+
+    def test_small_menu_counts_but_a_lit_button_does_not(self):
+        old = np.full((900, 1440, 3), 250, np.uint8)
+        click = ActionCommand("click", x=60, y=60)
+        menu, lit = old.copy(), old.copy()
+        for i in range(5):
+            menu[90 + i * 36:104 + i * 36, 30:150] = 60
+        lit[45:75, 20:110] = 90
+        self.assertTrue(watch.popped(old, menu, click))
+        self.assertFalse(watch.popped(old, lit, click))
+        clock = old.copy()
+        clock[10:22, 1380:1430] = 60
+        self.assertFalse(watch.popped(old, clock, click))
+
+
 class MovedTests(unittest.TestCase):
     def test_looks_again_when_the_page_shifted(self):
         s = App({"start": [("下载", 300, 400), ("别的字", 100, 200)], "moved": [("删除", 240, 400), ("下载", 300, 500)], "ok": [("已开始下载", 100, 200)]},
