@@ -86,3 +86,45 @@
 ### 19. 他一开口，它就闭嘴
 正说着话被插话，先停下来听。
 测试：`test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish`
+
+## 相处
+
+### 20. 听到的和准备做的分开
+悬浮窗上“听到……”是原话，“准备……”是接下来要做的，做之前先显示。只是听得见、还不能动手（没给权限、没接模型、没有程序接活）时，直说差什么，不许只写“在听”。
+测试：`test_manners.Before.test_announced_before_it_happens` `test_manners.Hearing.test_says_when_it_hears_but_cannot_act`
+
+### 21. 要动他手上的东西，先吱一声
+切窗口、改眼前的内容、关窗口之前，悬浮窗上提一句。只是提示，不弹确认。
+测试：`test_manners.Before.test_says_when_it_touches_what_he_is_doing`
+
+### 22. 纠错只改错的那处
+“不是王伟，是王威”：换掉收信人，别的一个字不动，不用他整句重说。已经发出去的照实说，再发要问。两个词听着一样，请他打字。改时间就是换掉刚定的，不是多定一个。
+测试：`test_manners.Fixing.test_only_the_wrong_part_changes` `test_manners.Fixing.test_the_rest_of_the_message_is_kept` `test_manners.Fixing.test_already_sent_is_said_and_asked` `test_manners.Fixing.test_same_sound_asks_him_to_write_it` `test_manners.Fixing.test_a_changed_time_replaces_the_reminder` `test_manners.Fixing.test_other_talk_is_not_a_correction`
+
+### 23. 拿不准，把候选摆出来
+有几个都像、或者没找到但有像的，就把名字列出来让他点一下或说一声；答完接着办原来那件，不用重说。
+测试：`test_manners.Choosing.test_not_found_offers_what_is_near` `test_manners.Choosing.test_answer_goes_back_into_the_whole_sentence` `test_manners.Choosing.test_none_of_them_keeps_the_task` `test_manners.Choosing.test_buttons_match_the_question` `test_manners.Choosing.test_something_else_is_not_an_answer`
+
+### 24. 反复不成就停手
+同一件事做了三次还不对，就停下，说清卡在哪，给他自己点、打字、再试三条路。
+测试：`test_manners.GivingUp.test_stops_after_three_and_says_where`
+
+### 25. 收尾说清是哪一种
+完成、部分完成、已停止、需要你处理、没做成，只能是其中一种，不许一句含糊的“好了”。
+测试：`test_manners.Endings.test_each_ending_has_its_own_name`
+
+### 26. 停下不等于撤销
+“停止当前”停的是正在说的和正在做的；停下后说清做到哪了、什么留着，能撤的提醒他说“撤销”。
+测试：`test_manners.Endings.test_stopping_says_what_is_kept` `test_manners.Endings.test_nothing_done_yet_is_said_so` `test_manners.Window.test_stop_says_what_it_stopped`
+
+### 27. 按钮和打字，失败了要出声
+打的字等服务接住了才清空，没接住就留着并说原因；按钮没生效要说；模式以服务确认的为准，没切成就还显示原来的。
+测试：`test_manners.Window.test_typed_words_survive_a_failure` `test_manners.Window.test_a_button_that_failed_says_so` `test_manners.Window.test_mode_changes_only_when_the_service_says_so`
+
+### 28. 不挡路，不乱弹
+鼠标只是路过不展开，停稳了才展开；可以固定展开，也可以平时一直收着。
+测试：`test_manners.Window.test_opens_only_when_the_mouse_rests`
+
+### 29. 第一次用，先做成一件
+不先摆一堆设置：一次只显示一步，准备好了就让他说一句、再做成一件事。
+测试：`test_manners.FirstUse.test_hear_once_then_do_one_thing`

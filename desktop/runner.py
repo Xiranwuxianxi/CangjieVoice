@@ -612,6 +612,7 @@ class DesktopRunner:
         self.memory = ""       # 用户以前告诉它的事，供规划器参考
         self.finder = None     # callable(名字, 盘符) → [(路径, 是不是文件夹), …]：在硬盘里找，find 命令用
         self.office_run = office.run
+        self.on_plan: Optional[Callable[[str, str], None]] = None   # 动手之前先报：准备做什么、会不会影响他手上的事
         self.on_step: Optional[Callable[[str, bool], None]] = None   # 每做一步报一声（几个字, 是不是还在进行），悬浮窗用；不设就不报
         self.hold_s: Optional[float] = None     # 收不回来的操作先停几秒（见 guard.py）；None = 不过这一关
         self.on_hold: Optional[Callable[[str, float], None]] = None      # 开始倒数（要做什么, 几秒）；结束时报 ("", 0)
@@ -1400,7 +1401,7 @@ class DesktopRunner:
             self._msg_ask = (time.monotonic(), replace(got.want, app=app), tuple(got.options))
         if want.what:
             self._msg_last = (time.monotonic(), replace(want, app=app, who=got.name or want.who, nth=0 if got.name else want.nth), app, want)
-        rep.extra["message"] = {"ok": got.ok, "app": app}
+        rep.extra["message"] = {"ok": got.ok, "app": app, "draft": got.ok and "再发" in got.say}
         return ctx.finish()
 
     @staticmethod
@@ -1459,6 +1460,15 @@ class DesktopRunner:
         try:
             self.on_hold(what, seconds)
         except Exception:  # noqa: BLE001
+            pass
+
+    def about_to(self, cmd: ActionCommand, mode: ExecutionMode) -> None:
+        text = steps.words(cmd) if self.on_plan is not None and mode.executes and cmd.is_write else ""
+        if not text:
+            return
+        try:
+            self.on_plan(text, steps.effect(cmd))
+        except Exception:  # noqa: BLE001 展示用的
             pass
 
     def step(self, text: str, live: bool = False) -> None:
@@ -3834,6 +3844,7 @@ class _Ctx:
             box_like = target is not None and target.is_input or (cmd.label or "").rstrip().endswith("框")
             if cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and not box_like:     # 点输入框只多一条光标，看不出变化
                 self.r.aimer.clicked(self.frame, cmd.x, cmd.y, cmd.label or (target.name if target is not None else ""))
+            self.r.about_to(cmd, self.mode)
             if cmd.verb == "pick":
                 res = self._pick(cmd, target)
             else:

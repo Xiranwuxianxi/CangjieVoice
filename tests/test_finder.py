@@ -212,7 +212,7 @@ class FakeConfigBrain(unittest.TestCase):
         r = self.turn(b, "连着按几个键试试看")
         self.assertEqual(len(backend.log), 1)
         self.assertEqual(r["reply"], "")
-        self.assertEqual(self.turn(b, "停下")["reply"], "好，停了。")
+        self.assertTrue(self.turn(b, "停下")["reply"].startswith("停了。已经"))      # 说清做到哪了、留着什么
 
     def test_other_speech_does_not_stop_the_run(self):
         backend = FakeBackend(elements=[])

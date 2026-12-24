@@ -86,3 +86,45 @@ Tests: `test_finder.Searching.test_two_same_names_are_asked_and_answered` `test_
 ### 19. When the user speaks, it stops talking
 If interrupted while speaking, stop and listen first.
 Tests: `test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish`
+
+## Working together
+
+### 20. What it heard and what it will do are shown apart
+The window shows “heard …” (his words) and “about to …” (the next action) separately, before acting. When it can hear but not act (permission missing, no model, no agent attached) it says what is missing instead of just “listening”.
+Tests: `test_manners.Before.test_announced_before_it_happens` `test_manners.Hearing.test_says_when_it_hears_but_cannot_act`
+
+### 21. Give a word before touching what he is working on
+Before switching windows, changing the content in front of him or closing something, the window says so. A hint, not a dialog.
+Tests: `test_manners.Before.test_says_when_it_touches_what_he_is_doing`
+
+### 22. A correction changes only the wrong part
+“Not Wang Wei, Wang Wēi”: swap the recipient, keep everything else, never ask for the whole sentence again. If it was already sent, say so and ask before sending another. If the two sound identical, ask him to type it. Changing a time replaces the reminder just set.
+Tests: `test_manners.Fixing.test_only_the_wrong_part_changes` `test_manners.Fixing.test_the_rest_of_the_message_is_kept` `test_manners.Fixing.test_already_sent_is_said_and_asked` `test_manners.Fixing.test_same_sound_asks_him_to_write_it` `test_manners.Fixing.test_a_changed_time_replaces_the_reminder` `test_manners.Fixing.test_other_talk_is_not_a_correction`
+
+### 23. When unsure, lay out the candidates
+When several match, or none does but some are close, list the names so he can tap or say one; then carry on with the original request.
+Tests: `test_manners.Choosing.test_not_found_offers_what_is_near` `test_manners.Choosing.test_answer_goes_back_into_the_whole_sentence` `test_manners.Choosing.test_none_of_them_keeps_the_task` `test_manners.Choosing.test_buttons_match_the_question` `test_manners.Choosing.test_something_else_is_not_an_answer`
+
+### 24. Stop after repeated failure
+If the same thing fails three times, stop, say where it is stuck, and offer three ways on: do it himself, type it, or try again.
+Tests: `test_manners.GivingUp.test_stops_after_three_and_says_where`
+
+### 25. Name how it ended
+Done, partly done, stopped, needs you, or failed: exactly one of these, never a vague “OK”.
+Tests: `test_manners.Endings.test_each_ending_has_its_own_name`
+
+### 26. Stopping is not undoing
+“Stop” ends what is being said and done now. It then says how far it got and what stays, and mentions “undo” only when that would work.
+Tests: `test_manners.Endings.test_stopping_says_what_is_kept` `test_manners.Endings.test_nothing_done_yet_is_said_so` `test_manners.Window.test_stop_says_what_it_stopped`
+
+### 27. Buttons and typing never fail silently
+Typed text is cleared only once the service has it; otherwise it stays, with the reason. A button that had no effect says so. The mode shown is the one the service confirmed.
+Tests: `test_manners.Window.test_typed_words_survive_a_failure` `test_manners.Window.test_a_button_that_failed_says_so` `test_manners.Window.test_mode_changes_only_when_the_service_says_so`
+
+### 28. Stay out of the way
+Passing the mouse over it does not open it; resting does. It can be pinned open or kept folded.
+Tests: `test_manners.Window.test_opens_only_when_the_mouse_rests`
+
+### 29. First run: get one thing done
+No wall of settings: one step at a time, then have him say one sentence and get one thing done.
+Tests: `test_manners.FirstUse.test_hear_once_then_do_one_thing`

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import http.client
 import inspect
 import json
@@ -44,6 +45,7 @@ import coder  # noqa: E402
 import converse  # noqa: E402
 import dictation  # noqa: E402
 import finder  # noqa: E402
+import manners  # noqa: E402
 import pc  # noqa: E402
 import power  # noqa: E402
 import reminders  # noqa: E402
@@ -243,6 +245,9 @@ def _steps_said(acts) -> str:
     return "、".join(out[:5])
 
 
+GIVE_UP = 3             # 同一件事做到第几次还不对就停手
+FIX_TTL_S = 120         # 多久之内的“不是王伟，是王威”算在改刚才那件事
+_TRY_AGAIN = re.compile(r"(?:那|你|就|请|麻烦)*(?:再|重新|接着|继续)(?:试|来|弄|做|搞)(?:试|一?[次下遍回])*(?:看看|吧|呗)?[。.!！\s]*")
 STUCK_S = 3.0           # 请求发出去这么久还没回应，就算卡住了（平时 1 秒出头）
 RETRY_WINDOW_S = 90     # 多久之内的重复 / 抱怨算在说上一件事
 _COMPLAIN = re.compile(
@@ -687,7 +692,17 @@ class FastVoiceBrain:
         self._runner = None
         self._desktop_runner = desktop_runner
         self.on_step = lambda text, live=False: None      # 每做一步报一声，悬浮窗用
+        self.on_plan = lambda text, effect="": None       # 准备做什么（还没做），会不会影响他手上的事
+        self.on_outcome = lambda kind, note="", choices=(): None      # 这件事收在哪一种：完成 / 部分完成 / 已停止 / 需要你处理……
         self.on_hold = lambda what, seconds: None         # 收不回来的操作要做了，倒数几秒
+        self._last_report = None                          # 这一句动手的结果（秒通道、规划器都算）
+        self._did_now = False                             # 这一句真办了事，但不经过执行器（打开文件夹这类）
+        self._task: Optional[tuple] = None                # (时刻, 整句要求)：他接着纠正的就是这件事
+        self._pick: Optional[tuple] = None                # (时刻, 整句要求, 听成的名字, 候选)：等他挑一个
+        self._open: Optional[tuple] = None                # (时刻, 整句要求, 不对的名字)：他说都不是，等他说名字
+        self._gave_up: Optional[tuple] = None             # (时刻, 整句要求)：反复不成已经停手的那件
+        self._sent: Optional[tuple] = None                # (时刻, 收信人, 是不是真发出去了)
+        self._kept = ""                                   # 被叫停时，已经做了、留在那里的
         self._instant_router = None
         self._last_desktop_task = None
         self._previous_desktop_task = None
@@ -725,6 +740,7 @@ class FastVoiceBrain:
         self._exact = ""                                # 他刚打字写明的名字
         self.notes = dictation.Notes(self)              # 开了记事本，接着说的直接写进去
         self.typed = False                              # 这句是打字来的：字是准的，拿来对照刚才听错的
+        self._began, self._full, self._note_later, self._yours = -1e9, "", "", False
         self._name_asked: Optional[dict] = None         # 刚请他打字告诉我一个名字：{at, user, heard}
         self._names_asked: List[str] = []               # 这次开着已经问过的，不追着问
         self.on_screen: Tuple[str, ...] = ()            # 眼前的窗口、标签页、按钮叫什么（ScreenWords 报来的）
@@ -796,6 +812,7 @@ class FastVoiceBrain:
             text_first="page" if self.config.desktop_always else "auto",      # 先只发本机整理好的整页文字，不够用再给截图
         )
         self._desktop_runner.on_step = lambda text, live=False: self.on_step(text, live)
+        self._desktop_runner.on_plan = lambda text, effect="": self.on_plan(text, effect)
         self._desktop_runner.on_hold = lambda what, seconds: self.on_hold(what, seconds)
         self._desktop_runner.hold_s = self.config.hold_s
         self._desktop_runner.gives_way = self._desktop_runner.keeps_watching = True
@@ -1263,6 +1280,7 @@ class FastVoiceBrain:
 
     def _log_steps(self, text: str, reply: str, steps: str) -> None:
         self._attempts = [{"at": self.clock(), "user": text, "reply": reply, "steps": steps}]
+        self._did_now = True
 
     def _model(self, payload: dict, stop: Optional[threading.Event] = None) -> Iterator[str]:
         """按给定内容问一次模型，流式给出正文；stop 置位就立刻断开。"""
@@ -1691,6 +1709,8 @@ class FastVoiceBrain:
             return text, "", ""
         from desktop import phonetic
         hits = {heard.plain(x): x for x in (heard.pair(said, n, phonetic.table()) for n in self.on_screen) if x}
+        if 2 <= len(hits) <= 3 and not self._was_typed:
+            self._pick = (self.clock(), text, said, list(hits.values()))
         if len(hits) != 1:
             return text, "", ""
         right = next(iter(hits.values()))
@@ -1739,6 +1759,10 @@ class FastVoiceBrain:
         from desktop import phonetic
         offers = ask is not None and (re.search(r"搜|找|官网|下载|打开", ask[0]) is not None or heard.pair(who, rest, phonetic.table()) != "")
         third = retry and len(self._attempts) >= 2
+        close = manners.near(who, self.on_screen, phonetic.table()) if not retry and (lost or _NOT_CAUGHT.search(reply or "")) and not offers else []
+        if close:      # 没有一模一样的，但眼前有像的：摆出来让他挑，不用他把整句再说一遍
+            self._pick = (self.clock(), text, who, close)
+            return f"没看到「{who}」。{manners.which(close)}"
         if not (_NOT_CAUGHT.search(reply or "") or lost and (retry or not offers) or third and not _GOT_IT.search(reply or "")):
             return ""
         self._names_asked = (self._names_asked + [heard.plain(who)])[-20:]
@@ -1785,7 +1809,153 @@ class FastVoiceBrain:
         a = {"at": self.clock(), "user": text, "reply": reply, "steps": "，".join(steps)[:200], "acts": acts, "typed": text == self._typed_now}
         self._attempts = (self._attempts + [a])[-4:] if retry else [a]
 
+    # ------------------------------------------------ 纠错、候选、停手、收尾
+    def _again_with(self, task: str) -> str:
+        self._attempts, self._ask, self._asked = [], None, None      # 是新的一回，不算重复上次
+        self.typed = False
+        return task
+
+    def _ask_typed(self, task: str, wrong: str, line: str, say: Callable[[str], dict]) -> dict:
+        self._name_asked = {"at": self.clock(), "user": task, "heard": wrong}
+        if self.control_fn is not None:
+            with contextlib.suppress(Exception):
+                self.control_fn("ask_name", wrong)
+        return say(line)
+
+    def _meant(self, text: str, say_fn, record_fn, t0: float):
+        """他这句是不是在挑候选、改刚才那句里的一个词、叫我再试：是就换成一整句要求。返回要办的话；已经答完了返回结果。"""
+        from desktop import phonetic
+        s, now = text.strip(), t0
+        say = lambda line: self._answered(text, line, say_fn, record_fn, t0)
+        live = lambda x, ttl=60.0: x is not None and now - x[0] <= ttl
+        pick, self._pick = self._pick, None
+        opened, self._open = self._open, None
+        gave, self._gave_up = self._gave_up, None
+        if live(pick):
+            _, task, wrong, options = pick
+            if re.fullmatch(r"(?:不用|算了|不发|先不|不要|取消|没事)(?:发|了|吧|找|弄|，|,)*[。.!！\s]*", s) or not wrong and manners.is_no(s):
+                return say("好，不弄了。")
+            got = manners.pick(options, s, phonetic.table())
+            if got:
+                if wrong and heard.pair(wrong, got, phonetic.table()):
+                    self._learn_name(heard=wrong, word=got)
+                return self._again_with(task.replace(wrong, got, 1) if wrong else got)
+            if got == "":
+                self._open = (now, task, wrong)
+                return say("好，都不是。那它叫什么？说名字就行。")
+        if live(opened) and heard.is_name(re.sub(r"^(?:是|叫|就是)(?=.{2})", "", s.rstrip("。.!！ "))) and converse.route(s) != "talk":
+            name = re.sub(r"^(?:是|叫|就是)(?=.{2})", "", s.rstrip("。.!！ "))
+            return self._again_with(opened[1].replace(opened[2], name, 1) if opened[2] else name)
+        if live(gave, 180.0) and _TRY_AGAIN.fullmatch(s):
+            return self._again_with(gave[1])
+        waits = getattr(self._desktop_runner or self._runner, "awaiting", None)
+        busy_asking = self._ask is not None or self._sure is not None or self._sure_pc is not None or callable(waits) and waits(text) is True
+        if self._asked is not None and not busy_asking and now - self._asked[0] <= ASKED_TTL_S and manners.is_no(s) and _ASKED_DO.search(self._asked[1]):
+            before = self._asked[2]
+            self._asked, self._open = None, (now, before, heard.name_in(before))
+            return say("好，没动。你要的是哪个？说名字就行。")
+        fixed = manners.fix(self._task[1], s, phonetic.table()) if live(self._task, FIX_TTL_S) and self.config.desktop_enabled else None
+        if fixed is None:
+            return text
+        if not fixed.task:
+            return self._ask_typed(self._task[1], fixed.wrong, "这两个听着一样。你打字写一下是哪个，别的都不变。", say)
+        if _DICTATE.search(self._task[1]) and not chatting.parse(self._task[1]):
+            return self._again_with(f"把刚写的「{fixed.wrong}」改成「{fixed.right}」，别的字不动")
+        if self.reminders is not None and getattr(self.reminders, "take_back", None) is not None:
+            from reminders import parse as is_reminder
+            if is_reminder(self._task[1], time.time()) is not None:
+                self.reminders.take_back()
+        self.on_plan(f"只改这一处：{fixed.right}", "")
+        sent = self._sent if live(self._sent, FIX_TTL_S) else None
+        if sent is not None and chatting.parse(fixed.task) is not None and chatting.parse(self._task[1]) is not None:
+            for r in (self._desktop_runner, self._runner):      # 换了个人（或者换了内容），不是同一条又发一遍
+                if r is not None and getattr(r, "_msg_last", None) is not None:
+                    r._msg_last = None
+            if sent[2]:
+                self._pick = (now, fixed.task, "", [fixed.task])
+                return say(f"刚才那条已经发给{sent[1] or fixed.wrong}了，我撤不回来。还要再发给{fixed.right}吗？")
+            self._note_later = f"{sent[1] or fixed.wrong}那边打好的字还在，没发出去"
+        return self._again_with(fixed.task)
+
+    def _stop_trying(self, text: str, say_fn, record_fn, t0: float) -> dict:
+        """同一件事试了几次都没成：停手，说清卡在哪、他能怎么接手。"""
+        first, last = self._attempts[0]["user"], self._attempts[-1]
+        said = re.sub(r"[。.!！\s]+$", "", str(last.get("reply") or ""))
+        did = _steps_said(last.get("acts") or [])
+        where = said if said and _FAILED.search(said) and len(said) <= 24 else f"{did}之后没变成你要的样子" if did else "一直没找到你说的那个"
+        n = len(self._attempts)
+        self._attempts, self._gave_up = [], (t0, first)
+        self._yours = True
+        return self._answered(text, f"试了{'两三四五'[min(n, 5) - 2]}次都没成，我先停手。卡在：{where}。你点一下，或者打字写清楚。", say_fn, record_fn, t0)
+
+    def _choices(self, reply: str) -> List[dict]:
+        """我问了一句，他点一下就能答的那几个。"""
+        both = lambda items: [{"label": str(x)[:16], "say": str(x)} for x in items]
+        yes_no = [{"label": "是", "say": "是的"}, {"label": "不是", "say": "不是"}]
+        if self._pick is not None:
+            if len(self._pick[3]) == 1:
+                return yes_no
+            return both(self._pick[3]) + [{"label": "都不是", "say": "都不是"}]
+        if self._ask is not None and len(self._ask.options) > 1:
+            return both("第一个 第二个 第三个".split()[:len(self._ask.options)])
+        waiting = getattr(self._desktop_runner or self._runner, "_msg_ask", None)
+        if isinstance(waiting, tuple) and len(waiting) == 3 and len(waiting[2]) > 1:
+            return both(waiting[2][:3]) + [{"label": "都不是", "say": "不是"}]
+        named = re.findall(r"「([^」]{1,20})」", reply)
+        if len(named) > 1 and re.search(r"还是|哪", reply):
+            return both(dict.fromkeys(named[-3:]))
+        if self._sure_pc is not None or self._sure is not None:
+            return [{"label": "是，做吧", "say": "是的"}, {"label": "先不要", "say": "不用了"}]
+        return yes_no if re.search(r"(?:吗|吧|对不对|是不是[^？?]*|要不要[^？?]*|[^什怎多]么)[？?]\s*$", reply) else []
+
+    def _settle(self, text: str, res: dict) -> None:
+        """这句话办完了：算哪一种结果，告诉悬浮窗。"""
+        rep = self._last_report if self._last_report is not None else self._instant_report
+        did, reply = manners.did(rep), str(res.get("reply") or "")
+        stopped = getattr(rep, "stopped", False) is True
+        note, self._note_later = self._note_later, ""
+        if stopped:
+            acts = _steps_said([(r.command.verb, str(r.command.label or r.command.text or "+".join(r.command.keys or ()))) for r in did])
+            note = f"已经{acts}，留着没动" if acts else "还没动手"
+            self._kept = f"停了。{note}。" + ("要去掉就说撤销。" if did and did[-1].command.verb == "type" else "") if acts else ""
+            if self._dropped[0] > self._began:
+                return      # 是他又说了件新的，不是叫停
+        msg = (getattr(rep, "extra", None) or {}).get("message") if isinstance(getattr(rep, "extra", None), dict) else None
+        if isinstance(msg, dict):
+            who = chatting.parse(text)
+            self._sent = (self.clock(), who.who if who is not None else "", bool(msg.get("ok")) and not msg.get("draft"))
+        yours, self._yours = self._yours, False
+        kind = manners.YOURS if yours else manners.judge(reply, bool(did) or self._did_now, stopped)
+        if res.get("noted") or not kind:
+            return
+        if kind != manners.STOPPED and len(text) >= 4 and not res.get("silent"):
+            self._task = (self.clock(), text)
+        choices = self._choices(reply) if kind == manners.ASK else \
+            [{"label": "我来点", "do": "mine"}, {"label": "打字写", "do": "type"}, {"label": "再试一次", "say": "再试一次"}] if yours else \
+            [{"label": "打字写", "do": "type"}, {"label": "再试一次", "say": text}] if kind == manners.FAILED else []
+        self.on_outcome(kind, note, choices)
+
     def handle_turn(
+        self,
+        user_text: str,
+        say_fn: Callable[[str, bool, bool], dict],
+        record_fn: Optional[Callable[[str], None]] = None,
+        is_interrupted: Optional[Callable[[], bool]] = None,
+        on_clause: Optional[Callable[[str], None]] = None,
+    ) -> dict:
+        """听他一句话，办完，说清收在哪一步。"""
+        self._began = t0 = self.clock()
+        self._last_report = self._instant_report = None
+        self._did_now = False
+        text = self._meant(user_text, say_fn, record_fn, t0)
+        res = text if isinstance(text, dict) else self._turn(text, say_fn, record_fn, is_interrupted, on_clause)
+        try:
+            self._settle(user_text if isinstance(text, dict) else self._full or text, res)
+        except Exception as e:  # noqa: BLE001 —— 只是展示和记账，不能让办好的事变成“出错了”
+            print(f"收尾没记上：{type(e).__name__}: {e}", flush=True)
+        return res
+
+    def _turn(
         self,
         user_text: str,
         say_fn: Callable[[str, bool, bool], dict],
@@ -1815,11 +1985,12 @@ class FastVoiceBrain:
                                "total_ms": round((self.clock() - t0) * 1000.0, 1), "clauses": []}
             user_text = text_in = noted[1]
         user_text = finder.join_letters(user_text) if not _DICTATE.search(user_text) else user_text
-        self._hearing = text_in
+        self._hearing = self._full = text_in
         user_text = self._filled_in(_neat(user_text)) if not _DICTATE.search(user_text) else user_text
         if self.clock() - self._halted < 8 and _HALT.fullmatch(user_text.strip()):
             self._halted = -1e9
-            return self._answered(user_text, "好，停了。", say_fn, record_fn, t0)
+            kept, self._kept = self._kept, ""
+            return self._answered(user_text, kept or "好，停了。", say_fn, record_fn, t0)
         last_task = self._last_desktop_task
         short_text = user_text.strip().rstrip("。.!！?？~～").rstrip()
         follow = bool(
@@ -1848,9 +2019,13 @@ class FastVoiceBrain:
             opened_note = (f"[他刚打字写明了：名字就是「{exact}」，一个字都不会错。窗口、标签页、屏幕上没有写着它的，就是没有开着："
                            "绝不要切到或点开别的来顶替，去网上搜它，或者直接说没看到]")
         retry = "" if opened_note or agreed else self._retry_note(user_text, t0)
+        if retry and not messaging and len(self._attempts) >= GIVE_UP:
+            return self._stop_trying(user_text, say_fn, record_fn, t0)
         swapped: tuple = ()
         if not agreed and not messaging and self.config.desktop_enabled:
             user_text, *swapped = self._sounds_like(user_text)      # 名字字不对、读音对得上眼前的：就是它
+            if self._pick is not None:      # 读音对得上的不止一个：别替他挑
+                return self._answered(user_text, manners.which(self._pick[3]), say_fn, record_fn, t0)
         self._instant_report = None
         chat_ok = self.config.desktop_always and bool(self.config.base_url and self.config.api_key)
         kind = converse.route(user_text, t0 - self._talked[0], self._talked[1]) if chat_ok and not retry else ""
@@ -1943,7 +2118,7 @@ class FastVoiceBrain:
                         elif hasattr(runner, "router"):
                             runner.router = None
                             use_planner = True
-                    report = runner.run(target, **kwargs)
+                    report = self._last_report = runner.run(target, **kwargs)
                 finally:
                     self._acting = False
                     still.cancel()
@@ -2325,6 +2500,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                 own.close()
 
         brain.on_hold = holding
+        brain.on_plan = lambda text, effect="": todo.put(("plan", {"text": text, "effect": effect}))
+        brain.on_outcome = lambda kind, note="", choices=(): todo.put(("outcome", {"kind": kind, "note": note, "choices": list(choices)}))
     words = ScreenWords(brain, lambda w: client.call("/control", {"action": "words", "value": w}, timeout=5.0)) if cfg.desktop_enabled else None
     if words is not None:
         words.start()

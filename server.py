@@ -763,12 +763,34 @@ class VoiceService:
             s = "thinking"
         else:
             s = "idle"
-        return {"brain_mode": self.settings.get("brain_mode"), "state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
+        return {"brain_mode": self.settings.get("brain_mode"), "limit": self.limit(), "state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
                 "listening": listening, "pending": self._queue_for_active_mode().qsize(), "full_duplex": self.full_duplex,
                 "aec": bool(self.aec), "session_id": self.history.session_id,
                 "media_duck": self.ducker.status(),
                 "tts": getattr(self.voice, "engine_name", getattr(self.a, "tts", "")),
                 "volume": round(self.volume, 2), "volume_pct": round(self.volume * 100)}
+
+    def limit(self) -> str:
+        """听得见，可是还不能照着做：差在哪。都齐了是空串（“在听”和“会动手”是两回事，得让他看得出来）。"""
+        if not self._is_direct_mode():
+            return "" if self.listeners else "听得到，还没有程序来接活"
+        if not self._direct_brain_alive() and not self.listeners.get(DIRECT_AGENT):
+            return "听得到，动手的部分没在运行"
+        at, was = getattr(self, "_limit", (-1e9, ""))
+        if time.monotonic() - at < 5.0:
+            return was
+        why = ""
+        try:
+            ep = self.settings.endpoint_for("chat")
+            if not (ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none")):
+                why = "听得到，还没接模型：只会做简单的事"
+            elif sys.platform == "darwin" and not getattr(self.a, "no_mic", False):
+                got = first_run.permissions()
+                why = "听得到，还不能替你点和打字：差“辅助功能”" if not got.get("ax", True) else "听得到，还看不见屏幕：差“屏幕录制”" if not got.get("screen", True) else ""
+        except Exception:  # noqa: BLE001 —— 查不出来就不乱说
+            why = ""
+        self._limit = (time.monotonic(), why)
+        return why
 
     def emit_state(self):
         self.emit("state", **self.state())
@@ -1871,8 +1893,13 @@ class VoiceService:
         elif action == "toggle_listen":
             self.set_listening(self.muted)
         elif action == "stop":
+            talking = bool(self.speaking_agent)
+            doing = self._is_direct_mode() and self._direct_brain_alive() and not self.listeners.get(DIRECT_AGENT)
+            waiting = self._queue_for_active_mode().qsize()
             self.trigger_interrupt("", grace=0.0)  # 按钮急停：不等用户接着说话
             self.emit("halt")                      # 正在动手的也停
+            self.emit_state()
+            return {**self.state(), "ok": True, "stopped": {"talking": talking, "doing": doing, "waiting": waiting}}
         elif action == "mode":
             self.mode = "ptt" if value == "ptt" else "vad"
         elif action == "media_duck":
@@ -1935,6 +1962,18 @@ class VoiceService:
             text = str(v.get("text") or "").strip()[:24]
             if text:
                 self.emit("step", text=text, live=bool(v.get("live")), s=round(max(0.0, time.perf_counter() - self.turn_at), 1))
+            return {"ok": True}
+        elif action == "plan":      # 动手之前：准备做什么、会不会切窗口或改眼前的文档
+            v = value if isinstance(value, dict) else {}
+            text = str(v.get("text") or "").strip()[:28]
+            if text:
+                self.emit("plan", text=text, effect=str(v.get("effect") or "")[:16])
+            return {"ok": True}
+        elif action == "outcome":      # 这件事收在哪一种；要他选的，把候选也带上
+            v = value if isinstance(value, dict) else {}
+            if v.get("kind") in ("done", "part", "stopped", "yours", "failed", "ask"):
+                picks = [{k: str(c[k])[:200 if k == "say" else 16] for k in ("label", "say", "do") if c.get(k)} for c in (v.get("choices") or [])[:4] if isinstance(c, dict)]
+                self.emit("outcome", kind=v["kind"], note=str(v.get("note") or "")[:120], choices=picks)
             return {"ok": True}
         elif action == "hold":      # 收不回来的操作要做了：悬浮窗倒数，能点停；秒数为 0 表示倒数完了
             v = value if isinstance(value, dict) else {}

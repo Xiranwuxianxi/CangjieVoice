@@ -118,6 +118,7 @@ class Reminders:
         self.file, self.clock = Path(file) if file else path(), clock
         self._lock = threading.Lock()
         self.items: List[dict] = []
+        self.last: Optional[dict] = None      # 刚定的那个：他说“不对，是九点”，换掉的就是它
         self.waiting: Optional[Tuple[float, str]] = None      # 问了“几点提醒你”，等他说时间
         try:
             self.items = [x for x in json.loads(self.file.read_text("utf-8")) if isinstance(x, dict) and x.get("at")]
@@ -155,8 +156,19 @@ class Reminders:
             return "什么时候提醒你？"
         with self._lock:
             self.items.append({"at": at, "what": what, "every": every})
+            self.last = self.items[-1]
             self._save()
         return f"好，{say_when(at, now, every)}{'提醒你' + what if what else '叫你'}。"
+
+    def take_back(self) -> bool:
+        """刚定的那个不算了（他在改时间，要重新定一个）。"""
+        with self._lock:
+            last, self.last = self.last, None
+            if last is None or last not in self.items:
+                return False
+            self.items = [x for x in self.items if x is not last]
+            self._save()
+        return True
 
     def _cancel(self, what: str, every: bool) -> str:
         with self._lock:

@@ -15,6 +15,18 @@ def _name(text: str, limit: int = 10) -> str:
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
+def effect(cmd: ActionCommand) -> str:
+    """这一步会不会影响他手上的事：要切窗口、要改眼前的文档。不影响的返回空串。"""
+    v = cmd.verb
+    if v in ("open", "go", "minimize", "restore"):
+        return "会切换窗口"
+    if v == "close":
+        return "会关掉它"
+    if v in ("type", "office") or v == "press" and cmd.keys and cmd.keys[-1] in ("backspace", "delete", "v", "x", "z") and (len(cmd.keys) > 1 or cmd.keys[-1] in ("backspace", "delete")):
+        return "会改动眼前的内容"
+    return ""
+
+
 def words(cmd: ActionCommand) -> str:
     """认不出或不值得说的返回空串。"""
     v, name = cmd.verb, _name(cmd.label)

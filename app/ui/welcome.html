@@ -31,21 +31,13 @@
 </style>
 </head>
 <body>
-<h1 id="title">两件事，做完就能用</h1>
-<p class="lead" id="lead">开权限、贴密钥，先做哪件都行。</p>
+<h1 id="title">马上就好</h1>
+<p class="lead" id="lead">正在看还差什么。</p>
 
 <div class="end" id="end" hidden>
   <ul><li>“打开微信”“电脑声音小一点”“把这段翻译成英文”</li><li>你和别人聊天、讲解录屏时，它不会插话</li><li>不想让它听：点菜单栏的话筒，或按 ⌃⌥空格。再按一次又打开</li></ul>
   <button class="main" id="begin">开始用</button>
 </div>
-
-<section>
-  <h2>语音模型 <span class="state" id="modelState"></span></h2>
-  <p id="modelText">已经自动开始下载，不用管它，下面两件可以先做。只下载一次；以后听和说都在这台电脑上完成，声音不会上传。</p>
-  <div class="bar" id="bar" hidden><i></i></div>
-  <div class="msg" id="modelMsg" role="status"></div>
-  <button id="retry" hidden>重试</button>
-</section>
 
 <section id="sPerm" hidden>
   <h2>允许它听和操作 <span class="state" id="permState"></span></h2>
@@ -54,7 +46,7 @@
   <p class="hint" id="lateHint" hidden>开关已经打开了，重开一次就生效。 <button class="main" id="again">帮我重开</button></p>
 </section>
 
-<section>
+<section id="sKey">
   <h2>接一个模型 <span class="state" id="keyState"></span></h2>
   <div class="saved" id="saved" hidden><p>密钥已经存在这台电脑里，重开、更新都不用再贴。</p><button id="change">换一个</button></div>
   <div id="form" hidden>
@@ -64,6 +56,14 @@
   <div class="key"><input id="key" type="password" placeholder="贴上 API Key" aria-label="API Key" autocomplete="off" spellcheck="false"><button class="main" id="go">连接</button></div>
   </div>
   <div class="msg" id="keyMsg" role="status"></div>
+</section>
+
+<section id="sModel">
+  <h2>语音模型 <span class="state" id="modelState"></span></h2>
+  <p id="modelText">已经自动开始下载，不用管它。只下载一次；以后听和说都在这台电脑上完成，声音不会上传。</p>
+  <div class="bar" id="bar" hidden><i></i></div>
+  <div class="msg" id="modelMsg" role="status"></div>
+  <button id="retry" hidden>重试</button>
 </section>
 
 <script>
@@ -78,8 +78,11 @@ function drawTop(r) {
   if (Object.values(r.permissions || {}).some((v) => !v)) left.push("开权限");
   if (!r.key.ok) left.push("贴密钥");
   if (!r.models.ready) left.push("等语音模型下好");
-  $("title").textContent = r.done ? "都好了，直接说话就行" : left.length === 1 ? `还差一件：${left[0]}` : left.length === 2 ? "两件事，做完就能用" : "三件事，做完就能用";
-  $("lead").textContent = r.done ? "比如这样说：" : left.length > 1 ? left.join("、") + "，先做哪件都行。" : r.key.ok ? "密钥已经存好了，不用再贴。" : "做完就能用。";
+  // 一次只摆一件：先让它能听能动，再贴密钥；模型自己在后面下
+  const now = r.done ? "" : Object.values(r.permissions || {}).some((v) => !v) ? "sPerm" : !r.key.ok ? "sKey" : "sModel", todo = left.filter((x) => x !== "等语音模型下好").length;
+  $("sPerm").hidden = now !== "sPerm"; $("sKey").hidden = !(r.done || now === "sKey" || changing); $("sModel").hidden = r.done || now === "sPerm" && r.models.ready;
+  $("title").textContent = r.done ? "都好了，直接说话就行" : now === "sPerm" ? "先让它听得见、动得了手" : now === "sKey" ? "再接一个会想事的模型" : "马上就好";
+  $("lead").textContent = r.done ? "点“开始用”，跟它说一句，再让它做成一件事。" : now === "sModel" ? "正在下语音模型，下完就能用。" : todo > 1 ? "两步里的第一步。" : "最后一步。";
   $("end").hidden = !r.done; $("begin").textContent = muted ? "打开收音，开始用" : "开始用";
   $("saved").hidden = !r.key.ok || changing; $("form").hidden = r.key.ok && !changing;
   $("change").textContent = "换一个";
@@ -88,7 +91,6 @@ const mb = (n) => Math.round(n / 1e6);
 
 function drawPerms(p, late) {
   const names = Object.keys(PERMS).filter((k) => k in p);
-  $("sPerm").hidden = !names.length;
   const left = names.filter((k) => !p[k]).length, sig = JSON.stringify([p, late]);
   $("permState").textContent = left ? left === late.length ? "重开一次就好" : `还差 ${left} 个` : "都有了"; $("permState").className = "state" + (left ? "" : " ok");
   $("permHint").hidden = !(asked && left > late.length); $("lateHint").hidden = !late.length; $("again").disabled = busy || leaving;      // 正在连模型时重开，刚贴的密钥就白贴了
