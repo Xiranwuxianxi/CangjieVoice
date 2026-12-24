@@ -1381,11 +1381,12 @@ class WindowsBackend(DesktopBackend):
             stuck = self._text_box()
             # 带上按键的位置码：不少网页播放器认的是它（event.code），不带的话按空格、方向键它都没反应
             seq = [self._key(vk, self.w.user32.MapVirtualKeyW(vk, 0), fl) for vk, fl in key_sequence(cmd.keys)]
-            if "alt" in cmd.keys and "tab" in cmd.keys:      # 一眨眼就松开，系统来不及换窗口
-                self._send(seq[:len(seq) // 2])
-                time.sleep(0.12)
-                seq = seq[len(seq) // 2:]
+            was = self.front_hwnd() if tuple(cmd.keys) == ("alt", "tab") else 0
             self._send(seq)
+            if was and not self._until(lambda: self.front_hwnd() not in (0, was), 0.5):      # 按了没换成（云端真机上常这样）：自己把后面那个拿上来
+                behind = next((w for w in getattr(self.scene(), "windows", []) if not w.minimized and w.hwnd != was), None)
+                if behind is None or not self.bring_to_front(behind.hwnd):
+                    raise OSError("没有别的窗口可以换")
             if stuck and "win" not in cmd.keys and "alt" not in cmd.keys:
                 self._push_keys(3)
             return "SendInput press " + "+".join(cmd.keys)

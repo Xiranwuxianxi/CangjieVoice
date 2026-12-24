@@ -1354,7 +1354,7 @@ class DesktopRunner:
     def _media_state(self, proc: str):
         """(是否在播 True/False/None=未知, 在播的 SMTC 会话或 None)。"""
         sessions = self._media_sessions()
-        mine = [x for x in (sessions or []) if _media_hint(proc) and _media_hint(proc) in x.app.lower()]
+        mine = [x for x in (sessions or []) if (_media_hint(proc) in x.app.lower() if _media_hint(proc) else not proc and not x.app)]      # 有的软件不报自己叫什么
         p = playing_session(mine) if mine else None
         if p is not None:
             return True, p

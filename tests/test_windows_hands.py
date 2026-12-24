@@ -76,6 +76,14 @@ class QuietVideo(unittest.TestCase):
         page = Page(False, CAT)
         self.assertEqual((tell(page, "播放", sessions=[MediaSession("MSEdge", "Playing", "猫咪日常")])[0], page.presses), (["在播了。"], 0))
 
+    def test_a_player_that_does_not_give_its_name(self):
+        page, p = Page(True, CAT), FakePlanner([])
+        r = DesktopRunner(page, planner=p, mode="drive", input_guard_ms=0)
+        st = [MediaSession("", "Playing", "猫咪日常_哔哩哔哩_bilibili")]
+        r.media = types.SimpleNamespace(disabled=False, sessions=lambda: list(st), play=lambda *_: False, pause=lambda *_: st.__setitem__(0, MediaSession("", "Paused", st[0].title)) or True)
+        r.audible = lambda _proc: None
+        self.assertEqual((r.run("暂停").done, page.presses, p.requests), ("暂停了。", 0, []))
+
     def test_space_is_not_typed_into_a_box(self):
         page = Page(True, box=True)
         tell(page, "暂停")
@@ -113,8 +121,15 @@ class Keys(unittest.TestCase):
             b._drive_now(ActionCommand(verb="press", keys=("space",)))
             self.assertEqual(sent, [[(0x20, 57, 0), (0x20, 57, 2)]])
             sent.clear()
-            b._drive_now(ActionCommand(verb="press", keys=("alt", "tab")))      # 按住一会儿才松
-            self.assertEqual(sent, [[(0x12, 56, 0), (0x09, 15, 0)], [(0x09, 15, 2), (0x12, 56, 2)]])
+            # 按了没换成：自己把后面那个窗口拿上来；没有别的窗口就不说换过去了
+            windows, raised = [types.SimpleNamespace(hwnd=h, minimized=m) for h, m in ((1, False), (2, True), (3, False))], []
+            b.front_hwnd, b._until = lambda: raised[-1] if raised else 1, lambda ok, _wait: ok()
+            b.scene, b.bring_to_front = lambda: types.SimpleNamespace(windows=windows), lambda h: raised.append(h) or True
+            b._drive_now(ActionCommand(verb="press", keys=("alt", "tab")))
+            self.assertEqual((len(sent), raised), (1, [3]))
+            del windows[1:], raised[:]
+            with self.assertRaises(OSError):
+                b._drive_now(ActionCommand(verb="press", keys=("alt", "tab")))
 
 
 class Quit(unittest.TestCase):
@@ -255,7 +270,7 @@ class NamedInFront(unittest.TestCase):
 
 class Administrator(unittest.TestCase):
     def test_only_a_stronger_window_shuts_me_out(self):
-        for me, it, want in ((0x2000, 0x3000, True), (0x2000, 0x10000, True), (0x2000, 0x2000, False), (0x2000, 0x1000, False), (0x3000, 0x10000, False), (0x2000, None, False), (None, 0x3000, False)):
+        for me, it, want in ((0x2000, 0x3000, True), (0x2000, 0x2000, False), (0x2000, 0x1000, False), (0x3000, 0x10000, False), (0x2000, None, False), (None, 0x3000, False)):
             with mock.patch.dict(winapps._mine, {"me": me}, clear=True):
                 self.assertEqual(winapps.above_me(987654, lambda _p: it), want, (me, it))
 

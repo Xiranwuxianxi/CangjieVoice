@@ -121,7 +121,7 @@ def ask_out(pids: Iterable[int], wait: float = 4.0) -> bool:
 # ---------------------------------------------------------------- 管理员身份的窗口：系统不许普通程序替它按键
 
 def _level(pid: int) -> Optional[int]:
-    """这个进程的权限高低（普通 0x2000，管理员 0x3000）；0x10000 = 系统连看都不让看；None = 说不准。"""
+    """这个进程的权限高低（普通 0x2000，管理员 0x3000）；None = 说不准（系统不让看的也算）。"""
     k, a = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
     k.OpenProcess.restype, k.OpenProcess.argtypes, k.CloseHandle.argtypes = VP, [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong], [VP]
     a.OpenProcessToken.argtypes, a.GetTokenInformation.argtypes = [VP, ctypes.c_ulong, VP], [VP, ctypes.c_int, VP, ctypes.c_ulong, VP]
@@ -132,7 +132,7 @@ def _level(pid: int) -> Optional[int]:
         return None
     try:
         if not a.OpenProcessToken(h, 0x0008, ctypes.byref(token)):
-            return 0x10000 if ctypes.get_last_error() == 5 else None
+            return None
         buf = ctypes.create_string_buffer(256)
         if not a.GetTokenInformation(token, 25, buf, 256, ctypes.byref(n)):
             return None
