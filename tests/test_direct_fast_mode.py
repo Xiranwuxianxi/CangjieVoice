@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 import av  # noqa: E402
 os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))  # 测试不写进真实对话记录
 import fast_chat  # noqa: E402
+import heard  # noqa: E402
 import server  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import DeepSeekFlashPlanner, FakePlanner  # noqa: E402
@@ -196,7 +197,7 @@ class HotwordTests(unittest.TestCase):
             store = SettingsStore(path)
             store.update({"hotwords": {"廖云": "药灵"}})
             self.assertEqual(SettingsStore(path).get("hotwords"), {"廖云": "药灵"})
-            for invalid in ({"": "a"}, {"a": ""}, {"x": 1}, {str(i): "a" for i in range(201)}):
+            for invalid in ({"": "a"}, {"a": ""}, {"x": 1}, {str(i): "a" for i in range(heard.MAX_KEEP + 1)}):
                 with self.assertRaises(SettingsError):
                     store.update({"hotwords": invalid})
 

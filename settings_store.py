@@ -29,6 +29,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
+from heard import MAX_KEEP
+from wordbook import PACKS
+
 SCHEMA_VERSION = 1
 WIRE_FORMATS = ("openai_chat", "openai_responses", "anthropic", "gemini", "custom_http")
 THINKING_MODES = ("off", "on")
@@ -96,6 +99,7 @@ def default_settings() -> Dict[str, Any]:
     return {
         "version": SCHEMA_VERSION,
         "hotwords": {},
+        "word_packs": [],
         "brain_mode": "direct",
         "attention": "requests",
         "active_profile": "",
@@ -113,12 +117,18 @@ class SettingsError(ValueError):
 
 
 def _validate_hotwords(value):
-    if not isinstance(value, dict) or len(value) > 200:
-        raise SettingsError("hotwords 必须是最多 200 条的对象")
+    if not isinstance(value, dict) or len(value) > MAX_KEEP:
+        raise SettingsError(f"hotwords 必须是最多 {MAX_KEEP} 条的对象")
     if any(not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
            for k, v in value.items()):
         raise SettingsError("hotwords 的键和值都必须是非空字符串")
     return {k.strip(): v.strip() for k, v in value.items()}
+
+
+def _validate_packs(value) -> list:
+    if not isinstance(value, (list, tuple)) or any(p not in PACKS for p in value):
+        raise SettingsError(f"word_packs 只能是这几个里的：{', '.join(PACKS)}")
+    return [p for p in PACKS if p in value]
 
 
 def apply_hotwords(text, hotwords):
@@ -427,6 +437,8 @@ def _normalize(data: Any) -> Dict[str, Any]:
         base["hotwords"] = _validate_hotwords(data.get("hotwords", {}))
     except SettingsError:
         pass
+    if isinstance(data.get("word_packs"), list):      # 以后去掉了哪个词包，也不影响别的设置
+        base["word_packs"] = [p for p in PACKS if p in data["word_packs"]]
     if isinstance(data.get("instant_reflex"), dict):
         try:
             base["instant_reflex"]["enabled"] = _as_bool(data["instant_reflex"].get("enabled", True), "instant_reflex.enabled")
@@ -550,7 +562,7 @@ class SettingsStore:
             raise SettingsError("配置更新必须是 JSON 对象")
         patch = dict(patch)
         top_clear = patch.pop("clear_api_key", None)
-        unknown = sorted(set(patch) - {"brain_mode", "attention", "hotwords", "chat", "desktop", "smart_ack", "instant_reflex", "preferences", "active_profile", "version",
+        unknown = sorted(set(patch) - {"brain_mode", "attention", "hotwords", "word_packs", "chat", "desktop", "smart_ack", "instant_reflex", "preferences", "active_profile", "version",
                                        "profiles"})
         if unknown:
             raise SettingsError(f"未知配置项：{', '.join(unknown)}")
@@ -566,6 +578,8 @@ class SettingsStore:
                 new["attention"] = patch["attention"]
             if "hotwords" in patch:
                 new["hotwords"] = _validate_hotwords(patch["hotwords"])
+            if "word_packs" in patch:
+                new["word_packs"] = _validate_packs(patch["word_packs"])
             if patch.get("instant_reflex") is not None:
                 reflex = _as_dict(patch["instant_reflex"], "instant_reflex")
                 if set(reflex) - {"enabled"}:

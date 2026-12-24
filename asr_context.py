@@ -110,11 +110,16 @@ def settle(text: str, sure: List[Tuple[str, float]], words, table) -> str:
     han = [i for i, c in enumerate(text) if _HAN.match(c)]
     if not table or len(han) != len(sure) or any(text[i] != c for i, (c, _) in zip(han, sure)):
         return text              # 对不上号就别猜
+    weak = [k for k, (_, p) in enumerate(sure) if p <= UNSURE]
+    if not weak:
+        return text              # 每个字都听准了：登记了上千个词也不用挨个看
     out, taken = list(text), set()
     for w in sorted({w for w in words if 2 <= len(w) <= 8 and _HAN.fullmatch(w)}, key=len, reverse=True):
         if w in text:
             continue
-        for k in range(len(han) - len(w) + 1):
+        for k in range(max(0, weak[0] - len(w) + 1), min(len(han) - len(w), weak[-1]) + 1):
+            if not any(k <= x < k + len(w) for x in weak):
+                continue
             at = han[k:k + len(w)]
             if at[-1] - at[0] != len(w) - 1 or taken & set(at):
                 continue

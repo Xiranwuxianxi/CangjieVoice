@@ -161,12 +161,25 @@ class SenseVoiceAsr(_SherpaOffline):
         return {"engine": self.name, "lang": self.lang}
 
 
+def _english(words) -> tuple:
+    return tuple(w for w in dict.fromkeys(words) if re.search("[A-Za-z]{3}", w))
+
+
+def _new_word(before: str, after: str, words) -> bool:
+    """after 里有没有 before 里没有的、这份名单里的词。"""
+    a, b = heard.plain(before), heard.plain(after)
+    return a != b and any(w in b and w not in a for w in map(heard.plain, words))
+
+
 class XAsr(_SherpaOffline):
     """X-ASR zipformer（中英）+ 热词。实测同一批中英混说录音：英文词 155/179，SenseVoice 105/179；中文持平，单句约快三成。"""
 
     name = "local_xasr"
     THREADS_MAX = 2       # 再多几乎不快（四个真核上 99 → 91 毫秒），电脑正忙时最慢的那几句反而慢一大截；把握分偶尔有出入，错字总数一样
     HOTWORDS_SCORE = 2.0  # 再高会把普通中文硬听成名单里的英文名
+    _more: tuple = ()                                   # 设置里打开的词包
+    _hot_more, _homo_more, _keep = "", None, None
+    _names: tuple = asr_names.COMMON_NAMES              # 听歪的英文名往哪些名字上改：常用的，加上他自己登记的
 
     def __init__(self, threads: int = 2, lang: str = "auto"):
         self.lang = lang
@@ -193,6 +206,11 @@ class XAsr(_SherpaOffline):
     def _set(self, words: tuple, own: tuple) -> None:
         self._words, self._own, self._hot = words, own, asr_names.hotwords(words, self._vocab)
         self._homo.set_names((*own, *asr_names.COMMON_ZH), keep=words)
+        self._names = (*asr_names.COMMON_NAMES, *_english(own))
+        if self._more:
+            self._hot_more = asr_names.hotwords((*words, *self._more), self._vocab)
+            self._homo_more = self._homo_more or self._homo.twin()
+            self._homo_more.set_names((*own, *self._more, *asr_names.COMMON_ZH), keep=words)
 
     def set_words(self, words, own=()) -> None:
         """这一刻特别可能说到的词（用户登记的热词、刚聊过的、屏幕上的）；没变化时不重新拼。
@@ -201,15 +219,35 @@ class XAsr(_SherpaOffline):
         if (words, own) != (self._words, self._own):
             self._set(words, own)
 
+    def set_more(self, more, keep=None) -> None:
+        """设置里打开的词包。keep(文字)：这句是不是一条完整的口令；是就不许词包改它。"""
+        more, self._keep = tuple(more or ()), keep
+        if more != self._more:
+            self._more = more
+            self._set(self._words, self._own)
+
     def transcribe_raw(self, samples: np.ndarray, sr: int = SR) -> str:
         if len(samples) < 0.1 * sr:  # 模型至少要 0.1 秒，更短的只可能是杂音
             return ""
-        s = self.rec.create_stream(hotwords=self._hot)
-        s.accept_waveform(sr, np.asarray(samples, np.float32))
+        x = np.asarray(samples, np.float32)
+        text = self._fixed(self._hear(x, sr, self._hot), self._homo, self._names)
+        if not self._more or self._keep and self._keep(text):
+            return text
+        # 多几百个热词，会把不相干的字也带偏（“换一首”成了“买一首”）：真听到了词包里的词，才用带词包的那一遍。
+        # 两遍分开听：放在一批里，量化的取值范围是一起算的，第一遍的结果也会跟着变
+        more = self._fixed(self._hear(x, sr, self._hot_more), self._homo_more, (*self._names, *_english(self._more)))
+        return more if _new_word(text, more, self._more) else text
+
+    def _hear(self, x: np.ndarray, sr: int, hot: str):
+        s = self.rec.create_stream(hotwords=hot)
+        s.accept_waveform(sr, x)
         self.rec.decode_stream(s)
-        text = asr_context.settle(s.result.text.strip(), asr_context.doubts(s.result.tokens, s.result.ys_log_probs), self._words, heard.pinyin()) if self._words else s.result.text.strip()
-        text = asr_sound.fix(asr_names.fix_names(asr_names.fix_commands(text)), asr_names.COMMON_NAMES, leave=self._words)
-        return asr_names.digits(self._homo.fix(text))
+        return s.result
+
+    def _fixed(self, r, homo, names: tuple) -> str:
+        text = asr_context.settle(r.text.strip(), asr_context.doubts(r.tokens, r.ys_log_probs), self._words, heard.pinyin()) if self._words else r.text.strip()
+        text = asr_sound.fix(asr_names.fix_names(asr_names.fix_commands(text), names[len(asr_names.COMMON_NAMES):]), names, leave=self._words)
+        return asr_names.digits(homo.fix(text))
 
     def describe(self) -> dict:
         return {"engine": self.name, "lang": self.lang}

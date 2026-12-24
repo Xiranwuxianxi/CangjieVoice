@@ -144,6 +144,7 @@
   /* 只有外部 Agent 模式才用得上的，直连时不摆出来：摆着也不起作用 */
   [data-brain=direct] :is(#secAck, #pAck, #noKeyNote, [data-target=secAck]) { display: none; }
   body:not(.dirty) .sticky { display: none; }
+  .why { list-style: none; margin-top: 4px; max-height: 180px; overflow: auto; color: var(--dim); font-size: 12.5px; } .why li { padding: 2px 0; word-break: break-word; } .why b { color: var(--text); font-weight: 600; }
   .crew { list-style: none; display: grid; gap: 8px; } .crew li { display: flex; gap: 12px; align-items: baseline; font-size: 13.5px; } .crew b { flex: none; min-width: 60px; font-weight: 600; } .crew span { color: var(--dim); font-size: 13px; } .crew .no { color: var(--dim2); }
   .t-sum { margin-top: 12px; font-size: 24px; font-weight: 650; line-height: 1.35; font-variant-numeric: tabular-nums; } .t-sum small { font-size: 13px; font-weight: 400; color: var(--dim); margin-left: 6px; }
   .t-bars { display: flex; align-items: flex-end; gap: 4px; height: 92px; margin: 16px 0; } .t-bars div { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }
@@ -222,6 +223,22 @@
           <label for="bHot">语音热词/人名纠偏</label>
           <textarea id="bHot" placeholder="每行一个你常说的专用词，例如：药灵&#10;老是听错的写成 错词=正词，例如：廖云=药灵" spellcheck="false"></textarea>
           <div class="hint">人名、公司名、作品名、行话这类词典里没有的词写在这里，听到读音相近的会优先当成它。你打字写过的、它自己学会的也会进来，不对的删掉那一行。</div>
+          <details id="bBatch" style="margin:12px 0 0">
+            <summary>一次加一批词</summary>
+            <textarea id="bBatchText" aria-label="要加的词" placeholder="一行一个词，从表格、文档里复制过来就行&#10;老是听错的写成 听成的=正确的" spellcheck="false"></textarea>
+            <div class="actions">
+              <button class="btn blue sm" type="button" id="bBatchGo">加到上面</button>
+              <button class="btn sm" type="button" id="bBatchPick">选一个文本文件</button>
+              <input id="bBatchFile" type="file" accept=".txt,.csv,text/plain" class="hidden">
+            </div>
+            <div class="result" id="bBatchOut" role="status"></div>
+            <ul class="why" id="bBatchWhy"></ul>
+          </details>
+        </div>
+        <div class="field" id="bPacksField">
+          <span class="lbl">按你做的事，多认一些词</span>
+          <div class="toggles" id="bPacks" style="margin-bottom:0"></div>
+          <div class="hint">用得上再打开。打开后，这些词会听得更准，反应会慢一点点；用不上的别开。</div>
         </div>
       </section>
 
@@ -802,6 +819,48 @@ function parseHotwords(text) {
   return out;
 }
 
+function renderPacks(on) {
+  const all = data.word_packs || [];
+  $("bPacksField").classList.toggle("hidden", !all.length);
+  $("bPacks").replaceChildren(...all.map((p) => {
+    const l = document.createElement("label"), i = document.createElement("input"), tr = document.createElement("span"), t = document.createElement("span");
+    l.className = "switch"; i.type = "checkbox"; i.value = p.id; i.checked = (on || []).includes(p.id); tr.className = "tr";
+    t.textContent = `${p.name}（${p.n} 个词，如 ${p.eg}）`; l.append(i, tr, t); return l;
+  }));
+}
+const packsOn = () => [...document.querySelectorAll("#bPacks input:checked")].map((i) => i.value);
+
+// 一次加一批词：先算出收哪些、不收哪些，放进上面的框里，点保存才生效
+async function addBatch() {
+  const text = $("bBatchText").value, out = $("bBatchOut"), why = $("bBatchWhy");
+  why.replaceChildren(); out.className = "result";
+  if (!text.trim()) { out.textContent = "先把词粘贴进来，或者选一个文本文件。"; return; }
+  try {
+    const r = await api("/api/settings/words", { method: "POST", body: JSON.stringify({ text, words: parseHotwords($("bHot").value) }) });
+    $("bHot").value = hotwordsText(r.words);
+    const no = r.skipped.length;
+    out.textContent = (r.added.length ? `加了 ${r.added.length} 个，点“保存”才生效。` : "一个也没加。") + (no ? `没收 ${no} 个：` : "");
+    out.className = "result " + (r.added.length ? "ok" : "bad");
+    why.replaceChildren(...[...r.skipped, ...r.notes].slice(0, 200).map((x) => {
+      const li = document.createElement("li"), b = document.createElement("b"); b.textContent = x.line; li.append(b, `　${x.why}`); return li;
+    }));
+    if (r.added.length) { $("bBatchText").value = ""; document.body.classList.add("dirty"); }
+  } catch (e) { out.textContent = e.message; out.className = "result bad"; }
+}
+$("bBatchGo").addEventListener("click", addBatch);
+$("bBatchPick").addEventListener("click", () => $("bBatchFile").click());
+$("bBatchFile").addEventListener("change", async (e) => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f) return;
+  if (f.size > 400000) { $("bBatchOut").textContent = "这个文件太大了，像是一篇文章，不是一份词表。"; $("bBatchOut").className = "result bad"; return; }
+  const raw = new Uint8Array(await f.arrayBuffer());
+  const utf16 = raw[0] === 255 && raw[1] === 254 ? "utf-16le" : raw[0] === 254 && raw[1] === 255 ? "utf-16be" : "";
+  let text;
+  try { text = new TextDecoder(utf16 || "utf-8", { fatal: true }).decode(raw); } catch (_) { text = new TextDecoder("gb18030").decode(raw); }      // 旧记事本存的中文
+  $("bBatchText").value = text;
+  addBatch();
+});
+
 function syncRange(el) {
   if (!el) return;
   const min = Number(el.min), max = Number(el.max), v = Number(el.value);
@@ -859,6 +918,7 @@ function render() {
   setBrainMode(s.brain_mode === "external" ? "external" : "direct");
   setAttention(s.attention);
   $("bHot").value = hotLoaded = hotwordsText(s.hotwords || {});
+  renderPacks(s.word_packs);
   // smart ack
   const a = s.smart_ack;
   $("reflexOn").checked = (s.instant_reflex || {}).enabled !== false;
@@ -924,6 +984,7 @@ function collect() {
   const keep = $("pKeep").value.trim();
   return {
     brain_mode: brainMode, attention,
+    word_packs: packsOn(),
     ...($("bHot").value === hotLoaded ? {} : { hotwords: parseHotwords($("bHot").value) }),      // 没动过就不交：它可能刚学了新的
     chat, desktop,
     instant_reflex: { enabled: $("reflexOn").checked },
@@ -1133,7 +1194,7 @@ $("wWipe").addEventListener("click", () => {
 });
 
 // 有改动才把保存条摆出来；自己会马上存的、只是试一试的不算
-const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secWho, #secUp, #secUse, #aTry, #profName, .mp-search")) document.body.classList.add("dirty"); };
+const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secWho, #secUp, #secUse, #aTry, #profName, .mp-search, #bBatch")) document.body.classList.add("dirty"); };
 document.addEventListener("input", touched);
 document.addEventListener("click", (e) => { if (e.target.closest(".seg button, .preset, .model-chip, .mp-status button, #cKeyClear, #dKeyClear")) touched(e); });
 for (const id of ["pDuckMac", "pIgnoreMac"]) $(id).classList.toggle("hidden", !/Mac/.test(navigator.platform));

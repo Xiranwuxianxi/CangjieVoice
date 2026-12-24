@@ -204,3 +204,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 48. 问了一句，答的要对得上
 办事时问“发给谁”“哪一个”“几点”，只收样子对得上的话；旁边视频里随便一句，不能因为正等着回答就当成回答。问的是要写什么、说什么，答什么都收。没收的话他再说一遍就算；听声音认得出是登记过的人，答得再怪也收。
 测试：`test_voices.Asked.test_answers_and_bystanders` `test_voices.Asked.test_saying_it_again_counts` `test_voices.Who.test_known_voice_may_answer_anything`
+
+### 49. 多认一个词，不能多听错一句
+词包默认不开；里面每个词都考过，现在听不对、加了能听对、又不害平常话，才收。口令听到什么就是什么，词包不许把它改成别的。一次加一批时，平常的词、一个字的词不收，并说清为什么。
+测试：`test_wordbook.PackTests.test_off_by_default_and_checked` `test_wordbook.PackTests.test_every_word_passed_the_exam` `test_wordbook.BatchTests.test_says_what_was_taken_and_why_not` `test_wordbook.PackTests.test_a_command_is_never_turned_into_another`

@@ -144,6 +144,13 @@ class Homophones:
         return out
 
     # ------------------------------------------------ 名字
+    def twin(self) -> "Homophones":
+        """同一本词典、另一份名单。"""
+        other = Homophones(self.models)
+        if self.load():
+            other._blob, other._py = self._blob, self._py
+        return other
+
     def set_names(self, names: Iterable[str], keep: Iterable[str] = ()) -> None:
         """names：常用名单、用户登记的词，和它们同音的片段优先改成它们。
         keep：屏幕上的、刚聊过的。听成了它就别动，但不拿它去换别的字：这一步不知道听得准不准，也分不出声调，

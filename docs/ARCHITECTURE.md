@@ -121,7 +121,7 @@ Key practices:
 
 The hard part is not Mandarin. It is English names, unusual product names and technical terms mixed into Chinese. There are seven steps:
 
-1. **Hotwords.** About 400 common names (`asr_names.py`), plus the ones you registered in settings and the ones on screen right now, are given to the recognition model. When it is unsure, it leans toward these names. Names on screen are reported by `fast_chat.ScreenWords`: it reads only when the foreground window changes, sends only to the local voice service, keeps them only in memory, and does not read password fields.
+1. **Hotwords.** About 460 common names (`asr_names.py`), the topic packs turned on in settings (`wordbook.py`), plus the ones you registered in settings and the ones on screen right now, are given to the recognition model. When it is unsure, it leans toward these names. Names on screen are reported by `fast_chat.ScreenWords`: it reads only when the foreground window changes, sends only to the local voice service, keeps them only in memory, and does not read password fields.
 2. **English name correction.** "Litcode" is not an English word and is only slightly different from LeetCode, so it is corrected. Real English words are never touched, so "open code review" does not become OpenCode.
 3. **Finding names by sound.** In “启动 clock code” ("launch clock code"), every word is a real word and the spelling is not close, but read aloud it is almost exactly Claude Code. `asr_sound.py` converts both the heard words and the names on the list to phonetic symbols and compares them. It corrects only after words such as “打开 / 用 / 切到……” ("open / use / switch to..."), and only when one name is clearly the closest. Words that really are on screen, and common phrases such as "low code", are left alone.
 4. **Homophone correction.** “质朴轻言” (literally "plain, soft words") and “智谱清言” (Zhipu Qingyan, a product name) are pronounced the same. `asr_homophone.py` re-segments the whole sentence with the dictionary that ships with the speech synthesis model, and swaps in a homophone only if the whole sentence becomes clearly more natural. Characters with a different pronunciation are never changed, so “夏季” ("summer") will not become “冬季” ("winter"). Only dictionary words, the common list and names you registered are swapped in; a name that is merely on screen or was just talked about never replaces something heard clearly (unclear characters are step 7). It takes about 1 ms per sentence. In more than 5,500 normal Chinese sentences, it wrongly changed 1.
@@ -378,6 +378,26 @@ Code: `desktop/phonetic.py`, `_sound_hints` in `desktop/deepseek.py`.
 **Special terms and words you have typed**:
 - After 20 quiet seconds, names of people, companies, works and similar words that no dictionary has are picked out of what you **typed** and saved into the same `hotwords`. A word must appear exactly as you typed it. Nothing is learned this way from speech, so a misheard spelling is never taken as correct.
 - Measured (12 made-up names, 3 sentences each, synthetic speech, local recognition): 2 / 36 written correctly before learning, 25 / 36 after; 10 ordinary sentences were left unchanged. Most of the misses are two-character names that sound like an ordinary word ("柚见" and "右键"); those are deliberately not rewritten.
+
+**Adding a batch, topic packs** (`wordbook.py`):
+- Adding a batch only returns the merged list to the settings page; nothing is stored until Save is pressed. The limit is 500 words.
+- The longer the list, the more often a name happens to sound like a piece of normal speech (“了公众” in “吸引了公众的注意”, drew the public's attention). So a piece is left alone if it already reads as normal speech, or if replacing it would cut a whole word in two (`heard._ordinary`).
+- How the words were chosen: the candidates in `tests/words/candidates.txt` were written from general knowledge, not copied from a word list. `scripts/words_eval.py` synthesizes and recognizes them, and `scripts/words_pick.py` selects. A word is taken only if it is misheard today and comes out right once added; words that changed a correctly heard ordinary word were removed.
+- With a pack on, a sentence is heard twice. The first pass runs without the packs; if the whole sentence is already a command, that is the result. Otherwise a second pass runs with the packs, and it is used only if a pack word really appears in it. With a single pass, the extra hotwords pulled “换一首” (play another song) toward “买一首” (buy a song). The price is about twice the recognition time, so packs are off by default.
+
+Measured with synthetic voices (voices not used to choose words; words that gained nothing were removed after seeing this result, so the gain is slightly flattering):
+
+| | Clips | Right before | Right now |
+|---|---|---|---|
+| New common names | 342 | 56 | 238 |
+| Office | 60 | 6 | 33 |
+| Teaching | 96 | 13 | 57 |
+| Programming | 132 | 30 | 92 |
+| Video making | 54 | 10 | 29 |
+| Health and medicine | 138 | 12 | 88 |
+| Investing | 30 | 9 | 22 |
+
+Ordinary speech, 1834 clips: the new common names changed 6 (1 better, 4 worse; those 4 were already misheard). All six packs on changed 1 more, neither better nor worse. Commands, 3570 clips: with all six packs on, none changed.
 
 The Chinese word-frequency list `assets/jieba.dict.utf8` comes from jieba (MIT, see `assets/jieba.LICENSE.txt`). The default speech package does not include it, and homophone correction does not work without it.
 
@@ -733,6 +753,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |
 | `converse.py` | Conversation channel: routing rules, personality and speaking style, preparing reference material, the prompt for organizing memory |
 | `memory.py` | Long-term memory (local JSON) and looking up old conversations |
+| `wordbook.py` | Add a batch of words, topic packs |
 | `heard.py` | Misheard names: match by sound, remember after one correction, pick up the accent |
 | `finder.py` | Finding folders / files on disk; how to ask when unsure and how to understand the answer |
 | `power.py` | Lock, sleep, shut down, restart |

@@ -190,8 +190,10 @@ Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极�
 | Type instead of talking | Expand the panel and click the keyboard icon |
 | Close it | “把你自己关掉” (close yourself) |
 
-Does it keep mishearing a name or a technical term? It learns:
+Does it keep mishearing a name or a technical term? You can add words, and it also learns by itself:
 
+- **Add many at once**: 「一次加一批词」 (add a batch of words) on the settings page takes pasted text or a text file, one word per line. It shows what was taken, what was not, and why.
+- **More words for what you do**: six groups: office, teaching, programming, video making, health and medicine, investing. Turn them on in settings; they are off by default.
 - When the characters are wrong but the sound is right, it looks for something on screen that sounds the same: "青茶山爱抚" is the tab called "青茶山IF". If you don't object, it remembers, and recognizes the name directly next time.
 - When nothing matches, it opens the typing box and asks you to write the name. Write it once: it remembers, then finishes what you asked for without you repeating it.
 - It picks up your accent from the words you corrected. If two or more words show that you say h as f, it treats those two sounds as close from then on.

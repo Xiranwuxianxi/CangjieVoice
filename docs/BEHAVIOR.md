@@ -204,3 +204,7 @@ Tests: `test_voices.Off.test_nobody_enrolled_changes_nothing` `test_voices.Who.t
 ### 48. An answer has to fit the question
 When it asks "to whom", "which one" or "what time" during a task, only words shaped like such an answer count; a line from a nearby video is not an answer just because one is awaited. When it asks what to write or say, anything counts. If an answer was not taken, saying it again is enough, and an enrolled voice it recognises may answer in any way.
 Tests: `test_voices.Asked.test_answers_and_bystanders` `test_voices.Asked.test_saying_it_again_counts` `test_voices.Who.test_known_voice_may_answer_anything`
+
+### 49. One more known word must not cost one more misheard sentence
+Topic packs are off by default. Every word in them was tested: it is taken only if it is misheard today, comes out right once added, and does not harm ordinary speech. A command stays as heard; a pack may not turn it into something else. When adding a batch, everyday words and single characters are not taken, and the reason is shown.
+Tests: `test_wordbook.PackTests.test_off_by_default_and_checked` `test_wordbook.PackTests.test_every_word_passed_the_exam` `test_wordbook.BatchTests.test_says_what_was_taken_and_why_not` `test_wordbook.PackTests.test_a_command_is_never_turned_into_another`

@@ -23,6 +23,7 @@
   GET  /settings                      → app/ui/settings.html
   GET  /api/settings                  → 脱敏配置 + 预设 + 配置文件路径 + 服务状态
   POST /api/settings                  → 校验并保存，热更新拟人承接 / 媒体避让 / 音量 / 清理策略
+  POST /api/settings/words {"text","words"} → 一次加一批词：收了哪些、没收哪些和为什么（不存盘）
   POST /api/settings/test             → 测试 URL + Key + Model 连通与首响延迟
   POST /api/settings/models           → 检测该地址可用模型列表并校验当前填入的模型
   POST /api/settings/preview_ack      → 试一句 AI 实时承接
@@ -86,6 +87,7 @@ import memory as longterm
 from memory import SECRET
 import warmcopy
 import where
+import wordbook
 from media_duck import MediaDucker, NoopAudioDucker
 from settings_store import SettingsError, SettingsStore
 from smart_ack import SmartAckEngine
@@ -1280,6 +1282,8 @@ class VoiceService:
             said = self.talk.words(time.monotonic()) if self.talk else ()
             own = tuple((self.settings.get("hotwords") or {}).values())
             self.rec.set_words((*own, *said, *self.screen_words), own=own)
+            if hasattr(self.rec, "set_more"):
+                self.rec.set_more(wordbook.words(self.settings.get("word_packs")), wordbook.command)
         return engine.transcribe(self.rec, samples)
 
     def handle_probe(self, samples: np.ndarray, say_start: float):
@@ -1402,6 +1406,7 @@ class VoiceService:
             "settings": pub,
             "presets": copy.deepcopy(settings_store.PROVIDER_PRESETS),
             "wire_formats": list(settings_store.WIRE_FORMATS),
+            "word_packs": wordbook.listed(),
             "config_path": str(self.settings.path) if self.settings.path else "",
             "persist": self.settings.persist,
             "load_error": self.settings.load_error,
@@ -2296,6 +2301,8 @@ def make_handler(svc: VoiceService):
                         return self._json({"ok": False, "error": "unknown action"}, 400)
                     usage.clear()
                     return self._json({"ok": True, **usage.view(prices=svc.settings.get("preferences").get("token_prices"))})
+                if path == "/api/settings/words":      # 一次加一批词：只算出收哪些、不收哪些，点保存才存
+                    return self._json({"ok": True, **wordbook.take(str(body.get("text") or "")[:400000], settings_store._validate_hotwords(body.get("words") or {}))})
                 if path == "/api/settings/test":
                     return self._json(svc.test_settings_connection(body))
                 if path == "/api/settings/models":
