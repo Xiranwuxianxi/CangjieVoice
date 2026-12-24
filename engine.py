@@ -164,22 +164,24 @@ class XAsr(_SherpaOffline):
             self._vocab = {ln.split(" ")[0] for ln in f}
         self._homo = asr_homophone.shared()
         self._words: tuple = ()
-        self._set(())
+        self._own: tuple = ()
+        self._set((), ())
         asr_sound.fix("打开 x y z", asr_names.COMMON_NAMES)  # 先把音标表载好
 
     @staticmethod
     def available() -> bool:
         return all((M / XASR_DIR / f).is_file() for f in XASR_FILES)
 
-    def _set(self, words: tuple) -> None:
-        self._words, self._hot = words, asr_names.hotwords(words, self._vocab)
-        self._homo.set_names((*words, *asr_names.COMMON_ZH))
+    def _set(self, words: tuple, own: tuple) -> None:
+        self._words, self._own, self._hot = words, own, asr_names.hotwords(words, self._vocab)
+        self._homo.set_names((*own, *asr_names.COMMON_ZH), keep=words)
 
-    def set_words(self, words) -> None:
-        """这一刻特别可能说到的词（用户登记的热词、刚聊过的、屏幕上的）；没变化时不重新拼。"""
-        words = tuple(words or ())
-        if words != self._words:
-            self._set(words)
+    def set_words(self, words, own=()) -> None:
+        """这一刻特别可能说到的词（用户登记的热词、刚聊过的、屏幕上的）；没变化时不重新拼。
+        own：其中用户自己登记、教过的，同音就换；别的只在没听准时才换。"""
+        words, own = tuple(words or ()), tuple(own or ())
+        if (words, own) != (self._words, self._own):
+            self._set(words, own)
 
     def transcribe_raw(self, samples: np.ndarray, sr: int = SR) -> str:
         if len(samples) < 0.1 * sr:  # 模型至少要 0.1 秒，更短的只可能是杂音

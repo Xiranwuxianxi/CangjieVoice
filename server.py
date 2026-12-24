@@ -1196,11 +1196,10 @@ class VoiceService:
     def known_names(self, text: str) -> str:
         """登记过、学到过的名字：听错的写法换回来，字不一样但读音对得上的也换。"""
         words = self.settings.get("hotwords")
-        if not text or not (words or self.screen_words):
+        if not text or not words:
             return text or ""
-        text = names.apply(settings_store.apply_hotwords(text, words), words, names.pinyin(), names.common_word)
-        seen = {w: w for w in self.screen_words if re.fullmatch(r"[\u4e00-\u9fff]{3,12}", w)}      # 屏幕上的名字：每个音都一样才换
-        return names.apply(text, seen, names.pinyin(), names.common_word, least=1.0)
+        # 屏幕上的名字不在这里换：到了这一步只剩文字，不知道哪个字没听准。识别器那边看着把握换过了（asr_context.settle）
+        return names.apply(settings_store.apply_hotwords(text, words), words, names.pinyin(), names.common_word)
 
     def learn_name(self, v: dict) -> dict:
         """大脑学到一个名字：{"heard": 听成的, "word": 正确的}；{"forget": 名字} 是忘掉。存进配置的 hotwords，设置页看得到。"""
@@ -1224,7 +1223,8 @@ class VoiceService:
         """识别一段声音；用户登记的热词、刚聊过的词和屏幕上的名字一起交给识别器参考。"""
         if hasattr(self.rec, "set_words"):
             said = self.talk.words(time.monotonic()) if self.talk else ()
-            self.rec.set_words((*(self.settings.get("hotwords") or {}).values(), *said, *self.screen_words))
+            own = tuple((self.settings.get("hotwords") or {}).values())
+            self.rec.set_words((*own, *said, *self.screen_words), own=own)
         return engine.transcribe(self.rec, samples)
 
     def handle_probe(self, samples: np.ndarray, say_start: float):

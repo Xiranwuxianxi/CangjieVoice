@@ -119,14 +119,15 @@ def settle(text: str, sure: List[Tuple[str, float]], words, table) -> str:
                 continue
             # 和热词一样的那个字，把握是被热词自己拉低的，不算；听成的本来就是个词，要更没把握才换
             low = min((p for (c, p), x in zip(sure[k:k + len(w)], w) if c != x), default=0.0)
-            if _splits(text, at[0], at[-1] + 1, heard.common_word):
-                continue
-            if low > (2 * UNSURE if heard.common_word(text[at[0]:at[-1] + 1]) else UNSURE):
+            if low > UNSURE:         # 先看不花时间的，查词典放最后：屏幕上一两百个名字，每个都查要几十毫秒
                 continue
             like = [heard.same(table.get(text[i], ""), table.get(c, "")) for i, c in zip(at, w)]
-            if all(like) and (sum(like) / len(w) >= 0.85 if len(w) > 2 else min(like) == 1.0):
-                for i, c in zip(at, w):
-                    out[i] = c
-                taken |= set(at)
-                break
+            if not all(like) or (sum(like) / len(w) < 0.85 if len(w) > 2 else min(like) < 1.0):
+                continue
+            if low > 2 * UNSURE and heard.common_word(text[at[0]:at[-1] + 1]) or _splits(text, at[0], at[-1] + 1, heard.common_word):
+                continue
+            for i, c in zip(at, w):
+                out[i] = c
+            taken |= set(at)
+            break
     return "".join(out)

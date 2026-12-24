@@ -42,6 +42,7 @@ class Homophones:
         self._py: Dict[str, str] = {}
         self._lock = threading.Lock()
         self._names: Dict[str, List[str]] = {}
+        self._keep: frozenset = frozenset()
         self._raw: tuple = ()
 
     # ------------------------------------------------ 词典
@@ -143,19 +144,23 @@ class Homophones:
         return out
 
     # ------------------------------------------------ 名字
-    def set_names(self, names: Iterable[str]) -> None:
-        """名单、用户登记的词、屏幕上的名字：和它们同音的片段优先改成它们。"""
-        raw = tuple(names)
+    def set_names(self, names: Iterable[str], keep: Iterable[str] = ()) -> None:
+        """names：常用名单、用户登记的词，和它们同音的片段优先改成它们。
+        keep：屏幕上的、刚聊过的。听成了它就别动，但不拿它去换别的字：这一步不知道听得准不准，也分不出声调，
+        屏幕上有“张谦”，听清楚的“张倩”就会被改掉。没听准的，asr_context.settle 看着把握已经换过了。"""
+        raw = (tuple(names), tuple(keep))
         if raw == self._raw or not self.load():
             return
+        names, keep = raw
         table: Dict[str, List[str]] = {}
-        for n in raw:
+        for n in names:
             for part in _HAN.findall(str(n)):
                 if 2 <= len(part) <= MAX_LEN:
                     k = self.key(part)
                     for kk in {k, "~" + fold(k)} if k and len(part) > 2 else {k} if k else ():
                         if part not in table.setdefault(kk, []):
                             table[kk].append(part)
+        self._keep = frozenset(part for n in keep for part in _HAN.findall(str(n)) if 2 <= len(part) <= MAX_LEN)
         self._raw, self._names = raw, table
 
     # ------------------------------------------------ 纠正
@@ -184,7 +189,8 @@ class Homophones:
                 cost = COST.get(size, COST_LONG)
                 bonus = NAME_BONUS if size > 2 or all(w != span for w, _ in known) else 0.0  # 两个字的真词（元神）不轻易换成名字（原神）
                 for w, p, c in [*((w, p, cost) for w, p in known), *((x, NAME_LOGP, cost - bonus) for x in names),
-                                *((x, NAME_LOGP, cost - bonus + NEAR_COST) for x in near)]:
+                                *((x, NAME_LOGP, cost - bonus + NEAR_COST) for x in near),
+                                *(((span, NAME_LOGP, 0.0),) if span in self._keep else ())]:
                     v = base + p - (0.0 if w == span else c)
                     if v > best[i + size][0]:
                         best[i + size] = (v, done + w)

@@ -88,10 +88,13 @@ class ServerTests(unittest.TestCase):
             self.assertIn("error", svc.control("learn", {"heard": "a", "word": "甲=乙"}))
             self.assertEqual(svc.control("learn", {"forget": "青茶山if"})["words"], {})
 
-    def test_screen_name_needs_exact_sound(self):
+    def test_screen_name_never_replaces_finished_text(self):
+        """到这一步只剩文字，不知道哪个字没听准：光在屏幕上的不换，他登记过的才换。"""
         svc = self.service()
         svc.screen_words = ("智谱清言", "青茶山")
         with mock.patch.object(heard, "pinyin", lambda: T), mock.patch.object(heard, "common_word", ORD):
+            self.assertEqual(svc.known_names("打开质朴轻言"), "打开质朴轻言")
+            svc.control("learn", {"word": "智谱清言"})
             self.assertEqual(svc.known_names("打开质朴轻言"), "打开智谱清言")
             self.assertEqual(svc.known_names("我要看微信"), "我要看微信")
 
