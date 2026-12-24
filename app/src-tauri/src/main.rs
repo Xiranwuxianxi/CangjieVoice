@@ -244,13 +244,6 @@ fn glass(window: WebviewWindow, on: bool) -> &'static str {
     return "";
 }
 
-/// 画面停住了，叫醒它
-#[cfg(target_os = "linux")]
-#[tauri::command]
-fn nudge(window: WebviewWindow) {
-    glass_linux::nudge(&window);
-}
-
 /// 鼠标是不是还在窗口上；按着左键（正在拖动、缩放）也算在
 #[tauri::command]
 fn pointer_inside(window: WebviewWindow) -> Result<bool, String> {
@@ -280,8 +273,6 @@ fn main() {
             place,
             pointer_inside,
             glass,
-            #[cfg(target_os = "linux")]
-            nudge,
             #[cfg(target_os = "macos")]
             mac::appear,
             #[cfg(target_os = "macos")]

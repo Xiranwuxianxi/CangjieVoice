@@ -3,7 +3,6 @@
 
 use gtk::prelude::*;
 use gtk::{cairo, gdk};
-use std::time::Duration;
 use tauri::WebviewWindow;
 
 const RADIUS: f64 = 26.0;
@@ -31,14 +30,6 @@ pub fn move_to(window: &WebviewWindow, x: i32, y: i32) {
         let k = surface.scale_factor();
         surface.move_(x / k, y / k);
     }
-}
-
-/// 画面停住了，叫醒它：绕过 GTK 把窗口改大一个像素，再改回来
-pub fn nudge(window: &WebviewWindow) {
-    let Some(surface) = window.gtk_window().ok().and_then(|w| w.window()).filter(on_x11) else { return };
-    let (w, h) = (surface.width(), surface.height());
-    surface.resize(w + 1, h + 1);
-    gtk::glib::timeout_add_local_once(Duration::from_millis(60), move || surface.resize(w, h));
 }
 
 fn on_x11(surface: &gdk::Window) -> bool {

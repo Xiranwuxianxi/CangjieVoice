@@ -502,20 +502,6 @@ async function glass(on) {
   root.toggle("glass", kind === "mac" || on && (kind.startsWith("win") || kind === "blur"));
 }
 
-// Linux：KDE 上第一次启动，窗口变大后画面可能停住，框在、里面是空的。半秒里一帧都没画，就让外壳叫醒它
-async function awake() {
-  if (!LINUX || !tauriWin()) return;
-  for (let i = 0; i < 6; i++) {
-    let frames = 0;
-    const tick = () => { if (++frames < 3) requestAnimationFrame(tick); };
-    requestAnimationFrame(tick);
-    await new Promise((r) => setTimeout(r, 500));
-    if (frames) return;
-    moving = true; await tauriWin().call("nudge").catch(() => {});
-    setTimeout(() => { moving = false; }, 250);
-  }
-}
-
 let busy = Promise.resolve(), dwell = 0, outSince = 0;
 const inTurn = (job) => (busy = busy.then(job, job));
 
@@ -530,7 +516,6 @@ function expand() {
     if (MAC) glass(true);
     await unfold(true);
     if (!MAC) glass(true);      // 长开了再铺：系统的毛玻璃是方方正正一下子出来的
-    awake();
   });
 }
 function collapse() {
@@ -956,7 +941,7 @@ card.addEventListener("pointermove", (e) => { card.style.setProperty("--mx", e.c
 
 inTurn(async () => { await place(false); await glass(false); });      // 系统新建窗口有最小宽度，先收到圆环那么大
 // Linux：桌面刚接手时可能把它放到角上了，再摆一次
-if (LINUX) inTurn(async () => { if (tauriWin()) { await new Promise((r) => setTimeout(r, 400)); orbAt = null; await place(false); awake(); } });
+if (LINUX) inTurn(async () => { if (tauriWin()) { await new Promise((r) => setTimeout(r, 400)); orbAt = null; await place(false); } });
 showPin();
 render();
 connect();
