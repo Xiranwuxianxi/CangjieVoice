@@ -102,6 +102,21 @@ class ShowDesktop(unittest.TestCase):
         self.assertEqual((r.run("回到桌面").done, keys, p.requests), ("已经在桌面了。", [], []))
 
 
+class Keys(unittest.TestCase):
+    def test_pages_can_tell_which_key_it_is(self):
+        from desktop.protocol import ActionCommand
+        b, sent = WindowsBackend.__new__(WindowsBackend), []
+        b.auto_front = False
+        b._ensure_watch, b._text_box, b._send = lambda: None, lambda: None, lambda seq: sent.append([(i.u.ki.wVk, i.u.ki.wScan, i.u.ki.dwFlags & 2) for i in seq])
+        u = types.SimpleNamespace(MapVirtualKeyW=lambda vk, _how: {0x20: 57, 0x12: 56, 0x09: 15}[vk])
+        with mock.patch.object(WindowsBackend, "w", types.SimpleNamespace(user32=u)):
+            b._drive_now(ActionCommand(verb="press", keys=("space",)))
+            self.assertEqual(sent, [[(0x20, 57, 0), (0x20, 57, 2)]])
+            sent.clear()
+            b._drive_now(ActionCommand(verb="press", keys=("alt", "tab")))      # 按住一会儿才松
+            self.assertEqual(sent, [[(0x12, 56, 0), (0x09, 15, 0)], [(0x09, 15, 2), (0x12, 56, 2)]])
+
+
 class Quit(unittest.TestCase):
     ROWS = [(3, r"C:\Apps\ccs\cc-switch.exe"), (4, r"C:\Apps\ccs\cc-switch.exe"), (5, r"C:\Windows\System32\ccswitch.exe"), (6, r"C:\Windows\explorer.exe"), (7, r"D:\微信\Weixin.exe")]
     TOLD = {r"D:\微信\Weixin.exe": "微信"}
