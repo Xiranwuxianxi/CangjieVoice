@@ -793,6 +793,7 @@ class FastVoiceBrain:
         self._name_asked: Optional[dict] = None         # 刚请他打字告诉我一个名字：{at, user, heard}
         self._names_asked: List[str] = []               # 这次开着已经问过的，不追着问
         self._shown: dict = {}              # 报给语音服务的那一份
+        self._reword_missed, self._reword_rest = 0, 0.0      # 请模型翻口令，连着几次没等到；歇到什么时候
         self._as_told = ""                               # 正在照模型翻好的那句办；这里是他的原话
         self.on_screen: Tuple[str, ...] = ()            # 眼前的窗口、标签页、按钮叫什么（ScreenWords 报来的）
         self._maybe: Optional[tuple] = None             # (时刻, 听成的, 屏幕上对着的)：他没说不对，就记下来
@@ -1480,7 +1481,7 @@ class FastVoiceBrain:
 
     def _reword(self, said: str):
         """本机规则都没接住：马上请模型把这句翻成明白口令，跟看屏幕同时进行。不值得问的返回 None。"""
-        if self._as_told or not reword.worth(said) or not (self.config.base_url and self.config.api_key):
+        if self._as_told or self.clock() < self._reword_rest or not reword.worth(said) or not (self.config.base_url and self.config.api_key):
             return None
         try:
             fg = self._get_desktop_runner()._foreground_fast() or ("", "")
@@ -1490,7 +1491,13 @@ class FastVoiceBrain:
                 {"role": "user", "content": reword.prompt(said, f"{fg[1]}｜{fg[0]}", [n for n in self.on_screen if len(n) <= 40], self._recent_dialogue())}]
         ask = lambda m, stop: self._model({"model": self.config.model, "stream": True, "max_tokens": 48, "temperature": 0,      # noqa: E731
                                            "messages": m, **self._thinking(False), **(self.config.extra_body or {})}, stop)
-        return reword.start(ask, msgs, said)
+        return reword.start(ask, msgs, said, tell=self._reword_came)
+
+    def _reword_came(self, came: bool) -> None:
+        """连着几次都没等到回话：先歇一会儿，直接照老办法办。"""
+        self._reword_missed = 0 if came else self._reword_missed + 1
+        if self._reword_missed >= reword.MISSES:
+            self._reword_missed, self._reword_rest = 0, self.clock() + reword.REST_S
 
     def _as_meant(self, said: str, got: Tuple[str, str], say_fn, record_fn, is_interrupted, on_clause, t0: float) -> dict:
         """模型听懂了：照它翻的那句再走一遍本机的路。记下来的还是他的原话。"""

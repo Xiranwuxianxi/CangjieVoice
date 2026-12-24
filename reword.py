@@ -12,6 +12,7 @@ from typing import Callable, Iterable, Iterator, Optional, Tuple
 
 WAIT_S = 1.6         # 从问出去算起，最多等这么久（实测一半在 0.8 秒内、九成在 1.35 秒内）；等不到就照老办法看着屏幕办
 MAX_SAID = 26
+MISSES, REST_S = 2, 60.0      # 连着这么多次没等到（断网、模型慢），就歇这么久再问：不然句句白等
 
 COMMANDS = """切到左边的桌面 / 切到右边的桌面 / 切到第N个桌面 / 看看所有窗口 / 显示桌面
 打开X（软件、网站、文件夹）/ 切到X窗口 / 切到X标签页 / 第N个标签页 / 下一个标签页 / 上一个标签页 / 新建标签页
@@ -109,8 +110,9 @@ def prompt(said: str, front: str, names: Iterable[str], lately: Iterable[Tuple[s
     return f"最前面：{front[:80] or '桌面'}\n眼前和开着的名字：{'、'.join(seen) or '（没有）'}\n刚才说过：\n{talk or '（没有）'}\n\n现在他说：{said}"
 
 
-def start(ask: Callable[[list, threading.Event], Iterator[str]], messages: list, said: str, wait_s: float = WAIT_S) -> Callable[[], Optional[Tuple[str, str]]]:
-    """马上在后台问出去；返回一个函数，要用的时候调它等结果，过了时候返回 None 并断开。"""
+def start(ask: Callable[[list, threading.Event], Iterator[str]], messages: list, said: str, wait_s: float = WAIT_S,
+          tell: Callable[[bool], None] = lambda came: None) -> Callable[[], Optional[Tuple[str, str]]]:
+    """马上在后台问出去；返回一个函数，要用的时候调它等结果，过了时候返回 None 并断开。tell 告诉外面这次等没等到回话。"""
     stop, done, got = threading.Event(), threading.Event(), [""]
     at = time.monotonic()
 
@@ -130,10 +132,14 @@ def start(ask: Callable[[list, threading.Event], Iterator[str]], messages: list,
     def result(cancel: Optional[threading.Event] = None) -> Optional[Tuple[str, str]]:
         end = at + wait_s
         while not done.wait(min(0.03, max(0.0, end - time.monotonic()))):
-            if cancel is not None and cancel.is_set() or time.monotonic() >= end:      # 他喊停、改口了，或者到时候了
+            quit_ = cancel is not None and cancel.is_set()
+            if quit_ or time.monotonic() >= end:      # 他喊停、改口了，或者到时候了
                 stop.set()
+                if not quit_:
+                    tell(False)
                 return None
         stop.set()
+        tell(bool(got[0].strip()))
         return None if cancel is not None and cancel.is_set() else read(got[0], said)
     result.drop = stop.set      # 本机已经办了：不用它了
     return result

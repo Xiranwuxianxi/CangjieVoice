@@ -496,7 +496,7 @@ class Meaning(Base):
         self.addCleanup(late.set)
         real = reword.start
         for name, answer in (("迟到", lambda: late.wait(5) and "做：回到顶部\n"), ("断网", OSError("断网")), ("乱答", "我不知道\n"), ("看", "看\n")):
-            with self.subTest(name), mock.patch.object(reword, "start", lambda ask, msgs, said, *a: real(ask, msgs, said, 0.1)):
+            with self.subTest(name), mock.patch.object(reword, "start", lambda ask, msgs, said, *a, **k: real(ask, msgs, said, 0.1, **k)):
                 me, b, p = brain(answer)
                 res = me.turn(SAID)
                 self.assertEqual((len(me.sent), len(p.requests), res["reply"]), (1, 1, "看着屏幕办的。"))
@@ -595,6 +595,25 @@ class Meaning(Base):
         t = time.monotonic()
         self.assertIsNone(reword.start(lambda msgs, stop: iter(lambda: stop.wait(30) and None, None), [], SAID)())
         self.assertLess(time.monotonic() - t, reword.WAIT_S + 4)
+
+    def test_no_answer_twice_and_it_stops_asking_for_a_while(self):
+        """断网、模型慢：不能句句白等。歇一会儿再试；中间答上来一次就重新数。"""
+        me, late = brain()[0], [100.0]
+        me.clock = lambda: late[0]
+        asked = lambda: me._reword(SAID)      # noqa: E731
+        with mock.patch.object(reword, "start", lambda ask, msgs, said, tell: tell):
+            asked()(False)
+            asked()(True)
+            asked()(False)
+            self.assertIsNotNone(asked())
+            asked()(False)
+            self.assertIsNone(asked())
+            late[0] += reword.REST_S + 1
+            self.assertIsNotNone(asked())
+        told = []
+        reword.start(lambda m, s: iter(["做：回到顶部\n"]), [], SAID, tell=told.append)()
+        reword.start(lambda m, s: iter(()), [], SAID, tell=told.append)()
+        self.assertEqual(told, [True, False])
 
     def test_done_here_so_the_model_is_let_go(self):
         s, stops, up = Page("首页", "观看历史"), [], threading.Event()
