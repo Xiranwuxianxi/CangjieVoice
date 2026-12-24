@@ -3246,6 +3246,7 @@ class _Ctx:
         self.looked = False            # 已经为“打开 / 切换”多看过一眼
         self.first_title = frame.window_title or ""   # 这句话开始时最前面窗口的标题
         self.circles = 0               # 兜圈子被拦下的次数
+        self.unticked = False          # 装之前，他不要的那几样已经让它核对过一次
         self.page = None               # 这一轮没给截图、只给了这份页面分析
         self.look = False              # 文字不够用，要看截图
         self.circled = False           # 绕回点过的地方，已经提醒过一次
@@ -3716,7 +3717,14 @@ class _Ctx:
         if not spot.is_buy(name):
             name = spot.under(read(self.frame.pixels, (x - 200, y - 50, x + 200, y + 50), 2) or [], x, y)
         self.under = name or ""
-        if not spot.wants_install(said) and spot.is_install(name or cmd.label or ""):
+        if spot.is_install(name or cmd.label or "") and spot.wants_install(said, name or cmd.label or "", f"{self.frame.window_title or ''} {cmd.label or ''}") \
+                and not self.unticked and (extra := spot.left_out(said)):
+            self.unticked = self.round_failed = True      # 一按就都装上了，收不回来：看清楚再按，只拦这一次
+            self.held += 1
+            self.notes.append(f"[先没按「{(name or cmd.label)[:16]}」：用户说了「{extra}」不要装。看新截图：这一类的勾都去掉了、要装的那样还在，就再按一次；还勾着的先去掉]")
+            self._add(ActionResult(cmd, "skipped", "有他不要装的，先核对勾选", "L0"))
+            return True
+        if spot.is_install(name or cmd.label or "") and not spot.wants_install(said, name or cmd.label or "", f"{self.frame.window_title or ''} {cmd.label or ''}"):
             name = name or cmd.label
             self.round_failed = True
             self.held += 1

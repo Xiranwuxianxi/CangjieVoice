@@ -188,3 +188,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 44. 电脑放的声音，不是人说的
 放着视频，里面的话不算数；人盖着视频说，照样要听见。拿电脑正在放的声音来对照，只在收音开着时拿，不存、不上传，关得掉。拿不准是不是人，就当是人。
 测试：`test_loopback.VideoTests.test_video_goes_and_the_person_stays` `test_loopback.VideoTests.test_someone_talks_while_the_computer_plays_into_headphones` `test_loopback.ServiceTests.test_playback_goes_no_further` `test_loopback.ServiceTests.test_a_person_goes_on` `test_loopback.ServiceTests.test_follows_the_microphone_and_can_be_turned_off` `test_loopback.CaptureTests.test_only_while_listening_and_nothing_is_left`
+
+### 45. 装这个，不等于全都装
+“安装这个播放器，捆绑的都别装”是两件事：要的照装，不要的不碰，按“安装”之前先核对勾都去掉了。只说“别装”“先别装，我看看”，就是不装。
+测试：`test_spot.CartTests.test_each_clause_counts_on_its_own` `test_spot.CartTests.test_what_he_left_out_stays_out` `test_spot.CartTests.test_ticks_are_checked_before_a_bundle_is_installed`

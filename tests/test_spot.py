@@ -113,6 +113,31 @@ class CartTests(unittest.TestCase):
         for t in ("先不装", "别更新", "三到八嗯", "看看装修视频", "没让你安装"):
             self.assertFalse(spot.wants_install(t), t)
 
+    def test_each_clause_counts_on_its_own(self):
+        """真实出过的错：“安装这个播放器，捆绑的那些东西都别装”，一个“别装”把整句都取消了。"""
+        for t in ("安装这个播放器，捆绑的那些东西都别装", "装上微信，别装那个浏览器", "别装新版，装旧版", "别的都别装，就装微信", "install it but don't install the toolbar"):
+            self.assertTrue(spot.wants_install(t, "安装"), t)
+        for t in ("别装", "先别装，我看看", "打开安装页，别装", "打开安装页，别装浏览器", "装这个，算了别装了", "装上微信，先别装", "装微信，别装微信", "不要安装任何东西", "这是什么，别装"):
+            self.assertFalse(spot.wants_install(t, "安装"), t)
+
+    def test_what_he_left_out_stays_out(self):
+        said = "装上微信，别装那个浏览器"
+        self.assertFalse(spot.wants_install(said, "立即安装", "某某浏览器 安装向导"))
+        self.assertTrue(spot.wants_install(said, "立即安装", "微信 安装向导"))
+        for button, want in (("更新", True), ("立即重启", False), ("更新并重启", False)):
+            self.assertIs(spot.wants_install("更新微信，别重启电脑", button), want, button)
+
+    def test_ticks_are_checked_before_a_bundle_is_installed(self):
+        """按一下就全装上了：他说了捆绑的别装，先看清勾都去掉了再按。只拦一次。"""
+        s = Shop(extra=[("立即安装", (300, 300, 400, 320))])
+        press = 'click 273 387 "立即安装"\n'
+        rep, p = run(s, "安装这个播放器，捆绑的那些东西都别装", press, press, 'done "在装了。"\n', retry="注意")
+        self.assertEqual((len([x for x in s.log if x.startswith("click")]), rep.done), (1, "在装了。"))
+        self.assertTrue(any("捆绑" in h and "勾" in h for h in p.requests[1].history))
+        s = Shop(extra=[("立即安装", (300, 300, 400, 320))])
+        run(s, "先别装，我看看", press, 'done "没装。"\n', retry="注意")
+        self.assertFalse([x for x in s.log if x.startswith("click")])
+
     def test_buy_when_asked(self):
         s = Shop()
         run(s, "就买这个", 'click 690 780 "领券购买"\ndone "到确认订单页了。"\n', retry="注意")

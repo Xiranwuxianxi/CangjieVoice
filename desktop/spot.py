@@ -60,8 +60,60 @@ def is_install(text: str) -> bool:
     return bool(INSTALL_TEXT.search(ocr._norm(text)))
 
 
-def wants_install(said: str) -> bool:
-    return bool(_WANT_INSTALL.search(said)) and not _NO_INSTALL.search(said)
+# 三种事分开算：“更新微信，别重启电脑”，更新能按，重启不能按
+_INSTALL_KINDS = (re.compile(r"装|install", re.I), re.compile(r"更新|升级|update|upgrade", re.I), re.compile(r"重启|重新启动|重开|restart|reboot|relaunch", re.I))
+_CLAUSE = re.compile(r"[，,。；;！!？?、\n]|但是?|不过|然后|\bbut\b|\bthen\b", re.I)
+_INSTALL_PAGE = re.compile(r"(?:安装|更新|升级)(?:的?(?:那一?)?页面?|界面|包|教程|目录|位置|路径|说明|步骤|方法|日志|记录|内容)")      # 说的是一页、一个文件，不是要装
+_THE_REST = re.compile(r"别的|其[他它余]|剩下的|\b(?:others?|rest)\b", re.I)
+_VERB = re.compile(r"(?:不是|不要|没让你?|没叫你?|没说要?|别|不用|不想|先不|谁让你?|不|没|don'?t|do not|never)|(?:立即|马上)?(?:安装|装|更新|升级|重启|重新启动|重开)|\b(?:install|update|upgrade|restart|reboot)\b", re.I)
+_NOBODY = re.compile(r"[\s了啊呀吧呢哦嗯的都也又先还就再给我你咱们]|算了|现在|马上|暂时|千万|这个|那个|这些|那些|它|他|一下|任何|东西|软件|\b(?:it|this|that|please|yet|now|anything|the|any)\b", re.I)
+
+
+def _install_clauses(said: str) -> Tuple[List[Tuple[set, str]], List[Tuple[set, str]]]:
+    """一小句一小句看：(要的, 不要的)，每条是 (哪几种事, 说的是哪样东西)。没说是哪样的，东西是空的。"""
+    yes, no = [], []
+    for c in _CLAUSE.split(str(said or "")):
+        kinds = {i for i, k in enumerate(_INSTALL_KINDS) if k.search(c)}
+        if not kinds or not _WANT_INSTALL.search(c):
+            continue
+        m = _NO_INSTALL.search(c)
+        if m is None and _INSTALL_PAGE.search(c):
+            continue
+        rest = c if m is None else c[:m.start()] + _VERB.sub(" ", c[m.start():])
+        what = "别的那些" if _THE_REST.search(c) else re.sub(r"^(?:上|好|掉|帮|把|请|将|点)+|(?:上|好|掉)$", "", _NOBODY.sub("", _VERB.sub(" ", rest)))
+        (yes if m is None else no).append((kinds, what))
+    return yes, no
+
+
+def left_out(said: str) -> str:
+    """要装一样，又点了名不要另一样（“捆绑的那些都别装”）→ 不要的是什么；没有就是空的。"""
+    yes, no = _install_clauses(said)
+    return "、".join(w for _, w in no if w)[:24] if yes else ""
+
+
+def wants_install(said: str, button: str = "", about: str = "") -> bool:
+    """他要不要装（更新、重启）。一句里又有要的、又有不要的，分开算：“装这个播放器，捆绑的都别装”是要装的；光说“别装”，前面说过什么都不算数。
+
+    button 是要按的那个按钮上的字，about 是它在哪（窗口标题、按钮旁边写的）：正好是他不要的那一样，就是不要。"""
+    if not _WANT_INSTALL.search(said or ""):
+        return False
+    if not _NO_INSTALL.search(said):
+        return True
+    yes, no = _install_clauses(said)
+    mine = {i for i, k in enumerate(_INSTALL_KINDS) if k.search(button)}
+    wanted = {w for _, w in yes if w}
+    if not yes:
+        return False
+    for kinds, what in no:
+        hit = kinds & mine if mine else kinds
+        if not hit:
+            continue
+        if not what or any(what in w or w in what for w in wanted) or not any(hit & k for k, _ in yes):
+            return False
+        near = lambda w: any(w[i:i + 2] in about for i in range(max(1, len(w) - 1)))      # noqa: E731
+        if about and near(what[-3:]) and not any(near(w[-3:]) for w in wanted):
+            return False
+    return True
 
 
 def segments(lines: Sequence[ocr.Line]) -> List[Tuple[str, ocr.Box]]:

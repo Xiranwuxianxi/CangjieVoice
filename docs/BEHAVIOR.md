@@ -188,3 +188,7 @@ Tests: `test_usage.Counting.test_an_estimate_is_never_mixed_into_the_real_number
 ### 44. What the computer plays is not a person talking
 Words in a video do not count; someone talking over the video must still be heard. Compare with the sound the computer is playing: only while listening is on, never saved or sent, and it can be turned off. When unsure whether it is a person, treat it as one.
 Tests: `test_loopback.VideoTests.test_video_goes_and_the_person_stays` `test_loopback.VideoTests.test_someone_talks_while_the_computer_plays_into_headphones` `test_loopback.ServiceTests.test_playback_goes_no_further` `test_loopback.ServiceTests.test_a_person_goes_on` `test_loopback.ServiceTests.test_follows_the_microphone_and_can_be_turned_off` `test_loopback.CaptureTests.test_only_while_listening_and_nothing_is_left`
+
+### 45. Installing one thing is not installing everything
+“安装这个播放器，捆绑的都别装” (install this player, none of the bundled things) says two things: install the one, leave the others, and check that the ticks are gone before pressing install. A plain “别装” (don't install) or “先别装，我看看” (not yet, let me look) means nothing gets installed.
+Tests: `test_spot.CartTests.test_each_clause_counts_on_its_own` `test_spot.CartTests.test_what_he_left_out_stays_out` `test_spot.CartTests.test_ticks_are_checked_before_a_bundle_is_installed`
