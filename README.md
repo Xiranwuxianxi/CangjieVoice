@@ -216,6 +216,7 @@ If what you want is to talk to a coding agent, run `python install.py` to regist
 - [Behavior rules](docs/BEHAVIOR.md): the rules it has to follow, each one watched by a test; start here when it misbehaves
 - [Everyday actions](docs/EVERYDAY.md): what it can do, how far each action is verified, and how to add a new one
 - [Advanced](docs/ADVANCED.md): use with agents, command line, cross-platform
+- [Icon history](docs/icon-history/README.md): what each icon looked like and why it changed, including the drafts that weren't used
 
 Run the tests. They need no microphone, model, internet access or keys, and never touch your real mouse or keyboard (on a Mac: `.venv/bin/python -m unittest discover -s tests`):
 

@@ -214,6 +214,7 @@ npx tauri build --no-bundle
 - [操作规矩](docs/BEHAVIOR.zh-CN.md)：它做事必须守的规矩，每条都有测试盯着；发现它乱来，先看这里
 - [日常操作清单](docs/EVERYDAY.zh-CN.md)：能做的事和验证程度，以及怎么加一条新的
 - [进阶](docs/ADVANCED.zh-CN.md)：给 agent 用、命令行、跨平台
+- [图标的历史](docs/icon-history/README.zh-CN.md)：每一版图标长什么样、为什么换，没用上的稿子也在
 
 跑测试，不需要麦克风、模型、外网和密钥，也不碰真实鼠标键盘（Mac 上是 `.venv/bin/python -m unittest discover -s tests`）：
 

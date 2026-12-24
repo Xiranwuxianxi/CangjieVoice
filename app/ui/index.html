@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>CangjieVoice</title>
 <style>
-  /* 一块玻璃，里面悬着一滴墨。青色是它在听、在做，琥珀色是它在想 */
+  /* 一块玻璃，里面嵌着白底的字母 C。青色是它在听、在做，灰色是没在听 */
   :root {
     color-scheme: light dark;
     --bg: linear-gradient(165deg, #fdfffff2, #e9f5f8ee); --line: #04222b1f; --edge: #04222b33; --fill: #ffffff85; --field: #ffffffa6;
@@ -61,7 +61,7 @@
   .flip-x .bar { padding: 12px 156px 10px 18px; }
   .rest .bar { height: 64px; padding: 0; }
 
-  /* 墨滴：随声音起伏，想事情时琥珀色在里面流动。点它 = 静音 / 取消静音 */
+  /* 白底的 C：声波跟着声音走，想事情时环转起来。点它 = 静音 / 取消静音 */
   .orb { position: absolute; left: 16px; top: 26px; width: 124px; height: 124px; border-radius: 50%; cursor: pointer; touch-action: none;
     transition: left .22s var(--ease), right .22s var(--ease), top .22s var(--ease), width .22s var(--ease), height .22s var(--ease), transform .2s var(--ease); }
   .flip-x .orb { left: auto; right: 16px; }
@@ -70,7 +70,8 @@
   .shrink.flip-x .orb { left: auto; right: 4px; } .shrink.flip-y .orb { top: 116px; }
   .orb:active { transform: scale(.96); }
   .orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-  .mic { position: absolute; inset: 0; margin: auto; width: 26px; height: 26px; color: #fff; opacity: 0; pointer-events: none; transition: opacity .18s; stroke-width: 1.8; }
+  .mic { position: absolute; inset: 0; margin: auto; width: 26px; height: 26px; color: #0b5f78; opacity: 0; pointer-events: none; transition: opacity .18s; stroke-width: 1.8; }
+  [data-state=muted] .mic { color: #55646b; }
   .rest .mic { width: 15px; height: 15px; stroke-width: 2.4; }
   .slash { display: none; }
   .card:not(.rest) .orb:hover .mic, .orb:focus-visible .mic, [data-state=muted] .mic { opacity: 1; } [data-state=muted] .slash { display: inline; }
@@ -729,6 +730,7 @@ function badge() {
 }
 function outcome(e) {
   ended = e.kind; badge(); working = false;
+  if (e.kind === "done") cheerAt = performance.now();
   showPicks(e.choices);
   if (e.kind === "stopped") caption("tip", `停下了，${e.note}`);
   else if (e.note) addStep({ text: e.note, s: 1e9 });
@@ -847,93 +849,96 @@ const quit = () => window.__TAURI__ ? window.__TAURI__.window.getCurrentWindow()
 $("close").onclick = () => { holdAt = 0; return MAC ? collapse() : quit(); };      // Mac 上 × 只是收起来：真要退出在菜单栏图标里，免得点一下整个就没了
 if (MAC) $("close").title = "收起（退出在菜单栏图标里）", $("close").setAttribute("aria-label", "收起");
 
-// ---------- 墨滴 ----------
-// 每种状态：亮处、中间、暗处三种颜色，多大，起伏多大，转多快，里面混进多少琥珀色。切换时都是渐变过去的
+// ---------- 白底的字母 C ----------
+// 和软件图标是同一个样子：一圈开口的环，中间三根声波。每种状态：环的上端、下端、声波三种颜色。切换时都是渐变过去的
 const LOOK = {
-  listening: ["#b4fbff", "#08c4e6", "#0079a6", 34, .7, .35, 0], thinking: ["#c2faff", "#10b4d6", "#0a6d97", 34, 1.5, 1.9, 1],
-  speaking: ["#c8fdff", "#14cdee", "#0083b3", 35, 1, .7, 0], idle: ["#d6f6fb", "#83cddb", "#3f8697", 30, .5, .2, 0],
-  muted: ["#dde5e8", "#8d9ca3", "#4a585f", 30, 0, 0, 0], offline: ["#e6ecee", "#b2bfc5", "#76868d", 22, 0, 0, 0],
+  listening: ["#2fd3e6", "#067b9c", "#0b5f78"], thinking: ["#2fd3e6", "#067b9c", "#0b5f78"], speaking: ["#3adfee", "#0488ac", "#0b5f78"],
+  idle: ["#9fd6df", "#5d9aa8", "#5d8a97"], muted: ["#c3cdd1", "#7d8b92", "#6d7b82"], offline: ["#d3dbde", "#a3afb5", "#94a1a7"],
 };
-let faceLevel = 0, workTimer = 0;
-(function startDrop() {
+let faceLevel = 0, workTimer = 0, cheerAt = -1e9;
+(function startC() {
   const cv = $("orbgl"), c = cv.getContext("2d");
   if (!c) return;
-  const calm = matchMedia("(prefers-reduced-motion: reduce)"), TAU = Math.PI * 2, N = 40;
+  const calm = matchMedia("(prefers-reduced-motion: reduce)"), TAU = Math.PI * 2, BARS = [17, 33, 17], CHEER = 1700;
   const rgb = (x) => [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16)), css = (v, a = 1) => `rgb(${v.map(Math.round).join(" ")} / ${a})`;
-  let cols = LOOK.offline.slice(0, 3).map(rgb), R = 22, wob = 0, flow = 0, warm = 0, lv = 0, last = 0, t = 0;
-  const rings = [];      // 说话时荡开的水纹
-  let ringAt = 0;
-  // 墨滴的外形：几个慢慢错开的波叠在一起，不规则，但一直是圆润的
-  function outline(r, w) {
-    const p = [];
-    for (let i = 0; i < N; i++) {
-      const a = i / N * TAU, d = r + w * (Math.sin(a * 2 + t * 1.3) + .6 * Math.sin(a * 3 - t * 1.7));
-      p.push([Math.cos(a) * d, Math.sin(a) * d]);
-    }
-    c.beginPath();
-    c.moveTo((p[N - 1][0] + p[0][0]) / 2, (p[N - 1][1] + p[0][1]) / 2);
-    for (let i = 0; i < N; i++) { const q = p[i], n = p[(i + 1) % N]; c.quadraticCurveTo(q[0], q[1], (q[0] + n[0]) / 2, (q[1] + n[1]) / 2); }
-    c.closePath();
-  }
-  function blob(x, y, r, col, a) {
-    const g = c.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, css(col, a)); g.addColorStop(1, css(col, 0));
-    c.fillStyle = g; c.fillRect(-60, -60, 120, 120);
-  }
-  function draw() {
-    const w = cv.width, small = w / devicePixelRatio < 90, k = w / 120, r = R * (small ? 1.12 : 1);
-    c.setTransform(k, 0, 0, k, w / 2, w / 2);
+  const clamp = (x) => Math.max(0, Math.min(1, x)), mix = (a, b, k) => a + (b - a) * k, soft = (x) => { x = clamp(x); return x * x * (3 - 2 * x); };
+  let cols = LOOK.offline.map(rgb), lv = 0, last = 0, t = 0, turn = 0, born = 0, ringAt = 0;
+  const w = { thinking: 0, speaking: 0, muted: 0, cheer: 0, mic: 0 };      // 每种样子现在占几成
+  const rings = [];      // 水纹：回答时往外荡，听你说时往里收
+  function pill(x, y, wide, tall) { c.beginPath(); c.roundRect(x - wide / 2, y - tall / 2, wide, tall, wide / 2); c.fill(); }
+  function draw(now) {
+    const px = cv.width, small = px / devicePixelRatio < 90, k = px / 120, D = small ? 58 : 50, r = small ? 36 : 32, fat = small ? 14.5 : 12, z = r / 36;
+    const done = (now - cheerAt) / 1000, pop = done < .42 ? Math.sin(clamp(done / .42) * Math.PI) * .08 : 0, grow = calm.matches ? 1 : soft((now - born) / 900);
+    c.setTransform(k, 0, 0, k, px / 2, px / 2);
     c.clearRect(-60, -60, 120, 120);
-    for (const q of rings) {
-      c.beginPath(); c.arc(0, 0, r + 24 * q, 0, TAU);
-      c.lineWidth = (small ? 3 : 1.8) * (1 - q); c.strokeStyle = css(cols[1], .75 * (1 - q)); c.stroke();
+    if (!small) for (const q of rings) {
+      const f = q.in ? 1 - q.at : q.at;
+      c.beginPath(); c.arc(0, 0, D + 9 * f, 0, TAU); c.lineWidth = 2.2 * (1 - f * .6); c.strokeStyle = css(cols[0], .8 * Math.sin(q.at * Math.PI)); c.stroke();
     }
-    c.save();      // 墨滴落在玻璃上的影子，带一点自己的颜色
-    c.shadowColor = css(cols[2], .55); c.shadowBlur = 12 * k; c.shadowOffsetY = 4 * k;
-    outline(r, wob); c.fillStyle = css(cols[1]); c.fill();
+    c.save();      // 白底：一片乳白的玻璃，落一点影子
+    if (!small) { c.shadowColor = "rgb(4 50 66 / .3)"; c.shadowBlur = 9 * k; c.shadowOffsetY = 3 * k; }
+    const g = c.createLinearGradient(0, -D, 0, D);
+    g.addColorStop(0, "rgb(255 255 255 / .97)"); g.addColorStop(1, "rgb(217 240 245 / .94)");
+    c.fillStyle = g; c.beginPath(); c.arc(0, 0, D, 0, TAU); c.fill();
     c.restore();
-    c.save();
-    outline(r, wob); c.clip();
-    const g = c.createRadialGradient(-r * .35, -r * .45, r * .08, 0, 0, r * 1.18);
-    g.addColorStop(0, css(cols[0])); g.addColorStop(.5, css(cols[1])); g.addColorStop(1, css(cols[2]));
-    c.fillStyle = g; c.fillRect(-60, -60, 120, 120);
-    const u = flow * 1.1;      // 里面流动的两团：平时是亮青，想的时候变成琥珀
-    const mix = cols[0].map((v, j) => v + ([255, 176, 32][j] - v) * warm);
-    blob(Math.cos(u) * r * .52, Math.sin(u) * r * .46, r * (.62 + .2 * warm), mix, .4 + .6 * warm);
-    blob(Math.cos(u * -.8 + 2.4) * r * .5, Math.sin(u * -.8 + 2.4) * r * .55, r * .55, cols[0], .4);
-    blob(r * .34, r * .74, r * .72, cols[0], .85);      // 光穿过去，在底下聚成一小片
-    c.lineWidth = 2.2; c.strokeStyle = "rgb(255 255 255 / .5)"; outline(r, wob); c.stroke();      // 贴着边的一圈亮，看着是厚的
+    if (small) for (const q of rings) {
+      const f = q.in ? 1 - q.at : q.at;
+      c.beginPath(); c.arc(0, 0, r + fat / 2 + 1 + 12 * f, 0, TAU); c.lineWidth = 2.6; c.strokeStyle = css(cols[0], .6 * Math.sin(q.at * Math.PI)); c.stroke();
+    }
+    // 环：回答时开口一张一合，想的时候转，办成了合成一整圈
+    const talk = 15 * Math.sin(t * 8.4) * Math.sin(t * 2.3) - 4, gap = Math.max(.6, mix(40 + 8 * lv + talk * w.speaking, 0, w.cheer)) * Math.PI / 180;
+    const breath = 1 + .012 * Math.sin(t * 2.4) * (1 - w.muted) + .03 * lv + pop;
+    c.save(); c.scale(breath, breath); c.rotate(turn);
+    const h = c.createLinearGradient(0, -r, 0, r);
+    h.addColorStop(0, css(cols[0])); h.addColorStop(1, css(cols[1]));
+    c.strokeStyle = h; c.lineWidth = fat; c.lineCap = "round";
+    c.beginPath(); c.arc(0, 0, r, -gap, -gap - (TAU - 2 * gap) * Math.max(.02, grow), true); c.stroke();
     c.restore();
-    c.save();      // 左上角的高光
-    c.translate(-r * .33, -r * .5); c.rotate(-.62); c.scale(1, .5);
-    const h = c.createRadialGradient(0, 0, 0, 0, 0, r * .42);
-    h.addColorStop(0, "rgb(255 255 255 / .95)"); h.addColorStop(.55, "rgb(255 255 255 / .5)"); h.addColorStop(1, "rgb(255 255 255 / 0)");
-    c.fillStyle = h; c.beginPath(); c.arc(0, 0, r * .42, 0, TAU); c.fill();
-    c.restore();
+    // 声波：平时轻轻呼吸，你说话时跟着声音走，想的时候缩成三个点轮流跳
+    const show = (1 - w.mic) * (1 - w.cheer) * grow, wide = 7.6 * z, step = 12.4 * z;
+    if (show > .01) {
+      c.fillStyle = css(cols[2], show);
+      const heard = clamp(lv * 5);
+      BARS.forEach((tall, i) => {
+        const hop = Math.max(0, Math.sin(t * 5.4 - i * .95)) ** 3, rest = tall * (.86 + .1 * Math.sin(t * 2.4 - i * .7));
+        const hear = mix(7.6, tall * 1.3, clamp(lv * 1.5 * (.62 + .38 * Math.sin(t * 13 + i * 1.9) * Math.sin(t * 7.3 + i * .8 + 1)))), say = tall * (.76 + .34 * Math.sin(t * 8.2 - i * 1.05));
+        let y = mix(rest, hear, heard); y = mix(y, say, w.speaking); y = mix(y, 7.6 * (1 + .5 * hop), w.thinking);
+        pill((i - 1) * step + 1.3 * z, -4 * hop * w.thinking * z, wide, Math.max(wide, y * z));
+      });
+    }
+    if (w.cheer > .01) {      // 办成了：画一个勾
+      const p = soft((done - .14) / .4), a = [-13, 1.5], b = [-3.5, 11], e = [14, -9.5], one = clamp(p * 2.6), two = clamp((p * 2.6 - 1) / 1.6);
+      c.save(); c.scale(z * (1 + pop), z * (1 + pop)); c.strokeStyle = css(cols[2], w.cheer); c.lineWidth = 7.4; c.lineCap = c.lineJoin = "round";
+      if (p > 0) { c.beginPath(); c.moveTo(...a); c.lineTo(mix(a[0], b[0], one), mix(a[1], b[1], one)); if (two) c.lineTo(mix(b[0], e[0], two), mix(b[1], e[1], two)); c.stroke(); }
+      c.restore();
+    }
   }
   function frame(now) {
-    const s = card.dataset.state, [a0, a1, a2, toR, toW, spin, toWarm] = (s === "listening" && st.limit ? LOOK.idle : LOOK[s]) || LOOK.idle, dt = Math.min(0.1, (now - last) / 1000 || 0.03);
-    last = now;
-    const still = calm.matches, ease = still ? 1 : 1 - Math.exp(-dt * 9), asleep = s === "muted" || s === "offline";
-    let busy = false;
+    const s = card.dataset.state, to = (s === "listening" && st.limit ? LOOK.idle : LOOK[s]) || LOOK.idle, dt = Math.min(0.1, (now - last) / 1000 || 0.03);
+    last = now; born = born || now;
+    const still = calm.matches, ease = still ? 1 : 1 - Math.exp(-dt * 9), asleep = s === "muted" || s === "offline", cheer = now - cheerAt < CHEER && !asleep;
+    let busy = now - born < 950 || cheer;
     const go = (from, aim, eps) => { if (Math.abs(aim - from) > eps) busy = true; return from + (aim - from) * ease; };
     lv = go(lv, s === "listening" && !still ? faceLevel : 0, .02);
     faceLevel *= Math.exp(-dt * 3);
-    cols = [a0, a1, a2].map((x, i) => rgb(x).map((v, j) => go(cols[i][j], v, 1)));
-    const talk = s === "speaking" && !still ? Math.abs(Math.sin(now / 170) * Math.cos(now / 410)) : 0;      // 没有逐帧音量，用两个正弦叠出说话的起伏
-    R = go(R, expanded && orb.matches(":hover, :focus-visible") ? 36 : toR + lv * 7 + talk * 4, .1);      // 鼠标停上来：变大，放得下麦克风图标
-    wob = go(wob, still ? 0 : toW + lv * 2.4 + talk * 1.2, .05); warm = go(warm, toWarm, .02);
-    if (!still) { t += dt * (.5 + spin + lv * 3 + talk * 2); flow += dt * (spin + lv * 2); }
-    if (s === "speaking" && !still && now > ringAt) { rings.push(0); ringAt = now + 620; }
-    for (let i = rings.length - 1; i >= 0; i--) if ((rings[i] += dt / 1.25) >= 1) rings.splice(i, 1);
-    draw();
+    cols = to.map((x, i) => rgb(x).map((v, j) => go(cols[i][j], v, 1)));
+    const mic = s === "muted" || orb.matches(":focus-visible") || expanded && orb.matches(":hover");      // 这时中间换成麦克风图标
+    for (const [n, on] of [["thinking", s === "thinking" && !cheer], ["speaking", s === "speaking" && !cheer && !still], ["muted", asleep], ["cheer", cheer && !mic], ["mic", mic]]) w[n] = go(w[n], on ? 1 : 0, .01);
+    if (!still) {
+      if (!asleep) t += dt;
+      if (s === "thinking" && !cheer) turn = (turn + dt * 4.4) % TAU;
+      else if (turn) { turn += dt * 8; busy = true; if (turn >= TAU) turn = 0; }      // 转完这一圈再停，不倒着弹回去
+      if (now > ringAt && (s === "speaking" || lv > .22)) { rings.push({ at: 0, in: s !== "speaking" }); ringAt = now + 620; }
+    } else turn = 0;
+    for (let i = rings.length - 1; i >= 0; i--) if ((rings[i].at += dt / 1.25) >= 1) rings.splice(i, 1);
+    draw(now);
     // 在动的时候跟着屏幕刷新走；安静听着时一秒二十来下，够它慢慢呼吸；睡着了 0.4 秒看一眼
     const moves = busy || rings.length > 0 || !still && (s === "speaking" || s === "thinking"), wait = MAC && !shown ? 1000 : moves ? (MAC ? 0 : 33) : asleep || still ? 400 : 48;
     if (wait) setTimeout(() => requestAnimationFrame(frame), wait - 8); else requestAnimationFrame(frame);
   }
   new ResizeObserver(() => {      // 变大变小时按实际像素重画，边缘才清楚
-    const w = Math.max(32, Math.round(cv.clientWidth * devicePixelRatio));
-    if (w !== cv.width) { cv.width = cv.height = w; draw(); }
+    const px = Math.max(32, Math.round(cv.clientWidth * devicePixelRatio));
+    if (px !== cv.width) { cv.width = cv.height = px; draw(last); }
   }).observe(cv);
   requestAnimationFrame(frame);
 })();
