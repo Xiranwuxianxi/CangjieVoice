@@ -742,6 +742,8 @@ class DesktopRunner:
         self._desk = (-1e9, "", None)   # 刚切过桌面：什么时候、往哪边、从第几个来的（数不出来是 None）
         self._shut = ""                 # 这一句里有按键、点击被系统拦下了：该跟他说的话
         self._meant, self._keys_shut = None, False      # 正请模型翻的那句；这一句里权限是不是没开
+        self.asides: list = []          # 办到一半他补的话（interject.Aside）：下一轮规划时并进来
+        self._rep: Optional[RunReport] = None
         self.told = ""                  # 正照着模型翻好的那句办：他的原话。算不算他点过头，只看这个
         self.reword = None              # 本机听不懂时，请模型翻成一句明白口令：reword(原话) → 一个等结果的函数，或者 None
         self.page: Optional[pages.Page] = None      # 最近一次页面分析
@@ -2947,6 +2949,8 @@ class DesktopRunner:
         if self.text_first == "page":
             if self.retry:
                 return False, "retry"           # 上次没做对：给它看清楚
+            if pages.hard(text):
+                return False, "hard"            # 写代码、改错、写文章：把看得到的都给它
             if pages.VISUAL.search(text.rsplit("当前用户要求：", 1)[-1]):
                 return False, "visual"
             return (True, "page") if page is not None and len(page.segs) >= 3 else (False, "no-page")
@@ -2958,6 +2962,10 @@ class DesktopRunner:
         if score >= self.text_first_threshold and el is not None:
             return True, f"uia#{el.id}:{score:.2f}"
         return False, f"low-match:{score:.2f}"
+
+    def so_far(self) -> List[str]:
+        """手上这件事已经做了哪几步，说给认插话的模型听。"""
+        return [r.command.told or r.command.to_dsl() for r in list(self._rep.results if self._rep else ()) if r.status == "executed" and r.command.is_write][-4:]
 
     def _feedback(self, progress: bool) -> None:
         fb = getattr(self.planner, "feedback", None)
@@ -2999,6 +3007,7 @@ class DesktopRunner:
     def _plan_rounds(self, ctx: "_Ctx", text: str, initial_history: Optional[List[str]] = None,
                    use_instant: Optional[bool] = None) -> RunReport:
         rep, mode = ctx.rep, ctx.mode
+        self._rep = rep
         budget = self.max_rounds or (3 if mode.executes else 1)
         history: List[str] = []
         for item in initial_history or []:
@@ -3040,11 +3049,15 @@ class DesktopRunner:
             rep.rounds = rnd
             round_text_only = text_only
             ctx.page, ctx.look = (page if round_text_only and self.text_first == "page" else None), False
+            for a in [x for x in self.asides if not x.done]:
+                a.done = True
+                text, rep.text = f"{text}，{a.text}", f"{rep.text}，{a.text}"
+                self.remember(history, f"[他刚刚又补了一句：「{a.text[:80]}」。这是给手上这件事加的要求，合在一起办；已经做好的别重做]", NOTE_CHARS)
             clip = self._seen_between(acted_at, history)
             acted_at = time.monotonic()
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
-                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON,
+                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON, hard=bool(self.retry or pages.hard(text)),
                               can_talk=self.can_talk, memory=self.memory, direct=not ctx.no_office,
                               page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "",
                               lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip)
@@ -3279,7 +3292,7 @@ class DesktopRunner:
                     rep.errors.append("换了几种办法画面都没有变化，已停止重试")
                 break
             if self.text_first == "page" and mode.executes and not self.retry and text_rounds < 4 and not (ctx.notes or ctx.recheck or ctx.round_failed) \
-                    and (decision.changed or how == "changed") and not pages.VISUAL.search(said):
+                    and (decision.changed or how == "changed") and not pages.VISUAL.search(said) and not pages.hard(said):
                 # 点完弹出了菜单、换了一页：新出来的字先在本机读好，下一轮照样不用发截图
                 was = {ocr_key(s.text) for s in page.segs} if page is not None else None
                 now = self.read_page(ctx.frame, fresh=True)

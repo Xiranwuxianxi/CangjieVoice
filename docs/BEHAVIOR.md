@@ -84,8 +84,8 @@ If two names fit, offer both. Remember the answer and do not ask again.
 Tests: `test_finder.Searching.test_two_same_names_are_asked_and_answered` `test_heard.LearnTests.test_known_name_is_not_asked_again`
 
 ### 19. When the user speaks, it stops talking
-If interrupted while speaking, stop and listen first.
-Tests: `test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish`
+If interrupted while speaking, stop and listen first. Something said while it is working does not always mean stop; find out which kind it is. “停” (stop) or “不对” (wrong): stop at once, say a word, then look for the mistake. A detail for the job in hand: add it and carry on. A different job: say it is next, finish the current one, then do them one by one. If it cannot tell locally, it asks the model; if the model does not answer, the new sentence waits its turn. The job in hand is never thrown away and nothing the user said is lost.
+Tests: `test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish` `test_interject.Midway.test_plain_stop_words_need_no_model` `test_interject.Midway.test_a_correction_stops_it_and_it_looks_for_the_mistake` `test_interject.Midway.test_a_detail_goes_into_the_job_in_hand` `test_interject.Midway.test_another_job_waits_its_turn_and_is_acknowledged` `test_interject.Midway.test_no_answer_means_wait_never_stop_never_lose` `test_interject.Apart.test_several_things_said_in_a_row_are_done_one_by_one`
 
 ## Working together
 

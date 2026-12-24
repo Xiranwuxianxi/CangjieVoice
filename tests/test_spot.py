@@ -12,6 +12,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import fast_chat  # noqa: E402
+import interject  # noqa: E402
 from desktop import ocr, spot  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
@@ -224,15 +225,14 @@ class TalkTests(unittest.TestCase):
     def test_correcting_it_stops_it_at_once(self):
         def said(text, since=1.0):
             cancel, aborted = threading.Event(), []
-            b = brain(_hearing="看第二个", _stop_talk=threading.Event(), _acting=True, _acting_at=100.0 - since, _halted=-1e9, _dropped=(-1e9, ""),
+            b = brain(_hearing="看第二个", _stop_talk=threading.Event(), _acting=True, _acting_at=100.0 - since, _halted=-1e9, _dropped=(-1e9, ""), asides=interject.Asides(), _began=0.0, _weigh=lambda *_: None,
                       transport=SimpleNamespace(waiting_s=lambda: 0.0, abort=lambda: aborted.append(1)), _desktop_runner=SimpleNamespace(cancel=cancel))
             b.interrupted(text)
             return cancel.is_set(), b._dropped[1]
         for s in ("谁让你点进去了？", "我都没说要这个。", "没让你购买", "不是购买。", "关掉这个。"):
             self.assertEqual(said(s), (True, ""), s)
         self.assertEqual(said("打开记事本"), (False, ""))               # 刚开始做：排队
-        self.assertEqual(said("打开记事本", since=9.0), (True, "看第二个"))      # 做了很久还没完：先听新的
-        self.assertEqual(said("快一点", since=9.0)[1], "")
+        self.assertEqual(said("打开记事本", since=9.0), (False, ""))      # 另外一件事：做了再久也先做完手上的（见 test_interject）
 
 
 class NotAnOrderToInstallTests(unittest.TestCase):

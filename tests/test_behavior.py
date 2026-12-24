@@ -126,7 +126,7 @@ class InFront(unittest.TestCase):
     def test_closing_page_after_page(self):
         """真实出过的错：关了一页又说一遍“关掉当前标签页”，它当成上次没关成，想了 28 秒，后面的“再关”也堵住了。"""
         b = fast_chat.FastVoiceBrain.__new__(fast_chat.FastVoiceBrain)
-        b.config, b.clock = types.SimpleNamespace(desktop_enabled=True), lambda: 110.0
+        b.config, b.clock, b._fixing = types.SimpleNamespace(desktop_enabled=True), lambda: 110.0, False
         for said in ("关掉当前标签页", "把这个页面关掉。", "关闭这个标签页吧"):
             b._attempts = [{"at": 100.0, "user": said, "reply": "这页关掉了。", "steps": "press cmd+w", "typed": False}]
             self.assertEqual(b._retry_note(said, 110.0), "", said)

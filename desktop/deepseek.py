@@ -117,6 +117,7 @@ class PlanRequest:
     direct: bool = True                 # office 指令能用；弹着窗口之类用不了时别再教它写
     retry: str = ""                     # 用户在重复 / 纠正时：上次做了什么、这次要注意什么（程序写的，可信）
     vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
+    hard: bool = False                  # 要动脑子的（写代码、改错、写文章）：让它一次写得完，接口给得了就先想一想
     clip: List[np.ndarray] = field(default_factory=list)     # 上一步之后屏幕闪过的样子（小图，从旧到新）；模型收视频才发
 
 
@@ -485,6 +486,8 @@ class DeepSeekConfig:
     image_format: str = "png"           # 直接构造保持旧行为；from_env 默认 auto（优先 JPEG）
     max_image_side: int = MAX_IMAGE_SIDE
     jpeg_quality: int = JPEG_QUALITY
+    hard_max_tokens: int = 2400         # 要动脑子的活：512 写不完一份代码，写到一半就断了
+    hard_extra: Dict[str, object] = field(default_factory=dict)      # 同上：开思考要带的参数，各家不一样
     keep_alive: bool = True             # 持久化 HTTP(S) 连接（只在使用默认传输时生效）
 
     @classmethod
@@ -933,6 +936,8 @@ class DeepSeekFlashPlanner:
         }
         if c.thinking:
             payload["thinking"] = {"type": c.thinking}
+        if req.hard:
+            payload.update({"max_tokens": max(int(c.max_tokens), c.hard_max_tokens), **c.hard_extra})
         return payload
 
     def use_spare(self) -> bool:

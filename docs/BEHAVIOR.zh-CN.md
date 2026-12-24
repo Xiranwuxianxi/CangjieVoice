@@ -84,8 +84,8 @@
 测试：`test_finder.Searching.test_two_same_names_are_asked_and_answered` `test_heard.LearnTests.test_known_name_is_not_asked_again`
 
 ### 19. 他一开口，它就闭嘴
-正说着话被插话，先停下来听。
-测试：`test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish`
+正说着话被插话，先停下来听。正在动手时他又说了一句，不一定要停，先弄清是哪种：喊停、说做错了，马上停，应一声再去查错在哪；给手上这件事补一句的，并进去接着办；另外一件事，应一声“弄完这个就去”，手上的不停，办完一件件接着办。本机拿不准就问模型；模型没回话，当成另外一件事排着，绝不把手上的扔了，也不把他的话弄丢。
+测试：`test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish` `test_interject.Midway.test_plain_stop_words_need_no_model` `test_interject.Midway.test_a_correction_stops_it_and_it_looks_for_the_mistake` `test_interject.Midway.test_a_detail_goes_into_the_job_in_hand` `test_interject.Midway.test_another_job_waits_its_turn_and_is_acknowledged` `test_interject.Midway.test_no_answer_means_wait_never_stop_never_lose` `test_interject.Apart.test_several_things_said_in_a_row_are_done_one_by_one`
 
 ## 相处
 

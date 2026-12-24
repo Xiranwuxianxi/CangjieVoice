@@ -23,7 +23,7 @@ import settings_store
 # 用在哪 → 给人看的说法
 KINDS = {
     "screen": "看屏幕办事", "words": "读屏幕上的字办事", "aim": "放大了找图标", "guard": "动手前再核对",
-    "chat": "聊天和回答", "reword": "听岔了帮忙理顺", "learn": "记你的习惯", "split": "给 agent 分活", "ack": "先应一声", "test": "试模型通不通",
+    "chat": "聊天和回答", "reword": "听岔了帮忙理顺", "aside": "插话时分清轻重", "learn": "记你的习惯", "split": "给 agent 分活", "ack": "先应一声", "test": "试模型通不通",
 }
 KEEP_DAYS = 100
 FLUSH_S = 2.0
