@@ -135,7 +135,7 @@ class Reminders:
         """这句话是在定 / 查 / 取消提醒时办了并返回要说的话；否则 None。"""
         s, now = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip()), self.clock()
         ask, self.waiting = self.waiting, None
-        if re.fullmatch(r"(?:我|你|现在|都|帮我|看看?|一下|查一?下|还|\s)*(?:有|定了|设了|记了)?(?:哪些|什么|几个|多少个?)?(?:的)?(?:提醒|闹钟|定时)(?:有哪些|有几个|列表|吗|没有)?", s) and re.search("哪些|什么|几个|多少|看|查|有", s):
+        if re.fullmatch(r"(?:我|你|现在|今天|都|帮我|看看?|一下|查一?下|还|\s)*(?:有|定了|设了|记了)?(?:哪些|什么|几个|多少个?)?(?:的)?(?:提醒|闹钟|定时)(?:有哪些|有几个|列表|吗|没有)?", s) and re.search("哪些|什么|几个|多少|看|查|有", s):
             with self._lock:
                 got = sorted(self.items, key=lambda x: x["at"])
             if not got:

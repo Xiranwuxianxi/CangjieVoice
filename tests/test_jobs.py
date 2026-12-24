@@ -39,6 +39,19 @@ class SystemWords(unittest.TestCase):
             got = pc.parse(said)
             self.assertEqual((got.name, got.value) if got else None, want, said)
 
+    def test_clipboard(self):
+        box = [""]
+        with mock.patch.object(filejobs, "_clip", lambda t: box.__setitem__(0, t)), mock.patch.object(osjobs, "_clip_text", lambda: box[0]):
+            said = pc.run(pc.parse("生成一个密码"))
+            self.assertEqual(len(box[0]), 16)
+            self.assertNotIn(box[0], said)      # 不念出来
+            box[0] = "明天\n三点开会"
+            self.assertEqual(pc.run(pc.parse("念一下剪贴板")), "明天 三点开会")
+            pc.run(pc.parse("把剪贴板清空"))
+            self.assertEqual(box[0], "")
+        for said in ("复制", "我复制的是什么意思", "密码是多少", "把密码复制一下", "打开剪贴板"):
+            self.assertIsNone(pc.parse(said), said)
+
     def test_not_ours(self):
         for said in ("怎么静音", "不要静音", "把这个视频静音", "打开设置", "打开微信", "打开键盘", "帮我写个关于睡眠的文章", "蓝牙耳机哪个好", "声音切大一点", "他说要关机", "睡眠质量怎么提高"):
             got = pc.parse(said)

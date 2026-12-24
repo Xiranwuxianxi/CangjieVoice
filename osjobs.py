@@ -211,6 +211,15 @@ def parse(text: str) -> Optional[Tuple[str, object]]:
         return "memory-of", m["a"]
     if q(rf"(?:检查|看看|查|有没有)(?:一下)?{_PC}?(?:的)?(?:有没有)?(?:系统|软件)?更新"):
         return "page", "系统更新"
+    # 剪贴板
+    clip = r"(?:剪贴板|剪切板|粘贴板|我?(?:刚才?|刚刚)?复制(?:的|了)(?:东西|内容|文字)?)"
+    if q(rf"(?:念|读|念出来|读出来|朗读)(?:一下|一遍|给我听)?{clip}(?:里的?|上的?)?(?:内容|文字|东西)?|{clip}(?:里|上)?(?:的)?(?:内容)?(?:现在)?(?:有|是|都有)?(?:什么|啥)(?:内容|东西)?|我?(?:刚才?|刚刚)复制了?(?:什么|啥)"):
+        return "clip", None
+    if full(r"(?:清空|清除|清掉|清理)(?:一下)?(?:剪贴板|剪切板|粘贴板)|(?:剪贴板|剪切板|粘贴板)(?:给我)?(?:清空|清掉|清了)"):
+        return "clip-clear", None
+    m = full(r"(?:随机)?(?:生成|来|给我|弄|想|起)(?:一?个)?(?:(?P<n>\d{1,2})位的?)?(?:随机|新|安全|强|复杂)?的?密码")
+    if m:
+        return "password", max(8, min(64, int(m["n"] or 16)))
     # 鼠标快慢
     m = full(r"(?:鼠标|光标|指针)(?:的)?(?:速度)?(?:给我)?(?:再)?(?:调|变|弄|移动|走)?(?:得|的)?(?P<d>快|慢)(?:一?点儿?|一?些)?|(?:鼠标|光标)太(?P<e>快|慢)")
     if m:
@@ -692,6 +701,26 @@ def _mouse(by: int) -> str:
     return f"鼠标{'快' if by > 0 else '慢'}了一点。"
 
 
+def _clip_text() -> str:
+    if MAC:
+        return subprocess.run(["/usr/bin/pbpaste"], capture_output=True, timeout=5, env={**os.environ, "LC_CTYPE": "UTF-8"}).stdout.decode("utf-8", "replace")
+    if WIN:
+        import pc
+        return pc._ps("Get-Clipboard -Raw")
+    args = ["wl-paste", "-n"] if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste") else ["xclip", "-o", "-selection", "clipboard"]
+    return subprocess.run(args, capture_output=True, timeout=5).stdout.decode("utf-8", "replace")
+
+
+def _password(n: int) -> str:
+    """大小写、数字、符号都有；不用容易看混的 0 O 1 l I。"""
+    import secrets
+    kinds = ("abcdefghijkmnpqrstuvwxyz", "ABCDEFGHJKLMNPQRSTUVWXYZ", "23456789", "!@#$%*-_+=")
+    while True:
+        got = "".join(secrets.choice("".join(kinds)) for _ in range(n))
+        if all(set(got) & set(k) for k in kinds):
+            return got
+
+
 _TOOLS = {"相机": (("Photo Booth",), "microsoft.windows.camera:", ("snapshot", "cheese", "kamoso", "guvcview")),
           "录音": (("Voice Memos", "QuickTime Player"), "ms-callrecording:", ("gnome-sound-recorder", "vocalis", "audacity"))}
 
@@ -791,6 +820,13 @@ def run(name: str, v) -> str:
         return _memory_of(str(v))
     if name == "mouse-speed":
         return _mouse(int(v))
+    if name == "clip":
+        got = re.sub(r"\s+", " ", _clip_text()).strip()
+        return "剪贴板里没有文字。" if not got else got if len(got) <= 120 else f"{got[:100]}……后面还有，一共 {len(got)} 个字。"
+    if name in ("clip-clear", "password"):
+        import filejobs
+        filejobs._clip("" if name == "clip-clear" else _password(int(v)))
+        return "剪贴板清空了。" if name == "clip-clear" else f"{v} 位的密码复制好了，直接粘贴就行。我没有存，你自己记一份。"
     if name == "tool":
         return _tool(str(v))
     if name == "page":

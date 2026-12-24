@@ -266,6 +266,8 @@ _VERB_ONLY = re.compile(r"^(?:你|请|帮我|把)*((?:最[小大]化|关闭|关�
 _WHICH = re.compile(r"哪一?[个扇张条首部集篇页]|什么|哪里|哪儿|谁")
 _HINT = re.compile(r"(?:这|那)(?:里|儿)?是|是(?:一)?个|下拉|要先|得先|应该|你(?:得|要|先)|点开|往[上下]|滚")
 # 本来就会连着说好几遍的话（一直往下翻、下一个、再大声点）：重复不代表没做对
+_STEPS = re.compile(r"[，,；;]|然后|并且|(?<=.)再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发")      # 不止一步的话
+_COPY_ALL = re.compile(r"(?:帮我|请)?(?:全选|全部选中|选中全部|全都选中)[，,]?(?:然后|再|并且)?复制(?:一下)?[。.]?")      # 听着是两步，其实一口气就能按完
 _DICTATE = re.compile(r"^(?:帮我|请|再|然后|,|，)*(?:输入|写上|写|打字|打上|填上|填|键入|记下|搜索?|发送?)")
 _AGAIN_OK = re.compile(r"翻|滚|滑|下一|上一|下个|上个|再|继续|快进|快退|后退|前进|音量|声音|大一?点|小一?点|放大|缩小|刷新|撤销|往[上下左右]|退格|删|"
                        r"^(?:好|对|是|嗯|行|可以|确认|确定|谢谢|你好|在吗)")
@@ -860,7 +862,7 @@ class FastVoiceBrain:
     def _run_desktop_instant(self, text: str) -> Optional[str]:
         if not self.config.desktop_enabled:
             return None
-        if re.search(r"[，,；;]|然后|并且|(?<=.)再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", text):
+        if _STEPS.search(text) and not _COPY_ALL.fullmatch(text.strip()):
             return None
         if self.desktop_executor is not None:
             return self.desktop_executor(text)
@@ -2119,7 +2121,7 @@ class FastVoiceBrain:
                 mode = ExecutionMode.parse(self.config.desktop_mode)
                 router = getattr(runner, "router", None)
                 use_planner = follow or bool(
-                    re.search(r"[，,；;]|然后|并且|(?<=.)再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发", user_text)
+                    _STEPS.search(user_text) and not _COPY_ALL.fullmatch(user_text.strip())
                 )
                 try:
                     if use_planner and hasattr(runner, "router"):
