@@ -18,6 +18,9 @@ tauri-plugin-global-shortcut = "2"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"      # tauri 自己就在用的那一份：给 KDE 说一声“窗口后面要糊”
+
 [profile.release]
 opt-level = "s"
 lto = true

@@ -15,6 +15,10 @@ use std::os::unix::process::CommandExt;
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "linux")]
+mod glass_linux;
+#[cfg(windows)]
+mod glass_win;
 
 use tauri::{Manager, RunEvent, WebviewWindow};
 
@@ -224,6 +228,19 @@ fn place(window: WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), St
     }
 }
 
+/// 展开时在底下铺系统的玻璃，收起时撤掉。返回铺上的是哪种："mac"、"win"、"blur"、"solid"；空的是没有，界面自己画
+#[tauri::command]
+fn glass(window: WebviewWindow, on: bool) -> &'static str {
+    #[cfg(target_os = "macos")]
+    return if mac::glass(&window, on) { "mac" } else { "" };
+    #[cfg(windows)]
+    return if glass_win::set(&window, on) { "win" } else { "" };
+    #[cfg(target_os = "linux")]
+    return glass_linux::set(&window, on);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    return "";
+}
+
 /// 鼠标是不是还在窗口上；按着左键（正在拖动、缩放）也算在
 #[tauri::command]
 fn pointer_inside(window: WebviewWindow) -> Result<bool, String> {
@@ -252,12 +269,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             place,
             pointer_inside,
+            glass,
             #[cfg(target_os = "macos")]
             mac::appear,
             #[cfg(target_os = "macos")]
             mac::vanish,
-            #[cfg(target_os = "macos")]
-            mac::glass,
             #[cfg(target_os = "macos")]
             mac::tray_state,
             #[cfg(target_os = "macos")]

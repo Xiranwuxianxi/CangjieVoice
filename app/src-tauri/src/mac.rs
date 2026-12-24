@@ -86,46 +86,78 @@ pub fn vanish(window: WebviewWindow) {
 /// 小窗底下那层系统玻璃。只有 macOS 26 起才有；更老的系统是空的，界面自己画底色
 static GLASS: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
 const BALL: f64 = 64.0; // 收起时窗口多大；里面的圆四周各空 4 点，和 index.html 里的 .rest .orb 对着
+const RADIUS: f64 = 26.0;
 
-/// 铺上玻璃。返回这台电脑有没有
-#[tauri::command]
-pub fn glass(window: WebviewWindow) -> bool {
-    if !GLASS.load(Ordering::Acquire).is_null() {
-        return true;
-    }
-    let (Some(cls), Some(win)) = (AnyClass::get(c"NSGlassEffectView"), ns_window(&window)) else { return false };
+/// 展开（on）时玻璃从小圆球长成整块，收起时缩回去，和界面同一个节奏。返回这台电脑有没有
+pub fn glass(window: &WebviewWindow, on: bool) -> bool {
+    let Some(win) = ns_window(window) else { return false };
     // SAFETY: 主线程上对自己的窗口和新建的视图发普通消息；视图交给窗口后一直留着，不释放
     unsafe {
         let Some(root): Option<Retained<AnyObject>> = msg_send![win, contentView] else { return false };
-        let Some(view): Option<Retained<AnyObject>> = msg_send![cls, new] else { return false };
-        const FILL: usize = 2 | 16; // 宽高都跟着窗口变
-        const BELOW: isize = -1;
-        let none: Option<&AnyObject> = None;
-        let _: () = msg_send![&*root, setWantsLayer: true];
-        let _: () = msg_send![&*view, setAutoresizingMask: FILL];
-        let _: () = msg_send![&*root, addSubview: &*view, positioned: BELOW, relativeTo: none];
-        GLASS.store(Retained::into_raw(view), Ordering::Release);
         let b: NSRect = msg_send![&*root, bounds];
-        shape(b.size.width, b.size.height);
+        if GLASS.load(Ordering::Acquire).is_null() {
+            let Some(cls) = AnyClass::get(c"NSGlassEffectView") else { return false };
+            let Some(view): Option<Retained<AnyObject>> = msg_send![cls, new] else { return false };
+            const FILL: usize = 2 | 16; // 宽高都跟着窗口变
+            const BELOW: isize = -1;
+            let none: Option<&AnyObject> = None;
+            let _: () = msg_send![&*root, setWantsLayer: true];
+            let _: () = msg_send![&*view, setAutoresizingMask: FILL];
+            let _: () = msg_send![&*root, addSubview: &*view, positioned: BELOW, relativeTo: none];
+            GLASS.store(Retained::into_raw(view), Ordering::Release);
+            shape(b.size, None, false);
+            return true;
+        }
+        if b.size.width <= BALL + 1.0 {
+            shape(b.size, None, false);
+        } else {
+            let at = SMALL.lock().ok().and_then(|p| *p).unwrap_or(NSPoint::new(0.0, b.size.height - BALL));
+            if on {
+                shape(b.size, Some(at), false);
+            }
+            shape(b.size, (!on).then_some(at), true);
+        }
     }
     true
 }
 
-/// 收起时是个圆，展开时是圆角的一块；展开时蒙一层淡淡的底，后面再花字也看得清
-fn shape(w: f64, h: f64) {
+/// 展开后，小圆球在窗口里的左下角
+static SMALL: Mutex<Option<NSPoint>> = Mutex::new(None);
+
+/// 玻璃现在该什么样：small 有值（或窗口就那么大）是个圆，没有是圆角的一整块。整块上蒙一层淡淡的底，后面再花字也看得清
+fn shape(size: NSSize, small: Option<NSPoint>, slowly: bool) {
     // SAFETY: 只在主线程调；指针由 glass() 存进来，永不释放
     unsafe {
         let Some(view) = GLASS.load(Ordering::Acquire).as_ref() else { return };
-        let rest = w <= BALL + 1.0 && h <= BALL + 1.0;
-        let (gap, radius) = if rest { (4.0, (w - 8.0) / 2.0) } else { (0.0, 26.0) };
-        let frame = NSRect::new(NSPoint::new(gap, gap), NSSize::new(w - 2.0 * gap, h - 2.0 * gap));
-        let _: () = msg_send![view, setFrame: frame];
-        let _: () = msg_send![view, setCornerRadius: radius];
+        let rest = size.width <= BALL + 1.0;
+        let at = if rest { Some(NSPoint::new(0.0, 0.0)) } else { small };
+        let (frame, radius) = match at {
+            Some(p) => (NSRect::new(NSPoint::new(p.x + 4.0, p.y + 4.0), NSSize::new(BALL - 8.0, BALL - 8.0)), (BALL - 8.0) / 2.0),
+            None => (NSRect::new(NSPoint::new(0.0, 0.0), size), RADIUS),
+        };
+        let ctx = AnyClass::get(c"NSAnimationContext");
+        if let (true, Some(ctx)) = (slowly, ctx) {
+            let _: () = msg_send![ctx, beginGrouping];
+            let now: Option<Retained<AnyObject>> = msg_send![ctx, currentContext];
+            if let Some(now) = now {
+                let _: () = msg_send![&*now, setDuration: if at.is_none() { 0.22_f64 } else { 0.18_f64 }];
+                let _: () = msg_send![&*now, setAllowsImplicitAnimation: true];
+            }
+            let moving: Option<Retained<AnyObject>> = msg_send![view, animator];
+            if let Some(m) = moving {
+                let _: () = msg_send![&*m, setFrame: frame];
+                let _: () = msg_send![&*m, setCornerRadius: radius];
+            }
+            let _: () = msg_send![ctx, endGrouping];
+        } else {
+            let _: () = msg_send![view, setFrame: frame];
+            let _: () = msg_send![view, setCornerRadius: radius];
+        }
         let (Some(color), Some(ap)): (Option<&AnyClass>, Option<Retained<AnyObject>>) = (AnyClass::get(c"NSColor"), msg_send![view, effectiveAppearance]) else { return };
         let name: Option<Retained<NSString>> = msg_send![&*ap, name];
         let dark = name.is_some_and(|n| n.to_string().contains("Dark"));
-        let (r, g, b, a) = if rest { (1.0, 1.0, 1.0, 0.0) } else if dark { (0.04, 0.09, 0.11, 0.5) } else { (1.0, 1.0, 1.0, 0.52) };
-        let tint: Option<Retained<AnyObject>> = msg_send![color, colorWithSRGBRed: r as f64, green: g as f64, blue: b as f64, alpha: a as f64];
+        let (r, g, b, a): (f64, f64, f64, f64) = if at.is_some() { (1.0, 1.0, 1.0, 0.0) } else if dark { (0.04, 0.09, 0.11, 0.5) } else { (1.0, 1.0, 1.0, 0.52) };
+        let tint: Option<Retained<AnyObject>> = msg_send![color, colorWithSRGBRed: r, green: g, blue: b, alpha: a];
         let _: () = msg_send![view, setTintColor: tint.as_deref()];
     }
 }
@@ -138,8 +170,18 @@ pub fn place(window: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(
     let frame = NSRect::new(NSPoint::new(f64::from(x) / k, top - f64::from(y) / k - h), NSSize::new(w, h));
     let win = ns_window(window).ok_or("没有窗口")?;
     // SAFETY: 同上
+    let was: NSRect = unsafe { msg_send![win, frame] };
     let _: () = unsafe { msg_send![win, setFrame: frame, display: true] };
-    shape(w, h);
+    let small = |s: NSSize| s.width <= BALL + 1.0;
+    if small(was.size) && !small(frame.size) {      // 刚撑开：玻璃先留在圆球那儿，等界面一起长开
+        let at = NSPoint::new(was.origin.x - frame.origin.x, was.origin.y - frame.origin.y);
+        if let Ok(mut p) = SMALL.lock() {
+            *p = Some(at);
+        }
+        shape(frame.size, Some(at), false);
+    } else {
+        shape(frame.size, None, false);
+    }
     Ok(())
 }
 
