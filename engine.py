@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -44,18 +45,23 @@ def _p(*parts) -> str:
     return str(p)
 
 
+_standing = threading.Lock()      # 站在哪个文件夹是整个进程一起的：识别和出声同时载入时，一个一个来
+
+
 @contextlib.contextmanager
 def _inside(folder: Path):
-    """Windows 用户名是中文时，识别库读词表那一处打不开带中文的路径，整个进程直接退出。先站到那个文件夹里，只报文件名。"""
+    """Windows 用户名是中文时，识别库里有几处打不开带中文的路径（词表、念数字日期的规则、发音数据），整个服务起不来。
+    先站到那个文件夹里，只报文件名。"""
     if os.name != "nt" or str(folder).isascii():
         yield lambda name: str(folder / name)
         return
-    was = os.getcwd()
-    os.chdir(folder)
-    try:
-        yield lambda name: name
-    finally:
-        os.chdir(was)
+    with _standing:
+        was = os.getcwd()
+        os.chdir(folder)
+        try:
+            yield lambda name: name
+        finally:
+            os.chdir(was)
 
 
 def _cpu() -> str:
@@ -465,11 +471,13 @@ def transcribe(rec, samples: np.ndarray, sr: int = SR, clean: bool = True) -> st
 
 
 # ---------------- TTS ----------------
-def _fsts(d: str) -> str:
-    return ",".join(str(f) for f in sorted((M / d).glob("*.fst")) if "heteronym" not in f.name)
+def _fsts(d: str, at) -> str:
+    return ",".join(at(f.name) for f in sorted((M / d).glob("*.fst")) if "heteronym" not in f.name)
 
 
-TTS_NAMES = ["matcha-zh-en", "matcha", "melo", "kokoro", "kokoro-int8"]
+TTS_DIR = {"matcha-zh-en": "matcha-icefall-zh-en", "matcha": "matcha-icefall-zh-baker", "melo": "vits-melo-tts-zh_en", "kokoro": "kokoro-multi-lang-v1_1",
+           "kokoro-int8": "kokoro-int8-multi-lang-v1_1"}
+TTS_NAMES = list(TTS_DIR)
 
 
 def default_tts(env=None, models_dir: Path = None) -> str:
@@ -490,6 +498,11 @@ def default_tts(env=None, models_dir: Path = None) -> str:
 
 
 def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.OfflineTts:
+    with _inside(M / TTS_DIR.get(name, "")) as at:
+        return _make_tts(name, threads, at)
+
+
+def _make_tts(name: str, threads: int, at) -> sherpa_onnx.OfflineTts:
     if name in ("kokoro", "kokoro-int8"):
         d, f = ("kokoro-multi-lang-v1_1", "model.onnx") if name == "kokoro" else ("kokoro-int8-multi-lang-v1_1", "model.int8.onnx")
         model = sherpa_onnx.OfflineTtsModelConfig(
@@ -528,7 +541,7 @@ def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.Offlin
                 vocoder=_p("vocos-16khz-univ.onnx"),
                 lexicon=lex,
                 tokens=_p(d, "tokens.txt"),
-                data_dir=_p(d, "espeak-ng-data"),
+                data_dir=_p(d, "espeak-ng-data") and at("espeak-ng-data"),
             ),
             num_threads=threads,
             provider=_cpu(),
@@ -547,7 +560,7 @@ def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.Offlin
         )
     else:
         raise ValueError(name)
-    cfg = sherpa_onnx.OfflineTtsConfig(model=model, rule_fsts=_fsts(d), max_num_sentences=1)
+    cfg = sherpa_onnx.OfflineTtsConfig(model=model, rule_fsts=_fsts(d, at), max_num_sentences=1)
     return sherpa_onnx.OfflineTts(cfg)
 
 
