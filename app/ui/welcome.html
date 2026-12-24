@@ -35,6 +35,8 @@
   .say { font-size: 28px; line-height: 1.3; font-weight: 600; margin: 4px 0 6px; } .say:focus { outline: none; }
   .live { margin-top: 14px; min-height: 76px; font-size: 15px; } .big .live p { color: var(--text); font-size: 15px; margin: 0 0 2px; } .big .live .ok { color: var(--ok); font-weight: 600; } .big .live .hint { color: var(--dim); font-size: 14px; } .big .live .bad { color: var(--red); }
   .mic { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 12px; } .mic i { display: block; height: 100%; width: 100%; background: var(--main); transform: scaleX(0); transform-origin: left; transition: transform .12s; }
+  .note { margin: 0 0 22px; } .note p + p { font-size: 15px; color: var(--text); } .note p.hint { font-size: 13px; color: var(--dim); } details { margin-top: 14px; font-size: 14px; } summary { cursor: pointer; color: var(--dim); } details p { margin-top: 8px; } details .who button { font-size: 13px; padding: 5px 10px; overflow-wrap: anywhere; text-align: left; }
+  #site { margin: 0 0 10px; } #site button { font-size: 13px; padding: 4px 12px; margin-left: 6px; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .aside p:not(.msg) { display: none; } .aside h2 { font-size: 15px; }
   @media (max-width: 480px) { body { padding: 22px 20px 28px; } h1 { font-size: 22px; } .lead { margin-bottom: 18px; } section { padding: 16px 0 18px; } .strip { gap: 10px; } .strip li { font-size: 13px; gap: 5px; } .say { font-size: 25px; } }
@@ -47,6 +49,14 @@
 <body>
 <h1 id="title" tabindex="-1">马上就好</h1>
 <p class="lead" id="lead" role="status">正在看还差什么。</p>
+
+<div class="big note" id="place" hidden>
+  <p>1. 点屏幕右上角的话筒，选“退出 CangjieVoice”。</p><p>2. 打开刚才下载的安装包，把左边的图标拖到右边的“应用程序”。</p><p>3. 到“应用程序”里打开它。</p>
+  <p class="hint">像现在这样开着，开好的权限留不住，也不能更新。</p>
+  <button id="stay">先不搬，接着用</button>
+</div>
+<div class="big note" id="seatNote" hidden><p>你现在用的桌面叫 Wayland，它不许软件替你点击、打字。听、说、打开软件都能用。</p><p>要它动手：先注销，在登录界面点自己的名字，右下角会出现一个齿轮，选带“Xorg”的那一项，再登录。没有这一项的，这台电脑暂时用不了动手的部分。</p></div>
+<div class="big note" id="micNote" hidden><p id="micSay" role="status"></p><button id="micFix" hidden>去打开</button></div>
 
 <div class="end" id="end" hidden>
   <ul><li>直接说就行：“打开微信”“电脑声音小一点”。没理你，就先叫一声“仓颉”</li><li>你和别人聊天、讲解录屏时，它不会插话</li><li id="where"></li></ul>
@@ -96,6 +106,7 @@
   <p>选一家，贴上密钥，就会自动连，型号它自己挑。密钥是一串很长的字母数字：登录那家的网站，找“API Key”，新建一个复制过来。它只存在这台电脑里。用多少花多少钱，由那家收。</p>
   <div class="who" id="who" role="group" aria-label="选一家模型服务"></div>
   <input id="url" type="url" placeholder="接口地址，例如 https://…/v1" aria-label="接口地址" autocomplete="off" spellcheck="false" hidden>
+  <p id="site" hidden>还没有密钥？<button id="siteGo"></button></p>
   <div class="key"><input id="key" type="password" placeholder="把密钥贴在这里" aria-label="密钥（API Key）" autocomplete="off" spellcheck="false"><button class="main" id="go">连接</button></div>
   </div>
   <div class="msg" id="keyMsg" role="status"></div>
@@ -106,7 +117,11 @@
   <p id="modelText">已经自动开始下载，不用管它。只下载一次；以后听和说都在这台电脑上完成，声音不会上传。</p>
   <div class="bar" id="bar" hidden><i></i></div>
   <div class="msg" id="modelMsg" role="status"></div>
-  <button id="retry" hidden>重试</button>
+  <button id="retry" hidden>现在就再试</button>
+  <details id="byHand" hidden><summary>一直下不动？换个办法</summary>
+    <p>用一台能下的电脑，点下面的名字把它们下好，拷进这台电脑的文件夹里，不用解开。拷好了点“现在就再试”。</p>
+    <div class="who" id="files"></div><button id="folder">打开要放的文件夹</button>
+  </details>
 </section>
 
 <script>
@@ -128,16 +143,20 @@ const put = (id, t) => { if ($(id).textContent !== t) $(id).textContent = t; };
 // 一次只摆一件：先开权限，再贴密钥，再试几句；模型自己在后面下。接上了就不再摆着空的输入框，免得以为要重贴
 function drawTop(r, f) {
   const lacks = Object.values(r.permissions || {}).some((v) => !v) || f.step === "restart", ready = r.done && !lacks;
-  const now = lacks ? "sPerm" : !r.key.ok ? "sKey" : !ready ? "sModel" : phase === "end" ? "end" : "sTry";
+  const away = r.misplaced && !stayed, two = !Object.keys(r.permissions || {}).length;
+  const now = away ? "place" : lacks ? "sPerm" : !r.key.ok ? "sKey" : !ready ? "sModel" : phase === "end" ? "end" : "sTry";
   $("sPerm").hidden = now !== "sPerm"; $("sTry").hidden = now !== "sTry"; $("end").hidden = now !== "end";
   $("sKey").hidden = !(now === "sKey" || changing && phase === "offer" && !lacks || now === "sTry" && phase === "offer"); $("sModel").hidden = !!r.models.ready;
   $("sModel").className = now === "sModel" ? "" : "aside";      // 不是主角时只留进度条
   const n = marks.filter((m) => m === "ok").length;
+  $("place").hidden = !away; $("seatNote").hidden = away || !r.hands_off || now === "sTry" && phase === "try"; $("micNote").hidden = away || !r.mic || now === "end";
+  if (r.mic) { put("micSay", r.mic === "off" ? "这台电脑没允许软件用麦克风，它听不见你。点“去打开”，把“麦克风访问”和下面“让桌面应用访问麦克风”都打开。" : "没找到麦克风，它听不见你。插一个，或连上带麦克风的耳机，这一行就会消失。先做下面的也行。"); $("micFix").hidden = r.mic !== "off"; }
   const [title, lead] = {
+    place: ["先把它搬进“应用程序”", "现在是直接在安装包里打开的，差一步。"],
     sPerm: f.on ? ["跟着打开就行", "开好一个，下一个自己会来。"] : ["先让它听得见、动得了手", "一共三步：开权限、接模型、说几句试试。"],
-    sKey: ["再接一个会想事的模型", "接好了，就能开口试。"],
-    sModel: ["马上就好", "正在下语音模型，下完就能开口试。"],
-    sTry: phase === "try" ? ["对着电脑，照着念", "念错了没关系，再念一遍。"] : ["都好了，说几句试试", "一分钟就够。"],
+    sKey: two ? ["欢迎，先接一个会想事的模型", r.models.ready ? "接好了，就能开口试。" : "一共两步：接模型、说几句试试。要用的东西正在后面下，不耽误。"] : ["再接一个会想事的模型", "接好了，就能开口试。"],
+    sModel: ["马上就好", r.models.error ? "语音模型还没下完，看下面。" : r.models.unpacking ? "再等一小会儿，就能开口试。" : "正在下语音模型，下完就能开口试。"],
+    sTry: phase === "try" ? ["对着电脑，照着念", "念错了没关系，再念一遍。"] : r.mic ? ["就差麦克风了", "弄好了，就能开口试。"] : ["都好了，说几句试试", "一分钟就够。"],
     end: n ? ["你已经会用了", `${n === marks.length ? "四句都" : `刚才 ${n} 句`}办成了。以后想到什么就说什么。`] : ["都好了，直接说话就行", "点“开始用”，想到什么就说什么。"],
   }[now];
   put("title", title); put("lead", lead);
@@ -203,30 +222,47 @@ function drawWho(presets) {
   if (drawn) return; drawn = true;
   $("who").replaceChildren(...Object.entries(presets).map(([id, p]) => {
     const b = document.createElement("button"); b.textContent = p.label; b.dataset.id = id; b.setAttribute("aria-pressed", "false");
-    b.onclick = () => { picked = id; for (const o of $("who").children) o.setAttribute("aria-pressed", String(o === b)); $("url").hidden = !p.needs_url; $("key").hidden = !!p.no_key; (p.needs_url && !$("url").value ? $("url") : $("key")).focus(); if ($("key").value.trim() || p.no_key) ready(); };
+    b.onclick = () => { picked = id; for (const o of $("who").children) o.setAttribute("aria-pressed", String(o === b)); $("url").hidden = !p.needs_url; $("key").hidden = !!p.no_key; $("site").hidden = !p.site; put("siteGo", `打开${p.label}的网站，去建一个`); (p.needs_url && !$("url").value ? $("url") : $("key")).focus(); if ($("key").value.trim() || p.no_key) ready(); };
     return b;
   }));
 }
+// 还要多久：说个大概，别一秒一变
+const about = (t) => t == null ? "" : t < 60 ? "，不到一分钟就好" : t < 5400 ? `，大约还要 ${Math.round(t / 60)} 分钟` : `，大约还要 ${Math.round(t / 3600)} 小时。可以先去忙别的`;
 function drawModels(m) {
   const pct = m.total ? Math.min(100, m.got / m.total * 100) : 0;
-  $("modelState").textContent = m.ready ? "好了" : ""; $("modelState").className = "state" + (m.ready ? " ok" : "");
-  if (m.ready) $("modelText").textContent = "已经下好了。听和说都在这台电脑上完成，声音不会上传。"; $("modelMsg").hidden = !!m.ready;
+  put("modelState", m.ready ? "好了" : ""); $("modelState").className = "state" + (m.ready ? " ok" : "");
+  if (m.ready) put("modelText", "已经下好了。听和说都在这台电脑上完成，声音不会上传。"); $("modelMsg").hidden = !!m.ready;
   $("bar").hidden = !!m.ready; $("bar").firstElementChild.style.width = pct + "%";
   $("modelMsg").className = "msg" + (m.error ? " bad" : "");
-  $("modelMsg").textContent = m.ready ? "" : m.error || (m.total ? `已下载 ${mb(m.got)} / ${mb(m.total)} MB` : "正在连接…");
+  const far = m.total && m.got ? `已下载 ${mb(m.got)} / ${mb(m.total)} MB` : "";
+  put("modelMsg", m.ready ? "" : m.error ? m.error + (far ? ` ${far}，下过的不用重下。` : "") : m.unpacking ? "下完了，正在解开，要半分钟左右。" : far ? far + about(m.left) : "正在连接…");
   $("retry").hidden = !m.error || m.busy;
+  $("byHand").hidden = !m.error && !$("byHand").open || !!m.ready;
+  if ($("files").dataset.sig !== String(m.files)) {
+    $("files").dataset.sig = String(m.files);
+    $("files").replaceChildren(...(m.files || []).map((f) => { const b = document.createElement("button"); b.textContent = f; b.onclick = () => call({ action: "get", file: f }).catch(() => {}); return b; }));
+  }
 }
+let asking = false, okAt = Date.now(), stayed = false;
 async function tick() {
+  if (asking) return;      // 上一回还没答：别越堆越多
+  asking = true;
   try {
-    const r = await call();
-    last = r; const f = flowOf(r);
+    const r = await (await fetch("/api/setup", { signal: AbortSignal.timeout(8000) })).json();
+    last = r; okAt = Date.now(); const f = flowOf(r);
     drawPerms(r.permissions || {}, r.restart || [], f, r.no_mic); drawWho(r.presets); drawModels(r.models);
     put("keyState", r.key.ok ? `已接上 ${r.key.model}` : ""); $("keyState").className = "state ok";
     if (r.models.ready) muted = !!(await (await fetch("/state")).json()).muted;
     const ready = drawTop(r, f);
     if (ready && !seen) { seen = true; scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); call({ action: "seen" }); }
-  } catch (_) { /* 模型下好后服务会重启一下，等它回来 */ }
+  } catch (_) { /* 模型下好后服务会重启一下，等它回来 */ } finally { asking = false; }
 }
+// 有几秒没答话了：说清楚在干什么，别让页面像死了一样
+setInterval(() => {
+  const gone = Date.now() - okAt;
+  if (gone < 3500 || phase === "try" || leaving) return;
+  put("lead", gone > 60000 ? "它好像没在运行。重新打开 CangjieVoice，这一页会自己接上。" : last.models && !last.models.busy && !last.models.ready || (last.models || {}).unpacking ? "语音模型下好了，正在打开，要十几秒。" : "正在准备听和说，要十几秒。");
+}, 1000);
 // 有的密钥一看开头就知道是哪家；认不准的不猜，免得把密钥发给别家
 const OWNER = [[/^sk-ant-/, "anthropic"], [/^sk-or-/, "openrouter"], [/^sk-proj-/, "openai"], [/^AIza/, "gemini"]];
 function ready() { if (picked && ($("url").hidden || $("url").value.trim())) go(); }
@@ -367,7 +403,7 @@ setInterval(() => {      // 等了一会儿没动静，说说多半是怎么回�
 $("tryGo").onclick = async () => {
   $("tryGo").disabled = true; put("offerMsg", "");
   const ok = await listen(); $("tryGo").disabled = false;
-  if (!ok) return put("offerMsg", "收音没打开。看看麦克风插好没有，再点一次。");
+  if (!ok) return put("offerMsg", last.mic ? "收音没打开，先看上面那一条。" : "收音没打开。看看麦克风插好没有，再点一次。");
   phase = "try"; at = 0; marks.fill(""); changing = false; $("offer").hidden = true; $("stage").hidden = false; $("micOn").hidden = true;
   trying(true); fresh(); drawTry(); hear(); await tick(); $("say").focus();
 };
@@ -380,6 +416,10 @@ $("begin").onclick = async () => {
   try { await call({ action: "finish", tried: marks.filter((m) => m === "ok").length }); put("endMsg", "它在听了，这一页可以关了。"); $("endMsg").className = "msg ok"; }
   catch (_) { put("endMsg", "没连上本机服务，等几秒再点一次。"); $("endMsg").className = "msg bad"; } finally { $("begin").disabled = false; }
 };
+$("stay").onclick = () => { stayed = true; tick(); };
+$("micFix").onclick = () => call({ action: "mic" }).catch(() => {});
+$("siteGo").onclick = () => call({ action: "site", preset: picked }).catch(() => {});
+$("folder").onclick = () => call({ action: "folder" }).catch(() => {});
 $("retry").onclick = async () => { await call({ action: "download" }); tick(); };
 tick(); setInterval(tick, 1500);
 </script>

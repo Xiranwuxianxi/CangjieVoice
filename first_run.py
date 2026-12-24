@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import base64
+import collections
+import errno
 import functools
 import hashlib
 import http.client
@@ -15,6 +17,8 @@ import os
 import random
 import re
 import shutil
+import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -46,15 +50,34 @@ NEEDED = (
 )
 
 
+RETRY_S = 60.0      # 没下成，隔多久自己再试
+
+
+def trouble(e: BaseException) -> str:
+    """下不下来时说人话：是没网、网站连不上、磁盘满了，还是写不进去。"""
+    e = getattr(e, "reason", None) if isinstance(getattr(e, "reason", None), OSError) else e
+    if getattr(e, "errno", None) == errno.ENOSPC or getattr(e, "winerror", None) == 112:
+        return "磁盘满了。腾出 1 GB，它会自己接着下。"
+    if isinstance(e, PermissionError):
+        return "文件存不进去，可能是杀毒软件拦了一下。看看它有没有弹出提示，允许 CangjieVoice 就行。"
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return "这个网络拦住了下载，公司网络常这样。换个网络试试，比如手机热点。电脑的日期不对也会这样。"
+    if isinstance(e, socket.gaierror):
+        return "没连上网。网好了，它会自己接着下。"
+    return "连不上放模型的网站（GitHub），国内有时会这样。它会接着试；换个网络，比如手机热点，往往就好了。"
+
+
 class Models:
-    """缺哪个下哪个。先下到临时文件，下完、解开了才放到位；断了接着下。"""
+    """缺哪个下哪个。先下到临时文件，下完、解开了才放到位；断了接着下，没下成过一分钟自己再试。"""
 
     def __init__(self, folder: Optional[Path] = None):
         self.folder = Path(folder or where.MODELS)
         self.got = self.total = 0
         self.name = self.error = ""
         self.busy = False
-        self._lock = threading.Lock()
+        self._have: Dict[str, int] = {}
+        self._pace: collections.deque = collections.deque(maxlen=60)      # (什么时候, 那时下了多少)，算还要多久
+        self._lock, self._poke, self._waiting = threading.Lock(), threading.Event(), False
 
     def missing(self) -> List[tuple]:
         return [n for n in NEEDED if not (self.folder / n[2]).is_file()]
@@ -68,28 +91,65 @@ class Models:
         tts = not any("matcha-icefall-zh-en" in n[1] or "vocos-16" in n[1] for n in self.missing()) or any("kokoro" in n or "zh-baker" in n for n in have)
         return asr and tts
 
+    def left(self) -> Optional[int]:
+        """照最近半分钟的快慢，大约还要几秒；还看不出来就是 None。"""
+        now, pace = time.monotonic(), [p for p in list(self._pace) if time.monotonic() - p[0] < 30]
+        if len(pace) < 2 or now - pace[0][0] < 3 or self.got <= pace[0][1]:
+            return None
+        return round((self.total - self.got) * (now - pace[0][0]) / (self.got - pace[0][1]))
+
     def status(self) -> Dict[str, Any]:
-        return {"ready": self.ready(), "busy": self.busy, "got": self.got, "total": self.total, "name": self.name, "error": self.error}
+        return {"ready": self.ready(), "busy": self.busy, "got": self.got, "total": self.total, "name": self.name, "error": self.error,
+                "left": self.left(), "unpacking": self.busy and 0 < self.total <= self.got, "folder": str(self.folder), "files": [n[0].split("/")[-1] for n in self.missing()]}
 
     def start(self) -> None:
         with self._lock:
             if self.busy:
                 return
             self.busy, self.error = True, ""
-        threading.Thread(target=self._run, name="models", daemon=True).start()
+            if self._waiting:      # 正等着自己再试：不等了
+                return self._poke.set()
+            self._waiting = True
+        threading.Thread(target=self._keep, name="models", daemon=True).start()
+
+    def _keep(self) -> None:
+        while True:
+            self._run()
+            if not self.error:
+                self._waiting = False
+                return
+            self._poke.wait(RETRY_S)
+            self._poke.clear()
+            self.busy = True      # 上次为什么没成先留着，真下起来了再收掉
+
+    def _count(self, name: str, have: int) -> None:
+        self._have[name] = have
+        self.got = sum(self._have.values())
+        if not self._pace or time.monotonic() - self._pace[-1][0] >= 0.5:
+            self._pace.append((time.monotonic(), self.got))
 
     def _run(self) -> None:
+        self.busy = True
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
             todo = self.missing()
+            for path, *_ in todo:      # 他自己拷进来的压缩包：认下来，核对过才用
+                mine, part = self.folder / Path(path).name, self.folder / (Path(path).name + ".part")
+                if mine.is_file():
+                    mine.replace(part)
             self.total, self._have = sum(n[3] for n in todo), {}
-            if shutil.disk_usage(self.folder).free < self.total * 2.5 + 200e6:
-                raise OSError("磁盘空间不够，至少留出 1 GB")
+            self._pace.clear()
+            for path, name, _mark, want, _sha in todo:
+                part = self.folder / (Path(path).name + ".part")
+                self._count(name, min(want, part.stat().st_size) if part.is_file() else 0)
+            if shutil.disk_usage(self.folder).free < (self.total - self.got) + self.total * 1.5 + 200e6:
+                raise OSError(errno.ENOSPC, "磁盘空间不够")
             with ThreadPoolExecutor(3) as pool:
                 for job in [pool.submit(self._fetch, *n) for n in todo]:
                     job.result()
+            self.error = ""
         except Exception as e:  # noqa: BLE001
-            self.error = str(e) if "磁盘" in str(e) else "没下下来，多半是连 GitHub 不太顺。检查一下网络，点“重试”会接着下。"
+            self.error = trouble(e)
             print(f"下载模型出错：{e!r}", flush=True)
         finally:
             self.busy = False
@@ -101,16 +161,17 @@ class Models:
             if have < want:
                 try:
                     ask = urllib.request.Request(f"{BASE}/{path}", headers={"User-Agent": "CangjieVoice", **({"Range": f"bytes={have}-"} if have else {})})
-                    with urllib.request.urlopen(ask, timeout=30) as r, open(part, "ab" if have and r.status == 206 else "wb") as f:
+                    with urllib.request.urlopen(ask, timeout=20) as r, open(part, "ab" if have and r.status == 206 else "wb") as f:
                         have = f.tell()
                         while chunk := r.read(1 << 18):
                             f.write(chunk)
                             have += len(chunk)
-                            self._have[name] = have
-                            self.got = sum(self._have.values())
+                            self._count(name, have)
+                            self.error = ""
                 except (OSError, http.client.HTTPException) as e:
                     print(f"{name} 第 {attempt + 1} 次没下完：{e!r}", flush=True)
-                    if attempt == 7:
+                    self.error = trouble(e)      # 还在接着试，可先说一声卡在哪，不让人对着“正在连接”干等
+                    if attempt == 7 or getattr(e, "errno", None) == errno.ENOSPC:
                         raise
                     time.sleep(min(10, 1.5 * (attempt + 1)))
                     continue
@@ -120,6 +181,7 @@ class Models:
                 if hashlib.file_digest(f, "sha256").hexdigest() == sha:
                     break
             part.unlink()             # 内容不对：重下
+            self._count(name, 0)
         else:
             raise OSError(f"{name} 下载不完整")
         if path.endswith(".tar.bz2"):
@@ -254,12 +316,78 @@ def _mic(ask: bool) -> bool:
         return False
 
 
+_mic_seen: list = [-1e9, ""]      # 上次什么时候查的、查出什么
+
+
+def mic_problem() -> str:
+    """Windows 和 Linux 上收不了音，多半是这两样：none 没接麦克风，off 系统里不许软件用。查不出来就是空串。"""
+    if sys.platform == "darwin" or time.monotonic() - _mic_seen[0] < 4:      # 引导页一秒多来问一次
+        return "" if sys.platform == "darwin" else _mic_seen[1]
+    try:
+        got = _mic_windows() if sys.platform == "win32" else _mic_linux()
+    except Exception as e:  # noqa: BLE001
+        print(f"查麦克风失败：{e!r}", flush=True)
+        got = ""
+    _mic_seen[:] = time.monotonic(), got
+    return got
+
+
+def _mic_windows() -> str:
+    import ctypes
+    import winreg
+    if ctypes.windll.winmm.waveInGetNumDevs() == 0:
+        return "none"
+    spot = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    for root, key in ((winreg.HKEY_LOCAL_MACHINE, spot), (winreg.HKEY_CURRENT_USER, spot), (winreg.HKEY_CURRENT_USER, spot + r"\NonPackaged")):
+        try:
+            with winreg.OpenKey(root, key) as k:
+                if winreg.QueryValueEx(k, "Value")[0] == "Deny":
+                    return "off"
+        except OSError:      # 没动过这个开关：没有这一条，就是允许
+            pass
+    return ""
+
+
+def _mic_linux() -> str:
+    if not shutil.which("pactl"):
+        return ""
+    r = subprocess.run(["pactl", "list", "short", "sources"], capture_output=True, text=True, timeout=3)
+    return "none" if r.returncode == 0 and not [x for x in r.stdout.splitlines() if x.strip() and ".monitor" not in x] else ""
+
+
+def hands_off() -> bool:
+    """Linux 的 Wayland 桌面不许软件替人点击、打字；自己装好了 ydotool 的除外。"""
+    if not sys.platform.startswith("linux") or shutil.which("ydotool"):
+        return False
+    from desktop.backends.linux import detect_session
+    return detect_session() == "wayland"
+
+
 PANES = {"mic": "Privacy_Microphone", "ax": "Privacy_Accessibility", "screen": "Privacy_ScreenCapture"}
 
 
 def open_pane(which: str) -> None:
     if sys.platform == "darwin" and which in PANES:
         subprocess.run(["/usr/bin/open", f"x-apple.systempreferences:com.apple.preference.security?{PANES[which]}"], check=False, timeout=10)
+    elif sys.platform == "win32" and which == "mic":
+        os.startfile("ms-settings:privacy-microphone")
+
+
+def misplaced() -> str:
+    """Mac 上直接在安装窗口里、或者在“下载”里就打开了：disk / loose。这样开着不能更新，权限也留不住。"""
+    app = app_path()
+    if app is None:
+        return ""
+    at = str(app)
+    return "disk" if at.startswith("/Volumes/") else "loose" if "/AppTranslocation/" in at or app.parent == Path.home() / "Downloads" else ""
+
+
+def show_folder(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(folder)
+    else:
+        subprocess.Popen(["/usr/bin/open" if sys.platform == "darwin" else "xdg-open", str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def ask_for(which: str) -> Dict[str, bool]:
@@ -551,6 +679,11 @@ def connect(store, preset: str, key: str, base_url: str = "", model: str = "", t
 
 # ---------------------------------------------------------------- 合起来
 
+# 各家建密钥的那一页
+SITES = {"bailian": "https://bailian.console.aliyun.com/?tab=model#/api-key", "deepseek": "https://platform.deepseek.com/api_keys", "openai": "https://platform.openai.com/api-keys",
+         "anthropic": "https://console.anthropic.com/settings/keys", "gemini": "https://aistudio.google.com/apikey", "openrouter": "https://openrouter.ai/keys"}
+
+
 def _key(ep: Dict[str, Any]) -> bool:
     return bool(ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none"))
 
@@ -571,8 +704,8 @@ def status(store, models: Optional[Models] = None) -> Dict[str, Any]:
     late = [k for k in now if now[k] and not perm.get(k)]      # 开关已经开了，重开一次才生效
     m = models.status() if models is not None else {"ready": True}
     key = _brain(store)
-    return {"models": m, "permissions": perm, "no_mic": perm.get("mic") is False and _no_mic(), "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
-            "presets": {k: {"label": v["label"], "needs_url": not v["base_url"], "no_key": v["auth"] == "none"} for k, v in settings_store.PROVIDER_PRESETS.items()},
+    return {"models": m, "permissions": perm, "no_mic": perm.get("mic") is False and _no_mic(), "mic": mic_problem(), "misplaced": misplaced(), "hands_off": hands_off(), "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
+            "presets": {k: {"label": v["label"], "needs_url": not v["base_url"], "no_key": v["auth"] == "none", "site": k in SITES} for k, v in settings_store.PROVIDER_PRESETS.items()},
             "again": _going().exists(), "flow": FLOW.view(),
             "done": bool(m["ready"] and key and all(perm.values()))}
 
@@ -602,6 +735,19 @@ def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[st
         return {"ok": False, "error": "正在接模型，接好再重开"} if _linking else {"ok": restart()}
     if what == "download" and models is not None:
         models.start()
+        return {"ok": True}
+    if what == "site" and body.get("preset") in SITES:
+        webbrowser.open(SITES[body["preset"]])
+        return {"ok": True}
+    if what == "mic":
+        open_pane("mic")
+        return {"ok": True}
+    if what == "folder" and models is not None:      # 网下不动，用别的电脑下好拷进来
+        show_folder(models.folder)
+        return {"ok": True}
+    if what == "get" and models is not None:
+        for path in [n[0] for n in models.missing() if n[0].split("/")[-1] == body.get("file")]:
+            webbrowser.open(f"{BASE}/{path}")
         return {"ok": True}
     if what == "connect":
         me = object()
