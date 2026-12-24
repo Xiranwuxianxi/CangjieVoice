@@ -16,6 +16,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import fast_chat  # noqa: E402
+import server  # noqa: E402
 from desktop import guard, prefs, watch  # noqa: E402
 from desktop.aim import Aimer  # noqa: E402
 from desktop.backends.base import _block_mean  # noqa: E402
@@ -24,6 +26,7 @@ from desktop.protocol import ActionCommand, ElementTable, Platform, ScreenFrame 
 from desktop.deepseek import PlannerError  # noqa: E402
 from desktop.providers import DualModelPlanner, ProviderPlanner  # noqa: E402
 from settings_store import SettingsStore  # noqa: E402
+from tests.test_barge_in import make_svc  # noqa: E402
 from tests.test_app_steps import App, at  # noqa: E402
 from tests.test_page import H, W, Screen, line, runner  # noqa: E402
 
@@ -136,6 +139,52 @@ class HoldSettingTests(unittest.TestCase):
             store.update({"preferences": {"hold_s": given}})
             self.assertEqual(SettingsStore(path).get("preferences")["hold_s"], kept)
             self.assertEqual(prefs.read_desktop_prefs(store=SettingsStore(path))["hold_s"], kept)
+
+
+class SayStopTests(unittest.TestCase):
+    """倒数那几秒，它自己也在说话：他喊停必须算数，它自己的话又不能把自己停了。"""
+
+    def service(self):
+        svc, self.events = make_svc(), []
+        svc.emit = lambda kind, **kw: self.events.append(kind)
+        svc.say_text, svc.say_end, svc.speaking_agent = fast_chat.hold_words("点「发送」"), time.time(), "x"
+        svc.control("hold", {"text": "点「发送」", "s": 3})
+        return svc
+
+    def hears(self, svc, text):
+        self.events.clear()
+        svc.got_speech(np.full(8000, 0.05, np.float32), 0.3, ready=text)
+        return "halt" in self.events
+
+    def test_stop_counts_while_counting(self):
+        for text in ("停", "停停停", "别", "不要", "不要发", "等一下", "先别发", "算了", "取消", "stop"):
+            self.assertTrue(self.hears(self.service(), text), text)
+
+    def test_other_words_do_not(self):
+        svc = self.service()
+        for text in ("马上发送了。", "发送了", "我想把整个报告先从头到尾看一遍再决定"):
+            self.assertFalse(self.hears(svc, text), text)
+
+    def test_only_while_counting(self):
+        svc = self.service()
+        svc.control("hold", {"text": "", "s": 0})
+        self.assertFalse(self.hears(svc, "不要发"))
+
+    def test_what_it_says_holds_no_stop_words(self):
+        for what in ("点「发送」", "发送「别忘了停车，等等我」", "发送", "彻底删除选中的文件", "清空废纸篓", "点「提交订单」", "点「立即支付」", "运行「rm -rf 旧的」", "点「Send」"):
+            words = fast_chat.hold_words(what)
+            self.assertNotRegex(words, "停|别|不|等|取消|算了")
+            self.assertFalse(server.HOLD_STOP.match(words), words)
+        self.assertEqual(fast_chat.hold_words("发送「删除旧的」"), "马上发送了。")
+
+
+class HaltTests(unittest.TestCase):
+    def test_works_even_if_he_said_the_word_earlier(self):
+        b, cancel = object.__new__(fast_chat.FastVoiceBrain), threading.Event()
+        b._stop_talk, b._acting, b._hearing, b.clock = threading.Event(), True, "把停车记录发给小雨", time.monotonic
+        b.transport, b._desktop_runner = mock.MagicMock(), SimpleNamespace(cancel=cancel)
+        b.halt()
+        self.assertTrue(cancel.is_set() and b._stop_talk.is_set())
 
 
 class YieldTests(unittest.TestCase):

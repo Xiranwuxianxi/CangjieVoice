@@ -145,6 +145,8 @@ SETTINGS_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://taur
 QUICK_STOP_ZH = frozenset({"停", "停下", "停一下", "停停", "等", "等等", "等下", "等一下", "不对", "别", "别说了",
                            "换", "换一个", "住手", "取消", "打住", "暂停"})
 QUICK_STOP_EN = frozenset({"stop", "wait", "no", "cancel", "pause", "hold"})
+# 倒数的那几秒里，这样开头的短话都算叫停：宁可白停一次
+HOLD_STOP = re.compile(r"(?:啊|哎|诶|欸|哦|嗯|呃|不行)*(?:停|别|不要|不对|不是|不用|不发|不删|不付|先别|先不|等|慢着|住手|算了|取消|打住|暂停|stop|wait|no\b|cancel|hold)", re.I)
 NOISE_EN = frozenset({"the", "a", "an", "i", "oh", "ah", "uh", "um", "hmm", "mm", "er", "en", "and", "to", "is", "it"})
 # 视频/环境低音量漏音常见英文单词：仅当实测 RMS 极低（0 < rms < 0.012）且整句只有这 1 个词时滤除
 LOW_RMS_BLEED_EN = frozenset({"yeah", "okay", "ok", "yes", "opt", "thank", "thanks", "right", "well", "so", "hey"})
@@ -438,6 +440,7 @@ class VoiceService:
         self.listeners: dict[str, int] = {}  # agent → 正在等待的 listen 数
         self.speaking_agent = ""
         self.user_speaking = False
+        self.hold_until = 0.0        # 收不回来的操作正在倒数，到什么时候为止
         self.used_at = time.monotonic()      # 上次有人用它：说话、打字、办事、回话
         self.muted = self.quiet_turn = False
         self.mic_lock = threading.Lock()
@@ -1341,6 +1344,17 @@ class VoiceService:
             return self.interrupt_agent
         return ""
 
+    def stops_hold(self, text: str) -> bool:
+        """倒数的时候喊停：不管是不是像回声、是不是在跟电脑说话，先停下来再说。"""
+        if time.monotonic() >= self.hold_until or len(re.sub(r"\W", "", text)) > 12 or not HOLD_STOP.match(text.strip()):
+            return False
+        self.hold_until = 0.0
+        self.trigger_interrupt(text, grace=0.0)
+        self.emit("user", text=text, queued=False)
+        self.emit("halt")
+        self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (self.last_agent or "agent"))
+        return True
+
     def quick_stop_hit(self, text: str) -> bool:
         """快词，并且不是 agent 自己正在说的词的回声（agent 的话里含这个词时不走快通道）。"""
         if not is_quick_stop(text):
@@ -1365,6 +1379,8 @@ class VoiceService:
         text = self.recognize(seg) if ready is None else ready
         text = self.known_names(text)
         if not text or re.fullmatch(r"[\W_]*", text):
+            return
+        if self.stops_hold(text):
             return
         quick = self.quick_stop_hit(text)  # 快词，且不是 agent 自己话里的词（否则可能是回声）
         if self.speaking_agent and quick and not self.interrupt.is_set():
@@ -1872,6 +1888,7 @@ class VoiceService:
                 secs = min(10.0, max(0.0, float(v.get("s") or 0)))
             except (TypeError, ValueError):
                 secs = 0.0
+            self.hold_until = time.monotonic() + secs + 5.0 if secs > 0 else 0.0      # 倒数完可能还在等核对
             self.emit("hold", text=str(v.get("text") or "").strip()[:24], s=secs)
             return {"ok": True}
         elif action == "quit":      # 用户说“把你自己关掉”：让悬浮窗自己关，它关的时候会把服务一起停掉

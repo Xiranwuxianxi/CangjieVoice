@@ -938,6 +938,15 @@ class FastVoiceBrain:
 
     # ------------------------------------------------------------ 对话：思考、看资料、记忆
 
+    def halt(self) -> None:
+        """点了停止、倒数时喊了停：不管他原话里有没有“停”这个字，正在做的都停下。"""
+        self._stop_talk.set()
+        cancel = getattr(self._desktop_runner, "cancel", None)
+        if self._acting and cancel is not None:
+            self._halted = self.clock()
+            cancel.set()
+            self.transport.abort()
+
     def interrupted(self, text: Optional[str] = None) -> None:
         """用户插话了（text 是他新说的话，None 表示刚打断还没听完）：正在说的、正在想的都停下。"""
         if text is None or text.strip() not in self._hearing:  # 服务会把连着的几句合成一句交过来，那几句不算插话
@@ -2075,7 +2084,7 @@ class HeadStart:
                             ev = json.loads(line[6:])
                             self.on(ev.get("stage", ""), str(ev.get("text") or ""))
                         elif line.startswith(b'data: {"type": "halt"'):
-                            self.brain.interrupted("停")
+                            self.brain.halt()
                         elif line.startswith(b'data: {"type": "interrupted"'):
                             self.brain.interrupted()
                         elif line.startswith(b'data: {"type": "user"'):
@@ -2126,6 +2135,13 @@ class HeadStart:
 
         t = self._jobs[name] = threading.Thread(target=work, name="head-start-" + name, daemon=True)
         t.start()
+
+
+def hold_words(what: str) -> str:
+    """倒数时念的那句。里头不能有“停”“别”“不要”：不然他这时喊停，会被当成它自己的回声。"""
+    kind = next((k for k in ("付款", "支付", "转账", "删除", "清空", "卸载", "发布", "发表", "发送", "运行") if k in re.sub(r"「[^」]*」$", "", what)), "")
+    kind = kind or next((k for k in ("付款", "支付", "转账", "提交订单", "删除", "清空", "卸载", "发布", "发表", "发送") if k in what), "")
+    return f"马上{kind}了。" if kind else "马上就做了。"
 
 
 def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout: float = 100.0) -> None:
@@ -2216,7 +2232,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         def warn(what: str) -> None:       # 他可能没在看悬浮窗：也说一声。单独一条连接，不挡倒数
             own = LocalAVClient(av_url)
             try:
-                own.call("/say", {"agent": agent, "text": f"马上{what}，不要就喊停。", "wait": False, "record": False}, timeout=3.0)
+                own.call("/say", {"agent": agent, "text": hold_words(what), "wait": False, "record": False}, timeout=3.0)
             except Exception:  # noqa: BLE001
                 pass
             finally:

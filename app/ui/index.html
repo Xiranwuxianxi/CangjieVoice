@@ -323,7 +323,7 @@ function caption(kind, text, who) {
   c.dataset.kind = kind;
   c.textContent = c.title = text;
   renderSteps();
-  if (changed && c.animate && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+  if (changed && kind !== "hold" && c.animate && !matchMedia("(prefers-reduced-motion: reduce)").matches)
     c.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], { duration: 240, easing: "cubic-bezier(.16,1,.3,1)" });
 }
 function addStep(e) {
@@ -343,7 +343,7 @@ function holding(what, seconds) {
   const end = performance.now() + seconds * 1000;
   const tick = () => {
     const left = Math.ceil((end - performance.now()) / 1000);
-    if (left > 0) { caption("hold", `${left} 秒后${what}`); return; }
+    if (left > 0) { caption("hold", `${left} 秒后${what}，说“停”就不做`); return; }
     clearInterval(holdTimer); caption("hold", "正在核对…");
   };
   tick(); holdTimer = setInterval(tick, 200);

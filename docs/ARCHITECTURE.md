@@ -557,7 +557,7 @@ Every command goes through `desktop/safety.py` before it is executed:
 
 1. Local rules pick them out in under 1 ms. Other actions are not affected and do not wait.
 2. The floating window starts a countdown (3 s by default; the settings page offers 5 s or none). Meanwhile, what you said and what is about to happen are sent to the model for a check, which takes about 0.7–1.3 s. If they don't match, the action is not done and it tells you why.
-3. During the countdown, saying “停” ("stop"), clicking the red stop button or pressing Esc twice cancels it.
+3. During the countdown, saying “停” ("stop"), “别” or “不要” ("don't"), clicking the red stop button or pressing Esc twice cancels it. During these seconds a spoken stop is never filtered out or treated as an echo.
 4. Paying, deleting and running commands: if the check gives no answer, the action is not done. Sending and posting: if there is no answer, it goes ahead when the countdown ends.
 
 Both layers rely on button text and shortcuts. A button that is only an icon is not recognized, so this reduces mistakes but is not foolproof.
