@@ -1196,6 +1196,8 @@ class FastVoiceBrain:
         """“蓝牙设置”“去打印机设置那里”：只说了是哪一页，就是要打开它。"""
         from desktop import spot
         name = spot.bare_label(text) or ""
+        if len(name) > 1 and (copy := pc.osjobs.from_installer(name)) is not None:      # 光念软件名也是要打开它，一样先说清楚
+            return pc.Do("swap-copy", copy)
         do = self.pc.parse("打开" + name) if name.endswith("设置") and len(name) > 2 else None
         return do if do is not None and do.name == "page" else None
 
@@ -1208,6 +1210,10 @@ class FastVoiceBrain:
         do = None
         if sure is not None and self.clock() - sure[0] < 20:
             if (_YES_DO.match(text.strip()) or _YES_MORE.match(text.strip())) and (power.parse(text) not in power.NAMES or sure[1].name == "later"):      # 问“要清空吗”，他说“重启”：不是答应
+                do = sure[1]
+            elif sure[1].name == "eject-which" and (got := pc.osjobs.pick_disk(text, sure[1].value)) is not None:
+                do = pc.Do("eject", got)
+            elif sure[1].name == "swap-copy" and re.match(r"^(?:换|退掉|要换)", text.strip()):
                 do = sure[1]
             elif _NOT_THAT.match(text.strip()):
                 text = _NOT_THAT.sub("", text.strip())
@@ -1337,6 +1343,9 @@ class FastVoiceBrain:
             self._log_steps(text, reply, f'open "{hit.path}"')
             return self._answered(text, reply, say_fn, record_fn, t0)
         if hit is None:
+            from desktop import explorer
+            if explorer.opens_place(text):      # 应用程序、下载、废纸篓：位置是固定的，不用翻硬盘（一翻还会弹出系统的权限窗口）
+                return None
             want = finder.parse(text, asked=ask is not None or recent)
             if want is None:
                 want = finder.parse_bare(text)

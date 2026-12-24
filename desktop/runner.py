@@ -241,8 +241,10 @@ _TWICE = re.compile(r"[两二三四五六七八九十几\d][遍次条]|再发|�
 _NOT_CLAIM = re.compile(r"[？?]|没|不|找不到|哪")
 # 一步都没做却说做成了：“打开了”“发出去了”。说现状的（已经开着、正在播）不算
 _CLAIMED = re.compile(r"(?:打开|开|切|回|点|关|发|送|输|填|写|放大|缩小|收起?|删|建|移|挪|复制|粘贴|存|搜|播|停|弄|搞|处理|办|改|选|装|翻)[^，,。]{0,6}了|搞定|完成")
+# “好的，正在退出 CC Switch。”：说得像在做，其实一步没做，跟说“退出了”一样是空话
+_DOING = re.compile(r"(?:正在|这就|马上|现在就)(?:帮你|给你|为你)?(?:把.{1,14})?(?:退出|关闭|关掉|打开(?!着)|启动|切换?到|弹出|推出|点击|双击|删除?|卸载|安装|发送|保存|新建|移动)")
 _STATE = re.compile(r"已经|本来|早就|一直|正在|正[开放播]|在播|开着|就在|现在就?是")
-_ORDER = re.compile(r"开|切|关|点|发|输入|填|写|放大|缩小|收|删|建|移|挪|复制|粘贴|保存|搜|找|播|放|停|改|选|装|翻|滚|进|回到|去|弄")
+_ORDER = re.compile(r"开|切|关|点|退|弹|双击|发|输入|填|写|放大|缩小|收|删|建|移|挪|复制|粘贴|保存|搜|找|播|放|停|改|选|装|翻|滚|进|回到|去|弄")
 # 做完必须亲眼看过结果才能说成了的事：发错人、删错东西、建错地方，光凭“按过键了”说不准
 _MUST_SEE = re.compile(r"发给|发送|发到|发条|发个|回复|提交|发布|删|清空|保存|存[到成为]|新建|建[一个]|重命名|改名|移动?到|挪到|复制到|放到.{1,12}(?:里|盘|文件夹)|安装|卸载|填")
 # ---- 不能毁掉用户原有的内容：记事本、Word 会自动恢复上次的文件，“打开记事本写句话”不能写进、更不能盖掉那份旧文件
@@ -1794,6 +1796,8 @@ class DesktopRunner:
                 return None  # 说的更像浏览器里的某一页：别把整个浏览器关了
         if op == "quit" and len({w.process for w in hits}) == 1:      # 一个软件开着几个窗口：退出是整个软件的事
             hits = hits[:1]
+        if op == "quit" and not hits and name not in (window_words.HERE, window_words.LAST):
+            return self._quit_unseen(name, rep)
         if len(hits) != 1:
             return None
         w = hits[0]
@@ -1820,6 +1824,22 @@ class DesktopRunner:
         elif op in ("close", "quit") and res.status == "error":  # 常见原因：程序弹了“要不要保存”
             res.status = "executed"
             rep.done = "还没关上，看看它是不是在问保存。"
+        return rep
+
+    def _quit_unseen(self, name: str, rep: RunReport) -> Optional[RunReport]:
+        """要退出的软件没有窗口：可能只在菜单栏里待着，按名字正常退。没开着就直说；不是软件的名字返回 None。"""
+        app = apps.default_index().resolve(name)
+        own = app.known and app.kind not in ("url", "path") and _called_that(name, app)
+        keys = {norm_key(n) for p in ("win32", "darwin", "linux") for n in candidate_names(name, p)} | ({norm_key(app.target), norm_key(app.label)} if own else set())
+        got = self.backend.quit_app(keys - {""})
+        if not got or got == "off" and not own:
+            return None
+        rep.route, shown = "window", name[:14]
+        self.invalidate_frame()
+        if got != "off":
+            cmd = ActionCommand(verb="quit", text=name, label=name[:60], raw=f'quit "{name}"', source="tab")
+            rep.results.append(ActionResult(cmd, "executed", "已核对" if got == "done" else "说了退出，还没退", "L4"))
+        rep.done = {"done": f"{shown}退出了。", "off": f"{shown}没开着。"}.get(got, f"{shown}还没退，看看它是不是在问保存。")
         return rep
 
     def _windows_fast(self, two, sc: Scene, rep: RunReport, mode: ExecutionMode, t0: float, back: bool = False) -> Optional[RunReport]:
@@ -2668,7 +2688,8 @@ class DesktopRunner:
         name = name or bare
         if hit is None:
             if some > 1:
-                ctx.notes.append(f"[屏幕上有 {some} 处写着「{name}」，他要点的是其中一处，看清楚再点；实在分不出就问一句]")
+                ctx.must_click = name if bare is None else ""
+                ctx.notes.append(f"[屏幕上有 {some} 处写着「{name}」，他要点的是其中一处，看清楚再点，别改成 open、go；实在分不出就问一句]")
             return False
         x, y, shown = hit
         flat = lambda s: re.sub(r"[\W_]+", "", str(s or "")).lower()      # noqa: E731
@@ -2684,7 +2705,8 @@ class DesktopRunner:
             ctx.notes.append(f"[「{shown[:20]}」双击就会跑起来，他只念了个名字，没有点]")
             return False
         was, was_box = ctx.frame, box
-        ctx.handle(ActionCommand(verb="double" if bare is not None and files else "click", x=x, y=y, label=shown[:40], source="model"))
+        twice = spot.DOUBLE.search(his) is not None or bare is not None and files
+        ctx.handle(ActionCommand(verb="double" if twice else "click", x=x, y=y, label=shown[:40], source="model"))
         last = ctx.rep.results[-1] if ctx.rep.results else None
         if last is None or last.status != "executed":
             ctx.round_failed = False
@@ -3217,6 +3239,7 @@ class _Ctx:
         self.unopened = 0              # 说点开了、网页却没变，已经打回几次
         self.loading = 0               # 因为页面还在加载，已经等过几次
         self.unsaved = 0               # 说存好了、硬盘上却没有，已经打回几次
+        self.must_click = ""      # 他要点的字就写在屏幕上：别拿打开、切换来顶替
         self.empty_claim = False       # 一步没做却说做成了，已经让它重来过一次
         self.doubted = False           # 已经让模型重新想过一次“已经开着了”
         self.typed = ""                # 刚打进去、还没发出去的字
@@ -3508,8 +3531,8 @@ class _Ctx:
                     "找到他真正要的东西切过去或点开；如果看着真的已经是了，就问他要的是哪一个，把你看到的候选说出来]")
         now = [r for r in self.rep.results[self.round_start:] if r.status == "executed" and r.command.is_write]
         said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
-        if not wrote and _CLAIMED.search(text) and not _STATE.search(text) and _ORDER.search(said) \
-                and not phonetic.related(said, self.frame.window_title or ""):
+        if not wrote and (_CLAIMED.search(text) and not _STATE.search(text) or _DOING.search(text)) and _ORDER.search(said) \
+                and (heavy.wants("quit", said) or not phonetic.related(said, self.frame.window_title or "")):      # 要退出的，它还在眼前正说明没退
             self.empty_claim = True
             return ("[你说做成了，可这次一步都没有做成，没有采信。真的去做：直接 open / go / click；"
                     "找不到就用 find 在硬盘里找，或者问用户一句具体的；确实做不了就照实说没弄成]")
@@ -4214,6 +4237,11 @@ class _Ctx:
             self.round_failed = True
             self.notes.append("[用户没说要关东西，没有关]")
             self._add(ActionResult(cmd, "skipped", "用户没说要关东西", "L0"))
+            return
+        if self.must_click and self.mode.executes and cmd.source == "model" and cmd.verb in ("open", "go"):
+            name, self.must_click, self.round_failed = self.must_click, "", True
+            self.notes.append(f"[没有{'打开' if cmd.verb == 'open' else '切换'}：他要的是点屏幕上写着「{name}」的地方，用 click]")
+            self._add(ActionResult(cmd, "skipped", "他要的是点它，不是打开、切换", "L0"))
             return
         before = self.r._foreground_fast() if cmd.verb == "open" and self.mode.executes else None
         self._own_tab(cmd)

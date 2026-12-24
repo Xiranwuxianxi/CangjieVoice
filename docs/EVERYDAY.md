@@ -103,6 +103,8 @@ On Linux this needs an X11 desktop with `wmctrl` installed. Wayland does not let
 | “声音切到音箱” (send sound to the speakers), “连接我的耳机” (connect my headphones), “弹出U盘” (eject the USB drive) | Finds the device by name, or tells you what is available |
 | “打开声音设置” (sound settings), “打开隐私设置” (privacy settings), “换个壁纸” (change the wallpaper) | Goes straight to that page in system settings |
 
+Applications, Downloads, Desktop, Documents, Pictures, Movies, Music, the Trash (recycle bin) and your home folder open at once, without searching the disk. On a Mac you can eject a disk or an installer image by its name: with two of the same name it asks which, and if an app is running from the disk it says to quit that first. If the running copy of an app comes from an installer disk while another copy is installed, it asks whether to switch over. These have only offline tests.
+
 Verified: the write interfaces for volume, brightness and Bluetooth were tried on a real machine by “改成现在的值” (setting them to their current value). Dark mode, turning off WiFi, emptying the recycle bin and force quitting have only offline tests and have never actually been carried out.
 Mute, dark and light mode, keeping awake and settings pages were done on a Cloud machine. (The Linux one has no login session, so keeping awake failed; the Windows ones have no sound card, so mute failed. It said so both times.) Scheduled shutdown, headphones and speakers, ejecting a drive, Do Not Disturb and night light are Offline.
 

@@ -166,9 +166,13 @@ A button, title or tab on screen, an open window, an installed app, a known webs
 Tests: `test_short.Names.test_just_the_name_is_enough` `test_short.Names.test_heavy_buttons_need_a_verb` `test_short.Names.test_an_app_beats_a_title_that_happens_to_sound_alike`
 
 ### 39. Not understood? Ask the model before asking the user
-A short phrase the local rules do not know is first turned into one clear command by the model, then done locally; ask the user only when the model is unsure too. The model may not add closing, deleting, sending or paying that the user did not say. After some fifteen seconds without one step done, stop and ask a question that is easy to answer; a long job that is moving on is not cut.
-Tests: `test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth` `test_short.NotGettingAnywhere.test_a_bare_question_reaches_him` `test_short.NotGettingAnywhere.test_stops_and_asks_when_nothing_works` `test_short.NotGettingAnywhere.test_a_long_job_that_moves_on_is_not_cut`
+A short phrase the local rules do not know is first turned into one clear command by the model, then done locally; ask the user only when the model is unsure too. The model may not add closing, deleting, sending or paying that the user did not say. When the user did name an action or a thing, the model may not swap either. After some fifteen seconds without one step done, stop and ask a question that is easy to answer; a long job that is moving on is not cut.
+Tests: `test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth` `test_short.NotGettingAnywhere.test_a_bare_question_reaches_him` `test_short.NotGettingAnywhere.test_stops_and_asks_when_nothing_works` `test_short.NotGettingAnywhere.test_a_long_job_that_moves_on_is_not_cut` `test_named_things.Rewording.test_the_verb_and_the_name_stay`
 
 ### 40. Missing a permission? Say so
 On a Mac without the Accessibility permission, the system blocks keys and clicks: say that this is what is missing and where to turn it on, instead of trying again and again.
 Tests: `test_short.Access.test_says_permission_is_missing`
+
+### 41. A named thing means that one only
+Quitting, opening, ejecting or clicking a named app acts on that app, in that way, and never on whatever window is in front. Not quit yet is said as not quit yet. If the running copy comes from an installer disk, it says so and swaps only after a yes. Two disks with the same name: it asks which.
+Tests: `test_named_things.Quit.test_an_app_without_a_window_is_quit_by_name` `test_named_things.Quit.test_saying_it_is_quitting_is_not_quitting` `test_named_things.Rewording.test_his_own_window_stays_open` `test_named_things.Open.test_a_copy_from_the_installer_disk_is_said_and_offered` `test_named_things.Open.test_swapping_quits_first_and_tells_the_truth` `test_named_things.Eject.test_two_alike_are_asked_about` `test_named_things.Eject.test_a_disk_in_use_says_by_what` `test_named_things.Click.test_opening_is_not_clicking`

@@ -189,6 +189,13 @@ def parse(text: str) -> Optional[Tuple[str, object]]:
         return "link", (m["a"], m["v"].startswith("连"))
     if full(r"(?:安全)?(?:弹出|推出|拔掉|退出|移除)(?:一下)?(?:我的?)?(?:u盘|优盘|移动硬盘|外接硬盘|外接盘)|(?:u盘|优盘|移动硬盘|外接硬盘)(?:给我)?(?:安全)?(?:弹出|推出|退出)(?:来|去)?"):
         return "eject", None
+    if MAC and (m := full(r"(?:安全)?(?:弹出|推出)(?:一下)?(?P<a>.{2,26}?)(?:的)?(?:安装盘|磁盘|映像)?|(?P<b>.{2,26}?)(?:的)?(?:安装盘|磁盘|映像)?(?:给我)?(?:安全)?(?:弹出|推出)(?:来|去)?")):
+        got = disks_like(m["a"] or m["b"])
+        if got:      # 真有叫这个名字的盘才算；“弹出菜单”不归这里
+            return ("eject" if len(got) == 1 else "eject-which"), tuple(got)
+    m = full(r"(?:打开|启动|运行)(?:一下)?(?P<a>.{2,26}?)|(?P<b>.{2,26}?)(?:给我)?打开")
+    if m and (got := from_installer(m["a"] or m["b"])) is not None:
+        return "swap-copy", got
     # 问一句就答
     ask = r"(?:你|看看?|看一?下|查一?下|查看|告诉我|我想知道|请问|帮我|\s)*"
     q = lambda pat: re.fullmatch(ask + rf"(?:{pat})" + r"(?:了|啊|呀|呢|吗|来着|\s)*", s, re.I)
@@ -240,10 +247,14 @@ def parse(text: str) -> Optional[Tuple[str, object]]:
     return None
 
 
-RISKY = ("later",)
+RISKY = ("later", "eject-which", "swap-copy")
 
 
 def question(name: str, v) -> str:
+    if name == "eject-which":
+        return f"有 {len(v)} 张盘都像：{'、'.join(d + ('（上面的软件正开着）' if on_disk(d) else '') for d in v)}。弹哪张？说第几张，或者说都弹。"
+    if name == "swap-copy":
+        return f"现在开着的{v[0]}是从安装盘里直接开的，不是装好的那份{'（' + v[3] + '）' if v[3] else ''}。要退掉它，换成装好的吗？"
     if name == "later":
         return f"{say_wait(v[1])}{NAMES[v[0]]}，到时候没保存的可能会丢，要定吗？" if v[0] in ("off", "restart") else ""
     return ""
@@ -546,6 +557,98 @@ def _link(said: str, on: bool) -> str:
     return f"{names[i]}没{'连上，看看它开着没、在不在旁边' if on else '断开'}。"
 
 
+def disks() -> List[str]:
+    """接着的盘、打开的安装盘叫什么（Mac）。只看名字，不进去翻：一翻系统就弹窗问权限。"""
+    try:
+        return sorted(d for d in os.listdir("/Volumes") if not d.startswith(".") and not os.path.islink("/Volumes/" + d) and os.path.ismount("/Volumes/" + d))
+    except OSError:
+        return []
+
+
+def _flat(s: str) -> str:
+    return re.sub(r"[\W_]+", "", str(s or "")).lower()
+
+
+def disks_like(name: str) -> List[str]:
+    """他说的是哪张盘。同名的第二张，系统会叫它“X 1”：光说 X，两张都算。"""
+    k, have = _flat(name), disks()
+    return [d for d in have if k and k in (_flat(d), _flat(re.sub(r" \d+$", "", d)))] or [d for d in have if len(k) >= 3 and k in _flat(d)]
+
+
+def pick_disk(text: str, options) -> Optional[Tuple[str, ...]]:
+    """问了“弹哪张”之后他答的：第几张、全名、都弹。答的不是这个就返回 None。"""
+    s = re.sub(r"[\s。.!！]+$", "", str(text or "").strip())
+    if re.fullmatch(r"(?:两|二|三|几|这)?(?:张|个)?(?:全部|全|都)(?:给我)?(?:弹出?|推出|要)?(?:来|去|了|吧|掉)*", s):
+        return tuple(options)
+    m = re.fullmatch(r"(?:弹出?|推出)?第([一二两三四五1-5])[张个]?(?:盘)?(?:吧|啊)?", s)
+    if m:
+        i = "一二三四五".find(m[1].replace("两", "二")) if not m[1].isdigit() else int(m[1]) - 1
+        return (options[i],) if 0 <= i < len(options) else None
+    k = _flat(re.sub(r"^(?:弹出?|推出|就|是)+|(?:那张|那个|这张|这个)?(?:吧|啊|呀)*$", "", s))
+    return next(((d,) for d in options if _flat(d) == k), None)
+
+
+def on_disk(disk: str) -> List[str]:
+    """正从这张盘上开着的软件。"""
+    try:
+        out = _sh("/bin/ps", "-axo", "comm=")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return list(dict.fromkeys(re.findall(rf"^/Volumes/{re.escape(disk)}/(?:.*/)?([^/]+)\.app/Contents/MacOS/", out, re.M)))
+
+
+def _eject_disks(names) -> str:
+    done, busy = [], []
+    for d in names:
+        using = on_disk(d)
+        if using:
+            busy.append(f"{d}没弹：{'、'.join(using)}正从这张盘上开着，先退出它")
+            continue
+        try:
+            _sh("/usr/sbin/diskutil", "eject", "/Volumes/" + d, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass      # 成没成只看盘还在不在
+        if d in disks():
+            busy.append(f"{d}没弹出来，还有东西在用它")
+        else:
+            done.append(d)
+    return "；".join(([f"{'、'.join(done)}弹出来了"] if done else []) + busy) + "。"
+
+
+def from_installer(name: str) -> Optional[Tuple[str, str, str, str]]:
+    """开着的是安装盘里的那份，而电脑上另有装好的 → (名字, 开着的那份, 装好的那份, 装好的版本)；不是这种情况返回 None。"""
+    if not MAC or re.search(r"(?:文件夹|目录|设置)$", name):
+        return None
+    from desktop import apps
+    from desktop.backends.macos import native
+    app, n = apps.default_index().resolve(name), native()
+    if not app.path or n is None or not n.trusted():
+        return None
+    there = [at for _, at in n.copies(app.path)]
+    if not there or not all(at.startswith("/Volumes/") for at in there):
+        return None
+    try:
+        import plistlib
+        with open(os.path.join(app.path, "Contents", "Info.plist"), "rb") as f:
+            version = str(plistlib.load(f).get("CFBundleShortVersionString") or "")
+    except Exception:  # noqa: BLE001 —— 读不到版本就不说版本
+        version = ""
+    return app.label or name, there[0], app.path, version
+
+
+def _swap_copy(name: str, old: str, new: str, _version: str) -> str:
+    """正常退掉安装盘里的那份，等它真没了，再开装好的。它不肯退（在问保存）就不硬来。"""
+    from desktop.backends.macos import native
+    n = native()
+    if not all([n.quit_app(pid, 6.0) for pid, at in n.copies(new) if at.startswith("/Volumes/")]):
+        return f"{name}还没退，看看它是不是在问保存。退了再跟我说打开{name}。"
+    _sh("/usr/bin/open", new)
+    front = n.bring_app(new, 8.0)
+    if not any(os.path.realpath(at) == os.path.realpath(new) for _, at in n.copies(new)):
+        return f"旧的退掉了，装好的{name}还没开起来，再说一次打开{name}。"
+    return f"换好了，现在开着的是装好的{name}{'。' if front else '，不过窗口没到最前面。'}"
+
+
 def _eject() -> str:
     if MAC:
         import macsys
@@ -798,8 +901,10 @@ def run(name: str, v) -> str:
         return _output(str(v or ""))
     if name == "link":
         return _link(*v)
-    if name == "eject":
-        return _eject()
+    if name in ("eject", "eject-which"):
+        return _eject() if v is None else _eject_disks(v) if name == "eject" else question(name, v)
+    if name == "swap-copy":
+        return _swap_copy(*v)
     if name == "ip":
         return ip()
     if name == "wifis":

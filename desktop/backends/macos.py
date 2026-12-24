@@ -625,9 +625,7 @@ class MacOSBackend(DesktopBackend):
             button = n.attr(el, "AXCloseButton")
             return button is not None and n.press(button) and self._until(lambda: n.box_of(el) is None, 1.5)
         if op == "quit":      # 跟点菜单里的“退出”一样：没保存的它自己会问
-            from AppKit import NSRunningApplication
-            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-            return app is not None and bool(app.terminate()) and self._until(lambda: bool(app.isTerminated()), 3.0)
+            return n.quit_app(pid)
         if op in ("fullscreen", "unfull"):
             n.set_attr(el, "AXFullScreen", op == "fullscreen")
             return self._until(lambda: bool(n.attr(el, "AXFullScreen")) is (op == "fullscreen"), 2.5)
@@ -716,16 +714,23 @@ class MacOSBackend(DesktopBackend):
                 or n.is_self(str(app.localizedName() or ""), item[0]):
             return False
         app.forceTerminate()
+        return self._until(lambda: n.gone(item[0]), 3.0)
 
-        def gone():
-            try:
-                os.kill(item[0], 0)
-                return False
-            except ProcessLookupError:
-                return True
-            except PermissionError:
-                return False
-        return self._until(gone, 3.0)
+    def quit_app(self, names) -> str:
+        n = native()
+        if n is None:
+            return ""
+        hits = {}
+        for r in n.running_apps():
+            pid, shown = int(r.processIdentifier()), str(r.localizedName() or "")
+            if r.activationPolicy() == 2 or n.is_self(shown, pid) or str(r.bundleIdentifier() or "") == "com.apple.finder":      # 2 = 后台小程序，不是人开的
+                continue
+            if {apps.norm_key(shown), apps.norm_key(n.app_name(pid, shown))} & set(names):
+                hits.setdefault(str(r.bundleIdentifier() or pid), []).append(pid)
+        if len(hits) != 1:
+            return "" if hits else "off"
+        self._last_fg = self._last_ax = None
+        return "done" if all([n.quit_app(p) for p in next(iter(hits.values()))]) else "still"
 
     def user_idle_ms(self) -> Optional[int]:
         """用户多久没动真实键鼠。刚才最后一下是自己发的，就说不准，当没人在用。"""
@@ -901,7 +906,12 @@ class MacOSBackend(DesktopBackend):
 
     def _open(self, target: str) -> str:
         resolved = apps.default_index().resolve(target)
-        args = self.open_args(resolved.target or target)
+        path, n = getattr(resolved, "path", ""), native()
+        if path and n is not None:      # 已经开着的是另一份（多半是从安装盘里开的）：切到它，不再开出第二个来
+            there = [at for _, at in n.copies(path)]
+            if there and os.path.realpath(path) not in map(os.path.realpath, there):
+                path = there[0]
+        args = self.open_args(path or resolved.target or target)
         r = subprocess.run(args, capture_output=True, timeout=15)
         if r.returncode != 0:
             raise OSError("open 失败：" + r.stderr.decode("utf-8", "replace").strip())
@@ -909,7 +919,6 @@ class MacOSBackend(DesktopBackend):
         detail = " ".join(args)
         app = args[-1]
         if self.auto_front and (args[1] == "-a" or (app.startswith(("/", ".")) and app.lower().endswith(".app"))):
-            n = native()
             if n is not None and n.trusted():
                 ok = n.bring_app(app, 6.0, self.emergency_stop)
                 self._last_fg = self._last_ax = None

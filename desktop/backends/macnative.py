@@ -437,6 +437,36 @@ def _pids_of(app: str) -> List[int]:
     return [int(a.processIdentifier()) for a in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bid) if not a.isTerminated()]
 
 
+def copies(path: str) -> List[Tuple[int, str]]:
+    """跟这一份是同一个软件、正开着的：[(进程号, 从哪开的)]。装好的和安装盘里的旧版算同一个软件。"""
+    rs = [(p, NSRunningApplication.runningApplicationWithProcessIdentifier_(p)) for p in _pids_of(path)]
+    return [(p, str(r.bundleURL().path())) for p, r in rs if r is not None and r.bundleURL() is not None]
+
+
+def gone(pid: int) -> bool:
+    """这个进程真没了。不看 isTerminated：没有事件循环的进程里它不会更新。"""
+    try:
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+
+
+def quit_app(pid: int, wait: float = 3.0) -> bool:
+    """跟点菜单里的“退出”一样，绝不强制：没保存的它自己会问。真退了才返回 True。"""
+    r = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if r is None or not r.terminate():
+        return gone(pid)
+    end = time.monotonic() + wait
+    while not gone(pid):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.03)
+    return True
+
+
 def bring_app(app: str, wait: float = 3.0, stop=None) -> bool:
     """把刚打开的软件拿到最前面，并且真看得见它的窗口才算数。
 

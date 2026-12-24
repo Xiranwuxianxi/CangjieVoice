@@ -551,6 +551,11 @@ class DesktopBackend(abc.ABC):
         """op = go / minimize / maximize / restore / left / right / close，和 window_words 里摆窗口的那些；返回是否真的生效。"""
         raise BackendUnavailable(f"{self.name} 后端不支持窗口切换")
 
+    def quit_app(self, names) -> str:
+        """没有窗口、只在菜单栏里待着的软件：按名字（规范化过的一组）正常退出，没保存的它自己会问。
+        "done" 退了 / "still" 说了还没退 / "off" 没开着 / "" 不支持或分不清是哪个。"""
+        return ""
+
     def shut_out(self) -> str:
         """系统还不让按键、点鼠标时（权限没开），这里返回该跟用户说的一句话；能用就是空串。"""
         return ""

@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -24,7 +25,7 @@ from . import sites
 
 CACHE_TTL_S = 300.0
 
-_URL_RE = re.compile(r"^(?:https?://|ms-settings:|ms-windows-store:|shell:)", re.I)
+_URL_RE = re.compile(r"^(?:https?://|ms-settings:|ms-windows-store:|shell:|trash:)", re.I)
 _DOMAIN_RE = re.compile(r"^(?:[\w-]+\.)+(?:com|cn|org|net|io|ai|dev|app|edu|gov|co|me|tv|cc|gg|xyz|top)(?:/\S*)?$", re.I)
 
 
@@ -104,7 +105,7 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
     "资源管理器": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")},
     "文件管理器": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")},
     **{k: {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")}
-       for k in ("文件资源管理器", "windows资源管理器", "我的电脑", "此电脑", "这台电脑", "fileexplorer", "explorer")},
+       for k in ("访达", "文件资源管理器", "windows资源管理器", "我的电脑", "此电脑", "这台电脑", "fileexplorer", "explorer")},
     **{k: {"win32": (v,)} for ks, v in (
         ("蓝牙 蓝牙设置", "ms-settings:bluetooth"), ("wifi wifi设置 无线网络 网络设置 无线设置", "ms-settings:network-wifi"),
         ("显示设置 屏幕设置 分辨率设置", "ms-settings:display"), ("声音设置 音量设置", "ms-settings:sound"),
@@ -119,7 +120,6 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
         ("飞行模式", ("ms-settings:network-airplanemode",)), ("夜间模式 护眼模式 夜灯", ("ms-settings:nightlight",))) for k in ks.split()},
     "便笺": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺")},
     "便签": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺")},
-    "回收站": {"win32": ("shell:RecycleBinFolder",)},
     "控制面板": {"win32": ("control",)},
     "截图工具": {"win32": ("SnippingTool", "截图工具")},
     "文件夹": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin")},
@@ -172,6 +172,7 @@ class ResolvedApp:
     target: str     # 传给系统启动器的实际目标
     label: str = "" # 人类可读名称
     found: bool = False   # 真在这台电脑上找到了（Mac 上装好的和没找到的都是 app_name，靠它分）
+    path: str = ""        # Mac 上装好的那一份在哪：照它打开，不让系统按名字去挑安装盘里的旧版
 
     @property
     def known(self) -> bool:
@@ -229,6 +230,29 @@ def parse_desktop_file(path: Path) -> Optional[Tuple[List[str], str, str]]:
         return None
     names.append(path.stem)
     return names, path.stem, exec_cmd
+
+
+@functools.lru_cache(maxsize=2048)
+def _own_zh_name(app: str) -> str:
+    """软件自己写着的中文名（“访达”“备忘录”）。不能只问系统：装好的仓颉里跑的 Python 没有中文界面，问到的全是英文名。"""
+    import plistlib
+    res, got = Path(app) / "Contents" / "Resources", {}
+    try:
+        table = plistlib.loads((res / "InfoPlist.loctable").read_bytes())
+        got = table.get("zh_CN") or table.get("zh-Hans") or {}
+    except Exception:  # noqa: BLE001 —— 多数软件没有这个文件，写坏了的也有：看下一种
+        for lang in ("zh-Hans", "zh_CN", "zh-CN"):
+            try:
+                raw = (res / f"{lang}.lproj" / "InfoPlist.strings").read_bytes()
+            except OSError:
+                continue
+            try:
+                got = plistlib.loads(raw)
+            except Exception:  # noqa: BLE001 —— 老写法是一行行的 "名字" = "值";
+                text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace")
+                got = dict(re.findall(r'"?(CFBundle(?:Display)?Name)"?\s*=\s*"([^"]+)"', text))
+            break
+    return str(got.get("CFBundleDisplayName") or got.get("CFBundleName") or "").strip() if isinstance(got, dict) else ""
 
 
 class AppIndex:
@@ -406,9 +430,10 @@ class AppIndex:
                 continue
             for p in root.iterdir():
                 if p.suffix.lower() == ".app":
-                    for k in dict.fromkeys(norm_key(n) for n in (p.stem, self._shown_name(p) if self._roots is None else "")):
+                    names = (p.stem, _own_zh_name(str(p)), self._shown_name(p) if self._roots is None else "")
+                    for k, n in {norm_key(n): n for n in reversed(names)}.items():
                         if k:
-                            out.append((k, ResolvedApp("app_name", p.stem, p.stem, True)))
+                            out.append((k, ResolvedApp("app_name", p.stem, n, True, str(p))))
         return out
 
     # -- Linux 扫描
@@ -480,6 +505,10 @@ class AppIndex:
             domain = "x.com"
         if _DOMAIN_RE.match(domain):
             return ResolvedApp("url", "https://" + domain, raw)
+        from . import explorer as _exp
+        at = _exp.place(raw, self.platform)
+        if at:
+            return ResolvedApp("url" if _URL_RE.match(at) else "path", at, raw)
         name, kind = sites.split(raw)
         site = sites.find(name)
         if site is not None:       # 先软件后网页；点名要网页就直接开网页
@@ -498,7 +527,6 @@ class AppIndex:
             raw += "\\"   # “D:” 会打开程序当前所在的目录，不是盘根目录
         if os.path.exists(raw):
             return ResolvedApp("path", raw, raw)
-        from . import explorer as _exp
         if key in _exp.FOLDER_ALIASES or raw.endswith(("文件夹", "目录")):
             folder = _exp.resolve_folder_path(raw)
             if folder is not None:

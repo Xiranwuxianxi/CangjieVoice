@@ -22,6 +22,7 @@ _OPS = (("go", r"(?:放|调|提|弄|拿|挪|移|切|显示|置)(?:到|在)?(?:�
         ("right", r"(?:放|挪|移动?|摆|拖|贴|靠)(?:到|在|去)?(?:屏幕)?(?:的)?最?右(?:半?[边侧屏]|半边)?(?:去)?"),
         ("restore", r"还原|恢复(?:原来的?)?(?:大小|原样)?"), ("close", r"关闭|关掉|关上|关了|关一下"))
 _LEAD = re.compile(r"^(?:(?:请|麻烦|你|帮我|帮忙|给我|那就?|嗯|好的?|来)[，,\s]*)+")
+_FULLY = re.compile(r"\s*(?:彻底|完全|立刻|立即|马上|赶紧|直接)地?(?:给我)?(?=退出|退掉|关)")      # “把 X 彻底退出”：名字是 X，不是“X 彻底”
 _TAIL = re.compile(r"(?:一下|掉|吧|呗|啊|呀|啦|了|谢谢)+$")
 _THIS = re.compile(r"^(?:(?:当前|现在|眼前|最前面|这个|这|此|该|它|我)(?:的|个)?)+")
 _KIND = re.compile(r"(?:的)?(?:这个|那个)?(?:窗口|软件|程序|应用|界面)$")
@@ -29,7 +30,7 @@ _NOT_MINE = re.compile(r"[别不没勿吗？?]|标签|网页|页面|文档|文�
 
 
 def _one(s: str) -> Optional[Tuple[str, str]]:
-    s = _LEAD.sub("", s.strip())
+    s = _FULLY.sub("", _LEAD.sub("", s.strip()))
     if not s or len(s) > 24 or _NOT_MINE.search(s):
         return None
     for op, words in _OPS:

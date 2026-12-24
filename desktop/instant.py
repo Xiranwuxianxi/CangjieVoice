@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
-from . import apps, editing, everyday, sites
+from . import apps, editing, everyday, explorer, sites
 from .protocol import Platform
 
 REPEAT_WINDOW_S = 15.0
@@ -291,7 +291,7 @@ class InstantRouter:
         if m:
             target = next(group for group in m.groups() if group is not None).strip().strip("“”\"'「」")
             target = re.sub(r"(?<=[^这那])(?:这边|那边|这儿|那儿|这里|那里)(?:啊|呀|吧)?$", "", target)  # “打开谷歌这边”
-            if everyday.IN_APP.fullmatch(target) or (writing or _CHAT.match(proc or "")) and not self._openable(target):
+            if everyday.IN_APP.fullmatch(target) and not explorer.names_place(target) or (writing or _CHAT.match(proc or "")) and not self._openable(target):
                 return None        # 眼前这个软件里的东西：看着屏幕点。微信里说“点开李老师”，李老师不是软件
             if re.fullmatch(r"(?:它|这个?|那个?)(?:网站|网页|软件|程序|东西|文件夹?|链接|页面)?", target) or re.search(r".(?:是不是|要不要|会不会|能不能|难不难|(?:需?要|得)?多久|为什么|怎么|(?:太|好|很|这么)[慢卡])", target):
                 return None        # “打开它”得看着屏幕；“打开微信要多久”是在问

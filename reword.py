@@ -38,6 +38,7 @@ SYSTEM = f"""你只负责听懂，不动手。用户对着电脑说了一句话�
 - 说的是感觉（太吵、太黑、看不清、字小），翻成能解决它的那句。
 - 说得省，就接着“刚才说过”的那件事想；刚打开了什么又说关了，就是关闭当前窗口。
 - 他没说关、删、退出、发送，就绝不翻成那些。
+- 他说了要做什么就是什么：说点击就是点击，说打开就是打开，不许换成切到、关闭；说了名字就用那个名字，不许换成“当前窗口”。口令里没有的动作（双击、弹出、退出某个软件）回“看”。
 - 八成有把握就“做”，别动不动就问；完全对不上才回“看”。不解释。
 
 例子：
@@ -69,9 +70,86 @@ _NOT_ONE = re.compile(r"第\s*[一二两三四五六七八九十\d]|倒数|[左�
                       r"(?:发|转|传|寄)(?:给|到)|转告|告诉(?!我)|[跟和].{1,6}[说讲]|给(?!我).{1,6}(?:发|回|打(?!开))|回(?:他|她|一?[个条句])")
 
 
+# 他自己说出口的动作 → 模型翻出来的口令可以是哪几种；空的是口令里根本没有的，翻成什么都是换了一件事
+_ACTS = (("double", r"双击", ()), ("menu", r"右键(?:点击?|单击)?|右击", ()), ("eject", r"弹出|推出", ()), ("quit", r"退出|退掉", ("close", "other")), ("close", r"关闭|关掉|关上|关了|关一下|叉掉", ("close", "other")),
+         ("delete", r"删除|删掉|删了|卸载|移除", ("click",)), ("change", r"安装|更新|升级|重启|重命名|拖动|移动", ("click",)),
+         ("open", r"打开|点开|启动|运行", ("open", "switch", "click", "other")), ("switch", r"切换?到|切回", ("switch", "open", "click", "other")), ("click", r"点击|单击|点一下|按一下|点(?!歌|赞|餐|外卖|播)", ("click",)))
+_POLITE = r"(?:请|麻烦|你|帮我|帮忙|给我|直接|再|就|那|嗯|，|,|\s)*"
+_END = r"(?:一下|吧|呗|啊|呀|啦|了|去|来|谢谢|[。.!！?？~～\s])*"
+_FULLY = r"(?:彻底|完全|立刻|立即|马上|赶紧|直接|都|给我|\s)*"
+_HERE = re.compile(r"(?:(?:这|那|当前|现在|眼前|最前面)(?:的|一)?(?:个|页|张)?(?:的)?|它|刚(?:才|刚)?(?:打开|开)?的?)*(?:窗口|标签页?|网页|页面?|软件|程序|应用|界面|东西|全屏(?:模式)?|那?个|的)?")
+_LATIN = re.compile(r"[A-Za-z]{2}")
+
+
+def told(said: str) -> Tuple[str, str, Tuple[str, ...]]:
+    """他自己说了要做什么、对什么做 → (动作, 名字, 可以翻成哪几种)。没说动作（“声音有点吵”）是空的；名字空着是说眼前这个。"""
+    s = str(said or "").strip()
+    for i, form in enumerate((rf"{_FULLY}(?:%s)(?:一下)?(?P<x>.*?)", rf"(?:把|将)(?P<x>.+?){_FULLY}(?:%s)", rf"(?P<x>.+?){_FULLY}(?:%s)")):      # 动词打头的先认：“点那个删除”是点击
+        for act, words, ok in _ACTS:
+            words = words.split("|点(?!")[0] if i and act == "click" else words      # “再翻一点”的点不是点击
+            m = re.fullmatch(_POLITE + form % words + _END, s)
+            if m:
+                x = m["x"].strip(" “”\"'「」")
+                return act, "" if _HERE.fullmatch(x) else re.sub(r"^(?:那个|这个|我的)(?=.{2})", "", x), ok
+    return "", "", ()
+
+
+def _same_thing(his: str, made: str) -> bool:
+    """模型写的名字是不是他说的那个：字面带着、读音像、中英文对得上、是同一个软件，都算。"""
+    from desktop import apps, phonetic
+    a, b = apps.norm_key(his), apps.norm_key(made)
+    if a in b or len(b) >= 2 and b in a:
+        return True
+    ix = apps.default_index()
+    one, two = ix.resolve(his), ix.resolve(made)
+    if one.known:      # 他说的是认得的软件、网站：就得还是它
+        return two.known and one.target == two.target
+    if phonetic.score(his, made) >= 0.6 or phonetic.cross_score(his, made) >= 0.6:
+        return True
+    if _LATIN.search(his):
+        return False
+    return bool(_LATIN.search(made)) or any(a[i:i + 2] in b for i in range(len(a) - 1))      # “刷题那个页面”→ LeetCode：字面比不出来，信它
+
+
+def _names_one(said: str) -> bool:
+    from desktop import apps
+    s = re.sub(r"(?:我|就)?(?:不要|不用|不想要|不看|用完|看完|弄掉|收掉|收起来).*$", "", str(said or "").strip()).strip()
+    s = re.sub(rf"^{_POLITE}(?:把|将)?(?:那个|这个)?", "", s)
+    return bool(_LATIN.search(s)) or len(s) >= 2 and apps.default_index().resolve(s).known
+
+
+def kept(said: str, line: str) -> bool:
+    """口令还是不是他说的那件事：动作没换，名字没换。真实出过的错：“把 CC Switch 彻底退出”翻成“关闭当前窗口”，关掉了他正用着的另一个软件。"""
+    act, name, ok = told(said)
+    if not act:      # “CC Switch 不要了”：没说动词，可点了名，也不能拿眼前这个去关
+        return not (line.startswith("关闭当前") and _names_one(said))
+    m = re.match(r"(打开|切到|点击|关闭)", line)
+    kind = {"打开": "open", "切到": "switch", "点击": "click", "关闭": "close"}.get(m[1] if m else "", "other")
+    if kind == "switch" and re.search(r"(?:桌面|标签页)$", line) and re.search(r"第|[左右]边", line):
+        kind = "other"
+    if kind == "close":      # 只有“当前窗口 / 标签页”两种：点了名的、说的是另一种的，都不能关眼前这个
+        return kind in ok and not name and not (re.search(r"标签|网页|页", said) and line.endswith("窗口") or "窗口" in said and line.endswith("标签页"))
+    if kind == "click" and heard_as(line[2:]) == heard_as(said):
+        return True      # “退出登录”→“点击退出登录”：是照着他念的那几个字去点
+    if kind not in ok:
+        return heard_as(line) in heard_as(said)      # “点一下返回”→“返回”
+    if act in ("delete", "change"):
+        return heard_as(line[2:]) in heard_as(said) and not name
+    if kind == "other":
+        return not _LATIN.search(name)
+    return not name or _same_thing(name, line[2:].removesuffix("窗口").removesuffix("标签页"))
+
+
+def heard_as(text: str) -> str:
+    return re.sub(r"[\W_]+", "", str(text or "")).lower()
+
+
 def worth(said: str) -> bool:
     """短短一句、像是一件事的才问；一长串、好几步的直接看着屏幕办。"""
     s = str(said or "").strip()
+    act, name, ok = told(s)
+    if act and (not ok or act in ("quit", "close") and name):      # 双击、弹出、退出某个软件：口令里没有，问了也是白等
+        return False
     n = len(re.sub(r"[\W_]+", "", s))
     from desktop import heavy
     if heavy.only_named(s):      # “结账”“Delete”：翻成“点击结账”等于替他点头，看着屏幕办
@@ -96,6 +174,8 @@ def read(line: str, said: str) -> Optional[Tuple[str, str]]:
         return None
     if not rest.startswith("搜索") and heavy.unsaid(rest, said):
         return None      # 收不回来的、要关掉什么的：他自己没说，就不能是模型替他说的
+    if not kept(said, rest):
+        return None      # 他说了做什么、对谁做，模型不能换成别的
     same = lambda t: re.sub(r"[\W_]+", "", t).lower()      # noqa: E731
     if rest.startswith("输入") and same(rest[2:]) not in same(said):
         return None      # 要打的字得是他说的
