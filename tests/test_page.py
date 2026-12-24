@@ -147,6 +147,11 @@ class RunTests(unittest.TestCase):
             rep = r.run("哪个卖得好一点")
             self.assertEqual((rep.done, [q.vision for q in p.requests], s.log), ("是左边那个。", [False, None], []), first)
 
+    def test_unread_is_seen_not_read(self):
+        """没读过的只是字粗一点、前面有个点：光看字分不出来，别先白问一趟。"""
+        for t in ("把没读过的那封标上星", "打开最早的未读邮件"):
+            self.assertTrue(page.VISUAL.search(t), t)
+
     def test_visual_questions_and_corrections_get_the_picture_at_once(self):
         r, p = runner(Screen(), 'done "左边那张。"\n')
         r.run("哪张图片好看")
