@@ -77,15 +77,28 @@ flowchart LR
 
 ### 下载安装包
 
-每个正式版本的[发布页](https://github.com/Xiranwuxianxi/CangjieVoice/releases)下面有三个安装包，Python 都带在里面，不用装开发工具：
+每个正式版本的[发布页](https://github.com/Xiranwuxianxi/CangjieVoice/releases)下面有三个安装包，**按你的电脑下一个就行**。Python 都带在里面，不用装开发工具；页面上的 Source code 不用下。
 
 | 系统 | 文件 | 怎么装 |
 |---|---|---|
-| Mac（苹果芯片） | `CangjieVoice-macOS-arm64.dmg` | 打开，把 App 拖进“应用程序”。第一次打开会被拦，到“系统设置 › 隐私与安全性”点“仍要打开” |
+| Mac（苹果芯片） | `CangjieVoice-macOS-arm64.dmg` | 打开，把图标拖进“应用程序”，再到“应用程序”里打开它。第一次会被拦一下，照下面点 |
 | Windows（64 位） | `CangjieVoice-Windows-x64-setup.exe` | 双击安装，不用管理员权限。出现“Windows 已保护你的电脑”时，点“更多信息 › 仍要运行” |
-| Debian / Ubuntu（x86_64） | `CangjieVoice-Linux-x64.deb` | `sudo apt install ./CangjieVoice-Linux-x64.deb`，Ubuntu 22.04 起 |
+| Debian / Ubuntu（x86_64） | `CangjieVoice-Linux-x64.deb` | 双击它，在软件中心里点“安装”；或者 `sudo apt install ./CangjieVoice-Linux-x64.deb`。Ubuntu 22.04 起 |
 
-被拦是因为安装包没有花钱买开发者签名。第一次打开会自动下载语音模型（270 MB），并打开引导页请你接一个模型。
+被拦是因为安装包没有花钱买开发者签名，只会拦一次。
+
+**Mac 上第一次打开，照着点：**
+
+1. 出现“未打开‘CangjieVoice’”，点“**完成**”。别点“移到废纸篓”，点了就得重新拖一次。
+2. 打开“系统设置 › 隐私与安全性”，翻到最下面。
+3. “已阻止‘CangjieVoice’以保护Mac”旁边有“**仍要打开**”，点它。
+4. 又弹出一个窗口，再点一次“仍要打开”，输开机密码或按指纹。
+
+![Mac 第一次打开的四步](docs/img/mac-first-open.zh-CN.png)
+
+**打开以后**马上会出来一个引导窗口，一步一步带你弄好。语音模型（270 MB）在后面自己下，这时可以先接模型。断网、关机都不怕，下过的不用重下；下不动时它会说清楚卡在哪、每分钟自己再试，也可以用别的电脑下好拷进来。
+
+**卸载。** Windows 在“设置 › 应用”里卸载，会问一声设置和语音模型要不要一起删。Mac 把它从“应用程序”拖到废纸篓，Linux 用软件中心或 `sudo apt remove cangjievoice`；这两种都会留下设置和语音模型，位置分别是 `~/Library/Application Support/AgentVoice`，以及 `~/.local/share/agentvoice` 和 `~/.config/agentvoice`，不要了可以自己删。
 
 **Mac 上的三个权限。** 第一次要你自己打开“麦克风”“辅助功能”“屏幕录制”这三个开关。这是苹果的规定，任何软件都不能替你点。引导会一个一个带你翻到那一页，都开好后自己重开。往后更新要不要重开一遍，看安装包有没有用同一张固定的证书签名：用了，权限会留着；没用，每次更新都要重新允许。每个版本是哪一种，写在它的发布说明里。
 
@@ -97,7 +110,7 @@ flowchart LR
 
 只看正式发布的版本，提交代码、草稿、预发布都不算。更新后设置、密钥和对话记录都留着。自己打的包不会更新。
 
-**发布新版本（给维护者）。** 新建一个 Release，标签写成 `v1.2.3`，点发布。[GitHub 会自动打包](.github/workflows/release.yml)：三个包都在 GitHub 的机器上装一遍、打开、等语音模型载入，再从旧版更新一次，全都通过了才挂到这个 Release 下面。GitHub 有时没有空闲的 Mac 机器，等 15 分钟会自动取消那一份，点 Re-run failed jobs 再来一次就行。想先试一下，在 Actions 页面选 Installers，点 Run workflow，只打包不发布。想让 Mac 用户更新后不用重新允许权限，在仓库的 Secrets 里放一张固定的代码签名证书：`MAC_CERT_P12`（base64）和 `MAC_CERT_PASSWORD`。
+**发布新版本（给维护者）。** 新建一个 Release，标签写成 `v1.2.3`，点发布。[GitHub 会自动打包](.github/workflows/release.yml)：三个包都在 GitHub 的机器上照新用户的样子走一遍：装好、断网时打开、网好了接着下、等语音模型载入，再从旧版更新一次；Windows 和 Linux 还会卸载一次。全都通过了才挂到这个 Release 下面，并在发布说明最前面写上“下载哪一个”（文字在 [packaging/release-notes.md](packaging/release-notes.md)）。GitHub 有时没有空闲的 Mac 机器，等 15 分钟会自动取消那一份，点 Re-run failed jobs 再来一次就行。想先试一下，在 Actions 页面选 Installers，点 Run workflow，只打包不发布。想让 Mac 用户更新后不用重新允许权限，在仓库的 Secrets 里放一张固定的代码签名证书：`MAC_CERT_P12`（base64）和 `MAC_CERT_PASSWORD`。
 
 下面是从源码装的办法。
 
@@ -111,7 +124,7 @@ flowchart LR
 
 打开 `dist/CangjieVoice-macOS-arm64.dmg`，把 App 拖进“应用程序”。Python 已经在里面，语音模型（270 MB）第一次打开时自己下载。引导窗口只要你做两件事：开权限、贴密钥（能看图的型号会自动挑好、试通）。
 
-App 没有苹果开发者签名，第一次打开会被系统拦下：到“系统设置 › 隐私与安全性”点“仍要打开”，只要一次。
+App 没有苹果开发者签名，第一次打开会被系统拦下：照[上面的四步](#下载安装包)放行，只要一次。
 
 Mac 上收音开着时，小圆环一直浮在最前面；关掉收音就收起来。刚打开收音的一分钟里，说“你好”“听得到吗”它会应一声。**⌃⌥空格**开关收音，收音关着时按住它也能说一句；菜单栏的话筒也能开关。关掉收音就是真的放掉麦克风。微信、QQ 里它只把字填好，发送由你自己按。
 

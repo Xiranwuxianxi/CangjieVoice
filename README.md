@@ -79,15 +79,28 @@ It runs on **Windows 11** and on **Macs with Apple silicon** (macOS 14 or later;
 
 ### Download an installer
 
-Each published version has three installers on the [releases page](https://github.com/Xiranwuxianxi/CangjieVoice/releases). Python is inside, so you need no developer tools:
+Each published version has three installers on the [releases page](https://github.com/Xiranwuxianxi/CangjieVoice/releases). **You need only the one for your computer.** Python is inside, so you need no developer tools; skip the “Source code” files.
 
 | System | File | How to install |
 |---|---|---|
-| Mac (Apple silicon) | `CangjieVoice-macOS-arm64.dmg` | Open it and drag the app to Applications. macOS blocks the first launch: allow it under System Settings › Privacy & Security › Open Anyway |
+| Mac (Apple silicon) | `CangjieVoice-macOS-arm64.dmg` | Open it, drag the icon to Applications, then open it from there. macOS stops the first launch; follow the steps below |
 | Windows (64-bit) | `CangjieVoice-Windows-x64-setup.exe` | Double-click it; no administrator rights needed. If you see "Windows protected your PC", choose More info › Run anyway |
-| Debian / Ubuntu (x86_64) | `CangjieVoice-Linux-x64.deb` | `sudo apt install ./CangjieVoice-Linux-x64.deb`, Ubuntu 22.04 or later |
+| Debian / Ubuntu (x86_64) | `CangjieVoice-Linux-x64.deb` | Double-click it and choose Install in the software centre, or run `sudo apt install ./CangjieVoice-Linux-x64.deb`. Ubuntu 22.04 or later |
 
-The warnings appear because the installers are not signed with a paid developer certificate. The first launch downloads the speech models (270 MB) and opens a guide where you connect a model.
+The warnings appear because the installers are not signed with a paid developer certificate. Each appears only once.
+
+**The first launch on a Mac, click by click:**
+
+1. At “‘CangjieVoice’ Not Opened”, click **Done**. Do not click Move to Trash, or you will have to drag it over again.
+2. Open System Settings › Privacy & Security and scroll to the bottom.
+3. Next to “‘CangjieVoice’ was blocked to protect your Mac”, click **Open Anyway**.
+4. In the window that appears, click Open Anyway once more and enter your password or use Touch ID.
+
+![The four steps of the first launch on a Mac](docs/img/mac-first-open.png)
+
+**Once it opens**, a guide window appears at once and takes you through the rest. The speech models (270 MB) download in the background while you connect a model. Losing the network or shutting down does no harm: what was downloaded is kept. If the download is stuck, the guide says why and tries again every minute; you can also copy the files over from another computer.
+
+**Uninstalling.** On Windows, use Settings › Apps; it asks whether to delete your settings and the speech models too. On a Mac, drag the app from Applications to the Trash; on Linux, use the software centre or `sudo apt remove cangjievoice`. Both of these keep your settings and speech models, in `~/Library/Application Support/AgentVoice` on a Mac and in `~/.local/share/agentvoice` and `~/.config/agentvoice` on Linux. Delete those folders if you no longer need them.
 
 **The three permissions on a Mac.** The first time, you switch on Microphone, Accessibility and Screen Recording yourself. Apple requires this, and no app can click them for you. The guide takes you to each page in turn and reopens the app when all three are on. Whether you have to do it again after an update depends on whether the installer was signed with the same fixed certificate: if it was, the permissions stay; if not, every update asks again. The release notes of each version say which kind it is.
 
@@ -99,7 +112,7 @@ The warnings appear because the installers are not signed with a paid developer 
 
 Only published releases count. Commits, drafts and pre-releases do not. Settings, keys and history are kept. A copy you built yourself does not update.
 
-**Publishing a version (for maintainers).** Create a release with a tag like `v1.2.3` and publish it. [GitHub builds the installers](.github/workflows/release.yml): each one is installed and opened on a GitHub machine until its speech models load, then updated from an older copy, and all three are attached to the release only if every one passes. GitHub sometimes has no Mac free and cancels that part after 15 minutes; click Re-run failed jobs. To try a build first, open the Actions page, choose Installers and click Run workflow; nothing is published. To keep Mac users from having to allow permissions again after each update, store one fixed code-signing certificate in the repository secrets: `MAC_CERT_P12` (base64) and `MAC_CERT_PASSWORD`.
+**Publishing a version (for maintainers).** Create a release with a tag like `v1.2.3` and publish it. [GitHub builds the installers](.github/workflows/release.yml): each one goes through a new user's steps on a GitHub machine: install, open without a network, resume the download, load the speech models, then update from an older copy. On Windows and Linux it is also uninstalled. All three are attached to the release only if every one passes, and the notes then start with which file to download (the text is in [packaging/release-notes.md](packaging/release-notes.md)). GitHub sometimes has no Mac free and cancels that part after 15 minutes; click Re-run failed jobs. To try a build first, open the Actions page, choose Installers and click Run workflow; nothing is published. To keep Mac users from having to allow permissions again after each update, store one fixed code-signing certificate in the repository secrets: `MAC_CERT_P12` (base64) and `MAC_CERT_PASSWORD`.
 
 The rest of this section is for installing from source.
 
@@ -113,7 +126,7 @@ Build the app and disk image with one command (needs [Rust](https://rustup.rs) a
 
 Open `dist/CangjieVoice-macOS-arm64.dmg` and drag the app to Applications. Python is inside; the speech models (270 MB) download themselves on first launch. A guide window then asks for two things: permissions and an API key (a vision model is picked and tested for you).
 
-The app is not signed with an Apple developer certificate, so macOS blocks the first launch. Allow it once under System Settings › Privacy & Security › Open Anyway.
+The app is not signed with an Apple developer certificate, so macOS blocks the first launch. Allow it once with [the four steps above](#download-an-installer).
 
 On a Mac a small ring stays in front while it is listening, and goes away when you turn listening off. For the first minute after you turn listening on, it also answers “你好” (hello) and “听得到吗” (can you hear me). **⌃⌥Space** turns listening off and on; hold it to say one sentence while listening is off. The menu bar microphone does the same. When listening is off, the microphone is really released. In WeChat and QQ it fills in the message and leaves pressing Send to you.
 
