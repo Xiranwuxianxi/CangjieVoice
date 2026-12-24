@@ -20,6 +20,7 @@ There are five levels of verification. Each section says which one applies:
 | “打开B站网页版” (open the web version of Bilibili), “在浏览器打开B站” (open Bilibili in the browser), “打开B站官网” (open the Bilibili website) | Opens the website directly |
 | “打开B站客户端” (open the Bilibili desktop app) | Looks for the app only |
 | “打开 E 盘的 OPC 文件夹” (open the OPC folder on drive E), “打开毕业论文” (open my thesis) | Searches the hard drive directly, and asks if it is not sure |
+| With a folder window in front: “打开四上” (open 四上), “打开人教课本封面这个文件” (open the file 人教课本封面) | If it can see the name and only one thing has it, double-clicks it directly |
 | “打开打印机设置” (open printer settings), “打开显示设置” (open display settings) | Goes straight to that page in system settings |
 
 The same rule applies to all of the roughly 140 services registered in `desktop/sites.py` (video, music, shopping, office, chat, AI and so on). The reply makes clear whether it opened a “网页” (web page) or an app.
@@ -55,7 +56,7 @@ If you say “搜一下某某” (search for something) when you are not in a br
 
 | You can say | How it works |
 |---|---|
-| “暂停” (pause), “继续播放” (resume playing) | Reads the real playback state before acting, so it never toggles the wrong way |
+| “暂停” (pause), “播放” (play), “继续播放” (resume playing) | Finds out whether it is playing before acting, so it never toggles the wrong way. If it is already paused and you say “暂停” again, it presses nothing |
 | “不看了” (I'm done watching), “不想听了” (I don't want to listen any more), “别放了” (stop playing) | Pauses if something is playing. If it is already paused and you say it again, closes the web page |
 | “不看了关掉” (I'm done watching, close it) | Closes the web page directly |
 | “第十六分钟” (minute sixteen), “跳到两分三十” (jump to 2:30), “快进三十秒” (forward thirty seconds), “快退一分钟” (back one minute), “从头放” (play from the start) | Tells the player to jump there, then reads the position to check |
@@ -65,6 +66,7 @@ If you say “搜一下某某” (search for something) when you are not in a br
 
 If the page title looks like writing a document, writing an email, a meeting or answering a quiz, “不看了” (I'm done watching) will not close it.
 Verified: pause, resume, jump and next song were done in Chrome on a real machine. “点一次等结果” (click once and wait for the result) is Offline and has not been retested on Bilibili.
+For a video in a browser on a Mac, it judges by whether there is sound and whether the picture moves, and presses Space at most once. It does not press it while the cursor is in a text box. If nothing seems to change, it looks at the screen and clicks once. Verified: Offline.
 
 ## Windows and tabs
 
@@ -108,7 +110,17 @@ Applications, Downloads, Desktop, Documents, Pictures, Movies, Music, the Trash 
 Verified: the write interfaces for volume, brightness and Bluetooth were tried on a real machine by “改成现在的值” (setting them to their current value). Dark mode, turning off WiFi, emptying the recycle bin and force quitting have only offline tests and have never actually been carried out.
 Mute, dark and light mode, keeping awake and settings pages were done on a Cloud machine. (The Linux one has no login session, so keeping awake failed; the Windows ones have no sound card, so mute failed. It said so both times.) Scheduled shutdown, headphones and speakers, ejecting a drive, Do Not Disturb and night light are Offline.
 
-“把你自己关掉” (shut yourself down) and “退出仓颉” (quit Cangjie) make it say goodbye and then close itself.
+## Telling it to stop listening, or to quit
+
+| You can say | How it works |
+|---|---|
+| “别听了” (stop listening), “把收音关掉” (turn listening off), “收音关一下” (listening off, please), “你自己静音” (mute yourself) | Turns listening off at once, without a reply |
+| “电脑，你先休息吧” (computer, take a rest), “仓颉，休息吧” (Cangjie, take a rest), “电脑，静音一会儿” (computer, mute for a while) | Also turns listening off, but you have to call it first. “休息吧” (take a rest) on its own does not count, because videos often say things like that |
+| “把你自己关掉” (shut yourself down), “自我关闭” (self-close), “退出仓颉” (quit Cangjie) | Says goodbye, then quits completely |
+
+It can also turn listening off by itself: under 「声音和鼠标」 (sound and pointer) on the settings page, set 「多久没叫它，就自己关掉收音」 (turn listening off when not called for) to 10 minutes, 30 minutes or 1 hour. Unless you choose one, it keeps listening.
+Once listening is off it cannot hear you, so calling it does nothing. Click the ring to turn it back on. On a Mac the ring goes away, so click the menu bar microphone or press ⌃⌥Space.
+Verified: Offline.
 
 ## Quick questions
 

@@ -212,3 +212,11 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 50. 教它一个词，照他说的写
 每个字都听准了，照原话念一遍，记住；差一点都不存，打开打字框，把最像的写法先填好，请他改一下按回车。绝不悄悄记，也不替他猜。随时能忘掉。“记住……”后面说的是一件事、一个习惯、一个提醒的，还是老样子。
 测试：`test_spell_word.TeachTests.test_ways_people_describe_characters` `test_spell_word.TeachTests.test_stored_at_once_only_with_solid_evidence` `test_spell_word.BrainTests.test_not_certain_ends_at_the_box` `test_spell_word.TeachTests.test_unclear_character_is_asked_not_guessed` `test_spell_word.TeachTests.test_other_remember_sentences_are_left_alone` `test_spell_word.BrainTests.test_teach_confirm_and_undo` `test_spell_word.HearingTests.test_teaching_is_never_taken_for_chatter`
+
+### 51. 该关才自己关，关错了他会以为它聋了
+关掉收音只有两种时候：他说了，或者他在设置里选了多久没叫它就关，而且真到点了。没选过就一直听着。正在说话、在办事、派出去的活没干完，都算有人用，不关；按住才说话的，本来就没一直听，也不关。“别听了”“把收音关掉”“你自己静音”说了就关；“休息吧”“退下吧”“静音”视频里常有，叫了它名字才算，“电脑，你先休息吧”就算。电视剧里一句“休息吧”、把电脑静音、关会议软件的麦克风，都不能把它关掉。“把你自己关掉”“自我关闭”是整个退出，“关闭自己的账号”不是。
+测试：`test_rest.Rest.test_ways_to_say_stop_listening` `test_rest.Rest.test_tv_lines_and_other_things_do_not_shut_it` `test_rest.Rest.test_close_itself` `test_rest.Rest.test_idle_long_enough_turns_listening_off` `test_rest.Rest.test_only_offered_values_are_kept`
+
+### 52. 一按就反的键，最多按一次
+空格这种键，按一下停，再按一下又放。先弄清楚视频在不在放，再决定按不按：已经停了又说“暂停”，正放着又说“播放”，都不按。Mac 上浏览器里的视频，看有没有声音、画面动不动；刚停下那几秒系统还说有声音，就只看画面。要按也只按一次，按完再看一眼成没成；看不出来，就告诉模型已经按过了，看图点一次，别再按空格。光标在输入框里，空格是打字，不按。
+测试：`test_rest.WebVideo.test_pressed_once_and_never_guessed` `test_rest.WebVideo.test_right_after_pausing_the_system_still_says_it_plays` `test_rest.WebVideo.test_a_muted_video_can_be_paused` `test_rest.WebVideo.test_when_space_does_nothing_the_model_looks_and_is_told` `test_rest.WebVideo.test_space_is_not_typed_into_a_box` `test_rest.WebVideo.test_other_systems_are_untouched`

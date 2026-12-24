@@ -337,7 +337,7 @@
             <button type="button" data-v="30">30 分钟</button>
             <button type="button" data-v="60">1 小时</button>
           </div>
-          <div class="hint">随时说“别听了”也会马上关。关了就听不见你说话，要用时点一下圆环。想整个退出，说“把你自己关掉”。</div>
+          <div class="hint">随时说“别听了”也会马上关。关了就听不见你说话，要用时点一下圆环；Mac 上圆环会收起来，点菜单栏的话筒。想整个退出，说“把你自己关掉”。</div>
         </div>
         <div class="field">
           <span class="lbl">你和它说话时，别的声音</span>
@@ -1236,7 +1236,7 @@ $("wWipe").addEventListener("click", () => {
 });
 
 // 有改动才把保存条摆出来；自己会马上存的、只是试一试的不算
-const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secWho, #secUp, #secUse, #aTry, #profName, .mp-search, #bBatch")) document.body.classList.add("dirty"); };
+const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secWho, #secUp, #secUse, #pRest, #aTry, #profName, .mp-search, #bBatch")) document.body.classList.add("dirty"); };
 document.addEventListener("input", touched);
 document.addEventListener("click", (e) => { if (e.target.closest(".seg button, .preset, .model-chip, .mp-status button, #cKeyClear, #dKeyClear")) touched(e); });
 for (const id of ["pDuckMac", "pIgnoreMac"]) $(id).classList.toggle("hidden", !/Mac/.test(navigator.platform));
