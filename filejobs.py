@@ -124,9 +124,14 @@ def front() -> Tuple[Optional[Path], List[Path]]:
         app = NSWorkspace.sharedWorkspace().frontmostApplication()
         if app is None or app.bundleIdentifier() != "com.apple.finder":
             return None, []
+        from desktop.backends.macos import native
+        n = native()
+        seen = n.finder_selection(int(app.processIdentifier())) if n is not None else None
+        if seen is not None:
+            return Path(seen[0]), [Path(p) for p in seen[1]]
         import macsys
         rows = macsys.script('tell application "Finder"\nset o to POSIX path of (insertion location as alias)\nrepeat with f in (get selection)\n'
-                             'set o to o & linefeed & POSIX path of (f as alias)\nend repeat\nreturn o\nend tell').split("\n")
+                             'set o to o & linefeed & POSIX path of (f as alias)\nend repeat\nreturn o\nend tell', timeout=3.0).split("\n")
     elif WIN:
         import pc
         rows = pc._ps(_WIN_SEL).splitlines()

@@ -452,6 +452,49 @@ def put_window(el, x: float, y: float, w: float, h: float) -> None:
             set_attr(app, "AXEnhancedUserInterface", True)
 
 
+# ---------------------------------------------------------------- 访达里选中了什么
+
+def _path_of(el, depth: int = 0) -> Optional[str]:
+    url = attr(el, "AXURL")
+    if url is not None and url.isFileURL():
+        real = url.filePathURL()
+        return str(real.path()) if real is not None else None
+    for kid in (attr(el, "AXChildren") or [])[:4] if depth < 3 else []:
+        got = _path_of(kid, depth + 1)
+        if got:
+            return got
+    return None
+
+
+def finder_selection(pid: int) -> Optional[Tuple[Optional[str], List[str]]]:
+    """(眼前这个文件夹, 选中的)。从窗口上读，不用另外要“控制访达”的权限；看不出来返回 None。"""
+    app = AX.AXUIElementCreateApplication(int(pid))
+    el = attr(app, "AXFocusedUIElement")
+    for _ in range(4):
+        if el is None:
+            break
+        chosen = attr(el, "AXSelectedRows") or attr(el, "AXSelectedChildren") or []
+        paths = [p for p in (_path_of(x) for x in list(chosen)[:200]) if p]
+        if paths:
+            return paths[0].rstrip("/").rpartition("/")[0] or "/", list(dict.fromkeys(paths))
+        el = attr(el, "AXParent")
+    from Foundation import NSFileManager
+    win = attr(app, "AXFocusedWindow")
+    title = window_title(win) if win is not None else ""
+    todo = [(win, 0)]      # 什么都没选中：看里面随便一样东西在哪个文件夹
+    while todo and title:
+        el, d = todo.pop(0)
+        if el is None or attr(el, "AXIdentifier") == "sidebar" or attr(el, "AXRole") in ("AXToolbar", "AXMenuButton", "AXButton"):
+            continue
+        rows = attr(el, "AXRows") or (attr(el, "AXChildren") if attr(el, "AXRole") == "AXList" else None)
+        first = next((p for p in (_path_of(x) for x in list(rows or [])[:3]) if p), None)
+        here = first.rstrip("/").rpartition("/")[0] if first else ""
+        if here and title in (here.rpartition("/")[2], str(NSFileManager.defaultManager().displayNameAtPath_(here))):      # 边栏里也有带地址的，名字对得上窗口标题才算
+            return here, []
+        todo += [(k, d + 1) for k in (attr(el, "AXChildren") or [])[:12]] if d < 7 and not first else []
+    return None
+
+
 # ---------------------------------------------------------------- 焦点里的字、粘贴
 
 def focused():

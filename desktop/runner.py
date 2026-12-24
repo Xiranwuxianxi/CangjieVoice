@@ -186,7 +186,8 @@ def _runs(name: str, process: str) -> bool:
 def _is_app(name: str, w) -> bool:
     """这个窗口是不是他说的那个软件：看程序名、标题，还有它在别的语言的系统里叫什么（“计算器”的窗口标题可能是 Calculator）。"""
     part = _app_part(w.title)
-    return _runs(name, w.process) or _names_it(name, part) or norm_key(part) in {norm_key(n) for p in ("win32", "darwin", "linux") for n in candidate_names(name, p)}
+    called = {norm_key(n) for p in ("win32", "darwin", "linux") for n in candidate_names(name, p)}
+    return _runs(name, w.process) or _names_it(name, part) or norm_key(part) in called or norm_key(re.sub(r"\.exe$", "", w.process or "", flags=re.I)) in called - {""}
 
 
 def _names_it(query: str, name: str) -> bool:
@@ -1538,6 +1539,9 @@ class DesktopRunner:
         elif op == "screen" and res.status == "error":
             res.status = "executed"
             rep.done = "没看到第二个屏幕。"
+        elif res.status == "error" and op in ("bigger", "smaller", "maximize", "fullscreen"):
+            res.status = "executed"
+            rep.done = "这个窗口的大小是定死的，变不了。"
         elif op in ("close", "quit") and res.status == "error":  # 常见原因：程序弹了“要不要保存”
             res.status = "executed"
             rep.done = "还没关上，看看它是不是在问保存。"

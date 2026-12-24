@@ -327,6 +327,10 @@ class Windows(unittest.TestCase):
     def test_a_name_in_another_language(self):
         self.assertEqual(self.run_it("把计算器关掉", ("Calculator", "win32calc.exe"))[0], [("close", "win32calc.exe")])
 
+    def test_a_window_that_cannot_change_size(self):
+        with mock.patch.object(Screen, "window_op", lambda s, w, op: False):
+            self.assertIn("大小是定死的", self.run_it("窗口调大一点", ("计算器", "Calculator"))[1])
+
     def test_not_a_window(self):
         for said in ("退出登录", "把图片居中", "字调大一点", "全屏", "居中", "退出", "把这两个文件并排"):
             self.assertEqual(self.run_it(said, ("草稿", "TextEdit"))[0], [], said)
