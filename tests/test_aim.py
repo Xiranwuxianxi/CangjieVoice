@@ -69,6 +69,27 @@ class AimTests(unittest.TestCase):
         x, _ = a.aim(frame(screen()), NONE, 545, 70, "动态")
         self.assertTrue(600 <= x <= 640, x)
 
+    def test_drag_takes_hold_of_the_named_one(self):
+        """真实出过的错：要拖“年夜饭”，按着的是旁边的“滑雪”。写着别的字才挪；滑块、空白处、有两处同名的都不动。"""
+        a, px = aimer(word("滑雪", 300, 60), word("年夜饭", 500, 60), word("音量", 100, 300), word("合影", 100, 500), word("合影", 600, 500)), frame(screen())
+        self.assertEqual(a.named(px, 320, 70, "年夜饭"), (529, 70))
+        for x, y, label in ((520, 70, "年夜饭"), (400, 70, "年夜饭"), (260, 310, "音量"), (320, 70, "合影"), (320, 70, "樱花"), (320, 70, "")):
+            self.assertEqual(a.named(px, x, y, label), (x, y), label)
+
+    def test_drop_lands_on_the_named_folder(self):
+        """真实出过的错：要拖到“2月”，松手的地方是“3月”。图片名里也有“2月”，认的是只写着 2月 的那个文件夹。"""
+        a = aimer(word("滑雪2月", 300, 60), word("2月", 500, 500), word("3月", 800, 500))
+        self.assertEqual(a.named(frame(screen()), 820, 510, "2月"), (519, 510))
+        self.assertEqual(a.named(frame(screen()), 780, 510, "2月"), (519, 510))      # 按在“3月”前面的小图标上
+        self.assertEqual(a.named(frame(screen()), 520, 510, "2月"), (520, 510))
+
+    def test_drag_may_name_what_and_where(self):
+        from desktop.dsl import LineParser
+        for line, what, onto in (('drag 427 290 275 594 "年夜饭 1月.jpg"', "年夜饭 1月.jpg", None), ('drag 427 290 275 594 "年夜饭 1月.jpg" "1月"', "年夜饭 1月.jpg", "1月"), ("drag 427 290 275 594", "", None)):
+            p = LineParser(1000, 1000, "norm1000", None)
+            (cmd,) = p.feed(line + "\n")
+            self.assertEqual((cmd.to_dsl(), cmd.label, cmd.text, p.errors), ("drag 427 290 275 593", what, onto, []), line)
+
     def test_input_box_is_left_alone(self):
         a = aimer(word("搜索", 500, 60))
         self.assertEqual(a.aim(frame(screen()), NONE, 420, 72, "搜索框"), (420, 72))

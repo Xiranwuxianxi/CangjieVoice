@@ -4,7 +4,7 @@
 
   click X Y [left|right|middle]   click #N      click（原地）；click / double 末尾可带目标上的字 "…"
   double X Y                      double #N     double（原地）
-  move X Y                        drag X1 Y1 X2 Y2
+  move X Y                        drag X1 Y1 X2 Y2 ["拖的那个" "拖到哪"]
   scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]
   type "文本"                     type #N "文本"（先聚焦 #N 再输入）
   code "整份代码"                  code X Y "整份代码"（把代码框里的内容整份换掉，并读回来核对，见 desktop.codebox）
@@ -292,6 +292,11 @@ class LineParser:
             m = re.search(r'\s*"((?:[^"\\]|\\.)*)"?\s*$', rest)
             if m and m.start() > 0:
                 label, rest = m.group(1).strip(), rest[:m.start()].strip()
+        onto = ""
+        if verb == "drag":      # 末尾可带拖的是哪个、拖到哪个上：drag 200 300 700 600 "滑雪.jpg" "2月"
+            names = re.findall(r'"((?:[^"\\]|\\.)*)"', rest)
+            rest = re.sub(r'\s*"(?:[^"\\]|\\.)*"?|\s*(?:→|->)\s*', " ", rest).strip()
+            label, onto = [*(n.strip() for n in names[:2]), "", ""][:2]
         toks = re.sub(r"(?<=\d)\s*[,，]\s*(?=-?\d)", " ", rest).split() if verb in ("click", "double", "move", "drag") else rest.split()      # “382,109” 也认
         held: Tuple[str, ...] = ()
         if verb == "click" and len(toks) > 1 and toks[-1].lower() in ("ctrl", "shift", "cmd"):
@@ -330,7 +335,7 @@ class LineParser:
             a = _nums(toks, 4, line)
             x, y = self._pt(a[0], a[1])
             x2, y2 = self._pt(a[2], a[3])
-            return mk(verb="drag", x=x, y=y, x2=x2, y2=y2)
+            return mk(verb="drag", x=x, y=y, x2=x2, y2=y2, label=label, text=onto or None)
 
         if verb == "scroll":
             pt = None

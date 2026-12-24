@@ -2935,13 +2935,19 @@ class DesktopRunner:
     def _until_moves(self, ctx: "_Ctx", most: float) -> bool:
         """长活里等下一步出来：画面动了、他又说话了、叫停了，马上回来。"""
         grab = getattr(self.backend, "grab", None)
-        base = None if grab is None or ctx.frame.pixels is None else thumbnail_gray(ctx.frame.pixels)
-        end = time.perf_counter() + most
+        base = None if grab is None or ctx.frame.pixels is None else ctx.frame.pixels[::2, ::2, 1].astype(np.int16)
+        t0 = time.perf_counter()
+        end = t0 + most
         while time.perf_counter() < end and not self.cancel.is_set():
             if not all(a.done for a in self.asides):
                 return True
-            time.sleep(min(0.15, most))
-            if base is not None and float(np.mean(np.abs(thumbnail_gray(grab()) - base) > 8)) >= 0.002:
+            time.sleep(min(0.25, most))
+            if base is None:
+                continue
+            now = grab()[::2, ::2, 1]
+            part = 1.0 if now.shape != base.shape else float(np.mean(np.abs(now - base) > 24))
+            # 进度条走完、“下一步”亮起来，只动了一小块：也算动了，只是别为一小格一小格的变化不停去问
+            if part >= 0.01 or part >= longjob.STIR and time.perf_counter() - t0 >= longjob.STIR_S:
                 return True
         return False
 
@@ -3419,7 +3425,7 @@ def _told(cmd: ActionCommand, parser: Optional[LineParser], elements: ElementTab
     if cmd.verb == "pick":
         return f'pick {at(cmd.x, cmd.y)} "{cmd.text}"' + (f"（「{name}」这个下拉框）" if name else "")
     if cmd.verb == "drag":
-        return f"drag {at(cmd.x, cmd.y)} {at(cmd.x2, cmd.y2)}"
+        return f"drag {at(cmd.x, cmd.y)} {at(cmd.x2, cmd.y2)}" + (f' "{name}"' if name else "") + (f' "{cmd.text[:24]}"' if name and cmd.text else "")
     tail = (f" {cmd.button}" if cmd.button != "left" else "") + "".join(f" {k}" for k in cmd.keys) if cmd.verb == "click" else ""
     return f"{cmd.verb} {at(cmd.x, cmd.y)}{tail}" + (f' "{name}"' if name else "")
 
@@ -4875,6 +4881,12 @@ class _Ctx:
                 cmd.x, cmd.y = at
             if not self.r.aimer.sure:
                 self._second_look(cmd)
+        if self.mode.executes and cmd.source == "model" and cmd.verb == "drag" and cmd.has_point and cmd.x2 is not None:      # 按着的是别的东西：挪到它说的那个上再拖
+            was = (cmd.x, cmd.y, cmd.x2, cmd.y2)
+            cmd.x, cmd.y = self.r.aimer.named(self.frame, cmd.x, cmd.y, cmd.label or "")
+            cmd.x2, cmd.y2 = self.r.aimer.named(self.frame, cmd.x2, cmd.y2, cmd.text or "")
+            if was != (cmd.x, cmd.y, cmd.x2, cmd.y2):
+                self.rep.extra.setdefault("aimed", []).append([*was, cmd.x, cmd.y, cmd.x2, cmd.y2])
         self.under = ""
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and self._would_buy(cmd):
             return

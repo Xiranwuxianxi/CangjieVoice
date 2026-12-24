@@ -93,14 +93,30 @@ class Lasting(unittest.TestCase):
     def test_a_moving_bar_is_not_stuck(self):
         """进度条还在走就一直等，不算没动静。"""
         import numpy as np
-        me = Moving('click 100 200 "安装"\n', *["wait 0.1\n"] * 8, 'click 900 900 "完成"\n', 'done "装好了，可以用了。"\n', 'done "装好了，可以用了。"\n')
+        me = Moving('click 100 200 "安装"\n', *["wait 0.3\n"] * 8, 'click 900 900 "完成"\n', 'done "装好了，可以用了。"\n', 'done "装好了，可以用了。"\n')
         grab, n = getattr(me.screen, "grab", None), [0]
 
         def moving():
             n[0] += 1
             return np.full((me.screen.height, me.screen.width, 3), (n[0] * 37) % 250, dtype=np.uint8)
-        with mock.patch.object(longjob, "IDLE_S", 0.4), mock.patch.object(me.screen, "grab", moving, create=True):
+        with mock.patch.object(longjob, "IDLE_S", 1.5), mock.patch.object(me.screen, "grab", moving, create=True):
             self.assertEqual(self.play(me, "帮我把这个软件装好"), "装好了，可以用了。")
+
+    def test_one_button_lighting_up_is_noticed(self):
+        """真实出过的错：进度条走完、“下一步”亮了，画面只变了一小块，它没看出来，又干等半分钟。"""
+        me = Moving()
+        self.addCleanup(me.stop)
+        run, px = me._desktop_runner, me.screen._pixels.copy()
+        ctx = mock.Mock(frame=mock.Mock(pixels=px))
+        lit = px.copy()
+        lit[700:740, 1100:1180] = 20
+        with mock.patch.object(longjob, "STIR_S", 0.1):
+            with mock.patch.object(me.screen, "grab", lambda: lit, create=True):
+                self.assertTrue(run._until_moves(ctx, 5.0))
+            caret = px.copy()
+            caret[300:318, 400:402] = 0
+            with mock.patch.object(me.screen, "grab", lambda: caret, create=True):
+                self.assertFalse(run._until_moves(ctx, 0.6))      # 光标一闪一闪不算
 
     def test_says_so_when_nothing_happens(self):
         with mock.patch.object(longjob, "IDLE_S", 0.3):

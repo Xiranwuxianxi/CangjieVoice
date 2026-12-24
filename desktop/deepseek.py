@@ -221,7 +221,7 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
 
 坐标系：norm1000——屏幕左上角 0,0，右下角 1000,1000，与截图实际分辨率无关。
 命令（每行一条）：
-  click #N | double #N（元素表里有就用编号） | click X Y "目标上的字"（X Y 是数字，如 click 250 80 "下一集"；右键 click 250 80 right "下一集"） | double X Y "目标上的字" | move X Y | drag X1 Y1 X2 Y2
+  click #N | double #N（元素表里有就用编号） | click X Y "目标上的字"（X Y 是数字，如 click 250 80 "下一集"；右键 click 250 80 right "下一集"） | double X Y "目标上的字" | move X Y | drag X1 Y1 X2 Y2 "拖的那个上的字" "拖到的地方上的字"
   scroll up|down|left|right [格数] | scroll X Y up|down|left|right [格数]
   click #N ctrl（按住 ctrl 点，多选；shift 是连选） | find "名字" | find "名字" E
   pick #N "选项" | pick X Y "选项"（选下拉框里的一项，X Y 是那个下拉框；程序会点开、滚动着找、点中并核对。如 pick #7 "14:00"）

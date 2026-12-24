@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -110,6 +111,23 @@ class Aimer:
                 self.sure = True
                 return (l + r) // 2, (t + b) // 2
         return near or (x, y)
+
+    def named(self, frame, x: int, y: int, label: str) -> Tuple[int, int]:
+        """拖东西的起点、终点。按着的地方写着别的名字，而整屏只有一处正好写着它要的：挪过去。滑块、窗口边这类没字的不动。"""
+        px, name = self._pixels(frame), ocr._norm((label or "").strip())
+        if px is None or self.reader is None or len(name) < 2 or re.search(r"滑块|滑杆|进度|音量|亮度|边框|[条边角]$", label):
+            return x, y
+        lines = self.reader.read(px) or []
+        inside = lambda b: max(ocr._gap((x, y), b)) <= 1.5 * (b[3] - b[1])      # noqa: E731 文件夹名字前面的小图标也算
+        got = {tuple(b): extra for b, extra in ocr.matches(lines, label)}
+        if not got or any(inside(b) for b in got):
+            return x, y
+        from .page import split
+        hits = [b for b, extra in got.items() if extra == min(got.values())]      # “2月”这个文件夹，不是“滑雪 2月.jpg”
+        if len(hits) != 1 or not any(inside(s.box) for s in split(lines)):
+            return x, y
+        l, t, r, b = hits[0]
+        return (l + r) // 2, (t + b) // 2
 
     turned: Optional[tuple] = None      # 上一下点完，手底下的字从什么变成了什么：(x, y, 原来, 现在)
 
