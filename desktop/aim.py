@@ -112,9 +112,10 @@ class Aimer:
                 return (l + r) // 2, (t + b) // 2
         return near or (x, y)
 
-    def named(self, frame, x: int, y: int, label: str) -> Tuple[int, int]:
+    def named(self, frame, x: int, y: int, label: str, drop: bool = False) -> Tuple[int, int]:
         """拖东西的起点、终点。按着的地方写着别的名字，而整屏只有一处正好写着它要的：挪过去。滑块、窗口边这类没字的不动。"""
-        px, name = self._pixels(frame), ocr._norm((label or "").strip())
+        label = re.sub(r"^[^\w]+|\s*[（(]\s*\d*\s*[)）]?\s*$", "", (label or "").strip())      # “📁 1月（2）”：图标和里面有几个，不是名字
+        px, name = self._pixels(frame), ocr._norm(label)
         if px is None or self.reader is None or len(name) < 2 or re.search(r"滑块|滑杆|进度|音量|亮度|边框|[条边角]$", label):
             return x, y
         lines = self.reader.read(px) or []
@@ -124,9 +125,12 @@ class Aimer:
             return x, y
         from .page import split
         hits = [b for b, extra in got.items() if extra == min(got.values())]      # “2月”这个文件夹，不是“滑雪 2月.jpg”
-        if len(hits) != 1 or not any(inside(s.box) for s in split(lines)):
+        if len(hits) != 1:
             return x, y
         l, t, r, b = hits[0]
+        near = drop and ocr._gap((x, y), hits[0])[0] <= 0.2 * px.shape[1] and ocr._gap((x, y), hits[0])[1] <= 0.1 * px.shape[0]      # 松手的地方是空的，它要的就在旁边
+        if not near and not any(inside(s.box) for s in split(lines)):
+            return x, y
         return (l + r) // 2, (t + b) // 2
 
     turned: Optional[tuple] = None      # 上一下点完，手底下的字从什么变成了什么：(x, y, 原来, 现在)

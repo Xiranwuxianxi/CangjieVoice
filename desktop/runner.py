@@ -3336,7 +3336,7 @@ class DesktopRunner:
                 continue
             mute = ctx.lasting and not round_results and not rep.errors and ctx.mute < longjob.MUTE      # 写了一段话、没写命令：多半是眼下没事可做
             ctx.mute = ctx.mute + 1 if mute else 0
-            if mute and ctx.mute % 3 == 1:
+            if mute and ctx.mute <= 3:
                 self._said_nothing(parser, round_results, history)
             if ctx.lasting and not acted and not ctx.mismatch and (mute or ctx.claims or round_results and all(r.command.verb in ("wait", "think", "done", "watch") for r in round_results)):
                 # 眼下没有能做的：在本机盯着画面，动了、他说话了再问模型
@@ -3347,9 +3347,9 @@ class DesktopRunner:
                     if line and line not in history[-3:]:
                         self.remember(history, line, NOTE_CHARS)
                 ctx.idle, budget = ctx.idle + 1, budget + 1      # 只是在盯着，不占步数
-                if mute and ctx.mute == 1 or any(r.command.verb == "watch" for r in round_results) and not any(r.command.verb == "wait" for r in round_results):
+                if mute and ctx.mute <= 2 or any(r.command.verb == "watch" for r in round_results) and not any(r.command.verb == "wait" for r in round_results):
                     pass      # 光写了一段分析：该做的还没做，马上再问，别等画面动
-                elif self._until_moves(ctx, 1.0 if ctx.claims else min(longjob.WATCH_MOST_S, longjob.WATCH_S * 2 ** ctx.quiet)):
+                elif self._until_moves(ctx, 1.0 if ctx.claims else 2.0 if mute else min(longjob.WATCH_MOST_S, longjob.WATCH_S * 2 ** ctx.quiet)):
                     busy_at, ctx.quiet = time.perf_counter(), 0      # 进度条还在走：没停住，接着等
                     ctx.circles, self.aimer.dead = 0, []      # 刚才灰着点不动的，这会儿可能能点了
                 else:
@@ -3494,7 +3494,8 @@ class DesktopRunner:
             if _SENDS.search(said) and not _TWICE.search(said) and any(c.verb == "type" for c in did) and any(c.verb == "press" and "enter" in c.keys for c in did):
                 self.remember(history, "[这句已经打完、按过发送了。看得到它在聊天记录里就直接 done，绝不要再打一遍，对方会收到两条]", NOTE_CHARS)
             moved = decision.changed or how == "changed"
-            self.remember(history, f"[屏幕{'有变化' if moved else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
+            if not (ctx.lasting and moved and decision.reason == "heartbeat"):      # 长活里“动了一点点”没用，它还会照抄这一句当回答
+                self.remember(history, f"[屏幕{'有变化' if moved else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
             for line in ctx.notes + [ctx.recheck]:
                 if line:
                     self.remember(history, line, NOTE_CHARS)
@@ -5041,7 +5042,7 @@ class _Ctx:
         if self.mode.executes and cmd.source == "model" and cmd.verb == "drag" and cmd.has_point and cmd.x2 is not None and not cmd.path:      # 按着的是别的东西：挪到它说的那个上再拖
             was = (cmd.x, cmd.y, cmd.x2, cmd.y2)
             cmd.x, cmd.y = self.r.aimer.named(self.frame, cmd.x, cmd.y, cmd.label or "")
-            cmd.x2, cmd.y2 = self.r.aimer.named(self.frame, cmd.x2, cmd.y2, cmd.text or "")
+            cmd.x2, cmd.y2 = self.r.aimer.named(self.frame, cmd.x2, cmd.y2, cmd.text or "", drop=True)
             if was != (cmd.x, cmd.y, cmd.x2, cmd.y2):
                 self.rep.extra.setdefault("aimed", []).append([*was, cmd.x, cmd.y, cmd.x2, cmd.y2])
         if self.mode.executes and cmd.source == "model" and cmd.verb == "drag" and self._same_stroke(cmd):

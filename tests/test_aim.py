@@ -83,6 +83,15 @@ class AimTests(unittest.TestCase):
         self.assertEqual(a.named(frame(screen()), 780, 510, "2月"), (519, 510))      # 按在“3月”前面的小图标上
         self.assertEqual(a.named(frame(screen()), 520, 510, "2月"), (520, 510))
 
+    def test_drop_on_blank_goes_to_the_named_one_beside_it(self):
+        """真实出过的错：要拖到“📁 1月”，松手在 1月 和 2月 中间，掉进了 2月。"""
+        a, px = aimer(word("1月", 380, 480), word("2月", 660, 480)), frame(screen())
+        x, y = a.named(px, 580, 486, "📁 1月", drop=True)
+        self.assertTrue(380 <= x <= 430 and 480 <= y <= 510, (x, y))
+        self.assertEqual(a.named(px, 580, 486, "2月 (3)", drop=True)[0] // 100, 6)
+        self.assertEqual(a.named(px, 580, 486, "📁 1月"), (580, 486))      # 起点按在空白上：框选，不挪
+        self.assertEqual(a.named(px, 580, 100, "1月", drop=True), (580, 100))      # 隔得远：他就是要放在这儿
+
     def test_drag_may_name_what_and_where(self):
         from desktop.dsl import LineParser
         for line, what, onto in (('drag 427 290 275 594 "年夜饭 1月.jpg"', "年夜饭 1月.jpg", None), ('drag 427 290 275 594 "年夜饭 1月.jpg" "1月"', "年夜饭 1月.jpg", "1月"), ("drag 427 290 275 594", "", None)):
