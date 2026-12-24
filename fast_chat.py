@@ -2719,8 +2719,11 @@ class HeadStart:
         self._wasted = 0
 
     def used(self) -> None:
-        """真有一句话交过来了：刚才的准备没白做。"""
+        """真有一句话交过来了：刚才的准备没白做。认字的歇着就趁问模型的工夫先开好。"""
         self._wasted = 0
+        reader = getattr(getattr(getattr(self.brain, "_desktop_runner", None), "aimer", None), "reader", None)
+        if reader is not None:
+            reader.wake()
 
     def start(self) -> "HeadStart":
         threading.Thread(target=self._loop, name="head-start", daemon=True).start()

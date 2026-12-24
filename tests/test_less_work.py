@@ -1,15 +1,18 @@
 """没人用的时候少干活：结果得和原来一模一样。"""
+import queue
 import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import fast_chat  # noqa: E402
 from desktop.backends.base import DoubleTapDetector, EscWatch  # noqa: E402
 
 
@@ -105,6 +108,58 @@ class LoadLessTests(unittest.TestCase):
                 "assert desktop.create_backend is desktop.backends.create_backend")
         done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(done.returncode, 0, done.stderr)
+
+
+class FakeReaderProcess:
+    """假的认字进程：来一行答一行。"""
+    made = []
+
+    def __init__(self, *_a, **_k):
+        self.lines, self.code, self.stdout, self.stdin = queue.Queue(), None, self, self
+        self.lines.put(b'{"ready":true}\n')
+        self.made.append(self)
+
+    def readline(self):
+        return self.lines.get()
+
+    def write(self, _b):
+        self.lines.put(b'{"lines":[[["ok",1,2,3,4]]]}\n')
+
+    def flush(self):
+        pass
+
+    def poll(self):
+        return self.code
+
+    def kill(self):
+        self.code = 1
+        self.lines.put(b"")
+
+
+class ReaderRestTests(unittest.TestCase):
+    def test_reader_rests_when_unused_and_comes_back(self):
+        from desktop import ocr
+        FakeReaderProcess.made = made = []
+        page = np.zeros((40, 80, 3), np.uint8)
+        with mock.patch.object(ocr.subprocess, "Popen", FakeReaderProcess), mock.patch.object(ocr.ScreenReader, "REST", 1.0):
+            r = ocr.ScreenReader()
+            r._native, r.disabled = None, False
+            first = r.read(page)
+            for _ in range(5):      # 一直有人用：不许关
+                time.sleep(0.3)
+                self.assertEqual(r.read(page), first)
+            self.assertEqual((len(made), made[0].code), (1, None))
+            self.assertTrue(until(lambda: made[0].code is not None))
+            self.assertEqual(r.read(page), first)      # 再要用时现开一个，认出来的一样
+            self.assertEqual((len(made), r.disabled), (2, False))
+            r.wake()      # 开着的不动
+            self.assertEqual(len(made), 2)
+            r.close()
+            brain = mock.Mock()
+            brain._desktop_runner.aimer.reader = r
+            fast_chat.HeadStart(brain, "http://127.0.0.1:1").used()      # 有话交过来：不等要认字，先开好
+            self.assertTrue(until(lambda: len(made) == 3))
+            r.close()
 
 
 if __name__ == "__main__":

@@ -85,6 +85,9 @@ def _mac_reader():
 
 
 class ScreenReader:
+    REST = 600.0      # 这么久没人要认字就关掉：它一个就占一百多 MB。现开要约 0.4 秒，所以他一派话就先开（wake）
+    _used = 0.0
+
     def __init__(self, timeout: float = 2.5, start_timeout: float = 6.0):
         self.timeout, self.start_timeout = timeout, start_timeout
         self._native = _mac_reader()
@@ -96,6 +99,11 @@ class ScreenReader:
     def warm(self) -> None:
         if not self.disabled:
             threading.Thread(target=self.read, args=(np.full((40, 80, 3), 255, np.uint8),), name="ocr-warm", daemon=True).start()
+
+    def wake(self) -> None:
+        """歇着就先开起来，不等它；开着的不动。"""
+        if self._native is None and (self._proc is None or self._proc.poll() is not None):
+            self.warm()
 
     def _start(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
@@ -109,7 +117,18 @@ class ScreenReader:
                 q.put(raw)
             q.put(None)
 
+        def rest():
+            while self._proc is p:
+                left = self._used + self.REST - time.monotonic()
+                if left > 0:
+                    time.sleep(left)
+                    continue
+                with self._lock:      # 正认着就等它认完，再看一眼是不是真闲着
+                    if self._proc is p and time.monotonic() - self._used >= self.REST:
+                        self._kill()
+
         threading.Thread(target=pump, name="ocr", daemon=True).start()
+        threading.Thread(target=rest, name="ocr-rest", daemon=True).start()
         if not self._reply(self.start_timeout).get("ready"):
             self.disabled = True
             raise RuntimeError("这台电脑没有可用的文字识别")
@@ -145,6 +164,7 @@ class ScreenReader:
                     return None
             return [Line(tuple((t, (a // k + x0, b // k + y0, c // k + x0, d // k + y0)) for t, (a, b, c, d) in ln)) for ln in found]
         with self._lock:
+            self._used = time.monotonic()
             try:
                 self._start()
                 self._proc.stdin.write(b"%d %d " % (gray.shape[1], gray.shape[0]) + base64.b64encode(gray.tobytes()) + b"\n")
@@ -156,6 +176,8 @@ class ScreenReader:
                 self._fails += 1
                 self.disabled = self.disabled or self._fails >= 3
                 return None
+            finally:
+                self._used = time.monotonic()
         if "lines" not in out:
             return None
         got = []
