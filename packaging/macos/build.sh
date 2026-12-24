@@ -27,6 +27,7 @@ if [ ! -f "$CACHE/python-$KEY/ok" ]; then
   "$P/bin/python3" -I -m pip install --no-cache-dir --only-binary :all: --disable-pip-version-check -q -r requirements.txt
   "$P/bin/python3" -I -m pip uninstall -y -q pip
   rm -rf "$P"/lib/python3.13/{idlelib,tkinter,turtledemo,ensurepip,test,lib2to3} "$P"/lib/{tcl*,tk*,itcl*,thread*,libtcl*,libtk*} "$P"/share "$P"/include "$P"/lib/python3.13/lib-dynload/_tkinter*
+  find "$P" -path '*/site-packages/numpy/*' -type d -name tests -prune -exec rm -rf {} +
   find "$P" -name __pycache__ -type d -prune -exec rm -rf {} +
   "$P/bin/python3" -I -m compileall -q --invalidation-mode unchecked-hash "$P/lib/python3.13" >/dev/null || true
   touch "$CACHE/python-$KEY/ok"

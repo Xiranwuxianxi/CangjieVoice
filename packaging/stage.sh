@@ -16,6 +16,7 @@ fetch_python() {
   rm -rf "${CACHE:?}/python"; tar xzf "$tgz" -C "$CACHE"
   "$CACHE/$3" -I -m pip install --no-cache-dir --only-binary :all: --disable-pip-version-check -q -r requirements.txt
   "$CACHE/$3" -I -m pip uninstall -y -q pip
+  find "$CACHE/python" -path '*/site-packages/numpy/*' -type d -name tests -prune -exec rm -rf {} +      # 它自己的测试，占了一半文件：装得慢，杀毒软件也要一个个查
   echo "$key" > "$CACHE/python/ok"
 }
 
