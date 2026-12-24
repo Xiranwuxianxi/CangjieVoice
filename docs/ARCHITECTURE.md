@@ -779,6 +779,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `desktop/spot.py` | Reading what is written on the button about to be pressed: blocking accidental purchases, clicking directly when a button name is read out, checking for proof of add to cart |
 | `desktop/steps.py` | Writing a completed step as a few words for the floating window |
 | `desktop/chat.py` | Sending QQ and WeChat messages: finding the person, checking the name, typing, checking whether it was sent |
+| `desktop/codebox.py` | Writing into a code box: replace the whole content, read it back; tells a whole page or a test-case box apart |
 | `desktop/dropdown.py` | Selecting an option in a dropdown: open, find, click, check |
 | `desktop/office.py` | Getting things done directly in Word, Excel and PPT: understanding, giving the instruction, reading back to check |
 | `desktop/com.py` | Minimal client for calling the Office automation interface, standard library only |

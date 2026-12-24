@@ -573,6 +573,15 @@ class DesktopBackend(abc.ABC):
         """光标所在的地方现在写着什么；读不了返回 None。"""
         return None
 
+    def focus_kind(self) -> str:
+        """光标在什么里面："code" 写代码的框 / "text" 能整个读回来的多行文字框 / "field" 单行框、密码框、终端 / "page" 网页本身，没在哪个框里 / "" 看不出来。"""
+        return ""
+
+    def clipboard(self):
+        """借剪贴板用：with 进去先记下他原来复制的，出来原样放回。put(字) 放上去；mark() 之后按复制，got(最多等几秒) 拿到复制出来的字，没复制到是 None。
+        这个系统上借不了就返回 None。"""
+        return None
+
     def new_page_keys(self) -> Tuple[str, ...]:
         """眼前这个写字的软件，新建一份不能按平常的 ctrl+n 时该按什么；平常的就是空的。"""
         return ()

@@ -154,7 +154,7 @@ class HardJobs(unittest.TestCase):
             self.addCleanup(b.close)
             b._attempts = [{"at": b.clock() - 5, "user": first, "reply": "写好了。", "steps": "打了一段字", "retry": False}]
             b.hear("不对")
-            self.assertEqual((b.planner.requests[0].code, b.planner.requests[0].hard), (want, True), first)
+            self.assertEqual((b.planner.requests[0].coding, b.planner.requests[0].hard), (want, True), first)
 
     def test_a_whole_program_fits_in_one_answer(self):
         from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, PlanRequest
@@ -169,7 +169,7 @@ class HardJobs(unittest.TestCase):
         self.assertNotIn("enable_thinking", p.build_payload(PlanRequest(task="x", frame=frame, hard=True, round=2)))      # 只有第一轮先想，不然步步都慢
         p.config.code_extra = {"thinking_budget": 4000}
         for rnd in (1, 2, 5):      # “写代码嘛，追求什么速度呀？追求准确率”：每一轮都想够
-            code = p.build_payload(PlanRequest(task="x", frame=frame, hard=True, code=True, round=rnd))
+            code = p.build_payload(PlanRequest(task="x", frame=frame, hard=True, coding=True, round=rnd))
             self.assertEqual((code["max_tokens"], code["thinking_budget"]), (6000, 4000))
         for url, thinks in (("https://dashscope.aliyuncs.com/v1", True), ("https://api.deepseek.com/v1", False)):
             b = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(base_url=url, api_key="k", model="m"))

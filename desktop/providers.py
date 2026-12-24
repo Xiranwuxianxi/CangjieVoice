@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 
 from . import model_adapter
 from . import prefs as _prefs
-from .deepseek import (KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
+from .deepseek import (CODE_RULE, CODE_TOKENS, KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
                        frame_image, iter_sse, new_nonce, redact)
 from .protocol import COORD_SPACES, CoordMapper, ExecutionMode, Platform, image_dims, parse_coord_space
 
@@ -347,11 +347,12 @@ def resolve_spec(ref: Union[str, CustomModelSpec, Dict[str, Any]],
 DSL_COMMANDS = """命令（每行一条）：
   click X Y [left|right|middle] | click #N | double X Y | double #N | move X Y | drag X1 Y1 X2 Y2
   scroll up|down|left|right [格数] | scroll X Y up|down|left|right [格数]
+  code "整份代码" | code X Y "整份代码"（把代码框里的内容整份换掉，程序会读回来核对）
   type "文本" | type #N "文本"（先点 #N 再输入） | press 组合键（如 ctrl+f、enter） | focus #N
   wait 秒 | open "应用名或网址" | say "要对用户说的一句话" | done "一句话总结\""""
 
 JSON_ACTIONS = """输出 JSON Lines：每行一个 JSON 对象表示一个动作，不要输出解释、Markdown 或代码围栏。字段：
-  {"action": "click|double|move|drag|scroll|type|press|focus|wait|open|say|done",
+  {"action": "click|double|move|drag|scroll|type|code|press|focus|wait|open|say|done",
    "x": 数, "y": 数, "x2": 数, "y2": 数, "element": 元素编号N, "box": [框四个数],
    "text": "文本", "keys": "ctrl+f", "direction": "up|down|left|right", "amount": 格数,
    "seconds": 秒, "button": "left|right|middle"}
@@ -406,13 +407,15 @@ def build_context_text(req: PlanRequest, mapper: CoordMapper, nonce: str, vision
     parts.append(fence_untrusted("元素表", table, nonce))
     if req.history:
         parts.append(fence_untrusted("历史动作与结果", "\n".join(req.history[-max(1, max_history):]), nonce))
+    if req.code is not None:
+        parts += [fence_untrusted("程序读出来的代码", req.code, nonce, marks=False)] * bool(req.code) + [CODE_RULE]
     parts.append("用户指令（可信，来自用户本人）：" + req.task.strip())
     return "\n\n".join(parts)
 
 
 def action_schema(nested: bool = True) -> Dict[str, Any]:
     props: Dict[str, Any] = {
-        "action": {"type": "string", "description": "click/double/move/drag/scroll/type/press/focus/wait/open/say/done"},
+        "action": {"type": "string", "description": "click/double/move/drag/scroll/type/code（text 是整份代码）/press/focus/wait/open/say/done"},
         "x": {"type": "number"}, "y": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"},
         "element": {"type": "integer", "description": "元素表编号 N"},
         "box": {"type": "array", "items": {"type": "number"}, "description": "目标框四个数"},
@@ -527,6 +530,9 @@ def action_to_dsl(a: Any, space: str = "norm1000") -> List[str]:
         el = _first(a, "element", "element_id")
         target = f"#{int(str(el).lstrip('#'))} " if el is not None else ""
         return [f"type {target}{_q(text)}"]
+    if act == "code":
+        pt = _point(a, space)
+        return [f"code {pt + ' ' if pt else ''}{_q(text)}"] if text else []
     if act == "press":
         k = _keys(_first(a, "keys", "key", "text", "combo"))
         return [f"press {k}"] if k else []
@@ -1273,6 +1279,8 @@ class ProviderPlanner:
 
     def prepare(self, req: PlanRequest, nonce: Optional[str] = None) -> Tuple[Prepared, CoordMapper, bool]:
         spec, f = self.spec, req.frame
+        if req.code is not None and spec.max_tokens < CODE_TOKENS:
+            spec = replace(spec, max_tokens=CODE_TOKENS)
         vision_on = bool(spec.vision) and req.vision is not False
         mapper = CoordMapper(spec.coord_space, max(1, f.width), max(1, f.height), self.image_size(f.width, f.height))
         img = None

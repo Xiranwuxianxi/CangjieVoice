@@ -558,6 +558,14 @@ class MacOSBackend(DesktopBackend):
         import macsys
         macsys.play_key()
 
+    def focus_kind(self) -> str:
+        n = native()
+        return n.focus_kind() if n is not None and n.trusted() else ""
+
+    def clipboard(self):
+        n = native()
+        return n.Clipboard() if n is not None else None
+
     def in_a_box(self) -> bool:
         n = native()
         return n is not None and n.trusted() and n.in_a_box()

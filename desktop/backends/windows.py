@@ -29,10 +29,11 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .. import apps, sites, window_words
+from .. import apps, codebox, sites, window_words
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from . import winapps
+from .winclip import WinClipboard
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
 from .uia import drop_occluded, occlusion_suspects, visible_point  # noqa: F401
@@ -1239,6 +1240,23 @@ class WindowsBackend(DesktopBackend):
 
     def in_a_box(self) -> bool:
         return bool(self._text_box()) or self._uia is not None and bool(self._uia.in_a_box())
+
+    def focus_kind(self) -> str:
+        box = self._text_box()
+        if box:
+            return "field" if self._class_name(box) == "Edit" and not self._place.GetWindowLongW(ctypes.c_void_p(box), -16) & 0x0004 else "text"      # 0x0004 = 能写多行
+        got = self._uia.focus_marks() if self._uia is not None else None
+        if not got:
+            return ""
+        kind, secret, marks = got
+        if secret or kind == 50003 or codebox.TERMINAL.search(marks) or re.search(r"omnibox|地址(?:和搜索)?栏|address and search", marks, re.I):      # 50003 = 下拉框
+            return "field"
+        if codebox.EDITOR.search(marks) or codebox.NAMED.search(marks):
+            return "code"
+        return "page" if kind == 50030 else ""      # 50030 = 整个网页
+
+    def clipboard(self):
+        return WinClipboard()
 
     def drop_last(self, text: str) -> Optional[bool]:
         """收回刚写在最后的那句：一次选中、删掉，再读回来核对。中间有换行的交给退格一个个删。"""

@@ -34,7 +34,7 @@ from . import guard
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
-from . import apps, desks, heavy, notepads, sites, tab_words, window_words
+from . import apps, codebox, desks, heavy, notepads, sites, tab_words, window_words
 from .ocr import _norm as ocr_key, matches as ocr_matches
 from heard import plain
 from .apps import candidate_names, norm_key
@@ -333,7 +333,7 @@ NOTHING_DONE = "这个没弄成，我没找准是哪一个。它叫什么名字�
 NOTHING_S = 15.0       # 试过两轮、这么久了一步都没做成：别闷着耗，停下来问他。平时就慢的模型按它自己的快慢放宽
 ONLY_COMMANDS = ("[上一轮写的不是命令，一步都没有执行。这一轮直接写命令，每行一条，第一个词就是命令，例如 go T2 / open \"https://search.bilibili.com/all?keyword=词\" / "
                  "click 250 80 \"目标上的字\" / done \"一句话\"。不要写解释，不要写标签，不要抄这些方括号里的话]")
-WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|pick|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find|(?:left|right)\s+w\d)\b", re.I)
+WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|pick|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find|code|(?:left|right)\s+w\d)\b", re.I)
 
 TAB_MIN_SCORE = 0.5
 TAB_MARGIN = 0.12
@@ -749,6 +749,7 @@ class DesktopRunner:
         self.page: Optional[pages.Page] = None      # 最近一次页面分析
         self.exact = ""      # 用户刚打字写明的名字：标签页不叫这个就不切
         self._page_lock = threading.Lock()
+        self.last_code: Tuple[float, str] = (-1e9, "")      # 上次要写进代码框的那份：说“不对”的时候拿来对照
 
     # ------------------------------------------------------------ 虚拟光标偏好热生效
     def _cursor_signature(self):
@@ -3048,6 +3049,10 @@ class DesktopRunner:
             ctx.mismatch = ""
             rep.rounds = rnd
             round_text_only = text_only
+            checking, ctx.code_due = ctx.code_due, False
+            code = ctx.code_now()
+            if code is not None:
+                text_only = round_text_only = False      # 题目、函数签名要看着图才写得对
             ctx.page, ctx.look = (page if round_text_only and self.text_first == "page" else None), False
             for a in [x for x in self.asides if not x.done]:
                 a.done = True
@@ -3057,10 +3062,10 @@ class DesktopRunner:
             acted_at = time.monotonic()
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
-                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON, hard=bool(self.retry or pages.hard(text)), code=pages.about_code(text, self.retry),
+                              dialogue=list(self.dialogue), scene=ctx.scene, retry="" if checking else self.retry if rnd == 1 or not self.retry else RETRY_ON, hard=bool(self.retry or pages.hard(text)), coding=code is not None or pages.about_code(text, self.retry),
                               can_talk=self.can_talk, memory=self.memory, direct=not ctx.no_office,
                               page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "",
-                              lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip)
+                              lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip, code=code)
             flow = StreamGuard()
             late = threading.Event()
             alarm = threading.Timer(min(left, 3600), lambda late=late: (late.set(), self.hang_up and self.hang_up())) if left < 3600 else None
@@ -3099,6 +3104,8 @@ class DesktopRunner:
                             bad = len(parser.errors)
                             if WRITE_LINE.match(parser.errors[-1][0]):
                                 ctx.round_failed = True
+                                if parser.errors[-1][0].startswith("code"):
+                                    ctx.code_bad, ctx.code_ok = "代码没写进去，框里还是原来的。", False
                                 ctx.notes.append(f"[这行没看懂，没有执行：{parser.errors[-1][0][:80]}（{parser.errors[-1][1][:90]}）；它后面的也没做]")
                         if ctx.finished:
                             break
@@ -3111,6 +3118,8 @@ class DesktopRunner:
                     rep.truncated = rep.truncated or timing.truncated
                     for cmd in parser.finish(truncated=timing.truncated or timing.incomplete):
                         ctx.handle(cmd)
+                    if re.match(r"\s*code\b", parser.dropped or (parser.errors[-1][0] if len(parser.errors) > bad else "")):
+                        ctx.no_code("代码没写完就断了，没有执行：写短一点，整份写在一行里" if parser.dropped else parser.errors[-1][1])
                     if len(rep.results) == first_round_results and (ask := _bare_question(parser)):
                         ctx.handle(ActionCommand(verb="done", text=ask, raw=ask))
                 if timing.incomplete and not rep.results and not ctx.finished and not self.cancel.is_set():
@@ -3216,6 +3225,9 @@ class DesktopRunner:
                 break
             for r in round_results:
                 self.remember(history, f"{r.command.told or r.command.to_dsl()} → {r.status}{('：' + r.detail) if r.detail else ''}")
+            if ctx.code_ok and not ctx.code_due and executed[-1].command.verb == "code" and not ctx.round_failed and not _AND_THEN.search(said):
+                rep.done = ctx._code_said(ctx.code_checks > 0)      # 自查的轮数用完了：不再来回改
+                break
             if goal is not None and any(r.command.verb in ("click", "double", "press") for r in executed) \
                     and self._goal_reached(goal, self.media_poll_s):
                 rep.done = "暂停了。" if goal.intent == "pause" else "在播了。"
@@ -3327,9 +3339,18 @@ def _bare_question(parser: LineParser) -> str:
     return ask if 4 <= len(ask) <= 60 and ask[-1] in "？?" and not re.search(r"用户|截图|元素|命令|[<>\[\]{}#]", ask) else ""
 
 
+# 写完代码还有别的事
+_AND_THEN = re.compile(r"然后|接着|再(?!来|写|改|试)|并|顺便|运行|跑|测试|提交|保存|解释|讲|告诉")
+_STILL_WRONG = re.compile(r"问题|错|不对|不行|超时|[^要]不[了过]")      # 自查出毛病却没改：照它说的告诉他
+_SUBMIT = re.compile(r"提交|submit", re.I)
+_WROTE = re.compile(r"(?:写|补|改|填|加|弄|搞|放|换)[^，,。没不]{0,6}[好完上全进了]|补全|好了|完成|搞定|没问题")
+
+
 def _told(cmd: ActionCommand, parser: Optional[LineParser], elements: ElementTable) -> str:
     """把做过的一步写给规划器看。坐标用它自己那套坐标系（写屏幕像素它会照抄，再点就偏到别处去），
     并带上点的是什么；元素编号每轮都变，不写。"""
+    if cmd.verb == "code":      # 整份代码另外给它看，这里别再抄一遍
+        return f"code（整份代码，{len((cmd.text or '').splitlines())} 行）"
     if not cmd.has_point or cmd.verb not in ("click", "double", "move", "type", "drag", "pick"):
         return cmd.to_dsl()
     el = elements.get(cmd.element_id) if cmd.element_id is not None else None
@@ -3447,6 +3468,16 @@ class _Ctx:
         self.no_office = False             # 直接下指令用不了，这件事改成看屏幕点
         self.office_jobs: List[office.Job] = []
         self.office_said: List[str] = []   # 直接在 Office 里办成的，核对过的结果
+        self.coding = False                # 眼前有代码框，他这句是要写代码
+        self.code_box: Optional[str] = None      # 代码框里现在的内容；None = 还没读到
+        self.code_moved = False            # 读的时候动过选区
+        self.code_tries = 0                # 自己去读过几次
+        self.code_ok = False               # 代码写进去、读回来核对过了
+        self.code_due = False              # 刚写进去，下一轮要对着题目自查：这一轮的 done 不算
+        self.code_checks = 0               # 自查过几轮
+        self.code_bad = ""                 # 代码没写成：该跟他说的话
+        self._was_wrong = False            # 他说过上次写的不对，这次是重写
+        self.code_lies = 0                 # 没写成却说写好了，打回过几次
 
     def _office(self, cmd: ActionCommand) -> None:
         if not self.mode.executes:
@@ -3860,6 +3891,171 @@ class _Ctx:
             return False
         self._picked(alt, got)
         return True
+
+    # ------------------------------------------------------------ 写代码（见 codebox.py）
+    def _front(self) -> Tuple[str, str]:
+        return self.r._foreground_fast() or (self.frame.window_title or "", self.frame.process_name or "")
+
+    def _fixing(self) -> bool:
+        """他在说刚写的代码不对。"""
+        at, text = self.r.last_code
+        return bool(text) and time.monotonic() - at < codebox.LATELY_S and (codebox.complains(self._his_words()) or bool(self.r.retry) and codebox.wants(self._his_words()) > 0)
+
+    def _wants_code(self, kind: str) -> bool:
+        """他这句是不是要往眼前的代码框里写。光说“写完它”，得眼前真有代码框。"""
+        want = 2 if self._fixing() else codebox.wants(self._his_words())
+        if not want:
+            return False
+        title, proc = self._front()
+        if kind == "code" or codebox.IDE.search(proc) or codebox.SITE.search(title) and _is_browser(proc, title) or self._code_spot() is not None:
+            return True
+        return want == 2 and kind == "text"
+
+    def _code_spot(self) -> Optional[UIElement]:
+        """元素表里的代码框。"""
+        return next((e for e in self.elements if codebox.NAMED.search(e.name or "")), None)
+
+    def _code_keys(self, clip, kind: str) -> codebox.CodeBox:
+        mod = Platform.parse(self.r.backend.platform).primary_modifier
+        press = lambda *keys: self.r.backend.execute(ActionCommand(verb="press", keys=keys, source="code"), self.mode).status == "executed"      # noqa: E731
+        return codebox.CodeBox(press, clip, mod, self.r.backend.typed_text if kind == "text" else None)
+
+    def _into_box(self, x: int, y: int) -> str:
+        """点进框里 → 光标现在在什么里面。"""
+        if self.elements.hit_sensitive(x, y) or self.r.backend.execute(ActionCommand(verb="click", x=x, y=y, source="code"), self.mode).status != "executed":
+            return "field"
+        time.sleep(0.15)
+        return self.r.backend.focus_kind()
+
+    def code_now(self) -> Optional[str]:
+        """这一轮要不要写代码：要的话，把代码框里现在的内容写给模型看；不是写代码返回 None。"""
+        if not self.mode.executes or not (self._fixing() or codebox.wants(self._his_words())):
+            return None
+        self.coding = self._wants_code(self.r.backend.focus_kind())
+        if not self.coding:
+            return None
+        if self.code_box is None and self.code_tries < 2:
+            self.code_tries += 1
+            try:
+                self._read_code()
+            except Exception as e:  # noqa: BLE001 —— 读不到就照着截图写，写的时候还会再读一遍
+                self.r.log(f"没读到代码框：{type(e).__name__}: {e}")
+            if self.code_moved:
+                self.r.invalidate_frame()
+                self.frame, self.elements = self.r.observe()
+        return codebox.prompt(self.code_box, self.r.last_code[1] if self._fixing() and not self.code_ok else "", self.code_moved)
+
+    def _read_code(self) -> None:
+        idle = self.r.backend.user_idle_ms()
+        if self.mode is not ExecutionMode.DRIVE or self.r._keys_off() or idle is not None and idle < YIELD_MS:      # 他正在打字，别去动选区
+            return
+        kind = self.r.backend.focus_kind()
+        if kind == "text":      # 不用动选区就读得全
+            self.code_box = self.r.backend.typed_text()
+            return
+        spot_, clip = self._code_spot(), self.r.backend.clipboard()
+        if clip is None:
+            return
+        title, proc = self._front()
+        if kind != "code" and spot_ is not None:
+            kind, self.code_moved = self._into_box(*spot_.center), True
+        if kind != "code" and (kind or not (_is_browser(proc, title) and codebox.SITE.search(title))):      # 看不出光标在哪时，只在写代码的网页里试：在终端里，ctrl+c 会把正跑着的程序停掉
+            return
+        with clip:
+            box = self._code_keys(clip, kind)
+            text = box.read()
+            box.free()
+        self.code_moved = True
+        if not box.unread and not codebox.is_data(text) and (kind == "code" or text and not codebox.is_page(text, title)):
+            self.code_box = text
+
+    def no_code(self, why: str, bad: str = "代码没写进去，框里还是原来的。") -> None:
+        self.round_failed = True
+        self.code_bad, self.code_ok = bad, False
+        self.notes.append(f"[代码没有写进去：{why}]")
+
+    def _typed_code(self, cmd: ActionCommand) -> bool:
+        """往代码框里 type：编辑器会自己补括号、加缩进，打进去就乱了。改走整份换的那条路。"""
+        text = cmd.text or ""
+        lines = "\n" in text.strip() and codebox.is_code(text)
+        if self.mode is not ExecutionMode.DRIVE or not (self.coding or lines) or re.match(r"\s*https?://", text):
+            return False
+        if cmd.has_point:      # 要先点一下再打的：点了才知道是不是代码框
+            if not (lines or codebox.is_code(text)) or self.elements.hit_sensitive(cmd.x, cmd.y):
+                return False
+            kind = self._into_box(cmd.x, cmd.y)
+        else:
+            kind = self.r.backend.focus_kind()
+        title, proc = self._front()
+        if kind == "code" or kind == "text" and codebox.IDE.search(proc):
+            return True
+        return self.coding and not kind and codebox.is_code(text) and (bool(codebox.IDE.search(proc)) or _is_browser(proc, title))
+
+    def _code(self, cmd: ActionCommand) -> ActionResult:
+        """把代码框里的内容整份换成 cmd.text，读回来一样才算数。"""
+        new, backend = cmd.text or "", self.r.backend
+        title, proc = self._front()
+        def bad(why: str, tell: str = "代码没写进去，框里还是原来的。") -> ActionResult:
+            self.no_code(why, tell)
+            return ActionResult(cmd, "skipped", why)
+        point = cmd.has_point
+        kind = self._into_box(cmd.x, cmd.y) if point else backend.focus_kind()
+        if not point and kind not in ("code", "text") and (at := self._code_spot()) is not None:
+            kind, point = self._into_box(*at.center), True
+        if kind == "field" or not point and (kind == "page" or not kind and not _is_browser(proc, title)):
+            return bad("光标不在代码框里。看截图里代码框在哪，写 code X Y \"整份代码\"，X Y 是代码框中间")
+        clip = backend.clipboard()
+        if clip is None:
+            return bad("这台电脑上借不了剪贴板，没法整份写进去再核对" + ("（要装 xclip 或 wl-clipboard）" if backend.platform is Platform.LINUX else ""), "这台电脑上我没法把代码稳稳写进去，得你自己贴一下。")
+        try:
+            why, ok, old, now = self._swap(clip, kind, point, new)
+        except Exception as e:  # noqa: BLE001 —— 按键没发出去、剪贴板被占着
+            return bad(f"写到一半出错了：{e}", "代码没写成，框里现在什么样我没核对到，你看一眼。")
+        if why:
+            return bad(why)
+        self.r.last_code = (time.monotonic(), new)
+        self.code_box, self.code_moved = now, True
+        if not ok:
+            back = codebox.same(now, old)
+            return bad(f"写了两遍，读回来都跟你给的不一样，{'已经撤回原来的样子' if back else '也没能撤回原样'}。照程序读出来的那份再看看",
+                       "代码没写进去，框里还是原来的。" if back else "代码没写对，框里现在是乱的，你撤销几下，或者让我重写。")
+        if self.code_ok and codebox.same(old, new):      # 自查完又给了一模一样的一份：就是没错
+            self.rep.done, self.finished = self._code_said(True), True
+        elif self.can_look and self.code_checks < codebox.CHECKS:
+            self.code_checks += 1
+            self.code_due, self.recheck = True, codebox.CHECK
+        self.code_ok, self.code_bad = True, ""
+        return ActionResult(cmd, "executed", f"写进代码框了，读回来核对过，一样，共 {len(new.splitlines())} 行")
+
+    def _code_said(self, checked: bool) -> str:
+        """代码写好了跟他说什么：只说真做过的。"""
+        return codebox.CODE_DONE if not checked else codebox.CODE_AGAIN if self._was_wrong else codebox.CODE_CHECKED
+
+    def _swap(self, clip, kind: str, point: bool, new: str) -> Tuple[str, bool, str, str]:
+        """借着剪贴板换 → (不该换的原因, 换成了没有, 原来的, 框里现在的)。"""
+        title, proc = self._front()
+        free = codebox.lets_go(self._his_words(), self.r.dialogue)
+        with clip:
+            box = self._code_keys(clip, kind)
+            old = box.read()
+            why = ""
+            if kind not in ("code", "text") and (codebox.is_page(old, "" if codebox.IDE.search(proc) else title) or not old.strip() and not point):
+                why = "光标不在代码框里，全选选中的是整个网页。看截图里代码框在哪，写 code X Y \"整份代码\"，X Y 是代码框中间"
+            elif codebox.is_data(old):
+                why = "光标在测试用例的框里，不是写代码的地方。写 code X Y \"整份代码\"，X Y 是代码框中间"
+            elif old.strip() and not codebox.is_code(old) and not free:
+                why = "这个框里原来写的不是代码，没有盖掉。找对地方，或者 done 问他“原来的要换掉吗？”"
+            elif codebox.same(old, new):
+                if self._fixing() and not self.code_ok:
+                    self.code_box = old
+                    why = "你给的跟框里现在的一字不差，等于没改。对照题目找出错在哪，再写"
+            elif not free and not codebox.same(old, self.r.last_code[1]) and (lost := codebox.loses(old, new)):
+                self.code_box, self.code_moved = old, True
+                why = f"{lost}，没有盖掉。要写的就是它：把原来的也写进去，给完整的一份；不是一回事：done 问他“原来的要换掉吗？”"
+            self._was_wrong = self._was_wrong or self._fixing()
+            ok, now = (False, old) if why else (True, old) if codebox.same(old, new) else box.write(new, old)
+            box.free()
+        return why, ok, old, now
 
     def _dropdown(self) -> Dropdown:
         b = self.r.backend
@@ -4479,6 +4675,20 @@ class _Ctx:
             if self.mode.executes and self.round_failed:
                 self._add(ActionResult(cmd, "skipped", "本轮存在未成功操作，忽略提前 done", "L0"))
                 return
+            last = next((r.command.verb for r in reversed(self.rep.results) if r.status == "executed" and r.command.is_write), "")
+            if self.code_due:
+                self._add(ActionResult(cmd, "skipped", "刚写进去，先对着题目自查一遍", "L0"))
+                return
+            if self.code_ok and last == "code" and not _STILL_WRONG.search(re.sub(r"没.{0,4}(?:问题|错)", "", cmd.text or "")):
+                cmd.text = self._code_said(self.code_checks > 0)      # 说做过的，不说“一定对”
+                self.rep.done, self.finished = cmd.text, True
+                self._add(ActionResult(cmd, "done", cmd.text, "L0"))
+                return
+            if self.code_bad and self.can_look and self.code_lies < 2 and self._says_written(cmd.text):
+                self.code_lies += 1
+                self.recheck = "[代码没有写进去，你说写好了，没有采信。照上面说的原因改过来，再用 code 写；写不成就照实说没写进去]"
+                self._add(ActionResult(cmd, "skipped", "代码没核对过，不能说写好了", "L0"))
+                return
             if self.office_said and all(r.command.verb == "office" for r in self.rep.results if r.status == "executed" and r.command.is_write):
                 cmd.text = "".join(self.office_said)      # 每一步都读回来核对过：说核对到的，不说它猜的
                 self.rep.done, self.finished = cmd.text, True
@@ -4542,6 +4752,12 @@ class _Ctx:
         if self.mode.executes and cmd.source == "model" and self._on_dropdown(cmd):
             return
         if self.mode.executes and cmd.source == "model" and cmd.verb == "wait" and self._wait(cmd):
+            return
+        if self.mode.executes and cmd.source == "model" and cmd.verb == "type" and self._typed_code(cmd):
+            cmd.verb, cmd.x, cmd.y, cmd.element_id, cmd.label, self.coding = "code", None, None, None, "代码", True
+        if self.mode.executes and cmd.source == "model" and (why := self._not_this_code(cmd)):
+            self.no_code(why) if cmd.verb == "code" else self.notes.append(f"[{why}]")
+            self._add(ActionResult(cmd, "skipped", why, "L0"))
             return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("type", "press"):
             why = self._would_ruin(cmd)
@@ -4663,6 +4879,8 @@ class _Ctx:
             self.r.about_to(cmd, self.mode)
             if cmd.verb == "pick":
                 res = self._pick(cmd, target)
+            elif cmd.verb == "code":
+                res = self._code(cmd)
             else:
                 res = self._scene_action(cmd) if cmd.verb in SCENE_VERBS | PLACE_VERBS else self._seek(cmd) or self.r.backend.execute(cmd, self.mode)
             if cmd.verb in _FREE and cmd.is_write:      # 摆窗口没成，多半也是因为没给权限
@@ -4693,7 +4911,27 @@ class _Ctx:
             self.just_opened = (cmd.text or "", before)
         self._add(res)
 
+    def _says_written(self, text: Optional[str]) -> bool:
+        return not text or text == NOTHING_DONE or bool(_WROTE.search(text)) and not re.search(r"没(?:写|能|弄|改|补|成|放)|[？?]", text)
+
+    def _not_this_code(self, cmd: ActionCommand) -> str:
+        """他没让写代码就别写；他没让提交就别交。"""
+        said = self._his_words()
+        if cmd.verb == "code":
+            return "" if self.coding or self._fixing() or codebox.wants(said) or codebox.lets_go(said, self.r.dialogue) else "他没让你写代码，别动代码框里的东西"
+        if not self.coding or re.search(r"提?交|submit", said, re.I):
+            return ""
+        el = self._target(cmd) if cmd.verb in ("click", "double") else None
+        sends = cmd.verb in ("click", "double") and _SUBMIT.search(f"{cmd.label} {el.name if el is not None else ''}") \
+            or cmd.verb == "press" and list(cmd.keys) in (["ctrl", "enter"], ["cmd", "enter"])
+        return "他没让你提交，没有点。写好了就 done，问他要不要运行" if sends else ""
+
     def finish(self) -> RunReport:
+        if self.code_bad and not self.rep.stopped and self._says_written(self.rep.done):
+            self.rep.done = self.code_bad      # 没核对过的，绝不说写好了
+        elif self.code_ok and not self.rep.done and not self.rep.stopped:      # 自查那一轮网断了、没答上来：字确实写进去了，照实说到这
+            self.rep.done = self._code_said(False)
+            self.rep.extra["code_check"], self.rep.errors = self.rep.errors, []
         if self.rep.extra.get("shut_out"):
             self.rep.stopped, self.rep.done = False, self.rep.extra["shut_out"]
         self.frame = None

@@ -320,6 +320,54 @@ class _Xlib:
 
 
 # ---------------------------------------------------------------- 后端
+class LinuxClipboard:
+    """借剪贴板用一下（xclip / wl-clipboard），用完放回去。这边问不到“剪贴板换过没有”，复制之前先放个记号，记号没了就是复制到了。"""
+
+    def __init__(self, wayland: bool, run=subprocess.run):
+        self.wayland, self.run = wayland, run
+
+    def _read(self, kind: str = "") -> Optional[bytes]:
+        args = ["wl-paste", "-n"] + (["-t", kind] if kind else []) if self.wayland else ["xclip", "-o", "-selection", "clipboard"] + (["-t", kind] if kind else [])
+        try:
+            r = self.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    def _write(self, data: bytes, kind: str = "") -> None:
+        args = ["wl-copy"] + (["-t", kind] if kind else []) if self.wayland else ["xclip", "-i", "-selection", "clipboard"] + (["-t", kind] if kind else [])
+        self.run(args, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=True)      # 它会留在后台守着剪贴板：输出不能接管道，接了就一直等不到头
+
+    def __enter__(self) -> "LinuxClipboard":
+        kinds = ((self.run(["wl-paste", "-l"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3).stdout if self.wayland else self._read("TARGETS")) or b"").decode("utf-8", "replace").split()
+        kind = next((k for k in ("image/png", "text/uri-list") if k in kinds), "")      # 复制的是图片、文件：照原来的种类放回去
+        self.kept, self.touched, self.last = (kind, self._read(kind)), False, b""
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        kind, data = self.kept
+        if self.touched and self._read() in (self.last, None):      # 中途他自己又复制了别的就不动
+            self._write(data or b"", kind if data else "")
+
+    def put(self, text: str) -> bool:
+        self.touched, self.last = True, text.encode("utf-8")
+        self._write(self.last)
+        return True
+
+    def mark(self) -> None:
+        self.put(f"cangjievoice-{time.monotonic_ns()}")
+
+    def got(self, most_s: float) -> Optional[str]:
+        end = time.monotonic() + most_s
+        while time.monotonic() < end:
+            time.sleep(0.04)
+            now = self._read()
+            if now is not None and now != self.last:
+                self.last = now
+                return now.decode("utf-8", "replace")
+        return None
+
+
 class LinuxBackend(DesktopBackend):
     name = "linux"
     platform = Platform.LINUX
@@ -583,6 +631,10 @@ class LinuxBackend(DesktopBackend):
             return parse_mouse_shell(self._run(["xdotool", "getmouselocation", "--shell"]).decode())
         except (OSError, BackendUnavailable, subprocess.TimeoutExpired):
             return None
+
+    def clipboard(self):
+        tools = ("wl-copy", "wl-paste") if self.session == "wayland" else ("xclip",)
+        return LinuxClipboard(self.session == "wayland") if all(which(t) for t in tools) else None
 
     # -- 急停（仅 X11）
     def _ensure_watch(self):

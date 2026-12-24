@@ -81,17 +81,19 @@ def redact(text: str, secrets_: Sequence[str] = ()) -> str:
 _FENCE_TOKEN = re.compile(r"(?i)untrusted")
 
 
-def neutralize(text: str, nonce: str = "") -> str:
+def neutralize(text: str, nonce: str = "", marks: bool = True) -> str:
     """中和内容里任何看起来像围栏标记的东西：<<< / >>> 换成全角书名号，UNTRUSTED 字样插入零宽断字，nonce 原文抹掉。"""
     s = str(text or "")
     if nonce:
         s = s.replace(nonce, "[nonce]")
-    s = s.replace("<<<", "«‹").replace(">>>", "›»")
+    if marks:
+        s = s.replace("<<<", "«‹").replace(">>>", "›»")
     return _FENCE_TOKEN.sub(lambda m: m.group(0)[:2] + "\u200b" + m.group(0)[2:], s)
 
 
-def fence_untrusted(label: str, text: str, nonce: str) -> str:
-    return f"<<<UNTRUSTED {label} {nonce}\n{neutralize(text, nonce)}\nEND UNTRUSTED {nonce}>>>"
+def fence_untrusted(label: str, text: str, nonce: str, marks: bool = True) -> str:
+    """marks=False：代码里本来就有 >>>（Java 的移位），换掉了它会照抄进去。没有随机号，围栏照样伪造不了。"""
+    return f"<<<UNTRUSTED {label} {nonce}\n{neutralize(text, nonce, marks)}\nEND UNTRUSTED {nonce}>>>"
 
 
 def new_nonce() -> str:
@@ -118,7 +120,8 @@ class PlanRequest:
     retry: str = ""                     # 用户在重复 / 纠正时：上次做了什么、这次要注意什么（程序写的，可信）
     vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
     hard: bool = False                  # 要动脑子的（写代码、改错、写文章）：让它一次写得完，第一轮先想一想
-    code: bool = False                  # 写代码、改代码：只求对，不赶时间，每一轮都想够了再写
+    coding: bool = False                # 写代码、改代码：只求对，不赶时间，每一轮都想够了再写
+    code: Optional[str] = None          # 要写代码时：代码框里现在的内容（没读到是空串）；None = 不是在写代码
     clip: List[np.ndarray] = field(default_factory=list)     # 上一步之后屏幕闪过的样子（小图，从旧到新）；模型收视频才发
 
 
@@ -221,6 +224,7 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
   scroll up|down|left|right [格数] | scroll X Y up|down|left|right [格数]
   click #N ctrl（按住 ctrl 点，多选；shift 是连选） | find "名字" | find "名字" E
   pick #N "选项" | pick X Y "选项"（选下拉框里的一项，X Y 是那个下拉框；程序会点开、滚动着找、点中并核对。如 pick #7 "14:00"）
+  code "整份代码" | code X Y "整份代码"（网页、编辑器里写代码只用它：把代码框里的内容整份换成你给的，程序会读回来核对；X Y 是代码框中间）
   type "文本" | type #N "文本"（先点 #N 再输入） | press 组合键（如 ctrl+f、enter、volumeup、volumedown、volumemute、playpause） | focus #N
   go T5（切到标签页） | go W2（切到窗口） | minimize W2 | maximize W2 | left W2 / right W2（占满屏幕左半边 / 右半边） | close T5（关掉一个标签页，一次可以写多行） | close W2（关掉整个窗口）；用户明确要关才用 close
   wait 秒 | open "应用名、网址或路径"（路径用正斜杠：open "E:/Opc"） | say "要对用户说的一句话" | done "一句话总结"
@@ -264,6 +268,15 @@ TALK_RULE = """先判断这句话是要你动手，还是要跟你聊：
 PAGE_RULE = """这一轮没有截图，屏幕上有什么看上面程序认出来的整页文字（个别字会认错，按意思理解）、元素表和清单。
 - 够用就照常直接做：要点的东西在上面列着，就 click 它的坐标并照抄它的字；闲聊、噪音、打开软件网页、切换、关闭、输入、快捷键也照常处理。
 - 要看图片、图标、颜色、状态才能定，或者上面没有他说的东西、拿不准指哪个：只输出一行 look，程序马上把截图给你。这时绝不要说没看到、没找到，也不要反问他。"""
+
+
+CODE_RULE = """他要你往眼前的代码框里写代码。这不算聊天，直接写进去，一律用 code "整份代码"：
+- 先看清题目和函数签名，语言、类名、函数名、参数照框里原来的，写出从头到尾能直接交的完整一份，框里本来有的类和函数也写进去。不要用 type 往光标处打，不要只补几个括号。
+- 光标不在代码框里就写 code X Y "整份代码"，X Y 是代码框中间。整份写在一行里：换行写 \\n，引号写 \\"，代码里本来的 \\n 写成 \\\\n。
+- 他说不对、写错地方、没写进去：对照题目、框里现在的内容和你上次写的，找出错在哪，再整份重写。
+- 框里原来是别的代码、跟这次要写的没关系：不要盖掉，done 问他一句“原来的要换掉吗？”。
+- 没叫你运行、提交就不点。写进去以后程序会读回来核对，再让你对着题目自查一遍，查完没错才 done，不要说一定对。"""
+CODE_TOKENS = 6000      # 整份代码比平时几行命令长得多，默认那点字数写到一半就断了
 
 
 MAC_RULE = """这是一台 Mac，上面说的快捷键按 Mac 的来：
@@ -441,6 +454,10 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         ctx.append(TALK_RULE)
     if req.page and req.vision is False:
         ctx.append(PAGE_RULE)
+    if req.code is not None:
+        if req.code:
+            ctx.append(fence_untrusted("程序读出来的代码", req.code, nonce, marks=False))
+        ctx.append(CODE_RULE)
     if plat == "macos":
         ctx.append(MAC_RULE)
     if _OFFICE.search(f.process_name or ""):
@@ -489,7 +506,7 @@ class DeepSeekConfig:
     jpeg_quality: int = JPEG_QUALITY
     hard_max_tokens: int = 2400         # 要动脑子的活：512 写不完一份代码，写到一半就断了
     code_extra: Dict[str, object] = field(default_factory=dict)      # 写代码每一轮都带的参数，想得更久
-    code_max_tokens: int = 6000
+    code_max_tokens: int = CODE_TOKENS
     hard_extra: Dict[str, object] = field(default_factory=dict)      # 第一轮先想一想要带的参数；空着就不想
     keep_alive: bool = True             # 持久化 HTTP(S) 连接（只在使用默认传输时生效）
 
@@ -939,7 +956,7 @@ class DeepSeekFlashPlanner:
         }
         if c.thinking:
             payload["thinking"] = {"type": c.thinking}
-        if req.code:
+        if req.coding or req.code is not None:
             payload.update({"max_tokens": max(int(c.max_tokens), c.code_max_tokens), **c.code_extra})
         elif req.hard:
             payload.update({"max_tokens": max(int(c.max_tokens), c.hard_max_tokens), **(c.hard_extra if req.round == 1 else {})})

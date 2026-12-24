@@ -7,6 +7,7 @@
   move X Y                        drag X1 Y1 X2 Y2
   scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]
   type "文本"                     type #N "文本"（先聚焦 #N 再输入）
+  code "整份代码"                  code X Y "整份代码"（把代码框里的内容整份换掉，并读回来核对，见 desktop.codebox）
   press ctrl+f                    press #N（按下元素，等同 click #N）
   focus #N                        wait 秒
   click … ctrl|shift              （按住再点：多选、连选）
@@ -42,7 +43,7 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
         return name
     verb, inline = m.group(1).lower(), (m.group(2) or "").strip()
     if inline:
-        if verb not in ("type", "open", "say", "done", "office"):
+        if verb not in ("type", "open", "say", "done", "office", "code"):
             inline = inline.replace('"', " ").strip()
         return f"{verb} {inline}".strip()
     p = {k.lower(): v.strip() for k, v in params.items()}
@@ -55,8 +56,8 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
             eid = "#" + next(iter(p.values()))  # 只有一个数字参数：num="2"
     if verb in SCENE_VERBS:      # go / close / left……：参数名随它怎么叫，认的是 T2、W1 这种编号
         return f"{verb} " + next((v.upper() for v in p.values() if re.fullmatch(r"[TtWw]\d+", v)), "")
-    text = first("text", "content", "message", "value", "summary", "name", "app", "url", "target")
-    if verb in ("type", "open", "say", "done", "office"):
+    text = first("text", "code", "content", "message", "value", "summary", "name", "app", "url", "target")
+    if verb in ("type", "open", "say", "done", "office", "code"):
         if not text and len(p) == 1 and not eid:      # 只有一个参数，名字随它怎么叫：arg="https://…"
             text = next(iter(p.values()))
         q = json.dumps(text, ensure_ascii=False)
@@ -122,9 +123,9 @@ class DSLError(ValueError):
     """DSL 行无法解析。"""
 
 
-def _unquote(s: str) -> str:
+def _unquote(s: str, code: bool = False) -> str:
     s = s.strip()
-    if re.match(r'"\s*(?:[A-Za-z]:|\\\\)', s) and "\\" in s.replace("\\\\", ""):
+    if not code and re.match(r'"\s*(?:[A-Za-z]:|\\\\)', s) and "\\" in s.replace("\\\\", ""):
         # Windows 路径照字面写的（"E:\Opc"、"D:\"、"E:\new"）：不是转义，按原样取
         return re.sub(r"\\{2,}", r"\\", s.strip('"').strip())
     m = _STR.fullmatch(s)
@@ -136,7 +137,7 @@ def _unquote(s: str) -> str:
         body = m.group(1)
     for raw in (body, re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", body)):   # 第二遍：不认识的 \x 当成普通反斜杠
         try:
-            return json.loads('"' + raw + '"')
+            return json.loads('"' + raw + '"', strict=not code)      # 代码里直接写了制表符也认
         except ValueError:
             continue
     raise DSLError(f"字符串转义无效：{s!r}")
@@ -360,6 +361,18 @@ class LineParser:
                 x, y = self._element_center(eid, line)
                 return mk(verb="type", text=text, element_id=eid, x=x, y=y)
             return mk(verb="type", text=text)
+
+        if verb == "code":       # 整份代码：code "…" / code X Y "…" / code #N "…"
+            m = re.match(rf'(?:#(\d+)|({_NUM})[\s,，]+({_NUM}))\s+(?=")', rest)
+            body = rest[m.end():] if m else rest
+            if not (len(body) >= 2 and body[0] == body[-1] == '"'):
+                raise DSLError('整份代码写在一行里：换行写 \\n，引号写 \\"，前后各一个双引号')
+            text = _unquote(body, code=True)
+            if not text.strip():
+                raise DSLError("code 后面要有代码")
+            eid = int(m.group(1)) if m and m.group(1) else None
+            x, y = (None, None) if m is None else self._element_center(eid, line) if eid is not None else self._pt(float(m.group(2)), float(m.group(3)))
+            return mk(verb="code", x=x, y=y, element_id=eid, text=text, label="代码")
 
         if verb == "pick":       # 选下拉框里的一项：pick #7 "14:00" / pick 560 270 "14:00"
             m = re.fullmatch(rf'(?:#(\d+)|({_NUM})[\s,，]+({_NUM}))\s*(?:"[^"]*"\s*)??"([^"]+)"', rest)

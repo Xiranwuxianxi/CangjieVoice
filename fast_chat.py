@@ -271,7 +271,7 @@ def _steps_said(acts) -> str:
         elif verb in ("wait", "move"):
             continue
         else:
-            word = {"click": "点了", "double": "点开了", "type": "打了", "open": "打开了", "go": "切到了", "scroll": "翻了翻页面", "close": "关了", "pick": "选了"}.get(verb, "动了")
+            word = {"click": "点了", "double": "点开了", "type": "打了", "open": "打开了", "go": "切到了", "scroll": "翻了翻页面", "close": "关了", "pick": "选了", "code": "写了代码"}.get(verb, "动了")
             said = word + (f"「{what[:14]}」" if what and verb != "scroll" else "")
         if said not in out:
             out.append(said)
@@ -863,7 +863,8 @@ class FastVoiceBrain:
         )
         if "aliyuncs.com" in dcfg.base_url:      # 实测改六段坏代码：直接写对五段，先想一想全对，多等两秒。别家的想多久封不了顶，不开
             dcfg.hard_extra = self._thinking(True)
-            dcfg.code_extra = {**dcfg.hard_extra, "thinking_budget": 4000}      # 他说的：写代码不求快，只求准
+            dcfg.code_extra = {**dcfg.hard_extra, "thinking_budget": 4000}
+            dcfg.code_max_tokens += 4000      # 他说的：写代码不求快，只求准
         planner = DeepSeekFlashPlanner(dcfg, transport=self.transport)
         planner.meter = usage.watch
         return planner

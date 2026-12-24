@@ -627,6 +627,19 @@ class UIAClient:
         finally:
             release(el)
 
+    def focus_marks(self) -> Optional[Tuple[int, bool, str]]:
+        """光标所在的控件：(类型, 是不是密码框, 类名和名字)。网页里的类名就是网页自己写的 class。"""
+        el = VP()
+        if failed(vcall(self.uia, 8, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(el))) or not el.value:
+            return None
+        try:
+            def num(index: int) -> int:
+                v = ctypes.c_int(0)
+                return 0 if failed(vcall(el, index, HRESULT_T, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(v))) else v.value
+            return num(21), bool(num(35)), self._cached_bstr(el, 23) + " " + self._cached_bstr(el, 30)      # 23 / 30：现在的名字 / 类名
+        finally:
+            release(el)
+
     def close_tab(self, hwnd: int, title: str, index: int, wait: float = 1.5) -> Optional[bool]:
         """关掉一页：先选中它并核对，再按它自己的关闭按钮，最后看标签页真的少了一个。
         竖排标签栏只有选中的那一页才有关闭按钮。None = 找不到 / 没有关闭按钮；False = 按了但没关掉（可能在问要不要离开）。"""
@@ -876,6 +889,9 @@ class UIAFinder:
 
     def in_a_box(self, timeout: float = 0.4) -> Optional[bool]:
         return self._run_pattern("in_a_box", (), timeout=timeout)
+
+    def focus_marks(self, timeout: float = 0.4) -> Optional[Tuple[int, bool, str]]:
+        return self._run_pattern("focus_marks", (), timeout=timeout)
 
     def page_url(self, hwnd: int, timeout: float = 0.8) -> str:
         return self._run_pattern("page_url", (int(hwnd),), timeout=timeout) or ""
