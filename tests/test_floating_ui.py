@@ -83,6 +83,9 @@ class FloatingUiHooksTest(unittest.TestCase):
             self.assertIn(s, shell)
         self.assertIn("同时按 Ctrl、Alt 和空格", (ROOT / "app/ui/welcome.html").read_text("utf-8"))
 
+    def test_ring_is_whole_after_the_display_scale_changes(self):
+        self.assertRegex(self.html, r"if \(TRAY && !MAC\) tauriWin\(\)\.win\.onScaleChanged\(.*place\(expanded\)")
+
     def test_mode_names_without_parenthetical_annotation(self):
         self.assertIn("极速直连模式", self.html)
         self.assertIn("外部 Agent 模式", self.html)

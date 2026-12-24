@@ -982,6 +982,9 @@ card.addEventListener("pointermove", (e) => { card.style.setProperty("--mx", e.c
 inTurn(async () => { await place(false); await glass(false); });      // 系统新建窗口有最小宽度，先收到圆环那么大
 // Linux：桌面刚接手时可能把它放到角上了，再摆一次
 if (LINUX) inTurn(async () => { if (tauriWin()) { await new Promise((r) => setTimeout(r, 400)); orbAt = null; await place(false); } });
+// Windows：换了显示比例，或拖到比例不一样的另一块屏。系统关了“拖动时显示窗口内容”时窗口大小不会跟着变，圆环会被切掉一块，停稳了补一次
+let scaleTimer = 0;
+if (TRAY && !MAC) tauriWin().win.onScaleChanged(() => { clearTimeout(scaleTimer); scaleTimer = setTimeout(() => inTurn(() => place(expanded)), 400); });
 showPin();
 render();
 connect();
