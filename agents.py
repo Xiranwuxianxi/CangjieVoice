@@ -17,7 +17,6 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
-from urllib.parse import urlsplit
 
 ONLY_WINDOW = ("豆包", "ChatGPT", "Kimi", "Cursor", "Trae", "元宝")      # 只有窗口、没有命令入口（或管不住）的：能打开，派不了后台的活
 
@@ -142,7 +141,8 @@ def _used(t, tool: str, given: dict) -> None:
         q = str(given.get("query") or "").strip()
         t.doing = f"在查“{q[:16]}”" if q else "在上网查"
     elif re.search(r"web_?fetch", low):
-        host = urlsplit(str(given.get("url") or "")).hostname or ""
+        m = re.match(r"https?://([^/:?#\s\[]+)", str(given.get("url") or ""), re.I)
+        host = m.group(1) if m else ""
         t.doing = f"在看 {host.removeprefix('www.')} 的网页" if host else "在看网页"
     elif low in ("write", "edit", "write_file", "replace", "notebook_edit"):
         _wrote(t, path)
@@ -287,7 +287,7 @@ KINDS = (
     Kind("codex", "Codex", r"code?x|co\s*dex|扣得克斯|科德克斯|寇德克斯", "写代码、查资料；看不了文件夹里已有的文件，要用到的内容得写给它", call_codex, read_codex,
          ("codex",), ("@openai", "codex", "bin", "codex.js"), reads=False),
     Kind("gemini", "Gemini", r"gemini|杰米尼|杰米奈", "用谷歌搜资料、读长文", call_gemini, read_gemini,
-         ("gemini",), ("@google", "gemini-cli", "dist", "index.js"), codes=False, site=True),
+         ("gemini",), ("@google", "gemini-cli", "bundle", "gemini.js"), codes=False, site=True, reads=False),
     Kind("qwen", "千问", r"qwen(?:\s*code)?|(?:通义)?千问", "中文写作、写代码；只能看给了网址的网页，不会自己搜", call_qwen, read_claude,
          ("qwen",), ("@qwen-code", "qwen-code", "cli.js"), site=True),
 )

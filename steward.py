@@ -35,21 +35,26 @@ MAX_PLAN = 5          # 一次最多分成几份
 _ANY = r"(?:agents?|智能体|手下)"
 _WHO = "|".join(f"(?P<{k.id}>{k.heard})" for k in agents.KINDS)
 _MANY = rf"(?P<many>(?:(?:几|两|三|四|五|多|[2-5])个|一批|一组|一队|所有的?|你的?)?\s*{_ANY}(?:们)?|(?:大)?管家|(?<=派)(?:(?:几|两|三|四|五)个)?人(?=去|来|帮|查|做|写))"
-_CALL = re.compile(rf"(?:让|叫|派|请|喊|安排|吩咐|交给|派给|找(?=.{{0,4}}{_ANY}))\s*(?:一下)?\s*(?:(?P<one>(?:一|另一|再一)?个)\s*(?={_ANY}|人[去来帮查做写]))?(?:{_WHO}|{_MANY}|(?<=个)人)\s*(?:他|它|们)?\s*(?:，|,|：|:)?\s*", re.I)
-_BOSS = re.compile(r"^(?:大管家|管家)(?=[，,\s]*(?:帮|去|给我|安排|找|把|你(?:帮|去|给|安排)))")
+_CALL = re.compile(rf"(?:让|叫|派|请|喊|安排|吩咐|交给|派给|找(?=.{{0,4}}{_ANY}))\s*(?:一下)?\s*(?:(?P<one>(?:一|另一|再一)?个)\s*(?={_ANY}|人[去来帮查做写]))?(?:{_WHO}|{_MANY}|(?<=派个)人|(?<=派一个)人)\s*(?:他|它|们)?\s*(?:，|,|：|:)?\s*", re.I)
+_BOSS = re.compile(r"^(?:大管家|管家)(?=[，,\s]*(?:帮|去|给我|安排|找|把|查|搜|写|做|整理|你(?:帮|去|给|安排)))")
 _GIVEN = re.compile(rf"^(?:把|将)?(?P<what>.{{3,200}}?)(?:这件事|这个活|这活|这事)?(?:交给|派给|安排给|丢给|分给)\s*(?:{_WHO}|{_MANY})\s*(?:们)?(?:去|来)?(?:做|办|弄|处理|干|搞定)?(?:吧|一下)?$", re.I)
 _GO = re.compile(r"^(?:(?:去|来|帮我|给我|替我|帮忙|先|再|也|都|一起|分工|同时|后台|在后台|，|,|：|:|\s)+)")
 _ASKING = re.compile(r"怎么(?:让|叫|派|安排)|如何(?:让|安排)|为什么|是什么|什么意思|是谁|能不能(?:听懂|用)|(?:要|会)不会|可以吗[?？]?$|行吗[?？]?$")
 _HANDS = re.compile(r"^(?:打开|点开?|点击|关掉|关闭|切到|切换|滚动|截图|播放|暂停|说话|回答|闭嘴|出来|过来|最小化|最大化)")      # 要动窗口的事它们做不了，还是自己来
 _LIST = re.compile(rf"(?:哪些|哪几个|几个|什么|多少|有没有|都?有谁|找找?|列出|看看有).{{0,14}}{_ANY}|{_ANY}.{{0,12}}(?:有哪些|有哪几个|有几个|有谁|有什么|哪些能|哪个能|能用)|(?:你|管家).{{0,4}}(?:手下|能派|能使唤).{{0,4}}(?:谁|哪些)|(?:你|管家).{{0,6}}(?:指挥|使唤|调度|安排|调用|派).{{0,8}}(?:别的|其他|其它|电脑上的?|装的).{{0,6}}(?:ai|agents?|智能体|助手|人工智能)", re.I)
-_WORLD = re.compile(r"好用|推荐|有名|热门|市面|最火|最好|比较|区别|公司|开源")      # 问的是外面的行情，不是这台电脑
+_WORLD = re.compile(r"什么是|什么叫|关于|多少钱|新闻|缺点|有什么用|用来|工作流|我手下|的经理|好用|推荐|有名|热门|市面|最火|最好|比较|区别|公司|开源")      # 问的是外面的行情，不是这台电脑
 _THEM = rf"(?:它们?|他们?|她们?|{_ANY}|管家|派出去的.{{0,3}}|那几个|那个活|那些活|大家)"
 _HOW = re.compile(r"怎么样了?|咋样|进度|进展|到哪|好了?[没吗]|完了?[没吗]|还要多久|(?:在|都在?)?(?:干|做|忙)(?:什么|啥|嘛)")
 _STOP = re.compile(r"停下|停掉|停了|停止|停一?下|都停|别(?:再)?(?:干|做|弄|查|写|忙)|不用(?:干|做|弄|查|写)了|取消|收工|叫回来|撤")
-_READ = re.compile(r"(?:结果|内容|报告|查到的|写的).{0,6}(?:念|读|说|讲|告诉)|(?:念|读|说|讲)(?:一下|一?遍|说|讲)?.{0,8}(?:结果|内容|报告|查到)|(?:查到|写了?|说了?|做了?|弄了?)(?:些|出)?(?:什么|啥)|(?:详细|仔细|具体)(?:说|讲|念)")
+_READ = re.compile(r"(?:结果|内容|报告|查到的|写的).{0,6}(?:念|读|说|讲|告诉)|(?:念|读|说|讲)(?:一下|一?遍|说|讲)?.{0,8}(?:结果|内容|报告|查到)|(?:查到了?|写了?|说了?|做了?|弄了?)(?:些|出)?(?:什么|啥)|(?:详细|仔细|具体)(?:说|讲|念)")
 _SHOW = re.compile(r"(?:打开|看看|看一?下).{0,8}(?:结果|做的|写的|查的|干的|弄的|文件|报告)|^(?:打开|看看|打开看看|看一?下)$")
 _MORE = re.compile(r"^(?:那|好|嗯|，|\s)*(?:再|接着|继续)?(?:让|叫)(?:它们?|他们?|她们?)(?:再|接着|继续|顺便|也|把|去|重新)?.{2,}")
+_IDLE = re.compile(r"^(?:停|别再?(?:干|做|弄|查|写|忙)|不用(?:干|做|弄|查|写)了|收工|取消)(?:下来?|掉|了|止|一?下|吧)*$")      # “让 Claude 停下”：不是一件活
+_DOCS = (".md", ".txt", ".csv", ".html", ".htm", ".json", ".png", ".jpg", ".svg")      # 打开了只是看的
+_WORKS = re.compile(r"加|改|写|查|补|删|换|翻译|整理|总结|列|分析|比较|详细|简单|短|长|做|合")
+_ENDS = re.compile(r"^(?:算了|行了|好了|那|你|快|先|让|叫|把|，|,|\s)*(?:(?:他|它|她)们?|大家)?(?:都|全|先|\s)*(?:停(?:下来?|掉|了|止|一?下)?|别再?(?:干|做|弄|查|写|忙)了?|不用(?:干|做|弄|查|写)了|收工|撤(?:回来)?|叫回来)(?:吧|啊|了)*(?:[，,].{0,8})?$")
 _FOLDER = re.compile(r"项目|仓库|文件夹|目录|工程")
+_TOPIC = re.compile(r"^(?:去|再|，)*(?:查|搜|调研|了解|写|做)(?!.*(?:仓库|文件夹|目录|项目里|工程里))|(?:什么|哪些)好?(?:项目|工程)")      # “查一下三峡工程的历史”：说的是一件事，不是电脑里的文件夹
 _REFERS = re.compile(r"这|那|它|他们|刚才|刚刚|上面|前面|两[个种样款]|一样|继续")      # 话里指着前面说过的东西
 _INSIDE = re.compile(r"(?:项目|仓库|文件夹|目录|工程)(?:里|中|下|的)|(?:仓库|文件夹|目录)|(?:看看|看一下|检查|读|改|分析|在|给).{1,20}(?:项目|工程)")
 
@@ -125,6 +130,11 @@ def tidy(what: str, most: int = 14) -> str:
     return s[:most] or "小活"
 
 
+def _edits(what: str) -> bool:
+    """这件活要不要动文件。"""
+    return bool(re.search(coder._FIX + "|写|删|整理", what))
+
+
 def words_of(seconds: float) -> str:
     s = int(seconds)
     return f"{s} 秒" if s < 60 else f"{s // 60} 分钟"
@@ -175,14 +185,15 @@ class Steward:
             got = self._about(s)
             if got is not None:
                 return got
-            if _ASKING.search(raw):
+            call = _CALL.match(s)
+            if _ASKING.search(raw if call is None or len(s) - call.end() < 2 else raw[:call.end()]):      # “查一下为什么涨价”：问的是要它查的事
                 return None
         given = _GIVEN.match(s)
         if given and not _CALL.match(s):
             parts = [(self._who(given), given.group("many") or "", given.group("what"))]
         else:
             calls = list(_CALL.finditer(s))
-            if calls and not force and not re.fullmatch(r"(?:那|好|嗯|你|去|现在|我?想要?|我要|能不能|可以|能|帮我|请|麻烦|给我|再|先|，|,|\s)*", s[:calls[0].start()]):
+            if calls and not force and not re.fullmatch(r"(?:那就?|好|嗯|你|去|就|还是|顺便|同时|然后|多|现在|我?想要?|我要|能不能|可以|能|帮我|请|麻烦|给我|再|先|，|,|\s)*", s[:calls[0].start()]):
                 calls = []            # “让”前面还有别的话：多半不是在派活
             parts = [(self._who(m), "" if m.group("one") else m.group("many") or "", s[m.end():(calls + [None])[i + 1].start() if i + 1 < len(calls) else len(s)])
                      for i, m in enumerate(calls)]
@@ -192,9 +203,13 @@ class Steward:
             return self._split(s, "") if force else None
         if any(_HANDS.match(p[2]) for p in parts):
             return None
+        if any(_IDLE.match(p[2]) for p in parts):
+            return "现在没派活。" if not self.busy else self.stop(parts[0][0])
+        if any(p[1].endswith(("人", "管家")) and not _WORKS.search(p[2]) and not re.search(r"研|搜|找", p[2]) for p in parts):
+            return None               # “派两个人去机场接客户”“把钥匙交给管家”：说的是真人
         if len(parts) == 1:
             who, many, what = parts[0]
-            if who == "claude" and self.helper is not None and not force and (coder._NEW.search(what) or coder._CHANGE.search(what) and coder._PROJECT.search(what)):
+            if who == "claude" and self.helper is not None and not force and (coder._NEW.search(what) or coder._CHANGE.search(what) and coder._PROJECT.search(what) and not _TOPIC.search(what)):
                 return None           # 点名 Claude 写代码：写代码那边更在行，能接着改、能打开看
             if many:
                 return self._split(what, s)
@@ -229,12 +244,17 @@ class Steward:
         if not recent or len(s) > 40:
             return None
         them = bool(named or re.search(_THEM, s, re.I))
+        human = them and not named and not re.search(rf"{_ANY}|管家|派出去|那几个|那个活|那些活", s, re.I)      # 只有一个“他”，说的可能是人
+        if human and not re.match(r"^(?:那|现在|，|\s)*(?:(?:让|叫|再|接着|继续|把)*)(?:他|她|它|大家)", s):
+            them = human = False      # “我爸妈他们怎么样了”
         alone = getattr(self.helper, "now", None) is None         # 写代码那边也在忙时，没说是谁就别抢
-        if self.busy and _STOP.search(s) and len(s) <= 18 and (them or re.match(r"^(?:都|全部|全都|先都)", s)):
+        if self.busy and len(s) <= 18 and (_STOP.search(s) and (them and not human or re.match(r"^(?:都|全部|全都|先都)", s)) or _ENDS.match(s) and (them or alone and re.search(r"别|不用", s))):
             return self.stop(named)
-        if _MORE.match(s) and not _HOW.search(s):
+        written = getattr(self.helper, "last", None)
+        if _MORE.match(s) and not _HOW.search(s) and _WORKS.search(s) and not re.search(r"(?:让|叫).{1,2}别", s) \
+                and not (not self.busy and written is not None and written.ended > max(t.ended for t in self.last.tasks) and coder._AGAIN.search(s)):      # 写代码那边刚写好的，才是“它”
             return self._more(re.sub(r"^.*?(?:让|叫)(?:它们?|他们?|她们?)", "", s, count=1))
-        if len(s) <= 18 and _HOW.search(s) and (them or alone and self.busy and len(s) <= 8):
+        if len(s) <= 18 and _HOW.search(s) and (them or alone and self.busy and re.match(r"^(?:现在|刚才|那个|的|都|活|，)*(?:干|做|弄|查|写|搞|进度|进展|好了|完了|还要|怎么样|咋样)", s) is not None and len(s) <= 8):
             return self.progress(named)
         if self.busy and them | alone and len(s) <= 18 and (_READ.search(s) or _SHOW.search(s) and re.search(r"结果|的$", s)):
             return "还没弄完。" + self.progress(named)
@@ -250,14 +270,21 @@ class Steward:
         _, what, data = wait
         if coder._NO.match(s) and len(s) <= 8:
             return "好，那就不弄。" if what != "打开" else "好。"
+        if what == "哪个":           # 在回答“是哪个文件夹”
+            name = re.sub(r"^(?:就|是|在|那个|，|\s)+|(?:这个|那个)?(?:项目|文件夹|目录|仓库)?(?:里|吧|啊|呀|的)*$", "", s)
+            hits = [Path(p) for p, is_dir in (self.find(name) if self.find and 2 <= len(name) <= 24 else []) if is_dir and coder.safe_folder(Path(p))]
+            return self._give(*data, hits[0]) if hits else None
         if not coder._YES.match(s):
             return None
         if what == "打开":
             return self.open_last()
         if what == "换人":
             return self._give(data, "，".join(x for _, x in data))
-        folder, parts, ask = data
-        self.agreed.add(str(folder))
+        if what == "接着":
+            self.agreed |= data[0]
+            return self._more(data[1])
+        folder, parts, ask, need = data
+        self.agreed |= need
         return self._give(parts, ask, folder)
 
     # ---------------------------------------------------------------- 派活
@@ -282,7 +309,7 @@ class Steward:
             name = re.sub(r"^(?:帮我|给我|请|在|给|把|去|看看|看一下|我的|一下|那个|这个)+", "", m.group("n")).strip() if m else ""
             hits = [Path(p) for p, is_dir in (self.find(name) if self.find and len(name) >= 2 else []) if is_dir]
             folder = hits[0] if hits else None
-            if folder is None and not _INSIDE.search(what):
+            if folder is None and (not _INSIDE.search(what) or _TOPIC.search(what)):
                 return None, ""       # “做个项目计划”：说的不是电脑里的哪个文件夹
         if folder is None:
             return None, f"没找到{name}这个文件夹，换个名字说说？" if name else "是哪个文件夹？说名字就行。"
@@ -294,27 +321,32 @@ class Steward:
         crew = self.installed()
         if folder is None:
             for _, what in parts:
-                folder, say = self._project(what)
+                got, say = self._project(what)
                 if say:
+                    if say.endswith("？") or "说名字" in say:
+                        self.waiting = (self.clock(), "哪个", (parts, ask))
                     return say
-                if folder is not None:
-                    if str(folder) not in self.agreed:
-                        self.waiting = (self.clock(), "确认", (folder, parts, ask))
-                        look = all(not re.search(coder._FIX + "|写|删|整理", w) for _, w in parts)
-                        return f"要让它{'看' if look else '改'}的是 {folder.parent.name or folder.anchor[:1] + '盘'} 里的 {folder.name}，对吧？里面的内容会发给它。"
-                    break
+                if folder is not None and got is not None and got != folder:
+                    return "这几件不在一个文件夹里，一件一件说吧。"
+                folder = folder or got
         if folder is not None:
             crew = {i: exe for i, exe in crew.items() if agents.BY_ID[i].reads}
             blind = next((agents.BY_ID[w].name for w, _ in parts if w and w not in crew), "" if crew else "现在装着的 agent")
             if blind:
                 return f"{blind} 看不了文件夹里的东西，" + (f"这个得让 {agents.BY_ID[next(iter(crew))].name} 来。" if crew else "这个派不了。")
+            parts = [(w or self._pick(crew, x), x) for w, x in parts]
+            need = {(str(folder), w, edit) for w, x in parts for edit in {False, _edits(x)}}
+            if not need <= self.agreed:       # 答应给谁看、让谁改，只算那一家、那一种
+                self.waiting = (self.clock(), "确认", (folder, parts, ask, need))
+                look = not any(_edits(x) for _, x in parts)
+                return f"要让它{'看' if look else '改'}的是 {folder.parent.name or folder.anchor[:1] + '盘'} 里的 {folder.name}，对吧？里面的内容会发给它。"
         batch = Batch(ask, tidy(parts[0][1]))
         used: Tuple[str, ...] = ()
         for who, what in parts:
             who = who or self._pick(crew, what, used)
             used += (who,)
             batch.tasks.append(Task(what, who, tidy(what), folder or Path(), new=folder is None, batch=batch,
-                                    look=folder is not None and not re.search(coder._FIX + "|写|删|整理", what)))
+                                    look=folder is not None and not _edits(what)))
         say = self._send(batch)
         if say:
             return say
@@ -358,7 +390,7 @@ class Steward:
             return self._nobody()
         folder, say = self._project(what)
         if say or folder is not None or self.think is None:        # 改已有的项目不拆开：几个一起改同一份会打架
-            return say or self._give([("", what)], said or what)
+            return self._give([("", what)], said or what)
         mark = object()
         with self._lock:
             self._planning.add(mark)
@@ -408,14 +440,18 @@ class Steward:
 
     def _more(self, what: str) -> Optional[str]:
         """“再让它……”：接着刚才那件往下干，它还记得前面的。"""
-        old = next((t for t in reversed(self.last.tasks) if t.state == "done"), None) if self.last else None
+        old = next((t for t in reversed(self.last.tasks) if t.state == "done" or t.over and t.batch.more and t.session not in ("", "?")), None) if self.last else None
         waiting = [t for t in self.last.tasks if not t.over] if self.last else []
         if old is None and not waiting:
             return None
         base = waiting[-1] if waiting else old
         ask = _GO.sub("", what)
+        need = {(str(base.folder), base.who, True)}
+        if not base.new and _edits(ask) and not need <= self.agreed:       # 只答应过给它看
+            self.waiting = (self.clock(), "接着", (need, what))
+            return f"这回要改 {base.folder.name} 里的文件，对吧？"
         batch = Batch(ask, base.name, more=True)
-        batch.tasks = [Task(ask, base.who, base.name, base.folder, new=base.new, look=base.look and not re.search(coder._FIX + "|写", ask),
+        batch.tasks = [Task(ask, base.who, base.name, base.folder, new=base.new, look=base.look and not _edits(ask),
                             after=waiting, batch=batch, session=base.session if not waiting else "?")]
         return self._send(batch) or ("记下了，手上的弄完接着弄这个。" if waiting else f"好，{agents.BY_ID[base.who].name} 接着弄。")
 
@@ -475,6 +511,7 @@ class Steward:
             brief = self._brief(t) if call.tells else TELL + "\n\n" + self._brief(t)
             p = self.popen(call.args, cwd=str(t.folder), env={**coder.clean_env(), "PATH": agents.path_env(), **call.env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            encoding="utf-8", errors="replace", **({"creationflags": coder.NOISE} if os.name == "nt" else {"start_new_session": True}))
+            coder.leash(p)
             t.proc = p
             if t.state != "running":
                 self._kill(p)
@@ -496,9 +533,13 @@ class Steward:
                     if (t.doing, len(t.files)) != shown:
                         shown = (t.doing, len(t.files))
                         self._changed()
-                code = p.wait(timeout=20)
+                try:
+                    code = p.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    code = None       # 话都说完了，只是不肯退
             finally:
                 timer.cancel()
+                self._kill(p)         # 读到一半出错、说完了不肯退：都别留着
             if not t.said:
                 t.error = t.error or t.hint or f"exit {code}"
         except Exception as e:  # noqa: BLE001
@@ -524,7 +565,7 @@ class Steward:
                         t.files.append(f.name)
                 except OSError:
                     pass
-            if t.new and t.state != "done":
+            if t.new and t.state != "done" and not any(x is not t and x.folder == t.folder and not x.over for x in self.tasks):      # 一起干的还在里面
                 try:
                     t.folder.rmdir()          # 什么都没留下的空文件夹不要
                 except OSError:
@@ -549,9 +590,12 @@ class Steward:
             who = agents.BY_ID[t.who].name
             stuck = re.match(r"^(?:抱歉|对不起|我?(?:没法|没能|没有办法|无法|不能|没找到|没查到|做不))", t.said.strip())
             return f"{who} {'说：' if stuck else '弄好了。'}{coder.spoken(t.said, 110)}" if done else f"{who} 没弄成“{t.name}”，{self._why(t)}"
+        off = [t for t in b.tasks if t.state == "stopped"]
         last = [t for t in done if not any(t in x.after for x in b.tasks)]          # 没人等着它的，才是最后的成果
         if failed:
             return f"{b.title}没全弄成：{'、'.join(t.name for t in failed)}断了，{self._why(failed[0])}" + (f"{'、'.join(t.name for t in done)}弄好了。" if done else "")
+        if off:
+            return f"{'、'.join(t.name for t in done)}弄好了，{'、'.join(t.name for t in off)}停了没做。" + "".join(coder.spoken(t.said, 50) for t in last)
         if len(last) == 1:
             return f"{b.title}弄好了，{len(b.tasks)} 份都齐了。{coder.spoken(last[0].said, 110)}"
         return "都弄好了。" + "".join(coder.spoken(t.said, 50) for t in last)
@@ -563,7 +607,7 @@ class Steward:
         name = agents.BY_ID[t.who].name
         if t.error == "越界":
             return f"{name} 要运行命令，我没让，停掉了。"
-        if re.search(r"limit|quota|credit|额度|429", t.error, re.I):
+        if re.search(r"limit|quota|credit|额度|\b429\b", t.error, re.I):
             return f"{name} 的额度用完了，晚点再试。"
         if re.search(r"log ?in|auth|api.?key|401|403|credential", t.error, re.I):
             return f"{name} 没登录，你在终端里登录一下。"
@@ -647,6 +691,8 @@ class Steward:
         if t is None:
             return "这次没写下文件。"
         path = t.folder / t.files[-1] if len({f for x in self.last.tasks for f in x.files}) == 1 or t.after else t.folder
+        if path.suffix.lower() not in _DOCS:      # 脚本、程序双击就会运行：只打开文件夹，让他自己看
+            path = t.folder
         try:
             self.opener(str(path if path.exists() else t.folder))
         except OSError:
@@ -655,6 +701,8 @@ class Steward:
 
     def _tell(self, say: str, ask: str = "") -> None:
         with self._lock:
+            if self.waiting is not None and self.waiting[1] != "打开" and self.clock() - self.waiting[0] <= ASK_S:
+                ask = ""              # 正等他点头：他说“对”答的是那个
             self._news.append(say + ("要打开看看吗？" if ask else ""))
             if ask:
                 self.waiting = (self.clock(), ask, None)

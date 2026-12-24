@@ -80,6 +80,37 @@ def show(path: str) -> None:
         subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
+_job = None
+
+
+def leash(p) -> None:
+    """Windows：我不在了它也跟着结束（系统的“作业”）。那边关程序是直接掐掉，来不及一个个收，不拴住它会在后台接着花额度。"""
+    global _job
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Limits(ctypes.Structure):      # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [("times", ctypes.c_int64 * 2), ("flags", wintypes.DWORD), ("sizes", ctypes.c_size_t * 2), ("count", wintypes.DWORD),
+                    ("affinity", ctypes.c_size_t), ("classes", wintypes.DWORD * 2), ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+    try:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.restype = wintypes.HANDLE
+        k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        if _job is None:
+            job, lim = k.CreateJobObjectW(None, None), Limits(flags=0x2000)      # KILL_ON_JOB_CLOSE
+            if not job or not k.SetInformationJobObject(job, 9, ctypes.byref(lim), ctypes.sizeof(lim)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            _job = job
+        if not k.AssignProcessToJobObject(_job, int(p._handle)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    except (OSError, AttributeError, TypeError) as e:
+        print(f"没拴住后台的 agent：{e}", flush=True)
+
+
 def desktop_dir() -> Path:
     from desktop.explorer import known_folder
     return Path(known_folder("Desktop") or Path.home() / "Desktop")
@@ -295,6 +326,7 @@ class Coder:
                 args += ["--resume", job.session]
             p = self.popen(args, cwd=str(job.folder), env=clean_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            encoding="utf-8", errors="replace", creationflags=NOISE if os.name == "nt" else 0)
+            leash(p)
             job.proc = p
             if job.state != "running":      # 刚起来就被叫停
                 self._kill(p)

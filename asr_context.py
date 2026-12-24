@@ -79,7 +79,7 @@ class Talk:
     def words(self, now: float) -> List[str]:
         """越近的排越前。"""
         out: Dict[str, None] = {}
-        for at, ws in reversed(self._said):
+        for at, ws in reversed(tuple(self._said)):      # 另一条线程可能正在往里记
             if now - at <= KEEP_S:
                 for w in ws:
                     out.setdefault(w)
@@ -97,6 +97,11 @@ def doubts(tokens, probs) -> List[Tuple[str, float]]:
     return [(c, p) for t, p in zip(tokens, probs) for c in t if _HAN.match(c)]
 
 
+def _splits(text: str, a: int, b: int, common) -> bool:
+    """换掉这一截，会不会把旁边一个好好的词从中间切开：“加大龙虾”里换“加大龙”，“龙虾”就坏了。"""
+    return any(0 < e < len(text) and _HAN.fullmatch(text[e - 1:e + 1]) and common(text[e - 1:e + 1]) for e in (a, b))
+
+
 def settle(text: str, sure: List[Tuple[str, float]], words, table) -> str:
     """没听准的那几个字，读音和刚聊过、屏幕上写着的词对得上，就是它。两个字的要音完全一样，三个字以上允许口音上的混淆。
     听得准的不动，哪怕同音：你就是在说另一个词。"""
@@ -110,7 +115,13 @@ def settle(text: str, sure: List[Tuple[str, float]], words, table) -> str:
             continue
         for k in range(len(han) - len(w) + 1):
             at = han[k:k + len(w)]
-            if at[-1] - at[0] != len(w) - 1 or taken & set(at) or min(p for _, p in sure[k:k + len(w)]) > UNSURE:
+            if at[-1] - at[0] != len(w) - 1 or taken & set(at):
+                continue
+            # 和热词一样的那个字，把握是被热词自己拉低的，不算；听成的本来就是个词，要更没把握才换
+            low = min((p for (c, p), x in zip(sure[k:k + len(w)], w) if c != x), default=0.0)
+            if _splits(text, at[0], at[-1] + 1, heard.common_word):
+                continue
+            if low > (2 * UNSURE if heard.common_word(text[at[0]:at[-1] + 1]) else UNSURE):
                 continue
             like = [heard.same(table.get(text[i], ""), table.get(c, "")) for i, c in zip(at, w)]
             if all(like) and (sum(like) / len(w) >= 0.85 if len(w) > 2 else min(like) == 1.0):

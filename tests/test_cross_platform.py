@@ -109,7 +109,8 @@ class MainRsTest(unittest.TestCase):
         fns = rust_fns(self.src, "kill_server")
         self.assertEqual(set(fns), {"windows", "unix"})
         self.assertIn('"taskkill"', fns["windows"])
-        self.assertIn('"/T"', fns["windows"])
+        self.assertNotIn('"/T"', fns["windows"])      # 连整棵树一起掐，会把用语音打开的记事本也关掉
+        self.assertIn('"python.exe"', fns["windows"])
         self.assertIn("CREATE_NO_WINDOW", fns["windows"])
         unix = fns["unix"]
         self.assertNotIn("taskkill", unix)

@@ -166,11 +166,71 @@ fn spawn_server() {
 
 #[cfg(windows)]
 fn kill_server(pid: u32) {
-    // venv 的 python.exe 是启动器，真正的解释器是子进程，所以连进程树一起结束
-    let _ = Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+    // venv 的 python.exe 是启动器，真正的解释器、大脑都在它下面，要一起结束。
+    // 不能连整棵进程树：用语音打开的记事本、浏览器也挂在树上，会跟着没掉，没存的字就丢了
+    let all = processes();
+    let mut ours = vec![pid];
+    let mut i = 0;
+    while i < ours.len() {
+        for (id, parent, name) in &all {
+            if *parent == ours[i] && name.eq_ignore_ascii_case("python.exe") && !ours.contains(id) {
+                ours.push(*id);
+            }
+        }
+        i += 1;
+    }
+    let mut cmd = Command::new("taskkill");
+    for id in &ours {
+        cmd.args(["/PID", &id.to_string()]);
+    }
+    let _ = cmd.arg("/F").creation_flags(CREATE_NO_WINDOW).status();
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ProcessEntry {
+    size: u32,
+    usage: u32,
+    pid: u32,
+    heap: usize,
+    module: u32,
+    threads: u32,
+    parent: u32,
+    priority: i32,
+    flags: u32,
+    exe: [u16; 260],
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+    fn Process32FirstW(snapshot: isize, entry: *mut ProcessEntry) -> i32;
+    fn Process32NextW(snapshot: isize, entry: *mut ProcessEntry) -> i32;
+    fn CloseHandle(handle: isize) -> i32;
+}
+
+/// 现在开着的进程：（自己的号，谁开的它，文件名）
+#[cfg(windows)]
+fn processes() -> Vec<(u32, u32, String)> {
+    let mut out = Vec::new();
+    // SAFETY: ProcessEntry 和系统的 PROCESSENTRY32W 布局一致，全零是合法初值；句柄用完就关
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(2, 0);
+        if snap == -1 {
+            return out;
+        }
+        let mut e: ProcessEntry = std::mem::zeroed();
+        e.size = std::mem::size_of::<ProcessEntry>() as u32;
+        let mut more = Process32FirstW(snap, &mut e);
+        while more != 0 {
+            let end = e.exe.iter().position(|c| *c == 0).unwrap_or(e.exe.len());
+            out.push((e.pid, e.parent, String::from_utf16_lossy(&e.exe[..end])));
+            more = Process32NextW(snap, &mut e);
+        }
+        CloseHandle(snap);
+    }
+    out
 }
 
 #[cfg(unix)]

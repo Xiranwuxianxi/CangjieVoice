@@ -799,6 +799,21 @@ class FastVoiceBrain:
         c = self.config
         return bool(c.api_key and self.transport.warm(c.endpoint))
 
+    def rehearse(self) -> None:
+        """启动时空走一遍判断用的函数：模块和正则先载好，第一句话不用等它们。只判断，不动手，不联网。"""
+        from desktop import forms, media, office, tab_words, window_words
+        from desktop.instant import InstantRouter
+        from server import parse_voice_volume_cmd
+        plat, router, now = current_platform(), InstantRouter(), time.time()
+        for s in ("打开微信", "暂停", "把那个先放着"):
+            for judge in (parse_voice_volume_cmd, pc.parse, calc.answer, converse.route, power.parse, finder.parse, finder.parse_bare, chatting.parse,
+                          window_words.parse, window_words.pair, window_words.only_here, tab_words.nth, tab_words.wants_dedupe, forms.parse_form_utterance,
+                          media.media_intent, media.seek_intent, lambda x: office.parse(x, "word"), lambda x: reminders.parse(x, now), lambda x: router.route(x, plat, "", "")):
+                try:
+                    judge(s)
+                except Exception:  # noqa: BLE001 —— 只是预热
+                    pass
+
     def _get_desktop_runner(self):
         with self._runner_lock:  # 启动时后台先载入，用户第一句话可能同时到
             return self._load_desktop_runner()
@@ -1262,7 +1277,7 @@ class FastVoiceBrain:
                 if want is not None and (self._known_app(want.name) or self._on_screen(want.name)):
                     want = None
             if want is None:
-                near = self._front_folder() if finder.OPEN.search(text) else ""
+                near = self._front_folder() if finder.OPEN.search(text) and not finder.is_app(text) else ""
                 hit = finder.children(near, text) if near else None
                 if hit is None:
                     return None
@@ -2421,6 +2436,7 @@ class HeadStart:
         """启动后先把桌面那套东西载入好，第一句话就不用等它。"""
         if self.brain.config.desktop_enabled:
             self.brain._get_desktop_runner()
+            self.brain.rehearse()
             from desktop import apps
             apps.default_index().warm()      # 先把装了哪些软件认一遍（约 1.6 秒），第一次说“打开……”就不用等
         self.brain.warm()
@@ -2626,13 +2642,13 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         pass
     finally:
         done.set()
+        for crew in (brain.steward, brain.coder):      # 最先收：后面整理记忆要问模型，服务只等 5 秒就强关
+            if crew is not None:
+                crew.close()
         head.stop()
         brain.learn_when_idle(0.0)
         if words is not None:
             words.stop()
-        for crew in (brain.steward, brain.coder):
-            if crew is not None:
-                crew.close()
         brain.close()
         client.close()
 
@@ -2669,6 +2685,11 @@ def main(argv: Optional[List[str]] = None) -> None:
         finally:
             brain.close()
         return
+    import signal
+
+    def leave(*_) -> None:      # 服务用 SIGTERM 关我们：不接住就直接没了，派出去的 agent 会留在后台接着花额度
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, leave)
     run_loop(cfg, av_url=a.url, timeout=a.timeout)
 
 

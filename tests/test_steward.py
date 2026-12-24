@@ -324,5 +324,45 @@ class Brain(Case):
         self.assertEqual(b.coding_news(), ["弄好了。"])
 
 
+class Sturdy(Case):
+    """检查时真抓到过的毛病，一条一个。"""
+    crew = {"claude": ["claude"], "gemini": ["gemini"]}
+
+    def test_talk_about_people_is_not_for_them(self):
+        self.go = False
+        self.s.handle("让 Claude 查一下显卡行情")
+        for said in ("他取消了订单", "帮我取消它的订阅", "她停了车就过来", "他们撤资了吗", "让她别写作业了"):
+            self.s.handle(said)
+            self.assertTrue(self.s.busy, said)
+        self.assertIsNotNone(self.s.handle("别查了"))
+        self.assertFalse(self.s.busy)
+
+    def test_after_it_is_done_ordinary_words_start_nothing(self):
+        self.s.handle("让 Claude 查一下显卡行情")
+        [t.join(3) for t in threading.enumerate() if t.name == "steward"]
+        n = len(self.procs)
+        for said in ("让他明天早点来", "叫他过来吃饭", "让它静音", "让它播放下一首", "叫个人来修空调", "派两个人去机场接客户", "什么是智能体"):
+            self.assertIsNone(self.s.handle(said), said)
+        self.assertEqual(len(self.procs), n)
+
+    def test_looking_is_not_editing(self):
+        """答应给它看，不等于答应让它改。"""
+        self.assertIn("对吧", self.s.handle("让 Claude 看看 autoPost 项目有什么问题"))
+        self.s.handle("对")
+        [t.join(3) for t in threading.enumerate() if t.name == "steward"]
+        n = len(self.procs)
+        self.assertIn("要改", self.s.handle("再让它把问题都改掉"))
+        self.assertEqual(len(self.procs), n)
+
+    def test_scripts_are_never_run(self):
+        self.s.handle("让 Claude 查一下显卡行情")
+        [t.join(3) for t in threading.enumerate() if t.name == "steward"]
+        task = self.s.last.tasks[-1]
+        (task.folder / "清理.bat").write_text("echo", "utf-8")
+        task.files[:] = ["清理.bat"]
+        self.s.open_last()
+        self.assertEqual(self.opened[-1], str(task.folder))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -88,6 +88,11 @@ def _is_site(said: str) -> bool:
     return sites.find(name) is not None or apps.norm_key(name) in apps.APP_ALIAS_TABLE or bool(everyday.IN_APP.fullmatch(name))
 
 
+def is_app(text: str) -> bool:
+    """“打开微信”：说的就是软件或网站，不用去查开着的文件夹（Windows 上查一次近 1 秒）。“打开里面的微信”不算。"""
+    return _is_site(re.sub(r"[\s。.!！?？~～]+$", "", join_letters(text).strip()))
+
+
 def parse(text: str, asked: bool = False) -> Optional[Want]:
     """听出是不是要找本机的文件夹 / 文件。asked：刚在说找文件夹的事，没有“打开”两个字也算。"""
     s = re.sub(r"[\s。.!！?？~～]+$", "", join_letters(text).strip())

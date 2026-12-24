@@ -105,7 +105,14 @@ _UNFINISHED = re.compile(
     r"能不能|可不可以|(?:把|将)(?:这个|那个|它|他|她)?|打开一?个?|点一?下?那?个?|切换?到|跳到|搜索?一?下?|"
     r"发给|告诉|跟|和|在|从|向|对|的|第)$")
 # “小一点”“快点”“三点”里的“点”不是“点一下”的点：说完了，别等
-_FINISHED = re.compile(r"(?:[一有几早快晚慢大小高低多少差半零两二三四五六七八九十\d]点|点一?下|搜一?下|搜索|是的|好的|对的|真的|目的|有的|打开|不对)$")
+_FINISHED = re.compile(r"(?:[一有几早快晚慢大小高低多少差半零两二三四五六七八九十\d]点|点一?下|搜一?下|搜索|是的|好的|对的|真的|目的|有的|打开|不对|求和)$")
+
+# “打开刚才的”“关掉其他的”：多半已经说完了，少等一会儿。“打开我昨天的”后面还有话，照旧等
+_MAYBE_DONE = re.compile(r"(?:打开|点开?|播放?|关掉?|切到|选|换|看).{0,8}(?:刚才|刚刚|上面|下面|左边|右边|中间|前面|后面|旁边|其[他它]|别|剩下|多余|最新|复制|选中)的$")
+
+
+def unfinished_wait(text: str) -> float:
+    return 0.7 if _MAYBE_DONE.search(re.sub(r"[\s，,。.、…!！]+$", "", str(text or ""))) else UNFINISHED_WAIT_S
 
 
 def looks_unfinished(text: str) -> bool:
@@ -141,6 +148,8 @@ THINK_ACK_S = 0.85  # 默认承接延迟（秒）；实际取 settings.smart_ack
 # 兼容旧名：现在是话题感知兜底的通用短语池（不再是固定套话）
 THINK_ACK_PHRASES = smart_ack.GENERIC_PHRASES
 PREWARM_PHRASES = ("不客气，随时叫我。", "我在，你说。", "好的，回头聊。") + smart_ack.all_fallback_phrases()
+DIRECT_PHRASES = PREWARM_PHRASES[:3] + ("打开了。", "好了。", "弄好了。", "暂停了。", "继续播了。", "在播了。", "关掉了。", "收起来了。", "放大了。", "切过去了。",
+                                        "点开了。", "复制了。", "贴上了。", "存了。", "撤回去了。", "刷新了。")      # 直连模式常说的；它用不上承接的话
 TTS_CACHE_MAX = max(64, len(PREWARM_PHRASES) + 24)  # 短句 TTS 缓存条数（预热短语 + 常用短回复）
 ACK_SYNTH_MARGIN = 0.35  # 承接超时后再给合成留的余量（秒）
 SETTINGS_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost")
@@ -442,7 +451,7 @@ class VoiceService:
         """后台预热礼貌与思考过渡短语缓存，命中时 0ms 即时出声，不拖慢启动时间。"""
         if self.voice is None:
             return
-        for phrase in PREWARM_PHRASES:
+        for phrase in DIRECT_PHRASES if self._is_direct_mode() else PREWARM_PHRASES:
             try:
                 self._synth_piece(phrase)
             except Exception:
@@ -840,6 +849,7 @@ class VoiceService:
                     proc.kill()
                     proc.wait()
             self._brain_process = None
+            self.crew = []      # 它派的活跟着它一起停了
         self.settings.update({"brain_mode": value})
         if value == "external":
             while True:
@@ -1663,7 +1673,7 @@ class VoiceService:
                     q.put((ts2, text2))
                     break
             # 只说了半句（停顿 0.3 秒就会断句）：等一等下半句再交付；用户还在说就继续等，最多多等 6 秒
-            wait_until = min(deadline, time.time() + UNFINISHED_WAIT_S)
+            wait_until = min(deadline, time.time() + unfinished_wait(parts[-1]))
             hard_stop = min(deadline, time.time() + 6.0)
             while looks_unfinished(parts[-1]):
                 now = time.time()
@@ -1671,7 +1681,7 @@ class VoiceService:
                     break
                 try:
                     parts.append(q.get(timeout=0.1)[1] or "")
-                    wait_until = min(deadline, time.time() + UNFINISHED_WAIT_S)
+                    wait_until = min(deadline, time.time() + unfinished_wait(parts[-1]))
                 except queue.Empty:
                     continue
             text = " ".join(parts)

@@ -51,6 +51,28 @@ class Settle(unittest.TestCase):
 
 
 @unittest.skipUnless(asr_homophone.shared().load(), "没有词典")
+@unittest.skipUnless(asr_homophone.shared().load(), "没有词典")
+class LeaveOthersAlone(unittest.TestCase):
+    def fix(self, text, low, word):
+        return ctx.settle(text, sure(text, low), [word], ctx_pinyin())
+
+    def test_never_cuts_a_word_in_half(self):
+        for text, low, word in (("加大龙虾的份量", "加龙", "佳达隆"), ("北野市场在哪", "北野", "贝叶斯"), ("要零钱还是整钱", "要零", "药灵")):
+            self.assertEqual(self.fix(text, low, word), text)
+
+    def test_the_shared_character_does_not_count(self):
+        """热词会把一样的那个字的把握拉低：“期终”在场时，“期中”的“期”看着没听准，其实听准了。"""
+        self.assertEqual(self.fix("期中考试什么时候", "期", "期终"), "期中考试什么时候")
+
+    def test_still_works(self):
+        self.assertEqual(self.fix("竞电融贵不贵", "竞融", "静电容"), "静电容贵不贵")
+
+
+def ctx_pinyin():
+    import heard
+    return heard.pinyin()
+
+
 class Terms(unittest.TestCase):
     def test_picks_what_is_rare(self):
         for said, want in (("静电容键盘手感更软", "静电容"), ("你可以去法喜寺，人少很多", "法喜寺"), ("给苏晏舟的邮件已经归档", "苏晏舟"), ("布洛芬不要空腹吃", "布洛芬")):
@@ -72,6 +94,19 @@ class Remember(unittest.TestCase):
         self.assertEqual(t.words(401.0 + ctx.KEEP_S), [])
         t.clear()
         self.assertEqual(t.words(401.0), [])
+
+    def test_reading_while_another_thread_writes(self):
+        t = ctx.Talk()
+        t.note("甲", 1.0)
+        real = t._said
+
+        class Busy:
+            def __iter__(self):
+                got = list(real)
+                real.append((1.0, ["乙"]))
+                return iter(got)
+        t._said = Busy()
+        self.assertEqual(t.words(1.0), ["甲"])
 
     def test_not_too_many(self):
         t = ctx.Talk()
