@@ -234,7 +234,7 @@ class BrainTests(Case):
         b._model = lambda payload, stop=None: iter(["[写] 做一个", "能记账的网页"])
         res = b._talk("那就按刚才说的弄吧", lambda t, w, r: None, None, 0.0)
         self.assertIn("接着聊", res["reply"])
-        self.until(lambda: self.procs)
+        self.until(lambda: self.procs and self.procs[0].stdin.getvalue())
         self.assertEqual(self.procs[0].stdin.getvalue(), "做一个能记账的网页")
 
 
