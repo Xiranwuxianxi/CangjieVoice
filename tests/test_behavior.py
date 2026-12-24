@@ -123,6 +123,23 @@ class InFront(unittest.TestCase):
         b._known_app = lambda name: name == "豆包"
         self.assertEqual(b._retry_note("打开豆包", 110.0), "")
 
+    def test_closing_page_after_page(self):
+        """真实出过的错：关了一页又说一遍“关掉当前标签页”，它当成上次没关成，想了 28 秒，后面的“再关”也堵住了。"""
+        b = fast_chat.FastVoiceBrain.__new__(fast_chat.FastVoiceBrain)
+        b.config, b.clock = types.SimpleNamespace(desktop_enabled=True), lambda: 110.0
+        for said in ("关掉当前标签页", "把这个页面关掉。", "关闭这个标签页吧"):
+            b._attempts = [{"at": 100.0, "user": said, "reply": "这页关掉了。", "steps": "press cmd+w", "typed": False}]
+            self.assertEqual(b._retry_note(said, 110.0), "", said)
+            self.assertTrue(b._retry_note("没关掉", 110.0))      # 说没成的还是要想想
+        b._dial, b._ask, b._paused, b._sure, b._sure_pc = ("", 0.0), None, -1e9, None, None
+        for said in ("再关", "在关", "再关一个", "接着关"):
+            b._attempts, b._repeat = [], ("关掉当前标签页", 105.0)
+            self.assertEqual(b._dialed(said), "关掉当前标签页", said)
+            b._repeat = ("下一首", 105.0)
+            self.assertEqual(b._dialed(said), said)
+        b._repeat = ("关掉当前标签页", 105.0)
+        self.assertEqual(b._dialed("再关掉微信"), "再关掉微信")
+
 
 class OwnVoice(unittest.TestCase):
     """真实出过的错：它自己说的“有什么需要帮忙的吗？”，被记成了用户说的。"""
