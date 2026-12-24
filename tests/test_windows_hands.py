@@ -76,6 +76,14 @@ class QuietVideo(unittest.TestCase):
         page = Page(False, CAT)
         self.assertEqual((tell(page, "播放", sessions=[MediaSession("MSEdge", "Playing", "猫咪日常")])[0], page.presses), (["在播了。"], 0))
 
+    def test_said_again_while_it_plays_is_answered_not_retried(self):
+        for status, said, done in (("Playing", "播放", "在播了。"), ("Paused", "暂停", "已经停了。")):
+            page, p = Page(status == "Playing", CAT), FakePlanner(['done "MODEL"\n'])
+            r = DesktopRunner(page, planner=p, mode="drive", input_guard_ms=0)
+            r.media, r.audible = types.SimpleNamespace(disabled=False, sessions=lambda s=status: [MediaSession("MSEdge", s, "猫咪日常")]), lambda _proc: None
+            r.retry = "[他又说了一遍]"
+            self.assertEqual((r.run(said).done, page.presses, p.requests), (done, 0, []))
+
     def test_a_player_that_does_not_give_its_name(self):
         page, p = Page(True, CAT), FakePlanner([])
         r = DesktopRunner(page, planner=p, mode="drive", input_guard_ms=0)

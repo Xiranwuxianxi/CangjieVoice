@@ -1430,7 +1430,10 @@ class DesktopRunner:
         flat = lambda s: re.sub(r"[\W_]+", "", s or "").lower()      # noqa: E731
         sessions, page = self._media_sessions() or [], flat(title)
         mine = [x for x in sessions if _media_hint(proc) and _media_hint(proc) in x.app.lower()]
-        if any(flat(x.title)[:8] in page for x in mine) or self.audible(proc):
+        this = next((x for x in mine if flat(x.title)[:8] in page), None)
+        if this is not None and this.title and this.playing == (intent == "resume"):
+            return this.playing      # 已经是他要的样子：又说一遍也直说，不去试别的办法
+        if this is not None or self.audible(proc):
             return None
         if intent == "pause":
             return None if any(x.playing for x in sessions) else self._moving()
