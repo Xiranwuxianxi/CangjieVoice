@@ -68,7 +68,7 @@
 
 | | Skydive | Freefall | MiniSkydive | CangjieVoice |
 |---|---|---|---|---|
-| 能用的系统 | Mac（macOS 26 起）、Windows（10 的 2004 版起） | Mac（苹果芯片，macOS 14 起）；Windows、Linux 是预览版 | Mac 最完整；Windows、Linux、安卓是预览版 | Windows 11、Mac（苹果芯片，macOS 14 起）；Linux 能装能打开，没在真机上用过 |
+| 能用的系统 | Mac（macOS 26 起）、Windows（10 的 2004 版起） | Mac（苹果芯片，macOS 14 起）；Windows、Linux 是预览版 | Mac 最完整；Windows、Linux、安卓是预览版 | Windows 10（2004 版起）和 11、Mac（苹果芯片，macOS 14 起）；Linux 能装能打开，没在真机上用过 |
 | 价格和许可 | 不开源。要 ChatGPT Pro（每月 100 美元起）或 Business Premium 席位 | MIT，免费，模型的钱自己付 | Apache-2.0 | Apache-2.0，免费，模型的钱自己付 |
 | 用谁的模型 | OpenAI 自己的 | 自己选，也能用本机的 | 自己选 | 自己选，也能用本机的 Ollama；要看屏幕，就得选能看图的 |
 | 怎么看屏幕 | 连续视频 | 画面变了才发 | 截图发给看图模型，屏幕一直盯着 | 本机认字优先，办事时本机一直看，需要时发图或几帧 |

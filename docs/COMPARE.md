@@ -68,7 +68,7 @@ Taken from their own pages on 24 December 2026. All of them are still changing, 
 
 | | Skydive | Freefall | MiniSkydive | CangjieVoice |
 |---|---|---|---|---|
-| Systems | Mac (macOS 26 or later), Windows (10 version 2004 or later) | Mac (Apple silicon, macOS 14 or later); Windows and Linux in preview | Most complete on Mac; Windows, Linux and Android in preview | Windows 11, Mac (Apple silicon, macOS 14 or later); on Linux it installs and opens but has not been used on a real machine |
+| Systems | Mac (macOS 26 or later), Windows (10 version 2004 or later) | Mac (Apple silicon, macOS 14 or later); Windows and Linux in preview | Most complete on Mac; Windows, Linux and Android in preview | Windows 10 (version 2004 or later) and 11, Mac (Apple silicon, macOS 14 or later); on Linux it installs and opens but has not been used on a real machine |
 | Price and licence | Closed source. Needs ChatGPT Pro (from $100 a month) or a Business Premium seat | MIT, free, you pay for the model | Apache-2.0 | Apache-2.0, free, you pay for the model |
 | Whose model | OpenAI's own | Your choice, including one on your computer | Your choice | Your choice, including local Ollama; to see the screen it must accept images |
 | Seeing the screen | Continuous video | Sends when the screen changes | Watches the screen, sends screenshots to a vision model | Local text recognition first, local watching during a task, images or a few frames when needed |

@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import string
@@ -155,6 +156,14 @@ def drives() -> List[str]:
 _ALIKE = [set("bpdtegcv"), set("ahkj"), set("mn"), set("fsx"), set("iy"), set("uq")]   # 念字母时容易听混的
 
 
+def usual() -> List[str]:
+    """人平时放东西的地方。Windows 要从盘根一层层扫，慢电脑上两秒还没扫到桌面就到点了，得先看这几处。"""
+    if not sys.platform.startswith("win"):
+        return []
+    import filejobs
+    return [str(p) for p in map(filejobs.place, ("桌面", "文档", "下载")) if p.is_dir()]
+
+
 def _letters_alike(a: str, b: str) -> bool:
     diff = [(x, y) for x, y in zip(a, b) if x != y]
     return len(a) == len(b) and 2 <= len(a) <= 6 and len(diff) == 1 and any(diff[0][0] in g and diff[0][1] in g for g in _ALIKE)
@@ -244,17 +253,24 @@ def _walk(roots: Sequence[str], depth: int, files: bool, t_end: float, enough: C
 
 
 def search(want: Want, roots: Optional[Sequence[str]] = None, near: str = "", inside: str = "", depth: int = DEEPER) -> List[Hit]:
-    """按像不像、再按深浅排好。near：正开着的文件夹，里面的优先；inside：路径里要有的上级目录名。"""
+    """按像不像、再按深浅排好。先看桌面、文档、下载，再看整个盘。near：正开着的文件夹，里面的优先；inside：路径里要有的上级目录名。"""
+    first: List[str] = []
     if roots is None:
+        first = [p for p in usual() if not want.drive or p[0].upper() == want.drive]
         roots = [r for r in drives() if not want.drive or r[0].upper() == want.drive]
     if not roots:
         return []
     inside = inside or want.inside
     hits: List[Hit] = []
     t_end = time.monotonic() + BUDGET_S
-    for path, k, isd in _walk(roots, depth, want.folder is not True, t_end, lambda: any(h.score >= SURE for h in hits)):
-        if want.folder not in (None, isd):
+    sure = lambda: any(h.score >= SURE for h in hits)      # noqa: E731
+    files, seen = want.folder is not True, set()
+    near_by = ((p, k + len(Path(r).parts) - 1, d) for r in first for p, k, d in _walk([r], DEPTH, files, t_end - BUDGET_S / 2, sure))      # 最多用掉一半时间
+    for path, k, isd in itertools.chain(near_by, _walk(roots, depth, files, t_end, sure)):
+        if want.folder not in (None, isd) or path in seen:
             continue
+        if first:
+            seen.add(path)
         base = os.path.basename(path)
         if not isd:
             stem, ext = os.path.splitext(base)

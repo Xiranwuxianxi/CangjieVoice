@@ -112,6 +112,25 @@ class Searching(unittest.TestCase):
         self.assertIsNone(finder.children(opened, "打开第一个"))
 
 
+class UsualPlacesFirst(unittest.TestCase):
+    def test_desktop_is_found_even_when_the_disk_is_slow(self):
+        """云端真 Windows 上出过：桌面上就摆着的文件夹，从盘根扫了两秒还没轮到它，就说没找到。"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            desk = root / "Users" / "x" / "Desktop"
+            (desk / "四上资料").mkdir(parents=True)
+            walk, asked = finder._walk, []
+
+            def slow(roots, *a):
+                asked.append(list(roots))
+                return walk(roots, *a) if roots == [str(desk)] else iter(())      # 整个盘来不及扫
+            with mock.patch.object(finder, "usual", lambda: [str(desk)]), mock.patch.object(finder, "drives", lambda: [str(root)]):
+                with mock.patch.object(finder, "_walk", slow):
+                    self.assertEqual([h.name for h in finder.search(finder.Want(name="四上资料", folder=True))], ["四上资料"])
+                self.assertCountEqual(asked, [[str(desk)], [str(root)]])      # 整个盘还是要扫，别处也可能有
+                self.assertEqual(len(finder.search(finder.Want(name="四上资料", folder=True))), 1)      # 两遍都扫到的只算一个
+
+
 class FakeConfigBrain(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

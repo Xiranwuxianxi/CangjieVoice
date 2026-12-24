@@ -120,7 +120,7 @@ Mute, dark and light mode, keeping awake and settings pages were done on a Cloud
 | “把你自己关掉” (shut yourself down), “自我关闭” (self-close), “退出仓颉” (quit Cangjie) | Says goodbye, then quits completely |
 
 It can also turn listening off by itself: under 「声音和鼠标」 (sound and pointer) on the settings page, set 「多久没叫它，就自己关掉收音」 (turn listening off when not called for) to 10 minutes, 30 minutes or 1 hour. Unless you choose one, it keeps listening.
-Once listening is off it cannot hear you, so calling it does nothing. Click the ring to turn it back on. On a Mac the ring goes away, so click the menu bar microphone or press ⌃⌥Space.
+Once listening is off it cannot hear you, so calling it does nothing. Click the ring or press Ctrl+Alt+Space to turn it back on. On a Mac the ring goes away, so click the menu bar microphone or press ⌃⌥Space.
 Verified: Offline.
 
 ## Quick questions

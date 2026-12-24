@@ -51,7 +51,7 @@ All three let you talk and have the computer do the work, in different ways. Thi
 | | OpenAI Skydive | Freefall | CangjieVoice |
 |---|---|---|---|
 | Price | ChatGPT Pro (from $100 a month) or a Business Premium seat | Free and open source, you pay for the model | Free and open source, you pay for the model |
-| Systems | Mac, Windows | Mac; Windows and Linux in preview | Windows 11, Mac with Apple silicon; not used on a real Linux machine yet |
+| Systems | Mac, Windows | Mac; Windows and Linux in preview | Windows 10 (version 2004 or later) and 11, Mac with Apple silicon; not used on a real Linux machine yet |
 | Model | OpenAI's own | Your choice, including one on your computer | Your choice, including local Ollama |
 | Where your speech is recognised | Sound goes straight to OpenAI's model | Online by default, on-device optional | On-device by default, CPU only, recordings are not uploaded |
 | Your mouse while it works | It pauses when you move | Background mode leaves it alone | Uses the real mouse and gives way when you move |
@@ -91,7 +91,7 @@ For why it is built this way, with measurements before and after, see [Why this 
 
 ## Install
 
-It runs on **Windows 11** and on **Macs with Apple silicon** (macOS 14 or later; tried on one M1 with macOS 26.5). On Linux (Debian and Ubuntu) it installs and opens, but listening, speaking and controlling the computer have not been tried on a real machine; see [Cross-platform](docs/ADVANCED.md#cross-platform).
+It runs on **Windows 11**, on **64-bit Windows 10** (version 2004 or later) and on **Macs with Apple silicon** (macOS 14 or later; tried on one M1 with macOS 26.5). This version's Windows installer went from install to uninstall on cloud machines with Windows Server 2022 and 2025; it has not been tried on a real Windows 10 PC, so please tell us if something goes wrong. On Linux (Debian and Ubuntu) it installs and opens, but listening, speaking and controlling the computer have not been tried on a real machine; see [Cross-platform](docs/ADVANCED.md#cross-platform).
 
 ### Download an installer
 
@@ -144,7 +144,7 @@ Open `dist/CangjieVoice-macOS-arm64.dmg` and drag the app to Applications. Pytho
 
 The app is not signed with an Apple developer certificate, so macOS blocks the first launch. Allow it once with [the four steps above](#download-an-installer).
 
-On a Mac a small ring stays in front while it is listening, and goes away when you turn listening off. For the first minute after you turn listening on, it also answers “你好” (hello) and “听得到吗” (can you hear me). **⌃⌥Space** turns listening off and on; hold it to say one sentence while listening is off. The menu bar microphone does the same. When listening is off, the microphone is really released. In WeChat and QQ it fills in the message and leaves pressing Send to you.
+On a Mac a small ring stays in front while it is listening, and goes away when you turn listening off. For the first minute after you turn listening on, it also answers “你好” (hello) and “听得到吗” (can you hear me). **⌃⌥Space** turns listening off and on; hold it to say one sentence while listening is off. The menu bar microphone does the same. On Windows it is **Ctrl+Alt+Space**, and the icon at the right of the taskbar can also switch listening, open the settings and quit; there the ring stays when listening is off. When listening is off, the microphone is really released. In WeChat and QQ it fills in the message and leaves pressing Send to you.
 
 ### Windows
 
@@ -203,7 +203,7 @@ Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极�
 | Make it remember something | “记住我的导师姓周” (remember that my supervisor's surname is Zhou). To undo it, say “忘掉……” (forget …) |
 | Turn listening off | Say “别听了” (stop listening) or “你自己静音” (mute yourself), or call it first: “电脑，你先休息吧” (computer, take a rest). Clicking the ring works too. To have it turn off by itself when nobody uses it, pick 10 minutes, 30 minutes or 1 hour under 「多久没叫它，就自己关掉收音」 (turn listening off when not called for) on the settings page. By default it keeps listening |
 | Hush it | “跟你没关系” (nothing to do with you) or “你别吵” (be quiet, you). It says one line and stays quiet; listening stays on |
-| Turn listening back on | Once it is off it cannot hear you, so calling it does nothing: click the ring. On a Mac the ring goes away, so click the menu bar microphone or press ⌃⌥Space |
+| Turn listening back on | Once it is off it cannot hear you, so calling it does nothing: click the ring or press Ctrl+Alt+Space. On a Mac the ring goes away, so click the menu bar microphone or press ⌃⌥Space |
 | Ask a question | “电脑，……” (computer, …). To have it answer every sentence, change 「什么话才理」 on the settings page |
 | Type instead of talking | Expand the panel and click the keyboard icon |
 | Quit it | “把你自己关掉” (close yourself), “自我关闭” (self-close) |
