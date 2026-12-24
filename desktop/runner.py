@@ -34,7 +34,7 @@ from . import guard
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
-from . import apps, codebox, desks, heavy, notepads, sites, tab_words, window_words
+from . import apps, codebox, desks, heavy, longjob, notepads, sites, tab_words, window_words
 from .ocr import _norm as ocr_key, matches as ocr_matches
 from heard import plain
 from .apps import candidate_names, norm_key
@@ -742,6 +742,7 @@ class DesktopRunner:
         self._desk = (-1e9, "", None)   # 刚切过桌面：什么时候、往哪边、从第几个来的（数不出来是 None）
         self._shut = ""                 # 这一句里有按键、点击被系统拦下了：该跟他说的话
         self._meant, self._keys_shut = None, False      # 正请模型翻的那句；这一句里权限是不是没开
+        self.lasting = False            # 手上这件是长活
         self.asides: list = []          # 办到一半他补的话（interject.Aside）：下一轮规划时并进来
         self._rep: Optional[RunReport] = None
         self.told = ""                  # 正照着模型翻好的那句办：他的原话。算不算他点过头，只看这个
@@ -2931,6 +2932,16 @@ class DesktopRunner:
         self.remember(history, ONLY_COMMANDS, NOTE_CHARS)
         return True
 
+    def _until_moves(self, ctx: "_Ctx", most: float) -> None:
+        """长活里等下一步出来：画面动了、他又说话了、叫停了，马上回来。"""
+        grab = getattr(self.backend, "grab", None)
+        base = None if grab is None or ctx.frame.pixels is None else thumbnail_gray(ctx.frame.pixels)
+        end = time.perf_counter() + most
+        while time.perf_counter() < end and not self.cancel.is_set() and all(a.done for a in self.asides):
+            time.sleep(min(0.15, most))
+            if base is not None and float(np.mean(np.abs(thumbnail_gray(grab()) - base) > 8)) >= 0.01:
+                return
+
     def remember(self, history: List[str], line: str, limit: int = HISTORY_ITEM_CHARS) -> None:
         """滑动窗口：只留最近 max_history 条精简摘要（每条截到 HISTORY_ITEM_CHARS 字），永不无限增长。"""
         line = re.sub(r"\s+", " ", str(line)).strip()
@@ -3021,6 +3032,10 @@ class DesktopRunner:
         if page is not None:
             rep.timing["page_ms"] = round(page.ms, 1)
         rep.timing["text_first"] = why
+        self.lasting = ctx.lasting = mode.executes and longjob.lasts(text)
+        if ctx.lasting:
+            budget, text_only = max(budget, longjob.ROUNDS), False      # 走到哪一步得看着图
+        began = busy_at = time.perf_counter()
         rnd, acted_at = 0, 0.0
         no_change_streak = text_rounds = 0
         goal = self._media_goal(text, ctx.frame.process_name) if mode.executes else None
@@ -3032,6 +3047,9 @@ class DesktopRunner:
                 break
             left = ctx.time_left()
             if left <= 0:
+                break
+            if ctx.lasting and time.perf_counter() - began - ctx.waited > longjob.MOST_S:
+                rep.done = longjob.LONG_ENOUGH
                 break
             rnd += 1
             ctx.round_failed = False
@@ -3056,13 +3074,17 @@ class DesktopRunner:
             ctx.page, ctx.look = (page if round_text_only and self.text_first == "page" else None), False
             for a in [x for x in self.asides if not x.done]:
                 a.done = True
+                if ctx.lasting:
+                    self.remember(history, longjob.told(a.text), NOTE_CHARS)
+                    ctx.claims, ctx.claim_px, busy_at = 0, None, time.perf_counter()
+                    continue
                 text, rep.text = f"{text}，{a.text}", f"{rep.text}，{a.text}"
                 self.remember(history, f"[他刚刚又补了一句：「{a.text[:80]}」。这是给手上这件事加的要求，合在一起办；已经做好的别重做]", NOTE_CHARS)
             clip = self._seen_between(acted_at, history)
             acted_at = time.monotonic()
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
-                              dialogue=list(self.dialogue), scene=ctx.scene, retry="" if checking else self.retry if rnd == 1 or not self.retry else RETRY_ON, hard=bool(self.retry or pages.hard(text)), coding=code is not None or pages.about_code(text, self.retry),
+                              dialogue=list(self.dialogue), scene=ctx.scene, retry="" if checking else self.retry if rnd == 1 or not self.retry else RETRY_ON, hard=bool(self.retry or pages.hard(text)), long=ctx.lasting, coding=code is not None or pages.about_code(text, self.retry),
                               can_talk=self.can_talk, memory=self.memory, direct=not ctx.no_office,
                               page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "",
                               lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip, code=code)
@@ -3172,7 +3194,7 @@ class DesktopRunner:
                 break
             if errored:
                 self._feedback(False)
-                if reflect_errors < 2 and rnd < budget:
+                if reflect_errors < (5 if ctx.lasting else 2) and rnd < budget:
                     reflect_errors += 1
                     for r in errored:
                         self.remember(history, f"{r.command.told or r.command.to_dsl()} → error：{r.detail}")
@@ -3187,6 +3209,25 @@ class DesktopRunner:
                     self.remember(history, _scene_hint(ctx.frame))
                     continue
                 break
+            acted = [r for r in executed if r.command.verb != "wait"]
+            if acted and not (ctx.recheck and ctx.claims):
+                ctx.claims, ctx.claim_px, busy_at = 0, None, time.perf_counter()
+            if ctx.lasting and not acted and not ctx.mismatch and (ctx.claims or round_results and all(r.command.verb in ("wait", "think", "done") for r in round_results)):
+                # 眼下没有能做的：在本机盯着画面，动了、他说话了再问模型
+                if time.perf_counter() - busy_at > longjob.IDLE_S:
+                    rep.done = longjob.TIRED
+                    break
+                for line in ctx.notes + [ctx.recheck]:
+                    if line and line not in history[-3:]:
+                        self.remember(history, line, NOTE_CHARS)
+                self._until_moves(ctx, 1.0 if ctx.claims else longjob.WATCH_S)
+                self.invalidate_frame()
+                try:
+                    ctx.frame, ctx.elements = self.observe()
+                except Exception as e:
+                    rep.errors.append(f"截屏失败：{type(e).__name__}: {e}")
+                    break
+                continue
             if ctx.mismatch and rnd < budget:
                 # 要点的东西跟用户说的只差关键字：没有点下去，让它重新判断（同一个目标再次坚持则放行）
                 for r in executed:
@@ -3213,7 +3254,7 @@ class DesktopRunner:
                     self.invalidate_frame()
                     ctx.frame, ctx.elements = self.observe()
                     continue
-                if reflect_errors < 2 and rnd < budget and self._said_nothing(parser, round_results, history):
+                if reflect_errors < (5 if ctx.lasting else 2) and rnd < budget and self._said_nothing(parser, round_results, history):
                     reflect_errors += 1
                     continue
                 break
@@ -3295,15 +3336,17 @@ class DesktopRunner:
                 rep.done = "一路点完了。"
                 break
             self._feedback(decision.changed or how == "changed")
+            if ctx.lasting and (decision.changed or how == "changed"):
+                ctx.circles, ctx.flips = 0, []      # 走动了：前面兜的圈子不算了
             if decision.changed or how == "changed":      # 按钮变了个颜色、换了两个字，整张图看不出来，但它就是成了
                 no_change_streak = 0
             elif not round_text_only:
                 no_change_streak += 1
-            if no_change_streak >= STILL_ROUNDS:
+            if no_change_streak >= STILL_ROUNDS * (2 if ctx.lasting else 1):
                 if not rep.done and not rep.errors:
                     rep.errors.append("换了几种办法画面都没有变化，已停止重试")
                 break
-            if self.text_first == "page" and mode.executes and not self.retry and text_rounds < 4 and not (ctx.notes or ctx.recheck or ctx.round_failed) \
+            if self.text_first == "page" and not ctx.lasting and mode.executes and not self.retry and text_rounds < 4 and not (ctx.notes or ctx.recheck or ctx.round_failed) \
                     and (decision.changed or how == "changed") and not pages.VISUAL.search(said) and not pages.hard(said):
                 # 点完弹出了菜单、换了一页：新出来的字先在本机读好，下一轮照样不用发截图
                 was = {ocr_key(s.text) for s in page.segs} if page is not None else None
@@ -3326,6 +3369,7 @@ class DesktopRunner:
                     self.remember(history, "[纠偏提示：上一步操作后画面无变化，请改用元素表 #N 编号、快捷键或 open，避免重复点击同一位置]")
         if mode.executes and not (ctx.finished or rep.done or rep.errors or rep.stopped or rep.diverged) and all(r.status == "skipped" or r.command.verb == "wait" for r in rep.results):
             rep.done = NOTHING_DONE
+        self.lasting = False
         return ctx.finish()
 
 
@@ -3437,6 +3481,9 @@ class _Ctx:
         self.can_look = False          # 后面还有轮次可以再看一眼
         self.looked = False            # 已经为“打开 / 切换”多看过一眼
         self.first_title = frame.window_title or ""   # 这句话开始时最前面窗口的标题
+        self.lasting = False           # 长活：做到他说的终点才算完
+        self.claims = 0                # 长活里连着说了几次“做完了”，中间什么也没再做
+        self.claim_px = None           # 上次这么说时画面的样子
         self.circles = 0               # 兜圈子被拦下的次数
         self.taps: List[tuple] = []    # 点过的地方，点之前是什么样：(命令, 那一小块, 整屏抽点, 那时做到第几步)
         self.turned: List[tuple] = []  # 点完字就变了的那几个按钮（“加入”变成“移除”）：(x, y, 原来, 现在)
@@ -4188,6 +4235,18 @@ class _Ctx:
         self._add(ActionResult(cmd, "executed", "", "L0", elapsed_ms=(time.perf_counter() - t0) * 1000))
         return True
 
+    def _too_soon(self, cmd: ActionCommand) -> bool:
+        """长活说做完了：第一次不算，看了新截图还这么说、画面也没再变，才信。是在问他的，马上放行。"""
+        if re.search(r"[？?]\s*$", cmd.text or "") or self.claims >= longjob.CLAIMS:
+            return False
+        px = None if self.frame.pixels is None else self.frame.pixels[::2, ::2, 1]
+        acted = any(r.status == "executed" and r.command.is_write and r.command.verb != "wait" for r in self.rep.results[self.round_start:])
+        settled = self.claims > 0 and not acted and (px is None or self.claim_px is None or watching.same_picture(self.claim_px, px))
+        if settled:
+            return False
+        self.claims, self.claim_px = 1 if acted else self.claims + 1, None if acted else px
+        return True
+
     def _going_round(self, cmd: ActionCommand) -> bool:
         """同一步已经做过两次还要再来：在兜圈子，拦下来让它照实说；再犯就替它收场。用户说了要点几下的不算。"""
         said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
@@ -4196,6 +4255,8 @@ class _Ctx:
             return self._blocked(cmd, "这里点过、没反应，不再点同一个地方", self.r.aimer.advice(self.frame, cmd.x, cmd.y, cmd.label or ""))
         if self._undoes(cmd, said) or self._to_and_fro(cmd, said):
             return True
+        if self.lasting:
+            return False      # 每一关都要点同一个“完成”“下一步”：不算重复
         took = self.took
         if not _NO_TWICE.search(said):
             self.took = None      # 只提醒一次：它看过新截图还坚持，就让它点。点赞、收藏这类再点就取消了，坚持也不行
@@ -4676,6 +4737,10 @@ class _Ctx:
                 self._add(ActionResult(cmd, "skipped", "本轮存在未成功操作，忽略提前 done", "L0"))
                 return
             last = next((r.command.verb for r in reversed(self.rep.results) if r.status == "executed" and r.command.is_write), "")
+            if self.lasting and cmd.source == "model" and self._too_soon(cmd):
+                self.recheck = longjob.NOT_YET
+                self._add(ActionResult(cmd, "skipped", "长活，先对一遍是不是真的做完了", "L0"))
+                return
             if self.code_due:
                 self._add(ActionResult(cmd, "skipped", "刚写进去，先对着题目自查一遍", "L0"))
                 return

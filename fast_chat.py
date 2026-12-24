@@ -58,7 +58,7 @@ import reword  # noqa: E402
 import steward  # noqa: E402
 import usage  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
-from desktop import everyday  # noqa: E402
+from desktop import everyday, longjob  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
@@ -730,6 +730,9 @@ class LocalAVClient:
 class FastVoiceBrain:
     """极速语音大脑：本地 0-LLM 秒通道 + 持久化 Keep-Alive 无思考流式直连。"""
 
+    _long: Optional[Tuple[str, float]] = None      # 最近一件长活（原话, 时刻）：说“继续”就接着办它
+    _resuming = False
+
     def __init__(
         self,
         config: Optional[FastChatConfig] = None,
@@ -1152,11 +1155,12 @@ class FastVoiceBrain:
             self._stop_talk.set()
             if not text or not self._acting:
                 return
-            halt = bool(_HALT.fullmatch(text.strip()) or _CHANGE.search(text))
+            lasting = getattr(self._desktop_runner, "lasting", False) is True
+            halt = bool(_HALT.fullmatch(text.strip()) or not lasting and _CHANGE.search(text))
             # 上一句卡在网络上等回应，他又说了件明确的事：别让新的这句排队干等，马上换它
-            stuck = not halt and self.transport.waiting_s() >= STUCK_S and converse.route(text) == "act"
+            stuck = not halt and not lasting and self.transport.waiting_s() >= STUCK_S and converse.route(text) == "act"
             cancel = getattr(self._desktop_runner, "cancel", None)
-            wrong = not halt and bool(_WRONG_NOW.search(text))
+            wrong = not halt and not lasting and bool(_WRONG_NOW.search(text))
             stuck = stuck and not wrong
             if (halt or stuck or wrong) and cancel is not None:
                 self._halted = self.clock()
@@ -1165,9 +1169,13 @@ class FastVoiceBrain:
                 cancel.set()
                 self.transport.abort()
             elif cancel is not None and not settled:      # 也许是补一句，也许是另外一件事：先弄明白，手上的不停
-                threading.Thread(target=self._weigh, args=(self.asides.add(text), self._began), name="aside", daemon=True).start()
+                one = self.asides.add(text)
+                if lasting and hasattr(self._desktop_runner, "asides"):      # 长活里听到的就是口令：马上并进去，不等模型认；认出来是“停”再停
+                    one.kind = interject.ADD
+                    self._desktop_runner.asides.append(one)
+                threading.Thread(target=self._weigh, args=(one, self._began, lasting), name="aside", daemon=True).start()
 
-    def _weigh(self, one: "interject.Aside", began: float) -> None:
+    def _weigh(self, one: "interject.Aside", began: float, lasting: bool = False) -> None:
         """请模型认一下这句跟手上的事是什么关系，再决定停、并进去、还是排着。"""
         runner, stop, kind = self._desktop_runner, threading.Event(), None
         timer = threading.Timer(interject.WAIT_S, stop.set)
@@ -1191,6 +1199,10 @@ class FastVoiceBrain:
         with self._aside_lock:
             if self._began != began or not self._acting:      # 手上那件已经办完了：这句轮到它自己办
                 return
+            if lasting:
+                if kind != interject.STOP:
+                    return
+                one.done = True
             one.kind = kind or interject.NEW
             if one.kind in (interject.STOP, interject.FIX):
                 self._halted = self.clock()
@@ -2006,6 +2018,9 @@ class FastVoiceBrain:
             return m["to"]
         if self.clock() - self._paused < 1800 and _CARRY_ON.fullmatch(s):
             return "继续播放"
+        if self._long and self.clock() - self._long[1] < 1800 and longjob.GO_ON.fullmatch(s):
+            self._resuming = True
+            return self._long[0]
         last, when = self._repeat
         if last and self.clock() - when < 30 and (m := _ONCE_MORE.fullmatch(s)) and (not m["tab"] or "标签" in last) and (not m["shut"] or re.search(r"关.*页|页.*关|关.*标签|标签.*关", last)):
             self._attempts = []
@@ -2610,6 +2625,11 @@ class FastVoiceBrain:
                         elif hasattr(runner, "router"):
                             runner.router = None
                             use_planner = True
+                    if self._resuming and "initial_history" in inspect.signature(runner.run).parameters:
+                        kwargs["initial_history"] = [*(kwargs.get("initial_history") or []), longjob.RESUMED]
+                    self._resuming = False
+                    if longjob.lasts(user_text):
+                        self._long = (user_text, self.clock())
                     if self._as_told:
                         kwargs["initial_history"] = [*kwargs.get("initial_history", []), f"[他的原话是「{self._as_told[:60]}」]"] if "initial_history" in inspect.signature(runner.run).parameters else None
                         kwargs = {k: v for k, v in kwargs.items() if v is not None}

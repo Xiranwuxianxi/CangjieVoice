@@ -41,7 +41,7 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 
 import numpy as np
 
-from . import office
+from . import longjob, office
 from .protocol import ElementTable, ExecutionMode, Platform, ScreenFrame
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
@@ -121,6 +121,7 @@ class PlanRequest:
     vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
     hard: bool = False                  # 要动脑子的（写代码、改错、写文章）：让它一次写得完，第一轮先想一想
     coding: bool = False                # 写代码、改代码：只求对，不赶时间，每一轮都想够了再写
+    long: bool = False                  # 长活：一直做到他说的终点（desktop.longjob）
     code: Optional[str] = None          # 要写代码时：代码框里现在的内容（没读到是空串）；None = 不是在写代码
     clip: List[np.ndarray] = field(default_factory=list)     # 上一步之后屏幕闪过的样子（小图，从旧到新）；模型收视频才发
 
@@ -458,6 +459,8 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         if req.code:
             ctx.append(fence_untrusted("程序读出来的代码", req.code, nonce, marks=False))
         ctx.append(CODE_RULE)
+    if req.long:
+        ctx.append(longjob.RULE)
     if plat == "macos":
         ctx.append(MAC_RULE)
     if _OFFICE.search(f.process_name or ""):

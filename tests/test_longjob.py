@@ -1,0 +1,136 @@
+"""长活一直做到他说的终点：不提前收工、会等下一步、同一个“完成”每关都能点、中途的口令做完接着走、说“继续”接得上。"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+
+from desktop import longjob  # noqa: E402
+from desktop.deepseek import build_messages  # noqa: E402
+from test_interject import Brain  # noqa: E402
+
+GAME = ("请在当前网页玩「一起做海报」。点击开始按钮一次，只根据屏幕和声音操作。\n\n1. 听搭档的要求换背景。\n\n2. 拖动日月或标题。\n\n"
+        "3. 每次做完点「完成这一步」，看到最终成绩为止。")
+NEXT = 'click 900 900 "完成这一步"\n'
+
+
+class Which(unittest.TestCase):
+    def test_which_jobs_last(self):
+        for s in (GAME, "把这一页的题一直做到交卷为止", "一直点下一步直到安装完成", "把这些文件全部整理完，每一步都做完再告诉我"):
+            self.assertTrue(longjob.lasts(s), s)
+        for s in ("打开微信", "音量调到最大", "把背景换成晨光色", "一直往下滑到底", "帮我写封请假邮件，理由是发烧，明天请一天，后天回来上班，语气客气一点", "下一步", "全部关掉"):
+            self.assertFalse(longjob.lasts(s), s)
+
+    def test_go_on(self):
+        for s in ("继续", "继续做呀。", "接着做", "你继续弄吧", "继续下去", "往下做"):
+            self.assertTrue(longjob.GO_ON.fullmatch(s), s)
+        for s in ("继续播放", "继续写第三段", "往下滑", "下一步", "接着打开微信"):
+            self.assertFalse(longjob.GO_ON.fullmatch(s), s)
+
+
+class Moving(Brain):
+    """每点一下画面就变：像网页小游戏那样一关接一关。"""
+
+    def __init__(self, *rounds, answer="补", during=lambda me, n: None):
+        super().__init__(answer, *rounds, during=during)
+        import numpy as np
+        shade, real, self.done = [0], self.screen.execute, []
+
+        def execute(cmd, mode):
+            self.done.append(cmd)
+            res = real(cmd, mode)
+            if cmd.verb in ("click", "drag"):
+                shade[0] += 40
+                self.screen.pixels = np.full((self.screen.height, self.screen.width, 3), shade[0] % 250, dtype=np.uint8)
+            return res
+        self.screen.execute = execute
+        self._desktop_runner._settle = lambda *a, **k: ""      # 假屏幕一下就变好，不用等它停稳
+        p = mock.patch.object(longjob, "WATCH_S", 0.05)
+        p.start()
+        self.stop = p.stop
+
+    def did(self):
+        return [(c.verb, c.label or "") for c in self.done if c.verb != "wait"]
+
+
+class Lasting(unittest.TestCase):
+    def play(self, brain, text=GAME):
+        self.addCleanup(brain.stop)
+        out = brain.handle_turn(text, say_fn=lambda t, *_: brain.said.append(t) or {})
+        return out["reply"]
+
+    def test_the_same_button_every_round(self):
+        me = Moving(*[f'click 100 {200 + 50 * i} "色板{i}"\n{NEXT}' for i in range(5)], 'done "五关都过了，成绩出来了。"\n', 'done "五关都过了，成绩出来了。"\n')
+        self.assertEqual(self.play(me), "五关都过了，成绩出来了。")
+        self.assertEqual(sum(x == ("click", "完成这一步") for x in me.did()), 5)
+
+    def test_a_small_step_done_is_not_the_end(self):
+        me = Moving('click 100 200 "晨光"\ndone "背景换好了。"\n', NEXT, 'done "看到成绩了。"\n', 'done "看到成绩了。"\n')
+        self.assertEqual(self.play(me), "看到成绩了。")
+        self.assertIn(("click", "完成这一步"), me.did())
+        self.assertTrue(any("先别收工" in h for h in me.planner.requests[1].history))
+
+    def test_waits_for_the_next_round(self):
+        me = Moving('click 100 200 "开始"\n', *["wait 0.1\n"] * 6, NEXT, 'done "成绩出来了。"\n', 'done "成绩出来了。"\n')
+        self.assertEqual(self.play(me), "成绩出来了。")
+        self.assertIn(("click", "完成这一步"), me.did())
+
+    def test_says_so_when_nothing_happens(self):
+        with mock.patch.object(longjob, "IDLE_S", 0.3):
+            me = Moving('click 100 200 "开始"\n', *["wait 0.1\n"] * 60)
+            self.assertEqual(self.play(me), longjob.TIRED)
+
+    def test_a_question_goes_straight_to_him(self):
+        me = Moving('done "要用哪个账号？"\n', NEXT)
+        self.assertEqual(self.play(me), "要用哪个账号？")
+        self.assertEqual(me.did(), [])
+
+    def test_a_cue_is_done_and_the_job_goes_on(self):
+        for cue in ("把背景换成晨光色", "不对，换成夜晚", "标题放到底部"):
+            me = Moving('click 100 200 "开始"\n', 'click 300 300 "照口令做"\n', NEXT, 'done "成绩出来了。"\n', 'done "成绩出来了。"\n', answer="错",
+                        during=lambda me, n, cue=cue: me.interrupted(cue) if n == 1 else None)
+            self.assertEqual(self.play(me), "成绩出来了。", cue)
+            self.assertIn(("click", "完成这一步"), me.did(), cue)
+            self.assertTrue(any(cue in h and "口令" in h for h in me.planner.requests[1].history), cue)
+
+    def test_a_cue_is_not_done_again_afterwards(self):
+        me = Moving('click 100 200 "开始"\n', NEXT, 'done "成绩出来了。"\n', 'done "成绩出来了。"\n', during=lambda me, n: me.interrupted("把背景换成晨光色") if n == 1 else None)
+        self.play(me)
+        self.assertEqual(me.hear("把背景换成晨光色"), [])
+
+    def test_stop_still_stops(self):
+        for word, answer in (("停", "补"), ("行了不用弄了", "停")):
+            me = Moving('click 100 200 "开始"\n', *[NEXT] * 8, answer=answer, during=lambda me, n, w=word: me.interrupted(w) if n == 1 else None)
+            self.play(me)
+            self.assertNotIn(("click", "完成这一步"), me.did(), word)
+
+    def test_go_on_picks_it_up(self):
+        me = Moving('done "要用哪个账号？"\n', NEXT, 'done "成绩出来了。"\n', 'done "成绩出来了。"\n')
+        self.play(me)
+        self.assertEqual(me.hear("继续做呀。")[0][1], "成绩出来了。")
+        again = me.planner.requests[1]
+        self.assertIn("看到最终成绩为止", again.task)
+        self.assertTrue(any("继续" in h for h in again.history))
+
+    def test_a_short_job_is_as_quick_as_before(self):
+        me = Moving('click 100 200 "晨光"\ndone "换好了。"\n')
+        self.assertEqual(self.play(me, "把背景换成晨光色"), "换好了。")
+        self.assertEqual(len(me.planner.requests), 1)
+
+    def test_the_model_is_told(self):
+        me = Moving('done "要用哪个账号？"\n')
+        self.play(me)
+        req = me.planner.requests[0]
+        self.assertTrue(req.long)
+        text = str(build_messages(req, vision=False)[-1]["content"])
+        self.assertIn("长活", text)
+        req.long = False
+        self.assertNotIn("长活", str(build_messages(req, vision=False)[-1]["content"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
