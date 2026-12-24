@@ -12,7 +12,7 @@ fetch_python x86_64-unknown-linux-gnu ff74eb4cbfedf13968cb04545b4626bbcd1c05bf97
 BIN="${CARGO_TARGET_DIR:-app/src-tauri/target}/release/cangjievoice"
 
 PKG="$CACHE/deb"; DIR="$PKG/usr/lib/cangjievoice"; rm -rf "${CACHE:?}/deb"
-mkdir -p "$DIR" "$PKG"/{DEBIAN,usr/bin,usr/share/applications,usr/share/doc/cangjievoice}
+mkdir -p "$DIR" "$PKG"/{DEBIAN,usr/bin,usr/share/applications,usr/share/metainfo,usr/share/doc/cangjievoice}
 cp "$BIN" "$DIR/"; ln -s ../lib/cangjievoice/cangjievoice "$PKG/usr/bin/cangjievoice"
 cp -R "$CACHE/python" "$DIR/python"
 # 用不上的不带
@@ -33,6 +33,30 @@ Comment[zh_CN]=用说话操作电脑
 Exec=cangjievoice
 Icon=cangjievoice
 Categories=Utility;Accessibility;
+Keywords=voice;speech;assistant;语音;助手;说话;仓颉;
+StartupNotify=true
+D
+# 软件中心里显示的名字和介绍
+cat > "$PKG/usr/share/metainfo/io.github.xiranwuxianxi.CangjieVoice.metainfo.xml" <<D
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.xiranwuxianxi.CangjieVoice</id>
+  <name>CangjieVoice</name>
+  <name xml:lang="zh_CN">CangjieVoice 仓颉</name>
+  <summary>Control your computer by talking to it</summary>
+  <summary xml:lang="zh_CN">用说话操作电脑</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <description>
+    <p>Say what you want done and it does it. Listening and speaking happen on your own computer. The first launch downloads about 270 MB of speech models and takes you through the setup.</p>
+    <p xml:lang="zh_CN">想做什么，直接说，它替你做。听和说都在自己的电脑上完成。第一次打开会下载约 270 MB 的语音模型，再一步一步带你弄好。</p>
+  </description>
+  <launchable type="desktop-id">cangjievoice.desktop</launchable>
+  <url type="homepage">https://github.com/Xiranwuxianxi/CangjieVoice</url>
+  <developer id="io.github.xiranwuxianxi"><name>CangjieVoice contributors</name></developer>
+  <content_rating type="oars-1.1"/>
+  <releases><release version="${VERSION:-0.0.0}" date="$(date -u +%F)"/></releases>
+</component>
 D
 cat > "$PKG/DEBIAN/control" <<D
 Package: cangjievoice
@@ -47,8 +71,12 @@ Section: utils
 Priority: optional
 Homepage: https://github.com/Xiranwuxianxi/CangjieVoice
 Description: Control your computer by talking to it
- Speech recognition and speech synthesis run locally. The speech models
- (about 270 MB) are downloaded on first launch.
+ Say what you want done and it does it. Speech recognition and speech
+ synthesis run locally. The speech models (about 270 MB) are downloaded on
+ first launch.
+ .
+ 用说话操作电脑。听和说都在自己的电脑上完成。第一次打开会下载约 270 MB 的
+ 语音模型，再一步一步带你弄好。
 D
 # 正开着的话，换之前先退出（悬浮窗，和它拉起的语音服务）
 printf '#!/bin/sh\npkill -x cangjievoice || true\npkill -f "^/usr/lib/cangjievoice/" || true\n' > "$PKG/DEBIAN/prerm"; chmod 755 "$PKG/DEBIAN/prerm"
