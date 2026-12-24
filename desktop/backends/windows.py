@@ -754,6 +754,36 @@ class WindowsBackend(DesktopBackend):
         except Exception:
             return False
 
+    def desks(self):
+        """系统把有哪些虚拟桌面、现在在哪个记在注册表里，一个 16 字节。从没开过第二个时有这一项、里面没有名单，就是只有一个。
+        现在在哪个：Windows 11 跟名单记在一起，Windows 10 按登录会话另记一处。"""
+        import winreg
+        top = r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+
+        def read(where: str, name: str) -> Optional[bytes]:
+            """没有这一项是 None，有这一项、没有这个值是空的。"""
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, top + where + r"\VirtualDesktops") as k:
+                    try:
+                        return bytes(winreg.QueryValueEx(k, name)[0] or b"")
+                    except (OSError, TypeError, ValueError):
+                        return b""
+            except OSError:
+                return None
+
+        all_ = read("", "VirtualDesktopIDs")
+        if all_ is None:
+            return None
+        ids = [all_[i:i + 16] for i in range(0, len(all_) - 15, 16)]
+        if len(ids) < 2:
+            return 0, [True]
+        now = read("", "CurrentVirtualDesktop")
+        if not now:
+            session = ctypes.c_ulong()
+            if self.w.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(session)):
+                now = read(rf"\SessionInfo\{session.value}", "CurrentVirtualDesktop")
+        return (ids.index(now), [True] * len(ids)) if now in ids else None
+
     def scene(self) -> Optional[Scene]:
         u = self.w.user32
         fg = int(self._target_foreground_hwnd() or 0)

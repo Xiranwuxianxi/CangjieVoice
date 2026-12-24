@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Sequence, Tuple
 
-from . import ocr
+from . import heavy, ocr
 
 BUY_TEXT = re.compile(r"购买|立即买|马上买|去买单|下单|结算|付款|支付|提交订单|确认订单|buynow|checkout|placeorder|paynow", re.I)
 _NOT_BUTTON = re.compile(r"人付款|人购买|人下单|已付款|已购买|购买过|购买记录|购买须知|支付宝|付款方式|支付方式|货到付款|购买数量|购买力")
@@ -104,12 +104,59 @@ def named_button(text: str) -> Optional[str]:
     return m.group(1).strip()
 
 
+_TALK = re.compile(r"^(?:你好|您好|谢谢|多谢|好的?|好了|对|对的|是的?|不是|不对|不用|不要|可以|行|没事|没有|哈哈+|嗯+|哦+|啊+|喂|在吗|再见|拜拜|晚安|早上好|真的|当然|算了|随便|等等|等一下|继续|停|停下|加油|辛苦了|知道了|明白了?|ok|okay|yes|no|hi|hello|thanks?|thank you|bye|yeah|well|right|sure|please|sorry)$", re.I)
+_ASKS = re.compile(r"[吗呢吧嘛么？?]$|什么|怎么|为什么|哪|谁|多少|几[点个号]|是不是|有没有|能不能|要不要")
+_AROUND = re.compile(r"^(?:(?:那个|这个|就是|就|看看?|我要看?|我想看?|来个?|去|到|进)[，,\s]*)+(?=.{2})|(?:那个|这个|这里|那里|这边|那边)?(?:按钮|选项|图标|这个|那个|那栏|这栏|那一?[栏项条页])?[吧啊呀哦呗，,。.！!\s]*$")
+
+_CHAT = re.compile(r"^(?:你|那|来|先|再|就)*(?:([说讲聊谈想试听看问猜])(?:一|了)?\1看|([讲聊谈想试听看问猜])(?:一|了)?\2)$")      # “说说看”“试试”：是在聊，不是名字
+_DO = (r"(?:下载|收藏|保存|复制|粘贴|剪切|打印|翻译|播放|分享|转发|编辑|修改|上传|安装|搜索|查找|解释|总结|概括|分析|朗读|关注|点赞|评论|回复|添加|截图|放大|缩小|download|save|copy|print|translate|play|share|edit|open|like|follow)")
+_DO_THIS = re.compile(rf"^{_DO}\s*(?:这个|那个)$|^这个{_DO}$", re.I)      # “下载这个”：是要对眼前这个动手，不是有样东西叫“下载”。“下载那个按钮”才是
+
+
 def bare_label(text: str) -> Optional[str]:
-    """只念了名字没说“点”：“观看历史。”。屏幕上恰好有一个就写着这几个字才会去点。"""
-    m = re.fullmatch(r"([\u4e00-\u9fff]{3,8})[。.\s]*", str(text or "").strip())
-    if m is None or re.search(r"[的了吗呢吧啊呀嘛我你他她]|什么|怎么|没|不|好|谢|可以|知道|感觉|觉得", m[1]) or _VAGUE.search(m[1]) or BUY_TEXT.search(m[1]):
+    """只念了名字没说“点”：“观看历史”“Problems”“五年级上册那个”。是不是真有这么个东西由调用的人去对，对上了才点。"""
+    s = str(text or "").rsplit("当前用户要求：", 1)[-1].strip()
+    said = re.sub(r"[吧啊呀哦呗，,。.！!\s]+$", "", s)
+    if _CHAT.match(said) or _DO_THIS.match(said):
         return None
-    return m[1]
+    s = _AROUND.sub("", _AROUND.sub("", s)).strip(" “”\"'「」《》")
+    n = ocr._norm(s)
+    if not 2 <= len(n) <= 24 or re.search(r"[，,。；;！!？?\n]", s) or n.isdigit() or _TALK.fullmatch(s) or _ASKS.search(s) or heavy.kinds(s):      # 点错了收不回来的，光念名字不算让它点
+        return None
+    if re.search(r"把|帮我|给我|让|留着|然后|一下|关了|关掉|打开|切到|不要", s):      # 是一句吩咐，不是名字
+        return None
+    if re.match(r"^(?:我|你|他|她|它|咱|大家|帮|把|给|让|请|别|不|没|再|往|向|第[一二两三四五六七八九十\d])", s) and len(n) < 6:
+        return None
+    return s
+
+
+def called(segs, name: str, box: Optional[ocr.Box] = None, elements=()) -> Tuple[Optional[Tuple[int, int, str]], int]:
+    """屏幕上叫这个名字的那一处 → ((x, y, 上面写的字) 或 None, 有几处像)。先要一模一样的，再要唯一一条标题里带着这几个字的，
+    最后要唯一一处读音一样的。分不出是哪一处就不点。"""
+    from . import phonetic
+    n = ocr._norm(name)
+    inside = lambda x, y: box is None or box[0] <= x < box[2] and box[1] <= y < box[3]      # noqa: E731
+    own = [e for e in elements if e.enabled and e.role.lower() in _PRESSED and ocr._norm(e.name) == n and inside(*e.center)]
+    if len(own) == 1:
+        return (*own[0].center, own[0].name), 1
+    here = [s for s in segs if inside(*s.center)]
+    same = [s for s in here if ocr._norm(s.text) == n]
+    if len(same) != 1 and own:      # 有好几个：系统说得清哪些能点，落在上面的唯一一处才算
+        same = [s for s in same if any(e.contains(*s.center) for e in own)]
+    if same:
+        return ((*same[0].center, same[0].text), 1) if len(same) == 1 else (None, len(same))
+    if len(own) > 1:
+        return None, len(own)
+    if len(n) >= (3 if _HAN.search(n) else 4):
+        for ok in (lambda t: n in ocr._norm(t), lambda t: len(ocr._norm(t)) <= 2 * len(n) + 2 and phonetic.score(n, ocr._norm(t)) >= 0.95):
+            some = [s for s in here if ok(s.text)]
+            if some:
+                return ((*some[0].center, some[0].text), 1) if len(some) == 1 else (None, len(some))
+    return None, 0
+
+
+_HAN = re.compile(r"[\u4e00-\u9fff]")
+_PRESSED = frozenset(("button", "link", "hyperlink", "menuitem", "tab", "tabitem", "radio", "radiobutton", "checkbox", "listitem", "treeitem", "splitbutton"))
 
 
 _SORT = re.compile(r"(?:帮我|给我|请|你|就|那|再|，|,|\s)*(?:把|按照?|以|用|根据)?(?:商品|它们|这些)?(?:的)?(销量|价格|价钱|综合|最新|时间|评分|好评|人气|热度|播放量?|信用|距离)(?:来)?"

@@ -668,3 +668,33 @@ talk|none|退出江湖|N
 talk|none|输入输出是什么意思|N
 talk|none|按你的想法来|N
 talk|none|写上名字有用吗|N
+# ==== short 省着说：切桌面、只念名字
+short|none|滑到左边的那个床桌面去。|key:(?:win\+)?ctrl\+left$
+short|web|滑到左边的桌面|key:(?:win\+)?ctrl\+left$
+short|web|切到右边那个桌面|key:(?:win\+)?ctrl\+right$
+short|web|往右滑一个桌面|key:(?:win\+)?ctrl\+right$
+short|none|下个桌面|key:(?:win\+)?ctrl\+right$
+short|web|上一个桌面|key:(?:win\+)?ctrl\+left$
+short|web|左边桌面|key:(?:win\+)?ctrl\+left$
+short|web|第一个桌面|key:(?:win\+)?ctrl\+left$
+short|web|切到桌面二|key:(?:win\+)?ctrl\+right$
+short|web|最后一个桌面|key:(?:win\+)?ctrl\+right$
+short|web|三指左滑|key:(?:win\+)?ctrl\+right$
+short|web|三指往右滑一下|key:(?:win\+)?ctrl\+left$
+short|web|换个桌面|key:(?:win\+)?ctrl\+right$
+short|web|到左边桌面去|key:(?:win\+)?ctrl\+left$
+short|web|隔壁桌面|key:(?:win\+)?ctrl\+right$
+short|none|微信|(?:open:|win:go ).*微信
+short|web|微信。|(?:open:|win:go ).*微信
+short|web|微信那个|(?:open:|win:go ).*微信
+short|none|计算器|open:.*计算器
+short|web|网易云|open:网易云
+short|none|QQ|open:QQ
+short|web|剪映|open:剪映
+short|web|到顶部去|key:
+short|web|去顶部|key:
+short|web|到最上面|key:
+short|web|到底部去|key:
+short|web|回到最上面去|key:
+short|none|蓝牙设置|pc:page 蓝牙
+short|web|声音设置|pc:page 声音

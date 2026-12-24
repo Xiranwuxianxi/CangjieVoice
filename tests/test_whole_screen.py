@@ -269,10 +269,19 @@ class SceneTests(unittest.TestCase):
 
     def test_planner_switches_window_and_failure_is_not_hidden(self):
         b = DeskFake()
-        rep, _ = run(b, "看看语雀", 'go W3\ndone "出来了。"')
-        self.assertEqual((b.ops, rep.done), ([("go", "小记 · 语雀")], "出来了。"))
-        rep, _ = run(DeskFake(works=False), "看看语雀", 'go W3\ndone "出来了。"', 'done "没切过去。"')
+        said = "看看语雀里记了些东西的那个窗口"      # 说得绕，本机对不上名字，得模型来切
+        rep, planner = run(b, said, 'go W3\ndone "出来了。"')
+        self.assertEqual((b.ops, rep.done, len(planner.requests)), ([("go", "小记 · 语雀")], "出来了。", 1))
+        rep, _ = run(DeskFake(works=False), said, 'go W3\ndone "出来了。"', 'done "没切过去。"')
         self.assertEqual(rep.done, "没切过去。")
+
+    def test_bare_name_switches_window_and_failure_is_not_hidden(self):
+        """光念名字，本机就切；没切成不许说到了，接着交给看着屏幕的。"""
+        b = DeskFake()
+        rep, planner = run(b, "看看语雀")
+        self.assertEqual((b.ops, rep.done, planner.requests), ([("go", "小记 · 语雀")], "到前面了。", []))
+        rep, planner = run(DeskFake(works=False), "看看语雀", 'go W3\ndone "出来了。"', 'done "没切过去。"')
+        self.assertEqual((rep.done, len(planner.requests)), ("没切过去。", 2))
 
     def test_dry_run_does_not_touch_windows(self):
         b = DeskFake()

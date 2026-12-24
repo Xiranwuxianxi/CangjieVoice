@@ -27,6 +27,20 @@ Common apps that are not installed all have a web page to go to. Word, Excel and
 Short names work too: “PS”, “PR”, “AE”, “闹钟” (alarm clock). “打开第三页” (open page three), “打开考研群” (open the postgraduate exam group chat) and “切到二班那个表” (switch to the Class 2 sheet) refer to things in the app in front of you, so they are not treated as app names to look up.
 Verified: the choice between app and website was checked on a real machine with the apps installed there; the tests include offline cases.
 
+## Saying less is fine
+
+| You can say | How it works |
+|---|---|
+| “观看历史” (watch history), “作业本那个” (the homework one) | Just the name, no “点击” (click) needed. If only one button or title in front of you has that name, it clicks it; in a folder window it opens it |
+| “微信” (WeChat), “浏览器” (browser) | An installed app, an open window or tab, or a known website: switches to it or opens it |
+| “蓝牙设置” (Bluetooth settings) | Goes straight to that page in system settings |
+| “滑到旁边那个桌子上” (slide to that table next door), “声音有点吵” (the sound is a bit loud) | A short phrase the local rules do not understand is first turned into one clear command by the model, then done locally |
+
+If several places carry the name, it does not just click one: it looks more closely first, and asks if it cannot tell them apart. Names that cannot be undone, such as 删除 (delete), 发送 (send), 确认 (confirm), 退出登录 (log out) and 付款 (pay), are not clicked from the name alone; say “点击某某” (click …) in full.
+For a minute and a half after you last used it, the name of an app, a website or something in front of you needs no wake word.
+It asks you only when the model is unsure too. If the model thinks it has to look at the screen, or has not answered within 1.6 seconds, it works by looking at the screen instead. The model may not add closing, deleting, sending or paying that you did not say. This step sends your phrase, the last few exchanges and the names of the windows and buttons in front of you to the model you connected.
+Verified: Offline, not yet tried on a real machine. On 2026-12-24, 46 made-up phrases were tried with qwen3.8-flash and 42 were understood correctly, with a median of about 0.8 seconds. That covers only turning the phrase into a command, not carrying it out.
+
 ## Searching
 
 | You can say | How it works |
@@ -62,8 +76,12 @@ Verified: pause, resume, jump and next song were done in Chrome on a real machin
 | “把窗口居中” (center the window), “窗口挪到左上角” (move it to the top left), “窗口调大一点” (a bit bigger), “窗口全屏” (full screen), “窗口移到另一个屏幕” (move it to the other screen) | Places the window directly and checks it |
 | “左右分屏” (split the screen), “把微信放左边文档放右边” (WeChat on the left, the document on the right) | Puts two windows side by side |
 | “把其他窗口都收起来” (minimize the other windows), “退出微信” (quit WeChat) | Leaves only the current one (say “都放回来”, put them all back, to undo it); quits normally, so an app with unsaved work asks by itself |
+| “滑到左边的桌面” (slide to the desktop on the left), “下一个桌面” (next desktop), “第二个桌面” (the second desktop), “最后一个桌面” (the last desktop) | Switches, then checks that the desktop really changed. At the end of the row it says there is none further that way |
+| “三指左滑” (three-finger swipe left) | Same as the trackpad gesture: fingers go left, so you land on the desktop to the right |
+| Right after switching: “再往左” (further left), “切回来” (switch back) | Moves one more; moves one back |
 
-Verified: minimizing, switching and tabs are Real machine. Centering, corners, resizing, side by side and minimizing the others were done on a Cloud machine (Windows and Linux). Full screen and the other screen are Offline.
+Verified: minimizing, switching and tabs are Real machine. Centering, corners, resizing, side by side and minimizing the others were done on a Cloud machine (Windows and Linux). Full screen, the other screen and switching desktops are Offline.
+It can count the desktops on Mac, on Windows, and on Linux X11 with `wmctrl` installed. Where it cannot, “下一个桌面” just presses the keys once and cannot be checked, and “第二个桌面” is done by looking at the screen.
 On Linux this needs an X11 desktop with `wmctrl` installed. Wayland does not let programs place other windows, so it falls back to looking at the screen.
 
 ## The computer itself
@@ -362,6 +380,7 @@ If you say “字体改成黑体” (change the font to SimHei) with no text sel
 - Pop-ups that need administrator approval: Windows does not let ordinary programs click them.
 - Multiple monitors: when it looks at the screen it only sees the main one, but it can move windows to the other screen.
 - Switches the system does not let programs change: it opens that page and leaves the last click to you.
+- A Mac without the Accessibility permission: the system blocks clicking and switching desktops. It says so and tells you to turn on CangjieVoice under System Settings › Privacy & Security › Accessibility, instead of trying again and again.
 
 ## Adding a new one
 

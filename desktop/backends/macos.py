@@ -656,6 +656,21 @@ class MacOSBackend(DesktopBackend):
 
         return self._until(lambda: window_words.landed(op, want, old, n.box_of(el)), 1.0)
 
+    def desks(self):
+        n = native()
+        try:
+            return n.spaces() if n is not None else None
+        except Exception:      # 没有公开的接口，哪天系统改了就当数不出来
+            return None
+
+    def shut_out(self) -> str:
+        n = native()
+        return "" if n is None or n.trusted() else "还没有“辅助功能”权限，按键和点击都被系统拦着。在系统设置、隐私与安全性、辅助功能里，把 CangjieVoice 打开就行。"
+
+    def desks_off(self) -> str:
+        n = native()
+        return "" if n is None or n.desk_keys_on() else "系统里切换桌面的快捷键关着。在系统设置、键盘、键盘快捷键、调度中心里打开，我就能切了。"
+
     def pull_into_view(self) -> bool:
         n = native()
         if n is None:

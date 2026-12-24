@@ -488,7 +488,7 @@ class VoiceService:
         self.used_at = time.monotonic()      # 上次有人用它：说话、打字、办事、回话
         self.muted = self.quiet_turn = False
         self.mic_lock = threading.Lock()
-        self.gate = attention.Gate(in_chat=attention.chat_in_front, own=parse_voice_volume_cmd)      # 听到的话是不是对电脑说的
+        self.gate = attention.Gate(in_chat=attention.chat_in_front, own=parse_voice_volume_cmd, seen=lambda: self.seen)      # 听到的话是不是对电脑说的
         self.mode = "vad"  # vad=自动断句；ptt=按住说话
         self.ptt_buf: list[np.ndarray] | None = None
         self.interrupt = threading.Event()
@@ -533,6 +533,7 @@ class VoiceService:
         self.typed = ""                # 刚打进来、还没交出去的那句
         self.writing: tuple = ("", 0.0)      # (正往哪个软件里记, 从什么时候起)
         self.talk = asr_context.Talk()
+        self.seen = attention.Seen()   # 眼前的窗口、标签页、按钮、写着的字：他光念一个名字时用来对，只留在内存里
         self.screen_words: tuple = ()  # 直连大脑报来的屏幕上的名字，帮识别选对字
         self.asr_errors = 0
         self.voice = None
@@ -2003,6 +2004,9 @@ class VoiceService:
             words = value if isinstance(value, list) else []
             self.screen_words = tuple(w.strip() for w in words[:200] if isinstance(w, str) and 2 <= len(w.strip()) <= 40)
             return {"ok": True, "words": len(self.screen_words)}
+        if action == "seen":
+            self.seen = attention.Seen(value, words=lambda: self.screen_words)
+            return {"ok": True}
         if action == "mute":
             self.set_listening(False)
         elif action == "unmute":

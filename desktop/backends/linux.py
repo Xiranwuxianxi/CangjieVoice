@@ -494,6 +494,30 @@ class LinuxBackend(DesktopBackend):
         except (OSError, BackendUnavailable, subprocess.SubprocessError):
             return ""
 
+    def desks(self):
+        if self.session != "x11" or not which("wmctrl"):
+            return None
+        try:
+            rows = [r.split() for r in self._wm("-d").splitlines() if r.strip()]
+        except (OSError, BackendUnavailable, subprocess.SubprocessError):
+            return None
+        now = [i for i, r in enumerate(rows) if len(r) > 1 and r[1] == "*"]
+        return (now[0], [True] * len(rows)) if now else None
+
+    def desk_to(self, index: int) -> bool:
+        """各家桌面切换的快捷键都不一样（有的干脆没设），wmctrl 直接点名去哪个。"""
+        there = self.desks()
+        if there is None or not 0 <= index < len(there[1]):
+            return False
+        try:
+            self._wm("-s", str(index))
+        except (OSError, BackendUnavailable, subprocess.SubprocessError):
+            return False
+        return any((self.desks() or (-1,))[0] == index or time.sleep(0.05) for _ in range(20))
+
+    def can_overview(self) -> bool:
+        return False      # win+tab 在 GNOME、Cinnamon 上是换软件，没有一个各家都认的键
+
     def scene(self) -> Optional[Scene]:
         if self.session != "x11" or not which("wmctrl"):
             return None

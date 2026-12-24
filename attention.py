@@ -141,15 +141,27 @@ def only_confused(said: str) -> bool:
     return _HUH.search(str(said or "").strip()) is not None
 
 
-def front_process() -> str:
-    """最前面是哪个软件；查不了返回空串。"""
+def _front() -> tuple:
+    """(最前面窗口的标题, 软件)；查不了都是空串。"""
     try:
         from desktop import backends
         global _front_backend
         _front_backend = _front_backend or backends.create_backend()
-        return _front_backend.foreground_info()[1] or ""
+        with backends.tidy():
+            title, proc = _front_backend.foreground_info()[:2]
+        return title or "", proc or ""
     except Exception:  # noqa: BLE001
-        return ""
+        return "", ""
+
+
+def front_process() -> str:
+    """最前面是哪个软件；查不了返回空串。"""
+    return _front()[1]
+
+
+def front_title() -> str:
+    """最前面那个窗口的标题；查不了返回空串。"""
+    return _front()[0]
 
 
 def chat_in_front() -> bool:
@@ -210,6 +222,61 @@ def score(s: str, model: Optional[Dict[str, float]] = None) -> Optional[float]:
     return model.get("", 0.0) + sum(model.get(k, 0.0) for k in features(s))
 
 
+def _a_desk(s: str, lately: bool = False) -> bool:
+    from desktop import desks
+    return desks.parse(s, lately) is not None
+
+
+def _to_a_desk(s: str, lately: bool = False) -> bool:
+    """这句是真的换到别的桌面去，不是看看都开着什么。"""
+    from desktop import desks
+    return (desks.parse(s, lately) or ("overview",))[0] not in ("overview", "windows")
+
+
+_flat = lambda t: re.sub(r"[\W_]+", "", str(t)).lower()      # noqa: E731
+_same_title = lambda t: re.sub(r"[\W\d_]+", "", str(t)).lower()      # noqa: E731 —— 未读数、播放时间一直在变，不算换了窗口
+
+
+class Seen:
+    """眼前有哪些名字，只在内存里。窗口、标签页、按钮的名字（names）说半截也算；页面上写着的字（lines）要整行都对上：
+    字幕、聊天记录里什么词都有，说半截也算的话，旁边随便一句话都成了名字。
+
+    value 是大脑报来的：{"names": […], "lines": […], "title": 这些字是哪个窗口里的}；只给一串字的当成 lines，
+    名字就用 words()（帮识别选字的那一份）。换了窗口，lines 就不算数了；不知道是哪个窗口的，过 KEEP_S 作废。"""
+    KEEP_S = 90.0      # 跟 NAME_S 一样长：隔得更久，光念名字本来也不理了
+
+    def __init__(self, value=(), words: Callable[[], object] = tuple, clock: Callable[[], float] = time.monotonic, front: Callable[[], str] = lambda: front_title()):
+        apart = isinstance(value, dict)
+        clean = lambda xs: tuple(x for x in (_flat(w[:40]) for w in (xs if isinstance(xs, (list, tuple)) else ())[:500] if isinstance(w, str)) if len(x) >= 2)
+        self.names = clean(value.get("names")) if apart else None
+        self.lines = frozenset(clean(value.get("lines") if apart else value))
+        self.title = _same_title(value.get("title") or "") if apart else ""
+        self.words, self.clock, self.front, self.at = words, clock, front, clock()
+
+    def has(self, name: str) -> bool:
+        n = _flat(name)
+        if len(n) < 2:
+            return False
+        names = self.names if self.names is not None else tuple(map(_flat, self.words()))
+        if any(n == w or len(n) >= 3 and n in w for w in names):
+            return True
+        if n not in self.lines:
+            return False
+        now = _same_title(self.front()) if self.title else ""      # 对上了才去看一眼最前面是谁
+        return now == self.title if now else self.clock() - self.at < self.KEEP_S
+
+
+def _a_name(s: str, seen=()) -> bool:
+    """整句就是一个名字：装得上名号的软件、网站，或者眼前正写着的窗口、标签页、按钮。seen：一份 Seen，或者一串窗口、标签页、按钮的名字。"""
+    from desktop import apps, sites, spot
+    name = spot.bare_label(s)
+    if name is None:
+        return False
+    if apps.norm_key(name) in apps.APP_ALIAS_TABLE or sites.find(name) is not None:
+        return True
+    return (seen if isinstance(seen, Seen) else Seen({"names": list(seen)})).has(name)
+
+
 def _parsed(s: str) -> str:
     """现成的口令解析器认得整句的，就是口令。返回是哪一类；都不认得返回空串。"""
     import pc
@@ -223,6 +290,8 @@ def _parsed(s: str) -> str:
         return "power"
     if window_words.parse(s) is not None:
         return "window"
+    if _a_desk(s):
+        return "desk"
     if "提醒" in s and reminders.parse(s) is not None or re.search(r"(?:点|后).{0,3}叫我", s) and reminders.parse(s) is not None:
         return "remind"
     if everyday.find(s.lower(), ("web", "files", "office", "word", "sheet", "ppt", "text")) is not None:
@@ -264,6 +333,8 @@ def _exact(s: str) -> str:
         return "remind"
     if _OF_PC.match(t):
         return "lookup"
+    if _a_desk(t):
+        return "desk"
     return _parsed(t) if len(t) <= 14 and not re.search(r"怎么|为什么|错误|就是|让它|一点[^儿]", t) else ""
 
 
@@ -273,15 +344,24 @@ def _alike(a: str, b: str) -> bool:
     return min(len(a), len(b)) >= 3 and SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.7
 
 
+NAME_S = 90.0       # 他明明白白吩咐过一句，这么久以内，光念一个眼前就有的名字也算叫它点
+DESK_S = 20.0       # 刚切过桌面这么久以内，“左边那个”“再往左”说的是桌面（跟办事那边记的一样长）
+
+
 class Gate:
     """一句话进来，判断要不要理。clock 可注入，方便离线测试。"""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic, in_chat: Callable[[], bool] = lambda: False, own: Callable[[str], object] = lambda s: None):
+    def __init__(self, clock: Callable[[], float] = time.monotonic, in_chat: Callable[[], bool] = lambda: False, own: Callable[[str], object] = lambda s: None,
+                 seen: Callable[[], object] = tuple):
+        self.seen = seen              # 眼前有哪些名字（窗口、标签页、按钮）
         self.own = own                # 说的是不是它自己（“你声音小一点”）
         self.clock, self.in_chat = clock, in_chat      # in_chat：最前面是不是聊天软件（“跟他说……”要看这个）
         self.acted_at = -1e9          # 最近一次放行
         self.replied_at = -1e9        # 它最近一次说完话
         self.sure = True              # 最近放行的那句有没有把握
+        self.sure_at = -1e9           # 最近一次有把握的吩咐，或它办完那件事说完话
+        self.surely = False           # 最近放行的那句，放行时就有把握（sure 会因为办成了事改成 True，这个不会）
+        self.desk = False             # 最近放行的那句是在切桌面
         self.asked = False            # 它最后那句是不是在问
         self.open_ask = False         # 问的是“要说什么”这种，答什么都行
         self.called_at = -1e9         # 最近一次点名叫它
@@ -296,17 +376,26 @@ class Gate:
         """正跟它打着交道：刚让它做过事，或它刚说过话。"""
         return self.clock() - max(self.acted_at, self.replied_at) < within
 
+    def _on_desks(self) -> bool:
+        """上一句就是在切桌面，而且刚切完。"""
+        return self.desk and self.clock() - self.acted_at < DESK_S
+
     def opened(self) -> None:
         """收音刚打开。"""
         self.opened_at = self.clock()
 
     def took(self, text: str, sure: bool = True) -> None:
-        self.sure = sure
+        self.desk = _to_a_desk(text, self._on_desks())      # 要先看上一句是不是在切桌面，再记这一句的时刻
+        self.sure = self.surely = sure
         self.acted_at, self.asked, self.open_ask, self.tail = self.clock(), False, False, (-1e9, "")
+        if sure:
+            self.sure_at = self.acted_at
         self.half = text if _GLUED.search(_END.sub("", text)) else ""
 
     def replied(self, said: str) -> None:
         self.replied_at = self.clock()
+        if self.surely and self.replied_at - self.acted_at < 300:
+            self.sure_at = self.replied_at
         s = str(said or "").strip()
         self.sure = self.sure or not only_confused(s)      # 真办成了事，说明就是对它说的
         # 没把握的一句引出来的反问不算数：不然旁边随便一句话都成了“回答”，越接越远
@@ -370,6 +459,10 @@ class Gate:
                 return Verdict(True, "own", raw)
             if kind := _exact(s):
                 return Verdict(True, kind, raw, sure=False)
+            if self._on_desks() and _a_desk(s, True):      # 刚切过桌面，“再往左”“切回来”
+                return Verdict(True, "desk", raw, sure=False)
+        if not got.ok and now - self.sure_at < NAME_S and not noise and len(s) <= 24 and _a_name(s, self.seen()):
+            return Verdict(True, "name", raw, sure=False)
         return got
 
     def weigh(self, s: str, raw: str, v: Verdict) -> Verdict:

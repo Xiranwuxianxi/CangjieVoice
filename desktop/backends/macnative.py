@@ -286,6 +286,40 @@ def _app_windows(app) -> list:
     return got
 
 
+_SPACES: dict = {}
+
+
+def spaces() -> Optional[Tuple[int, List[bool]]]:
+    """调度中心里从左到右有哪些桌面、现在在哪个：(第几个，每个是不是普通桌面)。系统没有公开的接口，读不到就返回 None。"""
+    if not _SPACES:
+        import objc
+        from Foundation import NSBundle      # 不用 objc.loadBundle：它会把全部类翻一遍，第一次要等一秒
+        kit, got = NSBundle.bundleWithPath_("/System/Library/PrivateFrameworks/SkyLight.framework"), {}
+        if kit is None or not kit.load():
+            return None
+        objc.loadBundleFunctions(kit, got, [("CGSMainConnectionID", b"i"), ("CGSGetActiveSpace", b"Qi"),
+                                            ("CGSCopyManagedDisplaySpaces", b"@i", "", {"retval": {"already_retained": True}})])      # Copy 来的归我们放，不说明就一直漏
+        _SPACES.update(got)
+    if len(_SPACES) < 3:
+        return None
+    from . import tidy
+    with tidy():      # 切一次要连着看好多眼，临时对象看完就还
+        me = _SPACES["CGSMainConnectionID"]()
+        now = int(_SPACES["CGSGetActiveSpace"](me))
+        for screen in _SPACES["CGSCopyManagedDisplaySpaces"](me) or ():      # 每块屏幕各有一排
+            row = [(int(s.get("ManagedSpaceID") or 0), int(s.get("type") or 0) == 0) for s in screen.get("Spaces") or ()]
+            if now in [i for i, _ in row]:
+                return [i for i, _ in row].index(now), [plain for _, plain in row]
+    return None
+
+
+def desk_keys_on() -> bool:
+    """系统设置里“向左 / 向右移动一个空间”的快捷键是不是开着（没动过就是开着）。"""
+    from Foundation import NSUserDefaults
+    keys = (NSUserDefaults.standardUserDefaults().persistentDomainForName_("com.apple.symbolichotkeys") or {}).get("AppleSymbolicHotKeys") or {}
+    return all(bool((keys.get(k) or {}).get("enabled", True)) for k in ("79", "81"))
+
+
 def windows(limit: int = 24) -> List[Win]:
     """全部软件的窗口，最上面的在前，收进程序坞的在后。"""
     order = onscreen_windows()

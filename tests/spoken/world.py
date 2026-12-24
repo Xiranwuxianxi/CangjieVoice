@@ -111,6 +111,9 @@ class Screen(FakeBackend):
     @window_title.setter
     def window_title(self, v): pass
 
+    at_desk, all_desks = 1, [True, False, True]      # 现在在中间那个全屏的；左右各一个普通桌面
+    def desks(self): return self.at_desk, self.all_desks
+
     def front_hwnd(self):
         w = self.top()
         return w["hwnd"] if w else 0
@@ -185,6 +188,8 @@ class Screen(FakeBackend):
             if w: self.buf[w["hwnd"]] = self.buf.get(w["hwnd"], "") + (cmd.text or "")
         else:
             k = re.sub(r"^press ", "", cmd.to_dsl()); self.ev.append("key:" + k)
+            if k in ("ctrl+left", "win+ctrl+left"): self.at_desk = max(0, self.at_desk - 1)
+            if k in ("ctrl+right", "win+ctrl+right"): self.at_desk = min(2, self.at_desk + 1)
             w = self.top()
             if w and k in ("ctrl+n", "cmd+n") and re.search(r"notepad|TextEdit|Notes", w["proc"]): self.add(w["proc"], "无标题 - 记事本" if self.plat == "win" else "未命名")
             elif w and k in ("ctrl+a", "cmd+a"): w["all"] = True; return "ok"

@@ -165,9 +165,29 @@ class RunTests(unittest.TestCase):
         self.assertIsNone(p.requests[0].vision)
 
     def test_opening_what_he_said_ends_there(self):
+        for said, asked, told in (("看看洗洁精", 0, "打开了「雕牌超效洗洁精」。"), ("给我看看洗洁精", 1, "打开了。")):      # 光念名字，屏幕上只有一处：本机点；模型点开的，也不再问第二遍
+            s = Screen()
+            r, p = runner(s, f'click {90 * 1000 // W} {750 * 1000 // H} "雕牌超效洗洁精"\n')
+            self.assertEqual((r.run(said).done, len(p.requests), len(s.log)), (told, asked, 1), said)
+
+    def test_trouble_after_the_click_is_not_success(self):
+        """点完换了页，可换来的是报错、登录框：不说打开了，交给看着屏幕的。"""
+        for came in ([line("页面不存在", 500, 300)], [line("扫码登录", 500, 300), line("忘记密码", 500, 360)]):
+            s = Screen()
+            r, p = runner(s, 'done "没打开，页面不在了。"\n')
+            first, s.read = s.read, lambda px, box=None, scale=1, s=s, came=came: came if s.window_title == "商品详情" else first(px, box, scale)
+            self.assertEqual((r.run("洗洁精").done, len(s.log), len(p.requests)), ("没打开，页面不在了。", 1, 1))
+
+    def test_a_bare_name_does_not_wait_for_slow_reading(self):
+        """只念了个名字，页面还没认完、认得又慢：等一小会儿就往下走。"""
         s = Screen()
-        r, p = runner(s, f'click {90 * 1000 // W} {750 * 1000 // H} "雕牌超效洗洁精"\n')
-        self.assertEqual((r.run("看看洗洁精").done, len(p.requests)), ("打开了。", 1))
+        r, p = runner(s, 'done "好。"\n')
+        r.page, first = None, s.read
+        s.read = lambda *a: time.sleep(2.0) or first(*a)
+        t = time.perf_counter()
+        r.run("观看历史")
+        self.assertLess(time.perf_counter() - t, 1.6)
+        self.assertEqual((s.log, len(p.requests)), ([], 1))
 
     def test_touching_the_mouse_keeps_the_picture(self):
         s = Screen()

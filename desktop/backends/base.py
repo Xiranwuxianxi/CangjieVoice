@@ -551,6 +551,22 @@ class DesktopBackend(abc.ABC):
         """op = go / minimize / maximize / restore / left / right / close，和 window_words 里摆窗口的那些；返回是否真的生效。"""
         raise BackendUnavailable(f"{self.name} 后端不支持窗口切换")
 
+    def shut_out(self) -> str:
+        """系统还不让按键、点鼠标时（权限没开），这里返回该跟用户说的一句话；能用就是空串。"""
+        return ""
+
+    def desks(self) -> Optional[Tuple[int, List[bool]]]:
+        """虚拟桌面：(现在是第几个，从 0 数；从左到右每一个是不是普通桌面，全屏软件自己占的那种是 False)。数不出来返回 None。"""
+        return None
+
+    def desk_to(self, index: int) -> bool:
+        """不靠快捷键，直接去第 index 个虚拟桌面（跟 desks() 一样从 0 数），核对过真到了才返回 True。做不到返回 False，换按键去切。"""
+        return False
+
+    def can_overview(self) -> bool:
+        """有没有一个快捷键能把开着的窗口全摊开来看（调度中心、任务视图）。没有就别按：按了会切到别的软件去。"""
+        return True
+
     def pull_into_view(self) -> bool:
         """最前面的窗口有一大截在屏幕外时把它挪进来；挪了返回 True。"""
         return False

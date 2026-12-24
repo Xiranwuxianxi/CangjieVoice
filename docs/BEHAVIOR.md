@@ -156,3 +156,19 @@ Tests: `test_sturdy.Causes.test_says_what_is_really_wrong` `test_sturdy.Sound.te
 ### 36. Quitting closes only itself
 When it quits or updates, windows opened by voice stay open; agents it sent out stop with it and do not keep using quota in the background.
 Tests: `test_cross_platform.MainRsTest.test_kill_per_platform`
+
+### 37. A desktop switch counts only when it happened
+Where the desktops can be counted, count them, switch, then check that the desktop really changed. At the end of the row, say there is none further; never say it got there. Right after a switch, “再往左” (further left) and “切回来” (switch back) mean desktops.
+Tests: `test_short.Desks.test_counts_and_checks` `test_short.Desks.test_at_the_edge_it_says_so`
+
+### 38. Just the name is enough
+A button, title or tab on screen, an open window, an installed app, a known website, a settings page: saying its name means the user wants it, no “点击” (click) needed. If several places carry the name, do not click blindly. Names that cannot be undone, such as delete, send, confirm, log out and pay, are not clicked from the name alone.
+Tests: `test_short.Names.test_just_the_name_is_enough` `test_short.Names.test_heavy_buttons_need_a_verb`
+
+### 39. Not understood? Ask the model before asking the user
+A short phrase the local rules do not know is first turned into one clear command by the model, then done locally; ask the user only when the model is unsure too. The model may not add closing, deleting, sending or paying that the user did not say.
+Tests: `test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth`
+
+### 40. Missing a permission? Say so
+On a Mac without the Accessibility permission, the system blocks keys and clicks: say that this is what is missing and where to turn it on, instead of trying again and again.
+Tests: `test_short.Access.test_says_permission_is_missing`

@@ -140,3 +140,6 @@ code|none|写一个贪吃蛇小游戏=>不写了|*;code: / crew:
 talk|none|打开微信=>我今天好累啊|*;N
 talk|bili|暂停=>我去接个电话|*;N
 talk|word|把微信关了=>他怎么还不回我|*;N
+short|web|切到右边的桌面=>切回来|key:(?:win\+)?ctrl\+right$;key:(?:win\+)?ctrl\+left$
+short|web|切到左边的桌面=>再往右|key:(?:win\+)?ctrl\+left$;key:(?:win\+)?ctrl\+right$
+short|web|打开微信=>浏览器|*;(?:win:go|open:|tab:go)

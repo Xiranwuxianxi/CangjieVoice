@@ -159,7 +159,7 @@ class InstantRouter:
         if re.fullmatch(r"(?:最小化窗口|窗口最小化)", low):
             return InstantMatch("minimize-window", ["press win+down" if not mac else "press cmd+m"])
 
-        if re.fullmatch(r"(?:我(?:要|想))?(?:显示|回到?|返回|看看?)桌面|(?:把)?(?:所有|全部)(?:的)?窗口(?:都|全部?)?(?:最小化|收起来)|(?:把)?窗口(?:都|全部?|全都)(?:给我)?(?:最小化|收起来|收了)|最小化(?:所有|全部)(?:的)?窗口|show desktop", low):
+        if re.fullmatch(r"(?:帮我|给我)?(?:我(?:要|想))?(?:显示|回到?|返回|看看?|切换?到|换到|切回到?)桌面(?:去|上去?|吧)?|(?:把)?(?:所有|全部)(?:的)?窗口(?:都|全部?)?(?:最小化|收起来)|(?:把)?窗口(?:都|全部?|全都)(?:给我)?(?:最小化|收起来|收了)|最小化(?:所有|全部)(?:的)?窗口|show desktop", low):
             return InstantMatch("show-desktop", ["press win+d" if not mac else "press f11"])
 
         # 整台电脑的音量（说明了是“电脑 / 系统”的；没说明的是调助手自己的声音）
@@ -218,9 +218,9 @@ class InstantRouter:
         if m:
             d = {"下": "down", "上": "up"}.get(m.group(1) or "", m.group(2))
             return InstantMatch("scroll-" + d, [f"scroll {d} 15"])
-        if re.fullmatch(r"(?:滚|回|跳|翻|拉|滑|划)(?:动)?到(?:最)?(?:顶部?|顶端|顶上|开头|最?上面|最上边)(?:去)?|(?:scroll to |go to )?(?:the )?top", low):
+        if re.fullmatch(r"(?:直接)?(?:滚|回|跳|翻|拉|滑|划|去|到)?(?:动)?(?:到|去)?(?:页面|网页)?(?:的)?(?:最)?(?:顶部|(?<=[到去])顶|顶端|顶上|开头|最上面|最上边|(?<=[到去])上面)(?:去)?|(?:scroll to |go to )?(?:the )?top", low):
             return InstantMatch("scroll-top", [f"press {'cmd+up' if mac else 'ctrl+home'}"])
-        if re.fullmatch(r"(?:滚|回|跳|翻|拉|滑|划)(?:动)?到(?:最)?(?:底部?|底端|底下|结尾|最?下面|最下边)|(?:scroll to |go to )?(?:the )?bottom", low):
+        if re.fullmatch(r"(?:直接)?(?:滚|回|跳|翻|拉|滑|划|去|到)?(?:动)?(?:到|去)?(?:页面|网页)?(?:的)?(?:最)?(?:底部|(?<=[到去])底|底端|(?<=[到去最])底下|结尾|最下面|最下边|(?<=[到去])下面)(?:去)?|(?:scroll to |go to )?(?:the )?bottom", low):
             return InstantMatch("scroll-bottom", [f"press {'cmd+down' if mac else 'ctrl+end'}"])
 
         # 翻页

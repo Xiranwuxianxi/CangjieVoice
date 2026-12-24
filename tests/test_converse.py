@@ -132,6 +132,13 @@ class TalkTests(unittest.TestCase):
         self.assertEqual((res["reply"], res.get("talk")), ("我觉得可以。", True))
         self.assertTrue("已经处理过了" in str(b.sent[0]["messages"][-1]["content"]))
 
+    def test_plain_question_does_not_wait_for_rewording(self):
+        """明摆着在问的，不先绕去翻成口令；客气地吩咐（结尾也是吗、呢、好不好）照样翻。"""
+        for said in ("那个事情成不成呢", "这个方案行不行", "这个题难不难"):
+            self.assertFalse(fast_chat.reword.worth(said), said)
+        for said in ("能帮我切过去吗", "声音能不能小点呢", "换个桌面好不好", "那个问题帮我解决行不行"):
+            self.assertTrue(fast_chat.reword.worth(said), said)
+
     def test_open_then_tell(self):
         b = Brain("里面有甲乙丙。", runner=planner_runner('open "计算器"\n', 'done "打开了。"'))
         self.assertEqual(b.turn("帮我打开计算器，然后看看里面都有什么")["reply"], "里面有甲乙丙。")

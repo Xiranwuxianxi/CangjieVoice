@@ -238,3 +238,15 @@ scroll|web|再翻翻旧账|N
 scroll|web|换行吗|N / key:
 scroll|note|换个行业|N
 scroll|note|换一行|key:
+# ---- 听着像名字、像切桌面，其实不是
+short|web|好的|N / M
+short|web|谢谢|N / M
+short|web|你好|N / M
+short|web|知道了|N / M
+short|web|删除|N / M
+short|web|发送|N / M
+short|web|确认|N / M
+short|web|桌面壁纸怎么换|N / M
+short|web|左边的桌面图标太多了|N / M
+short|web|不用切桌面|N / M
+short|web|昨天那个微信|N / M

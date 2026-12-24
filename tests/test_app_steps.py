@@ -107,10 +107,11 @@ class OneTapTests(unittest.TestCase):
 
     def test_next_moves_one_step(self):
         eps = {f"e{i}": [("下一集", 100, 700), (f"正在播放第{i}集", 40, 40), ("评论", 300, 700)] for i in range(1, 5)}
-        s = App(eps, {(f"e{i}", "下一集"): f"e{i + 1}" for i in range(1, 4)}, proc="tabbit.exe", title="狂飙", start="e1")
-        r, p = runner(s, *[at("下一集", 100, 700)] * 3)
-        r.run("下一集")
-        self.assertEqual((s.state, len(p.requests)), ("e2", 1))
+        for said, asked in (("下一集", 0), ("帮我放下一集", 1)):      # 屏幕上就写着“下一集”：本机直接点；说得长一点，模型一直想点也只走一步
+            s = App(eps, {(f"e{i}", "下一集"): f"e{i + 1}" for i in range(1, 4)}, proc="tabbit.exe", title="狂飙", start="e1")
+            r, p = runner(s, *[at("下一集", 100, 700)] * 3)
+            r.run(said)
+            self.assertEqual((s.state, len(s.clicks()), len(p.requests)), ("e2", 1, asked), said)
 
     def test_which_words_mean_one_tap(self):
         for t in ("下一集", "上一张", "切到下一页", "帮我放下一个视频吧", "下一题。"):
