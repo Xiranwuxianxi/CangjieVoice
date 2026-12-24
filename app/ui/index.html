@@ -306,7 +306,7 @@ function render() {
   if (!$("cap").dataset.kind && $("cap").textContent !== say) {
     caption("", say);
     if (say === IDLE_CAP && !(st.crew || []).length) $("steps").innerHTML = EXAMPLES;
-    showPicks(MAC && /模型|差“/.test(say) ? [{ label: "去弄好", do: "fix" }] : []);      // 差权限、差模型：点一下就到引导页
+    showPicks(window.__TAURI__ && /模型|差“/.test(say) ? [{ label: "去弄好", do: "fix" }] : []);      // 差权限、差模型：点一下就到引导页
   }
   card.classList.toggle("busy", s === "thinking" || s === "speaking");
   if (st.pending && s !== "offline") t += ` · 还有 ${st.pending} 句`;
@@ -323,6 +323,7 @@ function render() {
 const LINGER = 5000, PEEK = 1800, RAISE = 3000;
 let shown = false, hideAt = 0, raisedAt = -1e9, wasMuted = null, wasUp = false;
 const shell = (cmd, args) => MAC ? window.__TAURI__.core.invoke(cmd, args).catch(() => {}) : Promise.resolve();
+const page = (cmd, name) => window.__TAURI__ ? window.__TAURI__.core.invoke(cmd, { name }).catch(() => {}) : Promise.resolve();      // 引导窗口：三个系统都是自己的窗口
 function peek(ms) {
   hideAt = Math.max(hideAt, performance.now() + ms);
   if (!shown || performance.now() - raisedAt > 1000) { shown = true; raisedAt = performance.now(); shell("appear"); }      // 露着也再叫一次：换了桌面、被系统收过，自己是不知道的
@@ -358,7 +359,7 @@ if (MAC) {
   });
 }
 let working = false;      // 正在办一件事：不收
-if (MAC) $("status").onclick = () => { if (st.state === "setup" || /模型|差“/.test(st.limit || "")) shell("open_page", { name: "welcome" }); };      // 说还差什么的那行字：点一下就到引导
+if (window.__TAURI__) $("status").onclick = () => { if (st.state === "setup" || /模型|差“/.test(st.limit || "")) page("open_page", "welcome"); };      // 说还差什么的那行字：点一下就到引导
 
 function renderBrainMode() {
   const mode = st.brain_mode === "external" ? "external" : "direct";
@@ -704,7 +705,7 @@ function connect() {
         renderHist(); break;
       case "level": if (st.state === "listening")
         faceLevel = Math.min(e.rms * 9, 1); return;      // 一秒十次，只管圆环的动静：别的都没变，不用重画整块界面
-      case "guide_done": if (MAC) shell("close_page", { name: "welcome" }); caption("tip", "直接说话就行"); present(); break;      // 引导页点了“开始用”：换到这里来
+      case "guide_done": page("close_page", "welcome"); caption("tip", "直接说话就行"); present(); break;      // 引导页点了“开始用”：换到这里来
       case "ask_name":      // 名字没听准：打开打字框，请他写一遍
         caption("tip", `“${e.heard}”准确怎么写？`); $("txt").placeholder = "打在这里，按回车";
         (window.__TAURI__ ? present() : Promise.resolve()).then(() => { holdAt = performance.now() + 60000; setTyping(true); }); break;
@@ -759,7 +760,7 @@ function showPicks(list) {
   $("picks").replaceChildren(...(list || []).map((c) => {
     const b = document.createElement("button"); b.type = "button"; b.textContent = b.title = c.label;
     b.onclick = async () => {
-      if (c.do === "fix") { shell("open_page", { name: "welcome" }); return; }
+      if (c.do === "fix") { page("open_page", "welcome"); return; }
       if (c.do === "type") { showPicks(); setTyping(true); return; }
       if (c.do === "mine") { showPicks(); openBy === "pin" ? caption("tip", "你来，弄好了直接接着说") : collapse(); return; }
       b.disabled = true;

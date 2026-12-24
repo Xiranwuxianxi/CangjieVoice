@@ -13,6 +13,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, MessageReceiver, Sel};
 use objc2::msg_send;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use super::pages::ask;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -57,16 +58,6 @@ fn post(action: &'static str, value: &'static str) {
     if let Ok(tx) = tx.lock() {
         let _ = tx.send((action, value));
     }
-}
-
-/// 问语音服务一件事；没起来、没答上来就是 None
-fn ask(path: &str, wait: u64) -> Option<serde_json::Value> {
-    let mut s = TcpStream::connect_timeout(&super::addr(), Duration::from_millis(500)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(wait))).ok()?;
-    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", super::PORT).ok()?;
-    let mut got = String::new();
-    s.read_to_string(&mut got).ok()?;
-    serde_json::from_str(got.split_once("\r\n\r\n")?.1).ok()
 }
 
 fn ns_window(window: &WebviewWindow) -> Option<&AnyObject> {

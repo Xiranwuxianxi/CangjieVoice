@@ -20,6 +20,7 @@ mod mac;
 mod glass_linux;
 #[cfg(windows)]
 mod glass_win;
+mod pages;
 
 #[cfg(not(target_os = "macos"))]
 use tauri::Manager;
@@ -204,6 +205,7 @@ fn spawn_server() -> Option<std::process::Child> {
         .stdout(out)
         .stderr(err);
     if let Some(d) = &data {
+        cmd.env("AV_GREETED", "1"); // 引导由这边开成自己的窗口，不用服务再去开浏览器
         cmd.env("AV_DATA_DIR", d).env("PYTHONDONTWRITEBYTECODE", "1").env("PYTHONNOUSERSITE", "1");
         cmd.env_remove("PYTHONHOME").env_remove("PYTHONPATH");
     }
@@ -373,7 +375,32 @@ fn pointer_inside(window: WebviewWindow) -> Result<bool, String> {
     Ok(dx >= 0.0 && dy >= 0.0 && dx < f64::from(s.width) && dy < f64::from(s.height))
 }
 
+#[cfg(windows)]
+#[link(name = "user32")]
+extern "system" {
+    fn MessageBoxW(hwnd: isize, text: *const u16, title: *const u16, kind: u32) -> i32;
+}
+
+/// 少了微软的 WebView2，一个窗口都画不出来：说清楚，再打开微软的下载页。不说的话，双击完什么都不发生
+#[cfg(windows)]
+fn need_webview() -> bool {
+    if tauri::webview_version().is_ok() {
+        return false;
+    }
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (text, title) = (wide("这台电脑少一个微软的组件（WebView2），CangjieVoice 的窗口画不出来。\n\n点“确定”，会打开微软的下载页。装好它，再打开 CangjieVoice。"), wide("CangjieVoice"));
+    // SAFETY: 两个字符串都以 0 结尾，调用期间一直活着；1 = 确定和取消
+    if unsafe { MessageBoxW(0, text.as_ptr(), title.as_ptr(), 0x40 | 1) } == 1 {
+        let _ = Command::new("explorer.exe").arg("https://developer.microsoft.com/microsoft-edge/webview2/").status();
+    }
+    true
+}
+
 fn main() {
+    #[cfg(windows)]
+    if need_webview() {
+        return;
+    }
     #[cfg(target_os = "linux")]
     glass_linux::wait_for_desktop();
     let app = tauri::Builder::default()
@@ -387,6 +414,8 @@ fn main() {
                 let _ = w.show();
                 let _ = w.set_focus();
             }
+            #[cfg(not(target_os = "macos"))]
+            pages::reopen(app);
         }))
         .invoke_handler(tauri::generate_handler![
             place,
@@ -401,12 +430,17 @@ fn main() {
             #[cfg(target_os = "macos")]
             mac::open_page,
             #[cfg(target_os = "macos")]
-            mac::close_page
+            mac::close_page,
+            #[cfg(not(target_os = "macos"))]
+            pages::open_page,
+            #[cfg(not(target_os = "macos"))]
+            pages::close_page
         ])
         .setup(|_app| {
             #[cfg(target_os = "macos")]
             mac::setup(_app)?;
             std::thread::spawn(keep_server);
+            pages::greet(_app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

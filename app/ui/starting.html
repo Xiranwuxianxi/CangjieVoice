@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>欢迎使用 CangjieVoice</title>
+<style>
+  :root { --text: #062b36; --dim: #4f6470; --line: #dce7ec; --main: #00748a; color-scheme: light; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 15px/1.6 -apple-system, "Segoe UI Variable Text", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif; color: var(--text); background: #fff; padding: 36px 40px; max-width: 680px; margin: auto; }
+  h1 { font-size: 26px; line-height: 1.3; margin-bottom: 6px; } p { color: var(--dim); } p + p { margin-top: 8px; }
+  .bar { height: 6px; border-radius: 3px; background: var(--line); margin: 22px 0 16px; overflow: hidden; } .bar i { display: block; height: 100%; width: 30%; border-radius: 3px; background: var(--main); animation: go 1.6s ease-in-out infinite; }
+  @keyframes go { from { transform: translateX(-100%); } to { transform: translateX(333%); } }
+  @media (prefers-color-scheme: dark) { :root { --text: #eaf6f9; --dim: #a9bfc8; --line: #2a3d46; --main: #0a8298; color-scheme: dark; } body { background: #111c21; } }
+  @media (prefers-reduced-motion: reduce) { .bar i { animation: none; width: 100%; opacity: .5; } }
+</style>
+</head>
+<body>
+<h1>正在打开 CangjieVoice</h1>
+<p id="say" role="status">第一次打开慢一点，一般十几秒。准备好了，这里会自己换成下一步。</p>
+<div class="bar" aria-hidden="true"><i></i></div>
+<p id="more"></p>
+<script>
+const put = (id, t) => { document.getElementById(id).textContent = t; };
+// 悬浮窗那边等久了会来叫：taken 端口被别的程序占着，slow 服务还没起来
+function why(what) {
+  if (what === "taken") { put("say", "有别的程序占着它要用的位置（端口 8765），所以打不开。"); put("more", "把那个程序关掉就好，不用重开这里。不知道是哪个，就重启一下电脑，再打开 CangjieVoice。"); return; }
+  put("say", "比平时久一点，还在打开。"); put("more", "多半是杀毒软件在检查刚装好的文件，等它查完就好。超过三分钟还是这样，就重启一下电脑，再打开 CangjieVoice。");
+}
+</script>
+</body>
+</html>
