@@ -123,7 +123,7 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
     "控制面板": {"win32": ("control",)},
     "截图工具": {"win32": ("SnippingTool", "截图工具")},
     "文件夹": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin")},
-    **{k: {"darwin": ("Finder",), "win32": ("explorer",)} for k in ("finder", "访达")},
+    **{k: {"darwin": ("Finder",), "win32": ("explorer",), "linux": ("nautilus",)} for k in ("finder", "访达")},
     "arke": {"win32": ("Arke", "arke")},
     "arke文件管理器": {"win32": ("Arke", "arke")},
     "任务管理器": {"win32": ("taskmgr",), "darwin": ("Activity Monitor",), "linux": ("gnome-system-monitor", "ksysguard")},
