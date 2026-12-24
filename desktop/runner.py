@@ -304,6 +304,9 @@ _N_CN = r"[两俩二三四五六七八九十百几\d]"
 _ON_PURPOSE = re.compile(rf"来回|反复|轮流|轮着|一直|连续|不停|连点|{_N_CN}+\s*[次遍下回]")      # 他自己要来回点的
 # 要好几份（“加五份”，不是“第五个”）：加了一件提示一闪就没，画面跟没加一样，再点是对的
 _SOME = re.compile(rf"(?:加|减|来|要|买|点|按|翻|添|调)[^，。,.第]{{0,8}}{_N_CN}\s*[份个件瓶杯包张只盒斤箱袋颗本双页级格档]|多[点加按来买]|再[点加按来]")
+# 要挑几样：“挑两件”“选三个”。“第三个”不是
+_HOW_MANY = re.compile(r"(?:挑|选|勾|加|拿)[^，。,.第]{0,5}?([两二三四五六七八九2-9])\s*[个件样张本门首双支款]")
+_MANY = "零一二三四五六七八九0123456789"
 # 本来就要一下一下点过去的按钮
 _STEPS = re.compile(r"[+＋\-－−>＞<＜›‹]|(?:下|上|后|前)一?(?:页|步|张|章|节|题|个|条|月|天|周|级)|加|减|增加|减少|更多")
 _NO_TWICE = re.compile(_TAP.pattern + r"|收藏|投(?:一?个|两个)?币|(?:视频|语音)(?:电话|通话)|打(?:一?个|一下)?(?:视频|电话|语音)")
@@ -3276,6 +3279,7 @@ class _Ctx:
         self.turned: List[tuple] = []  # 点完字就变了的那几个按钮（“加入”变成“移除”）：(x, y, 原来, 现在)
         self.undone: List[tuple] = []  # 其中又要去点、已经拦过一次的
         self.unticked = False          # 装之前，他不要的那几样已经让它核对过一次
+        self.counted = False           # 要两件只点上一件，已经提醒过一次
         self.flips: List[str] = []     # 点了又取消、来回点的那几个，已经提醒过一次
         self.page = None               # 这一轮没给截图、只给了这份页面分析
         self.look = False              # 文字不够用，要看截图
@@ -3551,6 +3555,29 @@ class _Ctx:
         words = " ".join(str(getattr(x, "text", x)) for x in self._read(box))
         return len({m.group(0) for m in _LOGIN_WALL.finditer(words)}) >= 2
 
+    def _too_few(self) -> str:
+        """“挑两件加进去”，手上只点上了一件就说都好了：数一数点过几处、哪几处又点回去了，不够就让它看图补上。只提醒一次。
+
+        只管点一下变一个样的按钮（“加入”变“移除”），别的数不准，不猜。真实出过的错：只加了台灯，说“台灯加雨伞都加进去了”。"""
+        said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
+        want = _HOW_MANY.search(said)
+        done = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait"]
+        if want is None or self.counted or not self.can_look or not self.turned or any(c.verb not in ("click", "scroll", "move") or c.verb == "click" and not c.has_point for c in done):
+            return ""
+        spots: List[list] = []      # [x, y, 点了几下]
+        for c in (c for c in done if c.verb == "click"):
+            at = next((p for p in spots if max(abs(p[0] - c.x), abs(p[1] - c.y)) <= 12), None)
+            if at is None:
+                spots.append([c.x, c.y, 1])
+            else:
+                at[2] += 1
+        have = sum(n % 2 if any(max(abs(t[0] - x), abs(t[1] - y)) <= 12 for t in self.turned) else n for x, y, n in spots)
+        n = _MANY.index("二" if want[1] == "两" else want[1]) % 10
+        if have >= n:
+            return ""
+        self.counted = True
+        return f"[他要 {n} 个，你这次只点上了 {have} 个，没有采信。看新截图：哪几个已经是选上的样子，还差哪个就点哪个，已经选上的别再点。本来就选着、数目够了，再 done]"
+
     def _done_check(self, text: str) -> str:
         """模型说做好了，信不信 → 空串表示可信；否则是要它下一轮先核对的话。"""
         if self.can_look and self.loading < 3 and _LOADING.search(text):
@@ -3573,6 +3600,8 @@ class _Ctx:
         if not text or _NOT_CLAIM.search(text):
             return ""
         wrote = [r for r in self.rep.results if r.status == "executed" and r.command.is_write]
+        if few := self._too_few():
+            return few
         if self.r.retry and not wrote and self.can_look:
             self.doubted = True
             return ("[你一步都没做就说做好了，没有采信。用户刚刚才说没成，光说“已经开着”没有用：对照截图和窗口 / 标签页清单，"
@@ -3591,7 +3620,7 @@ class _Ctx:
             self.unsaved = self.unsaved + 1 if self.can_look else 3
             if self.unsaved <= 2:
                 return "[硬盘上还没有这个文件，没存上，没有采信。看截图：保存窗口出来了没有、路径打到哪去了；打进正文里的先撤销，再从菜单 文件→另存为（Mac 是 文件→存储）弄]"
-        opens = _OPEN_ITEM.search(said) or (_GOES_IN.search(self.rep.text) and re.search(r"点开|打开了|进去了|在播", text)
+        opens = _OPEN_ITEM.search(said) or (_GOES_IN.search(self.rep.text) and re.search(r"点开|打开了|(?<![加放填写装塞])进去了|在播", text)
                                             and wrote and wrote[-1].command.verb in ("click", "double"))
         if wrote and opens and not self._new_page(self.r.page_wait_s if self.r.page_wait_s < 1.5 else 1.5):
             self.unopened = self.unopened + 1 if self.can_look else 3

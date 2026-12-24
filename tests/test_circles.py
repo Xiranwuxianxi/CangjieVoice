@@ -115,6 +115,19 @@ class Stops(unittest.TestCase):
         for said, opens in (("加进去", False), ("把这两件放进去", False), ("点进去看看", True), ("进去", True)):
             self.assertEqual(bool(_GOES_IN.search(said)), opens, said)
 
+    def test_two_asked_one_done_is_not_done(self):
+        """真出过：“挑两件加进去”，来回点了同一件，最后只加上一件，说“都加进去了”。"""
+        s = toggles()
+        rep, p = run(s, "帮我挑两件加进去", tap(s, "加入0"), 'done "两件都加进去了。"\n', tap(s, "加入2"), 'done "两件都加好了。"\n', reads=True)
+        self.assertEqual((s.on, rep.done), ({"加入0", "加入2"}, "两件都加好了。"))
+        self.assertIn("只点上了 1 个", "".join(p.requests[2].history))
+
+    def test_enough_or_not_counted_is_believed(self):
+        for said, names in (("帮我挑两件加进去", ("加入0", "加入2")), ("把第三个加进去", ("加入2",)), ("把那个加进去", ("加入1",))):
+            s = toggles()
+            rep, p = run(s, said, *[tap(s, n) for n in names], 'done "加进去了。"\n', reads=True)
+            self.assertEqual((s.on, rep.done, len(p.requests)), (set(names), "加进去了。", len(names) + 1), said)
+
     def test_he_may_still_take_it_back(self):
         s = toggles()
         run(s, BUY, tap(s, "加入1"), tap(s, "加入1"), tap(s, "加入1"), 'done "好了。"\n', reads=True)      # 看清楚了还坚持，就让它点
