@@ -183,10 +183,10 @@ class RunTests(unittest.TestCase):
         s = Screen()
         r, p = runner(s, 'done "好。"\n')
         r.page, first = None, s.read
-        s.read = lambda *a: time.sleep(2.0) or first(*a)
+        s.read = lambda *a: time.sleep(5.0) or first(*a)
         t = time.perf_counter()
         r.run("观看历史")
-        self.assertLess(time.perf_counter() - t, 1.6)
+        self.assertLess(time.perf_counter() - t, 3.5)      # 平时 1.3 秒；机器忙时慢一点，也远不到读完的 5 秒
         self.assertEqual((s.log, len(p.requests)), ([], 1))
 
     def test_touching_the_mouse_keeps_the_picture(self):
