@@ -274,12 +274,36 @@ globalThis.fetch = async () => { REPLY };
         self.assertLess(body.index('post("brain_mode", v).then'), body.index("st = { ...st"))
         self.assertIn("if (!r) return;", body)
 
-    def test_opens_only_when_the_mouse_rests(self):
+    def hover(self, steps: list) -> list:
+        """steps：[(多少毫秒, 鼠标在不在, 这时候发生的事)]，网页一次鼠标移动的消息都没收到。返回每次展开的时刻。"""
         html = (ROOT / "app" / "ui" / "index.html").read_text("utf-8")
-        self.assertRegex(html, r"const DWELL = 4\d\d")
-        self.assertIn("clearTimeout(dwell); restAt = [e.clientX, e.clientY];", html)
-        for way in ("hover:", "pin:", "click:"):
-            self.assertIn(way, html[html.index("const OPEN_BY"):html.index("let openBy")])
+        cut = lambda a, b: html[html.index(a):html.index(b, html.index(a))]
+        code = """
+let clock = 1, at = false, expanded = false, grab = null; const opened = [], document = { hidden: false }, performance = { now: () => clock };
+const inside = async () => at, expand = () => { expanded = true; opened.push(clock); }, close = () => { away = false; onSince = 0; expanded = false; };
+""" + cut("const DWELL", "\n") + "\n" + cut("let busy", "\n") + "\n" + cut("async function hovering()", "setInterval(") + """
+(async () => { for (const [ms, on, job] of STEPS) { at = on; eval(job); for (const end = clock + ms; clock < end; clock += 150) if (!expanded) await hovering(); }
+  console.log(JSON.stringify(opened)); })();""".replace("STEPS", json.dumps(steps))
+        out = subprocess.run(["node", "-"], input=code, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_opens_after_a_second_on_it_whatever_else_goes_on(self):
+        """真实反馈：要停稳了、等它忙完再放上去才展开，很难受。鼠标在上面满 1 秒就展开，不用点。"""
+        (when,) = self.hover([[600, False, ""], [3000, True, ""]])
+        self.assertTrue(1000 <= when - 600 <= 1500, when)
+        self.assertEqual(self.hover([[700, True, ""], [600, False, ""], [700, True, ""]]), [])      # 只是路过
+        self.assertEqual(self.hover([[3000, True, "grab = [1, 1]"]]), [])
+        self.assertEqual(self.hover([[3000, True, "dragging = true"]]), [])
+        self.assertEqual(len(self.hover([[1800, True, ""], [3000, True, "close()"]])), 1)      # 刚按 × 收起来，鼠标没挪开：不又弹开
+        self.assertEqual(len(self.hover([[1800, True, ""], [900, True, "close()"], [600, False, ""], [1800, True, ""]])), 2)
+        self.assertEqual(self.hover([[3000, True, "document.hidden = true"]]), [])
+
+    def test_no_way_to_turn_hovering_off_by_accident(self):
+        html = (ROOT / "app" / "ui" / "index.html").read_text("utf-8")
+        ways = html[html.index("const OPEN_BY"):html.index("let openBy")]
+        self.assertNotIn("click:", ways)      # 以前点两下图钉就变成“只有右键才展开”
+        self.assertIn('if (!OPEN_BY[openBy]) openBy = "hover";', html)      # 以前选过那个的，也回到停上去就展开
 
 
 class FirstUse(unittest.TestCase):

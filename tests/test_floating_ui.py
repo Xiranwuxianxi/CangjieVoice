@@ -63,7 +63,7 @@ class FloatingUiHooksTest(unittest.TestCase):
     def test_opens_on_hover_and_closes_after_leaving(self):
         script = extract_script(self.html)
         self.assertIn('document.addEventListener("pointermove"', script)
-        self.assertIn("setTimeout(async () => { dwell = 0; if (await inside()) expand(); }, DWELL)", script)
+        self.assertIn("if (!expanded) return hovering();", script)
         self.assertIn('tw.call("pointer_inside")', script)
         self.assertIn("|| writing()", script)                              # 正在打字不收
         src = (ROOT / "app" / "src-tauri" / "src" / "main.rs").read_text("utf-8")

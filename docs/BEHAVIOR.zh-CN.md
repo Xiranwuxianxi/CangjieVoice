@@ -122,8 +122,8 @@
 测试：`test_manners.Window.test_typed_words_survive_a_failure` `test_manners.Window.test_a_button_that_failed_says_so` `test_manners.Window.test_mode_changes_only_when_the_service_says_so`
 
 ### 28. 不挡路，不乱弹
-鼠标只是路过不展开，停稳了才展开；可以固定展开，也可以平时一直收着。
-测试：`test_manners.Window.test_opens_only_when_the_mouse_rests`
+鼠标在圆环上满 1 秒就展开，不用点，手在动、它正在忙都一样；只是路过、正拖着它，不展开。刚按 × 收起来，鼠标挪开过再放上来才展开。可以固定成一直展开。
+测试：`test_manners.Window.test_opens_after_a_second_on_it_whatever_else_goes_on` `test_manners.Window.test_no_way_to_turn_hovering_off_by_accident`
 
 ### 29. 第一次用，先做成一件
 不先摆一堆设置：一次只显示一步。要他去别处点的，点完引导自己回到最前面、接着下一步，不让他找窗口；该重开就自己重开。准备好了带着他说几句，真听到、真做成了才打勾。一打开就有窗口，不让人对着空桌面等。语音模型自己下好，不让他选、不让他点：一个地址不行自己换下一个，核对不上的文件绝不用；都不行了才说一句，接着试。新的没下好、没核对过，旧的照用。没麦克风、放错地方，也直说。卸载时先问，不说要删，设置就留着。来路不明的网站证书一律不认。
@@ -218,8 +218,8 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 测试：`test_rest.Rest.test_ways_to_say_stop_listening` `test_rest.Rest.test_tv_lines_and_other_things_do_not_shut_it` `test_rest.Rest.test_close_itself` `test_rest.Rest.test_idle_long_enough_turns_listening_off` `test_rest.Rest.test_only_offered_values_are_kept`
 
 ### 52. 一按就反的键，最多按一次
-空格这种键，按一下停，再按一下又放。先弄清楚视频在不在放，再决定按不按：已经停了又说“暂停”，正放着又说“播放”，都不按。Mac 上浏览器里的视频，看有没有声音、画面动不动；刚停下那几秒系统还说有声音，就只看画面。要按也只按一次，按完再看一眼成没成；看不出来，就告诉模型已经按过了，看图点一次，别再按空格。光标在输入框里，空格是打字，不按。
-测试：`test_rest.WebVideo.test_pressed_once_and_never_guessed` `test_rest.WebVideo.test_right_after_pausing_the_system_still_says_it_plays` `test_rest.WebVideo.test_a_muted_video_can_be_paused` `test_rest.WebVideo.test_when_space_does_nothing_the_model_looks_and_is_told` `test_rest.WebVideo.test_space_is_not_typed_into_a_box` `test_rest.WebVideo.test_other_systems_are_untouched`
+空格这种键，按一下停，再按一下又放。先弄清楚视频在不在放，再决定按不按：已经停了又说“暂停”，正放着又说“播放”，都不按。Mac 上浏览器里的视频，看有没有声音、画面动不动；刚停下那几秒系统还说有声音，就只看画面。要按也只按一次，按完再看一眼成没成；画面本来就不动的（放课件），以有没有声音为准。说了“已经停了”他还喊停，就是没看准，去看图，不嘴硬；看不出来，就告诉模型已经按过了，看图点一次，别再按空格。光标在输入框里，空格是打字，不按。
+测试：`test_rest.WebVideo.test_pressed_once_and_never_guessed` `test_rest.WebVideo.test_right_after_pausing_the_system_still_says_it_plays` `test_rest.WebVideo.test_a_muted_video_can_be_paused` `test_rest.WebVideo.test_a_lecture_whose_picture_never_moves` `test_rest.WebVideo.test_the_helper_that_plays_for_safari_counts_as_safari` `test_rest.WebVideo.test_when_space_does_nothing_the_model_looks_and_is_told` `test_rest.WebVideo.test_space_is_not_typed_into_a_box` `test_rest.WebVideo.test_other_systems_are_untouched`
 
 ### 53. 让它别吵，就回一句暖的，然后真的安静
 “跟你没关系”“你别吵”“没跟你说话”：正在说就马上停，回一句短的，体谅他，不委屈、不说教、不反问，然后不再出声，也不等他接话。收音不关，叫它名字、说口令照样马上办。一分钟里又说，就一个字也不回。只有冲着它说的才算：它正在说话、刚办完事或刚说过话，或者叫了它名字；电视里的“别吵了”照旧不理。这句话由模型现想，最多等一秒半，没等到、不合适就用现成的，不跟上一句重样。平时聊天也是这个口气，但不说自己真的难过，没做的不说做了；他在设置里写了语气，听他的。

@@ -659,6 +659,8 @@ class DesktopRunner:
         # 系统媒体会话（desktop.media.MediaControl）：有则让播放/暂停幂等、点开视频后按真实播放状态立即完成
         self.media = None
         self.web_paused_at = -1e9      # 上次替他把网页里的视频停下来是什么时候
+        self.said_stopped_at = -1e9   # 上次说“停了”、其实没亲眼看见它停下来，是什么时候（静音的、一直是一张图的课件）
+        self.web_still = False        # 上次停的那个视频，在放的时候画面也不动
         self.audible = None   # callable(进程名) → 是否真在出声（desktop.media.audible）；只作“在播”的正面证据
         self.media_poll_s = MEDIA_POLL_S
         self.page_wait_s, self.look_wait_s = PAGE_WAIT_S, LOOK_WAIT_S
@@ -1398,6 +1400,10 @@ class DesktopRunner:
             stopped_by_me = time.monotonic() - self.web_paused_at < 9.0
             moving = self._moving()
             playing = moving if stopped_by_me or not sound else True      # 静了音的也会动；刚停的那几秒，系统还说它在出声
+            if intent == "pause" and not playing and time.monotonic() - self.said_stopped_at < 20.0:      # 说了“已经停了”他还喊停：多半是没看出来（静着音放课件），去看图
+                self.said_stopped_at = -1e9
+                rep.extra["media_hint"] = "[刚才以为视频已经停了，他又说了一遍暂停。看图：还在放（按钮是两条竖线）就点一次暂停；真停着就直接 done，说“看着是停着的”，别按空格]"
+                return None, True
         done = ("在播了。" if playing and (sound or plat is Platform.WINDOWS) else None) if intent == "resume" else None if playing else "已经停了。"
         if done is None:
             typing = getattr(self.backend, "in_a_box", None)
@@ -1416,7 +1422,12 @@ class DesktopRunner:
                     done = "继续播了。"
                 else:
                     time.sleep(0.05)
+            if done is None and intent == "resume" and plat is Platform.MACOS and stopped_by_me and self.web_still:
+                done = "继续播了。"      # 画面本来就不动，等也看不出来；刚才按空格停得下来，再按就是接着放
             self.web_paused_at = time.monotonic() if intent == "pause" and done else -1e9
+            self.web_still = plat is Platform.MACOS and intent == "pause" and not moving
+        unsure = plat is Platform.MACOS and intent == "pause" and done and not moving and not (done == "已经停了。" and stopped_by_me)
+        self.said_stopped_at = time.monotonic() if unsure else -1e9
         rep.timing["media_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         if done is None:
             rep.extra["media_hint"] = f"[已经按过一次空格，没看出{'停下来' if intent == 'pause' else '开始放'}。看图：点一次画面里的{'暂停' if intent == 'pause' else '播放'}键就 done，不要再按空格，也不要重复点]"

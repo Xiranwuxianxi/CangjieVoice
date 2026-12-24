@@ -200,6 +200,18 @@ def audio_processes(playing: bool = False) -> List[Tuple[int, bool]]:
     return out
 
 
+def _owner(pid: int) -> str:
+    """这个辅助进程是替哪个软件干活的 → 那个软件的程序文件；没有就是空的。"""
+    import psutil
+    try:
+        ask = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid
+        ask.argtypes, ask.restype = [ctypes.c_int], ctypes.c_int
+        own = ask(pid)
+        return psutil.Process(own).exe() if own > 0 and own != pid else ""
+    except (AttributeError, psutil.Error, OSError):
+        return ""
+
+
 def audio_levels() -> Dict[str, Tuple[bool, float]]:
     """{软件名小写: (是否在出声, 1.0 / 0.0)}。浏览器的声音出自辅助进程，算到浏览器头上。"""
     import psutil
@@ -214,6 +226,8 @@ def audio_levels() -> Dict[str, Tuple[bool, float]]:
         except (psutil.Error, OSError):
             continue
         m = re.match(r"(.*?/([^/]+)\.app)/", exe)
+        if m is None and (exe := _owner(pid)):      # Safari 的声音是 com.apple.WebKit.GPU 放的，那个文件不在 Safari 里
+            m = re.match(r"(.*?/([^/]+)\.app)/", exe)
         for name in {names.get(m.group(1), ""), m.group(2)} if m else {os.path.basename(exe)}:
             if name:
                 was = out.get(name.lower(), (False, 0.0))

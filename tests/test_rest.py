@@ -7,6 +7,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -81,16 +82,16 @@ class Rest(unittest.TestCase):
 class Page(FakeBackend):
     """Safari 里一个网页视频：空格切换；画面在放才动；停了以后系统还要过一阵才说没声音。"""
 
-    def __init__(self, playing, deaf=False, box=False, muted=False):
+    def __init__(self, playing, deaf=False, box=False, muted=False, slide=False):
         super().__init__(300, 200, window_title="看剧AI - KANJU.AI", process_name="Safari")
-        self.platform, self.playing, self.deaf, self.box, self.muted, self.presses, self.n, self.lag = Platform.MACOS, playing, deaf, box, muted, 0, 0, playing
+        self.platform, self.playing, self.deaf, self.box, self.muted, self.presses, self.n, self.lag, self.slide = Platform.MACOS, playing, deaf, box, muted, 0, 0, playing, slide
 
     def in_a_box(self):
         return self.box
 
     def grab(self):
         self.n += 1
-        return np.full((200, 300, 3), 40 + self.n * 37 % 180 if self.playing else 40, np.uint8)
+        return np.full((200, 300, 3), 40 + self.n * 37 % 180 if self.playing and not self.slide else 40, np.uint8)
 
     def heard(self, _proc):
         return (self.playing or self.lag) and not self.muted
@@ -128,6 +129,29 @@ class WebVideo(unittest.TestCase):
     def test_a_muted_video_can_be_paused(self):
         page = Page(True, muted=True)
         self.assertEqual((play(page, "暂停")[1].done, page.presses), ("暂停了。", 1))
+
+    def test_a_lecture_whose_picture_never_moves(self):
+        """真实出过的错：放着讲算法的课件，连说三次“暂停”，它都回“已经停了”。"""
+        page = Page(True, slide=True)
+        r, rep, p = play(page, "暂停")
+        self.assertEqual((rep.done, page.playing, page.presses, p.requests), ("暂停了。", False, 1, []))
+        self.assertEqual((r.run("播放").done, page.playing, page.presses, p.requests), ("继续播了。", True, 2, []))
+        page = Page(True, slide=True, muted=True)      # 又没声音又不动：看不出来，说错一次；再说就去看图，不嘴硬，也不盲按
+        r, rep, p = play(page, "暂停")
+        self.assertEqual((rep.done, page.presses, len(p.requests)), ("已经停了。", 0, 0))
+        r.run("暂停")
+        self.assertEqual((page.presses, len(p.requests)), (0, 1))
+        self.assertIn("他又说了一遍暂停", "".join(p.requests[0].history))
+
+    @unittest.skipUnless(sys.platform == "darwin", "只有 Mac 要问")
+    def test_the_helper_that_plays_for_safari_counts_as_safari(self):
+        import macsys
+        class P:
+            def __init__(self, pid): self.pid = pid
+            def exe(self): return {7: "/S/WebKit.framework/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU", 8: "/S/Safari.app/Contents/MacOS/Safari"}[self.pid]
+        with mock.patch.object(macsys, "audio_processes", lambda **_: [(8, False), (7, True)]), mock.patch("psutil.Process", P), \
+                mock.patch.object(macsys, "_owner", lambda pid: P(8).exe()):
+            self.assertEqual(macsys.audio_levels()["safari"], (True, 1.0))
 
     def test_when_space_does_nothing_the_model_looks_and_is_told(self):
         page = Page(True, deaf=True)

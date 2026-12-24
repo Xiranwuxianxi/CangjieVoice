@@ -254,7 +254,7 @@ const API = "http://127.0.0.1:8765";
 const BALL = 64, DEFAULT_W = 400, H_SMALL = 220, H_CHAT = 270, H_BIG = 420, H_HIST = 360, MIN_W = 390;   // 收起时的圆环窗口；展开后的宽和三种高度；记录开着时最矮多少
 const MAC = /Mac/.test(navigator.platform) && !!window.__TAURI__;      // macOS 悬浮窗：平时收着，有事才出来
 const TRAY = /Mac|Win/.test(navigator.platform) && !!window.__TAURI__;      // 有菜单栏 / 任务栏图标的：退出、设置在那里也有，× 只是收起来
-const DWELL = 480, LEAVE = 650;      // 停稳多久才展开（只是路过、还在移动都不算）、离开多久才收起
+const DWELL = 1000, LEAVE = 650;      // 鼠标在上面多久就展开（手在动也算）、离开多久才收起
 const SIZE_KEY = "agentvoice.winSize.v3";
 const $ = (id) => document.getElementById(id);
 const card = $("card"), orb = $("orb");
@@ -537,7 +537,7 @@ async function glass(on) {
   root.toggle("glass", kind === "mac" || on && (kind.startsWith("win") || kind === "blur"));
 }
 
-let busy = Promise.resolve(), dwell = 0, outSince = 0;
+let busy = Promise.resolve(), onSince = 0, outSince = 0, away = true, dragging = false, odd = false;
 const inTurn = (job) => (busy = busy.then(job, job));
 
 function expand() {
@@ -554,6 +554,7 @@ function expand() {
   });
 }
 function collapse() {
+  away = false; onSince = 0;      // 刚按 × 收起来，鼠标还在这儿：离开过一次，再停上来才展开
   return inTurn(async () => {
     if (!expanded) return;
     card.classList.add("shrink");      // 圆环先缩回角上，再收窗口
@@ -568,8 +569,8 @@ function collapse() {
 }
 const resize = () => inTurn(async () => { if (expanded) { await place(true); await glass(true); } });
 
-// 展开方式：停上去才展开（默认）→ 一直展开 → 只有右键点它才展开
-const OPEN_BY = { hover: ["鼠标停稳了就展开", "点一下：一直展开"], pin: ["一直展开，不会自己收", "点一下：平时收着，右键点它才展开"], click: ["平时收着，右键点它才展开", "点一下：鼠标停稳了就展开"] };
+// 展开方式：鼠标停上去就展开（默认）→ 一直展开。以前还有“只有右键才展开”，点两下图钉就进去了，再怎么停都不展开，去掉了
+const OPEN_BY = { hover: ["鼠标停上去就展开", "点一下：一直展开"], pin: ["一直展开，不会自己收", "点一下：平时收着，鼠标停上去才展开"] };
 let openBy = localStorage.getItem("agentvoice.openBy") || "hover";
 if (!OPEN_BY[openBy]) openBy = "hover";
 function showPin() {
@@ -577,7 +578,7 @@ function showPin() {
   $("pin").title = `现在：${OPEN_BY[openBy][0]}。${OPEN_BY[openBy][1]}`;
 }
 $("pin").onclick = () => {
-  openBy = { hover: "pin", pin: "click", click: "hover" }[openBy];
+  openBy = openBy === "pin" ? "hover" : "pin";
   try { localStorage.setItem("agentvoice.openBy", openBy); } catch (_) {}
   showPin(); caption("tip", OPEN_BY[openBy][0]); holdAt = performance.now() + 2500;
 };
@@ -586,12 +587,11 @@ document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input, 
 // 正在打字就不收，免得写一半没了
 const writing = () => typingOpen && document.hasFocus() && document.activeElement === $("txt");
 
-let restAt = null;
+// 网页知道鼠标来了就马上开始数；没收到也不要紧，下面隔一会儿就问一次系统（别的软件在最前面时，网页常常收不到）
 document.addEventListener("pointermove", (e) => {
-  if (expanded || e.buttons || openBy === "click") return;
-  if (dwell && restAt && Math.hypot(e.clientX - restAt[0], e.clientY - restAt[1]) < 5) return;
-  clearTimeout(dwell); restAt = [e.clientX, e.clientY];      // 还在动：重新数，停稳了才展开
-  dwell = setTimeout(async () => { dwell = 0; if (await inside()) expand(); }, DWELL);
+  if (e.buttons) return;
+  dragging = false;
+  if (!expanded && away && !onSince) onSince = performance.now();
 });
 card.addEventListener("focusin", (e) => { if (!expanded && e.target.matches(":focus-visible")) expand(); });
 
@@ -605,8 +605,16 @@ async function inside() {
 }
 let holdAt = 0;      // 不是鼠标停上来才展开的（菜单、引导页、重新点图标）：鼠标不在上面也先开一会儿，不然刚跳出来就缩回去
 const present = () => { peek(8000); holdAt = performance.now() + 8000; return expand(); };
+async function hovering() {      // 收着的时候：鼠标在圆环上满 1 秒就展开，停着、动着、它正在说话办事都一样
+  if (document.hidden || !onSince && (odd = !odd)) return;      // 平时 0.3 秒问一次就够
+  if (!await inside()) { onSince = 0; away = true; dragging = false; return; }
+  const now = performance.now();
+  if (!away || dragging || grab) onSince = 0;      // 正按着、拖着它：不算
+  else if (!onSince) onSince = now;
+  else if (now - onSince >= DWELL) { onSince = 0; return expand(); }
+}
 setInterval(async () => {
-  if (!expanded) return;
+  if (!expanded) return hovering();
   if (openBy === "pin" || await inside() || writing() || performance.now() < holdAt) { outSince = 0; return; }
   const now = performance.now();
   if (!outSince) outSince = now;
@@ -727,7 +735,7 @@ let grab = null, dragged = false;
 orb.addEventListener("pointerdown", (e) => { if (e.button === 0) { grab = [e.clientX, e.clientY]; dragged = false; } });
 orb.addEventListener("pointermove", (e) => {
   if (!grab || !(e.buttons & 1) || Math.hypot(e.clientX - grab[0], e.clientY - grab[1]) < 4) return;
-  grab = null; dragged = true;
+  grab = null; dragged = dragging = true;
   const tw = tauriWin();
   if (tw) tw.win.startDragging().catch(() => {});
 });
