@@ -260,6 +260,8 @@ fn pointer_inside(window: WebviewWindow) -> Result<bool, String> {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    glass_linux::wait_for_desktop();
     let app = tauri::Builder::default()
         // 全机只跑一份：再次启动时只把已有窗口调到前面
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {

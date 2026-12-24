@@ -36,6 +36,29 @@ fn on_x11(surface: &gdk::Window) -> bool {
     surface.display().type_().name() == "GdkX11Display"
 }
 
+/// 开窗口之前：KDE 开机自启时，桌面特效可能还没起来。窗口先开、特效后起，窗口就再也不画了（收起再显示也没用，
+/// 只有重开才行），所以先等它，最多 6 秒。用户自己关了特效的不等。
+pub fn wait_for_desktop() {
+    if !kde() || gtk::init().is_err() {
+        return;
+    }
+    let off = std::env::var("HOME").ok().and_then(|h| std::fs::read_to_string(format!("{h}/.config/kwinrc")).ok()).is_some_and(|t| {
+        t.split("[Compositing]").nth(1).is_some_and(|part| part.lines().skip(1).take_while(|l| !l.starts_with('[')).any(|l| l.trim() == "Enabled=false"))
+    });
+    let Some(screen) = gdk::Screen::default().filter(|s| !off && s.display().type_().name() == "GdkX11Display") else { return };
+    let start = std::time::Instant::now();
+    while !screen.is_composited() && start.elapsed().as_secs() < 6 {
+        while gtk::events_pending() {
+            gtk::main_iteration();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+fn kde() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_uppercase().contains("KDE"))
+}
+
 /// 铺上 / 撤掉。返回 "blur"（后面真的是糊的）、"solid"（桌面透明不了）或空
 pub fn set(window: &WebviewWindow, on: bool) -> &'static str {
     let Ok(win) = window.gtk_window() else { return "" };
@@ -47,8 +70,7 @@ pub fn set(window: &WebviewWindow, on: bool) -> &'static str {
         surface.shape_combine_region(Some(&cairo::Region::create_rectangles(&rects)), 0, 0);
         return "solid";
     }
-    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_uppercase().contains("KDE"));
-    if !kde || !on_x11(&surface) {
+    if !kde() || !on_x11(&surface) {
         return "";
     }
     let name = gdk::Atom::intern("_KDE_NET_WM_BLUR_BEHIND_REGION");
