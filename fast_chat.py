@@ -1117,8 +1117,8 @@ class FastVoiceBrain:
                     got = "提醒没存上，你先自己记一下。"
                 if got is not None:
                     return tell(got)
-                if (got := calc.answer(text)) is not None:      # 算数、换算、日子：本机算，不会错
-                    return tell(got)
+            if self._ask is None and (got := calc.answer(text)) is not None:      # 算数、换算、日子：本机算，不会错
+                return tell(got)
             do = self.pc.parse(text)
             if do is not None and (do.name == "mute" or do.name == "tool") and not re.search(r"电脑|系统", text) and self._front_mutes():
                 return None      # 开会、看视频时说“静音”“打开摄像头”，指的是眼前这个
@@ -1136,7 +1136,8 @@ class FastVoiceBrain:
             return None
         except Exception as e:  # noqa: BLE001
             print(f"电脑设置没弄成：{do.name} {type(e).__name__}: {str(e)[:120]}", flush=True)
-            return tell("这个没弄成，系统没让改。")
+            why = "这台电脑现在没有能出声的设备" if "-2147023728" in str(e) else str(e).strip("。") if isinstance(e, OSError) and re.match(r"[\u4e00-\u9fff]", str(e)) and len(str(e)) <= 30 else ""
+            return tell(f"没弄成：{why}。" if why else "这个没弄成，系统没让改。")
 
     def _front_mutes(self) -> bool:
         """最前面的是会议或网页视频：它们自己有静音。"""

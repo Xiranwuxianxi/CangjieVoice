@@ -29,7 +29,7 @@ pub fn set(window: &WebviewWindow, on: bool) -> &'static str {
     let Ok(win) = window.gtk_window() else { return "" };
     let Some(surface) = win.window() else { return "" };
     let (w, h) = (surface.width(), surface.height());
-    if !win.screen().is_some_and(|s| s.is_composited()) {
+    if !WidgetExt::screen(&win).is_some_and(|s| s.is_composited()) {
         let rows = if on { rounded(w, h, RADIUS) } else { rounded(w - 8, h - 8, f64::from(w - 8) / 2.0).into_iter().map(|(x, y, a, b)| (x + 4, y + 4, a, b)).collect() };
         let rects: Vec<_> = rows.into_iter().map(|(x, y, a, b)| cairo::RectangleInt::new(x, y, a, b)).collect();
         surface.shape_combine_region(Some(&cairo::Region::create_rectangles(&rects)), 0, 0);

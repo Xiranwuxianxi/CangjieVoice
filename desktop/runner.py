@@ -1988,23 +1988,26 @@ class DesktopRunner:
             return False, "", False, ""
         fg = self._foreground_fast() or ("", "")
         here = notepads.pad(fg[1]) if re.fullmatch(notepads.PAD, what or "", re.I) else notepads.writes(fg[1])
+        opened = False
         if what and not (here and apps.default_index().resolve(what).target.lower().startswith(fg[1].lower()[:6])):
             if not self._press_now("open", text=re.sub(r"(?<=.)文[档稿]$", "", what)):
                 return False, "", False, f"{what}没打开。"
             if not self._until(lambda: notepads.writes((self._foreground_fast() or ("", ""))[1]), 6.0):
                 return False, "", False, f"{what}还没出来，等它一下。"
+            opened = True
         if new:
-            if not self._new_note():
+            if not (opened and self._blank_note()) and not self._new_note():      # 刚打开就给了一份空白的，别再多开一份
                 return False, "", False, "没新建成。"
         return True, (self._foreground_fast() or ("", ""))[1], new, ""
 
+    def _blank_note(self) -> bool:
+        now, title = self.backend.typed_text(), (self._foreground_fast() or ("", ""))[0]
+        return now == "" or now is None and re.match(r"(?:未命名|无标题|新建文本文档|untitled|new document)", title, re.I) is not None
+
     def write_note(self, text: str, fresh: bool) -> Tuple[bool, str]:
         """把这句写在光标处，读回来核对。刚打开、里面原来有东西的，先另起一份，不往他旧的里面掺。"""
-        if not fresh:
-            now, title = self.backend.typed_text(), (self._foreground_fast() or ("", ""))[0]
-            blank = now == "" or now is None and re.match(r"(?:未命名|无标题|新建文本文档|untitled|new document)", title, re.I) is not None
-            if not blank and not self._new_note():
-                return False, "没新建成，这句还没写进去。"
+        if not fresh and not self._blank_note() and not self._new_note():
+            return False, "没新建成，这句还没写进去。"
         before = self.backend.typed_text()
         rep = self.type_text(text)
         if not rep.ok:
