@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 from pathlib import Path
@@ -41,6 +42,20 @@ def _p(*parts) -> str:
     if not p.exists():
         raise FileNotFoundError(p)
     return str(p)
+
+
+@contextlib.contextmanager
+def _inside(folder: Path):
+    """Windows 用户名是中文时，识别库读词表那一处打不开带中文的路径，整个进程直接退出。先站到那个文件夹里，只报文件名。"""
+    if os.name != "nt" or str(folder).isascii():
+        yield lambda name: str(folder / name)
+        return
+    was = os.getcwd()
+    os.chdir(folder)
+    try:
+        yield lambda name: name
+    finally:
+        os.chdir(was)
 
 
 def _cpu() -> str:
@@ -132,11 +147,13 @@ class XAsr(_SherpaOffline):
     def __init__(self, threads: int = 2, lang: str = "auto"):
         self.lang = lang
         enc, dec, join, tok, _ = (_p(XASR_DIR, f) for f in XASR_FILES)
-        super().__init__(sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=enc, decoder=dec, joiner=join, tokens=tok, num_threads=threads,
-            decoding_method="modified_beam_search", max_active_paths=8, modeling_unit="bpe",
-            bpe_vocab=str(asr_names.ensure_vocab(M / XASR_DIR)), hotwords_score=self.HOTWORDS_SCORE,
-            provider=_cpu()))
+        vocab = asr_names.ensure_vocab(M / XASR_DIR)
+        with _inside(vocab.parent) as at:
+            super().__init__(sherpa_onnx.OfflineRecognizer.from_transducer(
+                encoder=enc, decoder=dec, joiner=join, tokens=tok, num_threads=threads,
+                decoding_method="modified_beam_search", max_active_paths=8, modeling_unit="bpe",
+                bpe_vocab=at(vocab.name), hotwords_score=self.HOTWORDS_SCORE,
+                provider=_cpu()))
         with open(tok, encoding="utf-8") as f:
             self._vocab = {ln.split(" ")[0] for ln in f}
         self._homo = asr_homophone.shared()

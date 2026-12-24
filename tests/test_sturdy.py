@@ -157,6 +157,18 @@ class Lean(unittest.TestCase):
         with mock.patch.object(engine, "ROOT", Path("/没有这个文件夹")):      # 读不到时 sherpa-onnx 会让整个进程退出：不能交给它
             self.assertEqual(engine._cpu(), "cpu")
 
+    def test_a_chinese_windows_user_name_does_not_stop_it(self):
+        """识别库读词表那一处不认带中文的路径，会让整个进程退出：站进那个文件夹，只给文件名，出来时站回原处。"""
+        import engine
+        with tempfile.TemporaryDirectory() as t:
+            home, was = Path(t) / "小明" / "models", os.getcwd()
+            home.mkdir(parents=True)
+            with mock.patch.object(engine.os, "name", "nt"), engine._inside(home) as at:
+                self.assertEqual((at("bpe.vocab"), os.path.samefile(os.getcwd(), home)), ("bpe.vocab", True))
+            self.assertEqual(os.getcwd(), was)
+            with engine._inside(home) as at:
+                self.assertTrue(at("bpe.vocab").endswith("bpe.vocab"))
+
     def test_long_lived_threads_give_back_what_the_system_lent(self):
         from desktop.backends import tidy
         with tidy():
