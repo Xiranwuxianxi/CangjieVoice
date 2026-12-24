@@ -8,9 +8,10 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from desktop import ocr  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
-from desktop.runner import DesktopRunner  # noqa: E402
+from desktop.runner import _GOES_IN, DesktopRunner  # noqa: E402
 
 W, H = 1280, 800
 
@@ -57,10 +58,28 @@ def tap(s, name):
     return f'click {x * 1000 // W} {y * 1000 // H} "{name}"\n'
 
 
-def run(s, said, *script, rounds=14):
+class Words:
+    """读得出按钮上的字：没点是「加入」，点过是「移除」。"""
+    disabled = False
+
+    def __init__(self, s):
+        self.at = s.at
+
+    def read(self, px, box=None, scale=1):
+        l, t, r, b = box or (0, 0, W, H)
+        said = {k: "移除" if px[y, x + 2, 0] < 100 else "加入" for k, (x, y) in self.at.items()}      # 两种样子差在中间那一根
+        return [ocr.Line([(c, (x - 20 + i * 20, y - 10, x + i * 20, y + 10)) for i, c in enumerate(said[k])]) for k, (x, y) in self.at.items() if l <= x < r and t <= y < b]
+
+    def close(self):
+        pass
+
+
+def run(s, said, *script, rounds=14, reads=False):
     p = FakePlanner(list(script))
     r = DesktopRunner(s, planner=p, mode="drive", input_guard_ms=0, max_rounds=rounds, text_first="off", confirm=lambda *_: True)
     r.page_wait_s = r.look_wait_s = 0.2
+    if reads:
+        r.aimer.reader = Words(s)
     return r.run(said), p
 
 
@@ -81,6 +100,28 @@ class Stops(unittest.TestCase):
         s = toggles()
         rep, _ = run(s, BUY, tap(s, "加入1"), tap(s, "加入1"), tap(s, "加入1"), 'think 128+72=200，要 1 和 2\n' + tap(s, "加入1") + tap(s, "加入2"), 'done "挑好了。"\n')
         self.assertEqual((s.on, rep.done), ({"加入1", "加入2"}, "挑好了。"))
+
+    def test_a_button_whose_word_turned_is_not_undone_by_mistake(self):
+        """「加入」已经变成「移除」，又要点它：第一次就拦下来说清楚。“加起来”里的“加”不能让这条失灵。"""
+        s, blind = toggles(), lambda name: tap(s, name).split(' "')[0] + "\n"
+        rep, p = run(s, BUY, blind("加入1"), blind("加入1"), blind("加入2"), 'done "挑好了。"\n', reads=True)
+        self.assertEqual((s.on, rep.done), ({"加入1", "加入2"}, "挑好了。"))
+        self.assertTrue(any("从「加入」变成「移除」" in h for h in p.requests[2].history), p.requests[2].history)
+        told = "".join(p.requests[1].history)      # 点成了，就不能同时又说它没点成
+        self.assertIn("现在有「移除」", told)
+        self.assertNotRegex(told, "没点进去|无明显变化|纠偏提示")
+
+    def test_putting_it_in_the_cart_is_not_opening_a_page(self):
+        for said, opens in (("加进去", False), ("把这两件放进去", False), ("点进去看看", True), ("进去", True)):
+            self.assertEqual(bool(_GOES_IN.search(said)), opens, said)
+
+    def test_he_may_still_take_it_back(self):
+        s = toggles()
+        run(s, BUY, tap(s, "加入1"), tap(s, "加入1"), tap(s, "加入1"), 'done "好了。"\n', reads=True)      # 看清楚了还坚持，就让它点
+        self.assertEqual(s.on, set())
+        s = toggles()
+        run(s, "选上中间那个再取消", tap(s, "加入1"), tap(s, "加入1"), 'done "好了。"\n', reads=True)
+        self.assertEqual((s.on, len(s.clicked)), (set(), 2))
 
     def test_a_whole_set_flipped_in_one_go(self):
         s = toggles()
@@ -113,6 +154,11 @@ class LetsThrough(unittest.TestCase):
         s = self.counter()
         self.same(s, "一直点下一步直到最后", "下一步", 8)
         self.assertEqual(s.n, [8])
+
+    def test_only_the_page_number_far_away_changes(self):
+        s = self.counter("下一页")
+        self.same(s, "翻到第七节", "下一页", 6)
+        self.assertEqual(s.n, [6])
 
     def test_adding_five(self):
         s = self.counter("加号")

@@ -193,6 +193,6 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 “安装这个播放器，捆绑的都别装”是两件事：要的照装，不要的不碰，按“安装”之前先核对勾都去掉了。只说“别装”“先别装，我看看”，就是不装。
 测试：`test_spot.CartTests.test_each_clause_counts_on_its_own` `test_spot.CartTests.test_what_he_left_out_stays_out` `test_spot.CartTests.test_ticks_are_checked_before_a_bundle_is_installed`
 
-### 45. 不来回点
-点上、取消、又要点上，照这样永远办不完：先想清楚再点，再犯就停下来问他一句，不闷着花几十秒。一直点“下一步”、加五份、他自己说了来回点几遍的，照做到底。
-测试：`test_circles.Stops.test_on_off_on_again_is_told_to_think_then_asked` `test_circles.Stops.test_thinking_it_over_still_gets_it_done` `test_circles.LetsThrough.test_next_many_times` `test_circles.LetsThrough.test_adding_five` `test_circles.LetsThrough.test_he_asked_for_back_and_forth`
+### 46. 不来回点
+「加入」已经变成「移除」，就是加上了，别忘了又点回去；点成了就不能又告诉模型没点成。点上、取消、又要点上，照这样永远办不完：先想清楚再点，再犯就停下来问他一句，不闷着花几十秒。一直点“下一步”、加五份、他自己说了来回点几遍的，照做到底。
+测试：`test_circles.Stops.test_on_off_on_again_is_told_to_think_then_asked` `test_circles.Stops.test_thinking_it_over_still_gets_it_done` `test_circles.Stops.test_a_button_whose_word_turned_is_not_undone_by_mistake` `test_circles.Stops.test_he_may_still_take_it_back` `test_circles.LetsThrough.test_next_many_times` `test_circles.LetsThrough.test_only_the_page_number_far_away_changes` `test_circles.LetsThrough.test_adding_five` `test_circles.LetsThrough.test_he_asked_for_back_and_forth`

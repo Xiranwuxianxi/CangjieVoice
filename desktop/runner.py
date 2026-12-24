@@ -277,7 +277,7 @@ _PATH = re.compile(r"^\s*(?:[A-Za-z]:[\\/]|(?:~|/(?:Users|Volumes|home|tmp|priva
 _WINDOW_BUTTON = re.compile(r"\s*(?:最小化|最大化|还原|向下还原|minimi[sz]e|maximi[sz]e|restore)", re.I)
 _OPEN_ITEM = re.compile(r"(?:点开|打开|点一?下|点击|进|看).{0,12}(?:第.{1,3}[个条篇]|结果|链接)|(?:第.{1,3}[个条篇]|结果|链接).{0,6}(?:点开|打开|点一?下|点进去)")
 # 点了会换一页的东西：点完得等新页面出来，才知道点没点中
-_GOES_IN = re.compile(r"视频|文章|帖子|笔记|链接|结果|商品|直播|电影|电视剧|番|节目|新闻|歌|作品|课|第.{1,3}[个条篇集]|点开|点进|进去|想看|要看|想听|要听")
+_GOES_IN = re.compile(r"视频|文章|帖子|笔记|链接|结果|商品|直播|电影|电视剧|番|节目|新闻|歌|作品|课|第.{1,3}[个条篇集]|点开|点进|(?<![加放填写装塞])进去|想看|要看|想听|要听")
 _WRITING = re.compile(r"文档|表格|编辑|写文章|草稿|邮箱|邮件|mail|docs|sheets|会议|meet|问卷|考试", re.I)     # 关掉可能丢东西的网页：不顺手关
 STILL_ROUNDS = 4       # 连着这么多轮都没动静才放弃（中间每次都要换办法）
 PAGE_WAIT_S, LOOK_WAIT_S = 3.0, 1.2      # 等换页 / 等画面有动静，最多这么久
@@ -302,6 +302,8 @@ _N_CN = r"[两俩二三四五六七八九十百几\d]"
 _ON_PURPOSE = re.compile(rf"来回|反复|轮流|轮着|一直|连续|不停|连点|{_N_CN}+\s*[次遍下回]")      # 他自己要来回点的
 # 要好几份（“加五份”，不是“第五个”）：加了一件提示一闪就没，画面跟没加一样，再点是对的
 _SOME = re.compile(rf"(?:加|减|来|要|买|点|按|翻|添|调)[^，。,.第]{{0,8}}{_N_CN}\s*[份个件瓶杯包张只盒斤箱袋颗本双页级格档]|多[点加按来买]|再[点加按来]")
+# 本来就要一下一下点过去的按钮
+_STEPS = re.compile(r"[+＋\-－−>＞<＜›‹]|(?:下|上|后|前)一?(?:页|步|张|章|节|题|个|条|月|天|周|级)|加|减|增加|减少|更多")
 _NO_TWICE = re.compile(_TAP.pattern + r"|收藏|投(?:一?个|两个)?币|(?:视频|语音)(?:电话|通话)|打(?:一?个|一下)?(?:视频|电话|语音)")
 # 往前 / 往后挪一格：动了一下就是办完了，看着新画面再点又多挪一格
 _STEP = re.compile(r"(?:帮我|给我|请|麻烦|切到?|切换到?|换到?|跳到?|播放?|放|看|去|到|点|翻到?|来|\s)*(?:下|上)一?(?:集|首|曲|个视频|条|张|页|章|节|题|步|封|期|关|话|回)(?:吧|啊|呀)?[。.!！]*")
@@ -2771,6 +2773,16 @@ class DesktopRunner:
         return any(len(t) <= 40 and _TROUBLE_PAGE.search(t) for t in came) or not re.search(r"登[录陆]|注册|log ?in|sign ?in|sign ?up", name, re.I) and len({m.group(0) for t in came for m in _LOGIN_WALL.finditer(t)}) >= 2
 
     # ------------------------------------------------------------ 规划循环
+    def _word_at(self, ctx: "_Ctx", cmd: ActionCommand) -> str:
+        """模型没写点的是什么：读一下那一小块上的字。"""
+        el = ctx.elements.hit(cmd.x, cmd.y) if cmd.has_point else None
+        if el is not None and el.name:
+            return el.name.strip()
+        if self.aimer.reader is None or not cmd.has_point or ctx.frame.pixels is None:
+            return ""
+        lines = self.aimer.reader.read(ctx.frame.pixels, (max(0, cmd.x - 160), max(0, cmd.y - 60), cmd.x + 160, cmd.y + 60)) or []
+        return next((l.text.strip() for l in lines if l.box[0] - 12 <= cmd.x <= l.box[2] + 12 and l.box[1] - 12 <= cmd.y <= l.box[3] + 12), "")
+
     def _said_nothing(self, parser, results, history: List[str]) -> bool:
         """这一轮一条命令都没给出来（全是解释、标签，或者干脆是空的）：说清格式，并换备用的型号来答。
         不把它写的原话放回去：看见了只会照着再写一遍。"""
@@ -3077,10 +3089,9 @@ class DesktopRunner:
             if _ONLY_GO.fullmatch(text.rsplit("当前用户要求：", 1)[-1].strip()) and executed[-1].command.verb == "go" and not ctx.round_failed:
                 rep.done = "切过去了。"     # go 自己核对过
                 break
+            note = ""
             if mode.executes and executed[-1].command.source == "model":
                 note = self._settle(ctx, next((r.command for r in reversed(executed) if r.command.verb != "wait"), None), text)
-                if note:
-                    self.remember(history, note, NOTE_CHARS)
             try:
                 ctx.frame, ctx.elements = self.observe()
             except Exception as e:
@@ -3092,11 +3103,15 @@ class DesktopRunner:
             if round_text_only and not decision.changed:
                 rep.timing["vision_upgrade"] = "static"
             how, said_so = self.aimer.outcome(ctx.frame)
-            if how == "dead" and (_SOME.search(said) or _ON_PURPOSE.search(said)) and prev_px is not None and ctx.frame.pixels is not None \
-                    and not watching.same_picture(prev_px[::2, ::2, 1], ctx.frame.pixels[::2, ::2, 1]):
-                how, said_so = "changed", ""      # “加五份”：按钮没变，远处的数从 1 变成 2，就是点到了，别劝它换办法
-                self.aimer.dead = self.aimer.dead[:-1]
+            if note and not self.aimer.turned:      # 按钮上的字已经变了就是点成了，别又劝它“没点进去，再点一次”
+                self.remember(history, note, NOTE_CHARS)
+            if self.aimer.turned:
+                ctx.turned = [t for t in ctx.turned if max(abs(t[0] - self.aimer.turned[0]), abs(t[1] - self.aimer.turned[1])) > 12] + [self.aimer.turned]
             did = [r.command for r in executed if r.command.verb != "wait"]
+            if how == "dead" and (_SOME.search(said) or _ON_PURPOSE.search(said) or did and _STEPS.fullmatch((did[-1].label or "").strip() or self._word_at(ctx, did[-1]))) and prev_px is not None and ctx.frame.pixels is not None \
+                    and not watching.same_picture(prev_px[::2, ::2, 1], ctx.frame.pixels[::2, ::2, 1]):
+                how, said_so = "changed", ""      # “加五份”“下一页”：按钮没变，远处的数从 1 变成 2，就是点到了，别劝它换办法
+                self.aimer.dead = self.aimer.dead[:-1]
             if how == "changed" and did:
                 ctx.took = did[-1]
             elif not _NO_TWICE.search(said):
@@ -3141,11 +3156,12 @@ class DesktopRunner:
                     self.remember(history, "[刚才那一下之后新出现的字：" + "、".join(s.text[:16] for s in fresh[:14]) + "]", NOTE_CHARS)
             if _SENDS.search(said) and not _TWICE.search(said) and any(c.verb == "type" for c in did) and any(c.verb == "press" and "enter" in c.keys for c in did):
                 self.remember(history, "[这句已经打完、按过发送了。看得到它在聊天记录里就直接 done，绝不要再打一遍，对方会收到两条]", NOTE_CHARS)
-            self.remember(history, f"[屏幕{'有变化' if decision.changed else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
+            moved = decision.changed or how == "changed"
+            self.remember(history, f"[屏幕{'有变化' if moved else '无明显变化'}（{decision.reason}，MAD={decision.mad:.2f}）]")
             for line in ctx.notes + [ctx.recheck]:
                 if line:
                     self.remember(history, line, NOTE_CHARS)
-            if not decision.changed:
+            if not moved:
                 cap = getattr(self.planner, "capability", None)
                 if cap is None or getattr(cap, "stuck_recovery", True):
                     self.remember(history, "[纠偏提示：上一步操作后画面无变化，请改用元素表 #N 编号、快捷键或 open，避免重复点击同一位置]")
@@ -3255,6 +3271,8 @@ class _Ctx:
         self.first_title = frame.window_title or ""   # 这句话开始时最前面窗口的标题
         self.circles = 0               # 兜圈子被拦下的次数
         self.taps: List[tuple] = []    # 点过的地方，点之前是什么样：(命令, 那一小块, 整屏抽点, 那时做到第几步)
+        self.turned: List[tuple] = []  # 点完字就变了的那几个按钮（“加入”变成“移除”）：(x, y, 原来, 现在)
+        self.undone: List[tuple] = []  # 其中又要去点、已经拦过一次的
         self.unticked = False          # 装之前，他不要的那几样已经让它核对过一次
         self.flips: List[str] = []     # 点了又取消、来回点的那几个，已经提醒过一次
         self.page = None               # 这一轮没给截图、只给了这份页面分析
@@ -3803,13 +3821,13 @@ class _Ctx:
         if cmd.verb in ("click", "double") and cmd.has_point and not cmd.keys and cmd.button == "left" and not re.search(r"再点|多点|连点|[次遍]", said) and not _ON_PURPOSE.search(said) and not _SOME.search(said) \
                 and self.r.aimer.is_dead(self.frame, cmd.x, cmd.y):
             return self._blocked(cmd, "这里点过、没反应，不再点同一个地方", self.r.aimer.advice(self.frame, cmd.x, cmd.y, cmd.label or ""))
-        if self._to_and_fro(cmd, said):
+        if self._undoes(cmd, said) or self._to_and_fro(cmd, said):
             return True
         took = self.took
         if not _NO_TWICE.search(said):
             self.took = None      # 只提醒一次：它看过新截图还坚持，就让它点。点赞、收藏这类再点就取消了，坚持也不行
         if took is not None and took.verb == cmd.verb == "click" and cmd.has_point and took.has_point and max(abs(took.x - cmd.x), abs(took.y - cmd.y)) <= 12 \
-                and not re.search(r"[次遍下页张集]|再|又|一直|连续|不停|更多|加|减|[+＋－\-]", re.sub(r"一下", "", said) + (cmd.label or "")):
+                and not re.search(r"[次遍下页张集]|再|又|一直|连续|不停|更多|加|减|[+＋－\-]", re.sub(r"一下", "", said) + (cmd.label or "")) and not self._steps(cmd):
             return self._blocked(cmd, "这里刚点过，画面已经变了，再点一次多半会反过来；看新截图，做成了就 done", "")
         if not self.circled and cmd.verb == "click" and cmd.has_point and self._clicked_before(cmd, 1) and not re.search(r"[次遍下几]|[两二三四五六七八九\d]个|再|又|一直|连续|不停|都|全|每|加|减|乘|除|算|[+＋－\-×÷*/=]", re.sub(r"一下", "", said) + (cmd.label or "")):
             self.circled = True          # 点了甲、又点了乙，再回来点甲：先停一下看看是不是已经成了。只拦一次
@@ -3820,9 +3838,28 @@ class _Ctx:
             since = [r.command.verb for r in self.rep.results[i + 1:] if r.status == "executed" and r.command.is_write]
             if since and set(since) == {"go"} and not re.search(r"来回|轮流", said):
                 return self._blocked(cmd, "这几页都切过去看过了，不要来回切；要的东西不在这几页就去搜，或者问用户一句", "")
-        if same < 2 or re.search(r"[次遍下]|一直|连续|不停", said) or re.search(r"[+＋－\-×÷*/=]|加|减|乘|除|算", said):
+        if same < 2 or re.search(r"[次遍下]|一直|连续|不停", said) or re.search(r"[+＋－\-×÷*/=]|加|减|乘|除|算", said) or self._steps(cmd):
             return False
         return self._blocked(cmd, "这一步已经做过两次了，别再来回弄；看截图，已经成了就 done，没成就换个完全不同的办法", "")
+
+    def _undoes(self, cmd: ActionCommand, said: str) -> bool:
+        """「加入」点过、已经变成「移除」，又要点它：多半是忘了自己点过，再点就白选了。每个只拦一次，真选错了要取消，再点就让它点。"""
+        if cmd.verb != "click" or not cmd.has_point or cmd.keys or cmd.button != "left" or _ON_PURPOSE.search(said) or re.search(r"取消|去掉|拿掉|移除|删|撤|不要|别要|暂停|关", said):
+            return False
+        near = lambda t: max(abs(t[0] - cmd.x), abs(t[1] - cmd.y)) <= 12      # noqa: E731
+        t = next((t for t in self.turned if near(t)), None)
+        if t is None or any(near(u) for u in self.undone):
+            return False
+        self.undone.append(t)
+        self.round_failed = True
+        self.held += 1
+        self.notes.append(f"[先没点：这个按钮你点过了，上面的字已经从「{t[2][:10]}」变成「{t[3][:10]}」，再点就反过来了。看新截图哪些已经弄好，接着弄还差的；都好了就 done。真是选错了要取消，才再点它一次]")
+        self._add(ActionResult(cmd, "skipped", "点过了，再点会取消", "L0"))
+        return True
+
+    def _steps(self, cmd: ActionCommand) -> bool:
+        """“下一页”“+”：本来就要一下一下点过去。点了没动静的，前面已经拦下了。"""
+        return cmd.verb == "click" and bool(_STEPS.fullmatch((cmd.label or "").strip() or self.r._word_at(self, cmd)))
 
     def _to_and_fro(self, cmd: ActionCommand, said: str) -> bool:
         """点上了、又取消、又要点上，或者绕一圈回到同一个画面又要点同一处：照这样永远点不完。先让它想好再点，再犯就停下来问他。
