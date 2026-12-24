@@ -124,9 +124,12 @@ class Lasting(unittest.TestCase):
             self.assertEqual(self.play(me), longjob.TIRED)
 
     def test_a_question_goes_straight_to_him(self):
-        me = Moving('done "要用哪个账号？"\n', NEXT)
-        self.assertEqual(self.play(me), "要用哪个账号？")
-        self.assertEqual(me.did(), [])
+        for words in ("要用哪个账号？", "这一页要你自己看一下。", "要先输密码，你来输一下。", "得你扫码登录。"):
+            me = Moving(f'done "{words}"\n', NEXT)
+            self.play(me)
+            self.assertEqual((me.did(), len(me.planner.requests)), ([], 1), words)
+        for words in ("你要的都弄好了。", "报名表提交成功了。", "软件装好了，能用了。"):
+            self.assertFalse(longjob.YOURS.search(words), words)
 
     def test_a_cue_is_done_and_the_job_goes_on(self):
         for cue in ("把背景换成晨光色", "不对，换成夜晚", "标题放到底部"):

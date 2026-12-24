@@ -4261,7 +4261,7 @@ class _Ctx:
 
     def _too_soon(self, cmd: ActionCommand) -> bool:
         """长活说做完了：第一次不算，看了新截图还这么说、画面也没再变，才信。是在问他的，马上放行。"""
-        if re.search(r"[？?]\s*$", cmd.text or "") or self.claims >= longjob.CLAIMS:
+        if longjob.YOURS.search(cmd.text or "") or self.claims >= longjob.CLAIMS:
             return False
         px = None if self.frame.pixels is None else self.frame.pixels[::2, ::2, 1]
         acted = any(r.status == "executed" and r.command.is_write and r.command.verb != "wait" for r in self.rep.results[self.round_start:])
