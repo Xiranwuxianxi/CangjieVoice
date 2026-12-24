@@ -303,6 +303,10 @@ class LineParser:
                 return mk(verb=verb)
             if verb == "click" and len(toks) == 1 and toks[0].lower() in ("right", "middle"):      # 就在指针现在的位置
                 return mk(verb=verb, button=toks[0].lower())
+            if verb != "move" and len(toks) == 1 and toks[0].isdigit() and label:      # 编号漏写了 #：那个编号上写的正是这几个字才认
+                e = self.elements.get(int(toks[0]))
+                if e is not None and e.name.strip() == label:
+                    toks = ["#" + toks[0]]
             eid = _elem_ref(toks[0])
             if eid is not None:
                 side = toks.pop().lower() if verb == "click" and len(toks) == 2 and toks[-1].lower() in ("left", "right", "middle") else "left"

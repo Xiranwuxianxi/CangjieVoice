@@ -201,13 +201,21 @@ def _site_word(name: str) -> str:
 def _called_that(name: str, app) -> bool:
     """装着的软件真就叫这个名字（通用的别名也算）。"""
     key = norm_key(name)
-    return key in apps.APP_ALIAS_TABLE or key == norm_key(app.label) or _names_it(name, app.label) and len(key) * 2 >= len(norm_key(app.label))
+    return key in apps.APP_ALIAS_TABLE or key == norm_key(app.label) or apps.default_index().goes_by(name, app) or _names_it(name, app.label) and len(key) * 2 >= len(norm_key(app.label))
 
 
 def _names_it(query: str, name: str) -> bool:
     """名字里确实有用户说的那个词（字面、中英文名对应，或整句读音对上），比 tab_score 严。"""
     q, n = _tab_norm(phonetic.canon(query)), _tab_norm(phonetic.canon(name))
-    return bool(q) and (q in n or phonetic.score(q, n) >= 0.9 or phonetic.cross_score(query, name) >= 0.9)
+    return bool(q) and (q in n or phonetic.score(q, n) >= 0.9 or _sounds_like_part(query, name))
+
+
+def _sounds_like_part(query: str, name: str) -> bool:
+    """中文念的英文名：得跟标题里隔开的一整段差不多长。真实出过的错：“访达”只有三个辅音，
+    一百多个字母的网页标题里碰巧有个 filters，就被当成了它。"""
+    size = len(phonetic.sound_key(query))
+    return any(len(phonetic.sound_key(part, latin_only=True)) <= 2 * size and phonetic.cross_score(query, part) >= 0.9
+               for part in {name, *re.split(r"\s+[-–—|·]\s+|[:：,，/|()（）_]", name)})
 
 
 # 说“打开 / 切到 / 关掉”的话，点完要看结果才能说做好了
@@ -301,7 +309,8 @@ _WHICH_ONE = re.compile(r"第[一二两三四五六七八九十\d]+|最[左右�
 _THAT_ONE = re.compile(r"(?:打开|点开|点进|进)(?:一下)?(?:.*(?:那个|这个|那条|这条)|最(?!近|新版|小化|大化))")
 RETRY_ON = "用户在说上次没做对。错在哪你已经想过了：不要再写 think，也不要重复上面做过的步骤，直接做下一步。"
 _SEARCHY = re.compile(r"搜|查找|地址|网址|提问|search|find|address|url|ask", re.I)     # 带联想词的搜索框也叫 combobox，但它是用来打字的
-NOTHING_DONE = "这个没弄成，我没找到该点哪儿。你告诉我它在哪，或者叫什么名字"      # 用户开口要的事，绝不能回一句“没有需要执行的操作”
+NOTHING_DONE = "这个没弄成，我没找准是哪一个。它叫什么名字，或者在屏幕哪个位置？"      # 用户开口要的事，绝不能回一句“没有需要执行的操作”；问一句他好接的
+NOTHING_S = 15.0       # 试过两轮、这么久了一步都没做成：别闷着耗，停下来问他。平时就慢的模型按它自己的快慢放宽
 ONLY_COMMANDS = ("[上一轮写的不是命令，一步都没有执行。这一轮直接写命令，每行一条，第一个词就是命令，例如 go T2 / open \"https://search.bilibili.com/all?keyword=词\" / "
                  "click 250 80 \"目标上的字\" / done \"一句话\"。不要写解释，不要写标签，不要抄这些方括号里的话]")
 WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|pick|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find|(?:left|right)\s+w\d)\b", re.I)
@@ -386,8 +395,8 @@ class RunReport:
         if self.done:
             parts.insert(0, self.done)
         if not parts:
-            parts.append("这个没弄成，换个说法再试试" if writes and self.mode != ExecutionMode.DRY_RUN.value else NOTHING_DONE if not self.spoken else "")
-        return "，".join(p for p in parts if p) + ("。" if parts and parts[-1] else "")
+            parts.append(NOTHING_DONE if writes and self.mode != ExecutionMode.DRY_RUN.value or not self.spoken else "")
+        return "，".join(p for p in parts if p) + ("。" if parts and parts[-1] and parts[-1][-1] != "？" else "")
 
     def to_dict(self) -> dict:
         return {"text": self.text, "mode": self.mode, "route": self.route, "ok": self.ok, "rounds": self.rounds,
@@ -607,6 +616,7 @@ def _scene_hint(frame: ScreenFrame) -> str:
 
 
 YIELD_MS, YIELD_BACK_MS, YIELD_MOST_S = 400, 1200, 30.0      # 刚动过键鼠算“他在用”；停手多久接着做；最多等多久
+YIELD_FIRST_S = 8.0      # 一步都还没做成时最多等这么久：没有做到一半的东西，不值得让他干等半分钟
 
 
 class DesktopRunner:
@@ -647,6 +657,8 @@ class DesktopRunner:
         self.on_step: Optional[Callable[[str, bool], None]] = None   # 每做一步报一声（几个字, 是不是还在进行），悬浮窗用；不设就不报
         self.hold_s: Optional[float] = None     # 收不回来的操作先停几秒（见 guard.py）；None = 不过这一关
         self.on_hold: Optional[Callable[[str, float], None]] = None      # 开始倒数（要做什么, 几秒）；结束时报 ("", 0)
+        self.hang_up: Optional[Callable[[], None]] = None      # 模型还没回话时，把正等着的请求断开
+        self.nothing_s = NOTHING_S
         self.gives_way = False     # 办到一半用户自己动了键鼠：让给他，停手后看了新画面再接着做
         self.keeps_watching = False      # 办事的时候一直看着屏幕（见 watch.py）
         self.watch: Optional[watching.ScreenWatch] = None
@@ -1108,6 +1120,8 @@ class DesktopRunner:
                 rep.stopped = True
                 return rep
             if say:
+                if say[0] == "do" and desks.goes_back(text) and (desks.parse(say[1]) or ("",))[0] in ("left", "right", "to", "other"):
+                    say = ("do", "回到刚才那个桌面")      # 他说的是回去，不是往左往右：有得回才回
                 rep.route, rep.extra["reword"] = "reword", say
                 return rep
         if ctx.notes:
@@ -1128,13 +1142,19 @@ class DesktopRunner:
         """“滑到左边的桌面”“第二个桌面”：数得出有几个桌面就数着切，切完核对；到头了直说，不谎报。"""
         at, last, came = self._desk
         want = desks.parse(text, time.monotonic() - at < 20)
-        if want is None:
-            self._desk = (-1e9, "", None)
+        if want is None or want[0] == "again" and not last:      # “再来一个”：上回没切动，不知道他要往哪边
+            self._desk = (-1e9, last, came)      # 不算刚切过了，但记着从哪来的：隔几句再说“回到刚才那个桌面”还回得去
             return False
+        if want[0] == "back" and not last:
+            rep.route, rep.done = "desk", "刚才没换过桌面，还在这个。"
+            return True
         if why := self._keys_off():
             self._shut = why
             return True
         op, n = want
+        if op not in ("overview", "windows"):      # 这回没切动也算在说桌面：接着一句“切回来”不能当成别的
+            last, came = (last, came) if time.monotonic() - at < 20 or op == "back" else ("", None)
+            self._desk = (time.monotonic(), last, came)
         plat = Platform.parse(getattr(self.backend, "platform", None) or Platform.current())
         mac, rep.route = plat is Platform.MACOS, "desk"
         if op == "overview" and not getattr(self.backend, "can_overview", lambda: True)():
@@ -2814,6 +2834,9 @@ class DesktopRunner:
                 rep.done = "暂停了。" if goal.intent == "pause" else "在播了。"
                 rep.timing["media_verified"] = True
                 break
+            left = ctx.time_left()
+            if left <= 0:
+                break
             rnd += 1
             ctx.round_failed = False
             ctx.combo, ctx.picked = None, False
@@ -2838,6 +2861,8 @@ class DesktopRunner:
                               page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "",
                               lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip)
             flow = StreamGuard()
+            late = threading.Event()
+            alarm = threading.Timer(min(left, 3600), lambda late=late: (late.set(), self.hang_up and self.hang_up())) if left < 3600 else None
             parser = None
             first_round_results = len(rep.results)
             stream, bad = None, 0
@@ -2850,12 +2875,17 @@ class DesktopRunner:
                     rep.timing["foreseen_ms"] = round((time.monotonic() - early.at) * 1000, 1)
                     ctx.elements, ctx.scene = early.req.elements, early.req.scene      # 编号要对得上它看到的那份
                 self.step(steps.LOOK, True)
+                if alarm is not None:
+                    alarm.daemon = True
+                    alarm.start()
                 stream = early or self.planner.stream(req)
                 space = getattr(stream, "coordinate_space", None) or getattr(self.planner, "coordinate_space", "norm1000")
                 parser = LineParser(ctx.frame.width, ctx.frame.height, space, ctx.elements, source="model",
                                     image_size=getattr(stream, "image_size", None), scene=ctx.scene)
                 ctx.told = lambda cmd, p=parser, els=ctx.elements: _told(cmd, p, els)
                 for offset, chunk in stream:
+                    if alarm is not None:
+                        alarm.cancel()      # 开始回话了，就听它说完
                     new = flow.accept(offset, chunk)
                     if flow.diverged:
                         rep.diverged = True
@@ -2880,6 +2910,8 @@ class DesktopRunner:
                     rep.truncated = rep.truncated or timing.truncated
                     for cmd in parser.finish(truncated=timing.truncated or timing.incomplete):
                         ctx.handle(cmd)
+                    if len(rep.results) == first_round_results and (ask := _bare_question(parser)):
+                        ctx.handle(ActionCommand(verb="done", text=ask, raw=ask))
                 if timing.incomplete and not rep.results and not ctx.finished and not self.cancel.is_set():
                     rep.errors.append("回来的是网页，不是模型的回答" if timing.ttft_ms is None else "网断在一半")
                 if parser.dropped:
@@ -2894,9 +2926,11 @@ class DesktopRunner:
             except PlannerError as e:
                 if self.cancel.is_set():      # 等不到回应时用户又说了别的：连接是我们自己断的，不算出错
                     rep.stopped = True
-                else:
+                elif not late.is_set():      # 时候到了我们自己挂断的，也不算出错
                     rep.errors.append(str(e))
             finally:
+                if alarm is not None:
+                    alarm.cancel()
                 if stream is not None:
                     stream.close()
                 rep.timing.setdefault("plan_ms", []).append(round((time.perf_counter() - tp) * 1000, 1))
@@ -2918,7 +2952,7 @@ class DesktopRunner:
                         self.remember(history, "[无图规划没有可执行的动作，改用截图]")
                     budget += 1  # 升级轮不占原本的轮数
                     continue
-            if ctx.finished or rep.errors or rep.stopped or not mode.executes:
+            if ctx.finished or rep.errors or rep.stopped or late.is_set() or not mode.executes:
                 break
             executed = [r for r in round_results if r.status == "executed" and r.command.is_write]
             denied = any(r.status in ("denied", "blocked") and r.command.is_write for r in round_results)
@@ -3069,7 +3103,19 @@ class DesktopRunner:
                 cap = getattr(self.planner, "capability", None)
                 if cap is None or getattr(cap, "stuck_recovery", True):
                     self.remember(history, "[纠偏提示：上一步操作后画面无变化，请改用元素表 #N 编号、快捷键或 open，避免重复点击同一位置]")
+        if mode.executes and not (ctx.finished or rep.done or rep.errors or rep.stopped or rep.diverged) and all(r.status == "skipped" or r.command.verb == "wait" for r in rep.results):
+            rep.done = NOTHING_DONE
         return ctx.finish()
+
+
+def _bare_question(parser: LineParser) -> str:
+    """这一轮没写命令，只写了一句问用户的话（“这一块儿”指哪一块？）：忘了写 done，那句话就是要说给他听的。"""
+    if not parser.errors or any(not why.startswith("未知命令") or WRITE_LINE.match(line) for line, why in parser.errors):
+        return ""
+    ask = parser.errors[-1][0].strip()
+    if ask[:1] in "\"「“" and ask[-1:] in "\"」”":
+        ask = ask[1:-1].strip()
+    return ask if 4 <= len(ask) <= 60 and ask[-1] in "？?" and not re.search(r"用户|截图|元素|命令|[<>\[\]{}#]", ask) else ""
 
 
 def _told(cmd: ActionCommand, parser: Optional[LineParser], elements: ElementTable) -> str:
@@ -3154,6 +3200,7 @@ class _Ctx:
         self.just_opened: Optional[tuple] = None  # 这一轮刚 open 的：(目标, 打开前的前台窗口)
         self.notes: List[str] = []     # 本轮查到的事实 / 没看懂的行，下一轮告诉规划器
         self.held = 0                  # 前一步没成，跟着没做的步数
+        self.waited = 0.0              # 让给用户用键鼠，一共等了多久
         self.told = None               # 把一步写给规划器看的函数，每轮换
         self.recheck = ""              # 本轮的 done 没被采信，下一轮要先核对什么
         self.can_look = False          # 后面还有轮次可以再看一眼
@@ -3212,6 +3259,17 @@ class _Ctx:
         self._add(ActionResult(cmd, "skipped", why, "L0"))
 
     # ------------------------------------------------------------ 动手之前
+    def got_somewhere(self) -> bool:
+        """这件事里有哪一步真的做成了（光是等不算）。"""
+        return any(r.status == "executed" and r.command.verb != "wait" for r in self.rep.results)
+
+    def time_left(self) -> float:
+        """一步都没做成时还能再试多久；做成过、或者还没好好试过两轮的不限。"""
+        took = self.rep.timing.get("plan_ms") or []
+        if not self.mode.executes or len(took) < 2 or self.got_somewhere():
+            return float("inf")
+        return max(self.r.nothing_s, 4 * min(took) / 1000) + self.waited - (time.perf_counter() - self.t0)
+
     def _halted(self, cmd: ActionCommand) -> None:
         """等着的时候他喊停了。"""
         if self.r.cancel.is_set() or self.r.backend.emergency_stop():
@@ -3232,11 +3290,12 @@ class _Ctx:
         t = time.monotonic()
         while (idle_fn() or 0) < YIELD_BACK_MS:
             self._halted(cmd)
-            if time.monotonic() - t > YIELD_MOST_S:
+            if time.monotonic() - t > (YIELD_MOST_S if self.got_somewhere() else YIELD_FIRST_S):
                 self.rep.done, self.finished = "你先用，要我接着弄就说一声。", True
                 self._add(ActionResult(cmd, "skipped", "用户一直在用电脑，先停下", "L0"))
                 return False
             time.sleep(0.05)
+        self.waited += time.monotonic() - t
         self.rep.extra["gave_way"] = self.rep.extra.get("gave_way", 0) + 1
         self.r.invalidate_frame()
         if cmd.source != "model":

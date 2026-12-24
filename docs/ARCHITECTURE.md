@@ -544,7 +544,7 @@ The planner uses 0–1000 coordinates. When completed steps are written back for
 
 ### It listens while it works
 
-If you say “停” ("stop"), “算了” ("never mind"), “不对” ("that's wrong") or “换成……” ("change it to...") while it is working, it stops after the current step. If you changed your request, it handles that next. If you said something unrelated, it finishes the current work first. If it has been silent for more than 10 s, it says “还在弄” ("still working on it").
+If you say “停” ("stop"), “算了” ("never mind"), “不对” ("that's wrong") or “换成……” ("change it to...") while it is working, it stops after the current step. If you changed your request, it handles that next. If you said something unrelated, it finishes the current work first. If it has been silent for more than 7 s, it says “还在弄” ("still working on it").
 
 ### What to say when finished
 

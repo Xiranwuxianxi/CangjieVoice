@@ -19,11 +19,13 @@ import fast_chat  # noqa: E402
 import pc  # noqa: E402
 import reword  # noqa: E402
 import server  # noqa: E402
-from desktop import apps, desks, ocr, spot  # noqa: E402
+from desktop import apps, desks, ocr, phonetic, spot  # noqa: E402
 from desktop.backends import linux, windows  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
-from desktop.deepseek import FakePlanner  # noqa: E402
-from desktop.protocol import Platform  # noqa: E402
+from desktop import runner as runner_mod  # noqa: E402
+from desktop.deepseek import FakePlanner, PlannerError  # noqa: E402
+from desktop.dsl import LineParser  # noqa: E402
+from desktop.protocol import ElementTable, Platform, UIElement  # noqa: E402
 from desktop.runner import DesktopRunner  # noqa: E402
 from desktop.scene import Scene, TabInfo, WindowInfo  # noqa: E402
 from tests.test_page import Screen  # noqa: E402
@@ -115,6 +117,32 @@ class Desks(Base):
         r.run("第四个桌面")
         r.run("切回来")
         self.assertEqual(b.at, 0)
+
+    def test_nothing_to_go_back_to(self):
+        """真实出过的错：左边没有桌面了，什么都没动；接着说“切回来”，被模型翻成切到右边，跑到别处去了。"""
+        for plat in KEYS:
+            for tried in ((), ("滑到左边的桌面",), ("第一个桌面",)):
+                for said in ("切回来", "切回去", "回到刚才那个桌面"):
+                    with self.subTest(plat=plat.value, tried=tried, said=said):
+                        b = Row(plat, 0)
+                        r, p = desk_runner(b)
+                        me = Brain(r, "做：切到右边的桌面\n")
+                        for x in tried:
+                            me.turn(x)
+                        self.assertIn("没换过桌面", me.turn(said)["reply"])
+                        self.assertEqual((b.keys, b.at, p.requests), ([], 0, []))
+
+    def test_going_back_survives_what_comes_between(self):
+        """真切过就回得去：中间碰了一次头、说了句别的，都还记得从哪来。"""
+        for between, back in ((("再往左",), "切回来"), (("往下翻",), "回到刚才那个桌面"), (("往下翻",), "切回去")):
+            with self.subTest(between=between, back=back):
+                b = Row(at=2, row=[True] * 3)
+                me = Brain(desk_runner(b)[0], "做：切到右边的桌面\n")
+                for said in ("第一个桌面", *between, back):
+                    me.turn(said)
+                self.assertEqual(b.at, 2)
+        for said in ("退回去", "换回来", "回去"):      # 说的是网页、是改字，不抢
+            self.assertFalse(desks.goes_back(said), said)
 
     def test_at_the_edge_it_says_so(self):
         for plat in KEYS:
@@ -373,6 +401,35 @@ class Names(Base):
                 r, p = page_runner(page)
                 r.run(said)
                 self.assertEqual((page.log, page.went, len(p.requests)), ([], [], 1))      # 分不出是哪个：不瞎点，交给看着屏幕的
+
+    LONG = ("GitHub - Xiranwuxianxi/CangjieVoice: A zero-wake-word, local-first desktop voice assistant (like Jarvis). Runs STT/TTS on CPU without a GPU, "
+            "filters chatter in 1-2ms, and controls your PC by seeing the screen and acting while thinking. · GitHub")
+    SOUNDS = dict(zip("访达备忘录飞格玛印象", "fang da bei wang lu fei ge ma yin xiang".split()))
+
+    def test_an_app_beats_a_title_that_happens_to_sound_alike(self):
+        """真实出过的错：说“访达”，切到了浏览器里一个标题很长的网页（里面有个 filters），还说“到了”。"""
+        shown = apps.default_index()      # 系统里显示的中文名，跟程序本来的名字不一样
+        shown.refresh()
+        shown._entries += [(k, apps.ResolvedApp("app_name", n, n, True)) for k, n in (("访达", "Finder"), ("finder", "Finder"), ("备忘录", "Notes"))]
+        with mock.patch.object(phonetic, "_table", self.SOUNDS):
+            self.assertGreaterEqual(phonetic.cross_score("访达", self.LONG), 0.9)      # 光比辅音，它真的很像
+            for said in ("访达", "备忘录"):
+                for tabs, windows in (([self.LONG], ()), ([], (self.LONG,)), ([f"{said} - 百科"], ())):
+                    with self.subTest(said=said, tabs=len(tabs)):
+                        s = Page("首页", tabs=tabs, windows=windows)
+                        s.window_title, s.process_name = "蓝牙", "System Settings"
+                        r, p = page_runner(s)
+                        rep = r.run(said)
+                        self.assertEqual((s.log, s.went, p.requests), ([f'open "{said}"'], [], []))
+                        self.assertNotIn("GitHub", rep.done or "")
+
+    def test_a_loose_sound_is_not_the_name(self):
+        """不是软件的名字，也不能拿一长串标题里碰巧的几个音当它；整段就是那个名字的照样认。"""
+        from desktop.runner import _names_it
+        with mock.patch.object(phonetic, "_table", self.SOUNDS):
+            self.assertFalse(_names_it("访达", self.LONG))
+            for said, title in (("飞格玛", "首页改版 – Figma"), ("飞格玛", "Figma: 设计工具"), ("印象", "印象笔记")):
+                self.assertTrue(_names_it(said, title), said)
 
     def test_two_of_the_same_are_told_to_the_model(self):
         r, p = page_runner(Page("观看历史", "首页", "观看历史"))
@@ -642,6 +699,96 @@ class Meaning(Base):
         self.assertTrue(reword.worth(SAID))
         for said in ("嗯", "打开微信然后发给小王", "把这段总结一下", "第二条视频", "一" * 40):
             self.assertFalse(reword.worth(said), said)
+
+
+class NotGettingAnywhere(Base):
+    """听不明白、又一步都没做成：早点问他，别闷着耗半分钟再说一句“没弄成”。"""
+    ASK = "“这一块儿”指哪一块？是左边某个会话，还是右边某个任务？"
+
+    def go(self, *script, text_first="off", rounds=20, **kw):
+        s = Page("首页", "电脑专家")
+        r, p = page_runner(s, *script)
+        r.max_rounds, r.text_first = rounds, text_first
+        for k, v in kw.items():
+            setattr(r, k, v)
+        return s, r, p
+
+    def test_a_bare_question_reaches_him(self):
+        """真实出过的错：模型写了这句，忘了写 done，被当成看不懂的命令扔了，又白试了三轮。"""
+        for written in (self.ASK, self.ASK + "\n", f'"{self.ASK}"\n', "我没看出来。\n" + self.ASK):
+            for text_first in ("off", "page"):
+                with self.subTest(written=written, text_first=text_first):
+                    s, r, p = self.go(written, 'done "不该再问一轮"\n', text_first=text_first)
+                    me = Brain(r, "看\n")
+                    self.assertEqual(me.turn("把这一块儿弄到最开头去")["reply"], self.ASK)
+                    self.assertEqual((len(p.requests), s.log), (1, []))
+
+    def test_thinking_aloud_is_not_a_question_for_him(self):
+        for written in ("用户想要哪一个？\n", "要点哪个元素？\n", self.ASK + "\n" + 'click 9999 1 "电脑专家"\n', "click 9999 1\n" + self.ASK + "\n"):
+            with self.subTest(written=written):
+                s, r, p = self.go(written, 'done "没看到。"\n')
+                self.assertEqual((r.run(SAID).done, len(p.requests)), ("没看到。", 2))
+        s, r, p = self.go("scroll down 3\n还要往下吗？\n", 'done "翻下去了。"\n')      # 动了手，后面跟着自言自语
+        self.assertEqual((r.run(SAID).done, len(s.log)), ("翻下去了。", 1))
+
+    def test_a_number_without_the_hash(self):
+        """click 13 "电脑专家"：13 号上写的就是电脑专家，照着点；对不上就不点。"""
+        el = lambda: ElementTable([UIElement(13, "button", "电脑专家", (100, 100, 40, 20))])      # noqa: E731
+        got = LineParser(800, 600, elements=el()).parse_all('click 13 "电脑专家"\ndouble 13 "电脑专家"\n')
+        self.assertEqual([(c.verb, c.element_id, c.x, c.y) for c in got], [("click", 13, 120, 110), ("double", 13, 120, 110)])
+        self.assertEqual(LineParser(800, 600, elements=el()).parse_all('click 13 "别的"\nclick 14 "电脑专家"\nclick 13\n'), [])
+
+    def test_he_is_using_the_mouse_and_nothing_is_done_yet(self):
+        s, r, p = self.go('wait 0.4\nscroll down 3\n')
+        r.gives_way, s.user_idle_ms = True, lambda: 50      # 手一直没停
+        with mock.patch.object(runner_mod, "YIELD_FIRST_S", 0.2):
+            t = time.monotonic()
+            rep = r.run(SAID)
+        self.assertLess(time.monotonic() - t, 5)      # 原来要干等 30 秒
+        self.assertIn("你先用", rep.done)
+        self.assertEqual(s.log, [])
+
+    def test_stops_and_asks_when_nothing_works(self):
+        """试了又试一步都没做成：到时候就停，问一句他好接的。"""
+        def slow(req):
+            time.sleep(0.05)
+            return f'click 9999 1 "第{len(p.requests)}个"\n' if len(p.requests) % 2 else 'wait 0\n'
+        s, r, p = self.go(nothing_s=0.12)
+        p.responses = slow
+        rep = r.run(SAID)
+        self.assertLess(len(p.requests), 6)
+        self.assertRegex(rep.done, "没弄成.*？$")
+        s, r, p = self.go()
+        p.responses = lambda req: 'click 9999 1 "甲"\n'
+        self.assertRegex(Brain(r, "看\n").turn(SAID)["reply"], "没弄成.*？$")      # 没到时候、自己先没招了，也是问他，不是一句干巴巴的没弄成
+
+    def test_hangs_up_when_the_model_does_not_answer(self):
+        gone = threading.Event()
+
+        def stuck(req):
+            if len(p.requests) < 3:
+                return "click 9999 1\n"
+            gone.wait(10)
+            raise PlannerError("断开了")
+        s, r, p = self.go(nothing_s=0.4, hang_up=gone.set)
+        p.responses = stuck
+        t = time.monotonic()
+        rep = r.run(SAID)
+        self.assertLess(time.monotonic() - t, 5)
+        self.assertEqual((rep.errors, len(p.requests)), ([], 3))
+        self.assertRegex(rep.done, "没弄成.*？$")
+
+    def test_a_long_job_that_moves_on_is_not_cut(self):
+        def step(req):
+            time.sleep(0.03)
+            s._pixels = 255 - s._pixels      # 每一步画面都在变
+            return 'done "都弄完了。"\n' if len(p.requests) > 8 else f"scroll down {len(p.requests)}\n"
+        s, r, p = self.go(nothing_s=0.01)
+        p.responses = step
+        self.assertEqual((r.run(SAID).done, len(s.log)), ("都弄完了。", 8))
+
+    def test_says_something_well_before_ten_seconds(self):
+        self.assertLessEqual(fast_chat.STILL_AT_IT_S, 7)
 
 
 class Access(Base):

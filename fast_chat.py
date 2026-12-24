@@ -89,7 +89,7 @@ DIALOGUE_TURNS = 6      # 给桌面规划器看的最近对话轮数
 DIALOGUE_TTL_S = 300    # 超过多久的对话不再参考
 FRAGMENT_TTL_S = 15     # 没有回应的半句话 / 噪音只参考这么久
 BRIEF_ASK_MAX = 60  # 需要用户回答的问句上限：带着候选问，截掉就没法选了
-STILL_AT_IT_S = 10  # 干活超过这么久还没吭声，说一句“还在弄”
+STILL_AT_IT_S = 7   # 干活超过这么久还没吭声，说一句“还在弄”
 WRONG_ONE_S = 60    # 打开之后多久内说“不是这个”，算是要换同名的另一个
 
 # 正在动手时又说话：叫停、改口，马上停手；别的话排队，做完手上的接着做
@@ -882,6 +882,7 @@ class FastVoiceBrain:
         self._desktop_runner.on_plan = lambda text, effect="": self.on_plan(text, effect)
         self._desktop_runner.on_hold = lambda what, seconds: self.on_hold(what, seconds)
         self._desktop_runner.hold_s = self.config.hold_s
+        self._desktop_runner.hang_up = lambda: self.transport.abort()
         self._desktop_runner.gives_way = self._desktop_runner.keeps_watching = True
         try:  # 认字找按钮：本机的文字识别，提前启动好
             from desktop.ocr import ScreenReader
@@ -1496,6 +1497,8 @@ class FastVoiceBrain:
     def _reword_came(self, came: bool) -> None:
         """连着几次都没等到回话：先歇一会儿，直接照老办法办。"""
         self._reword_missed = 0 if came else self._reword_missed + 1
+        if not came and self.trace:
+            print("（模型没来得及翻，直接看着屏幕办）", flush=True)
         if self._reword_missed >= reword.MISSES:
             self._reword_missed, self._reword_rest = 0, self.clock() + reword.REST_S
 

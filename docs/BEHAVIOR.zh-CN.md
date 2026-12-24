@@ -158,16 +158,16 @@
 测试：`test_cross_platform.MainRsTest.test_kill_per_platform`
 
 ### 37. 切桌面，切到了才算
-数得出有几个桌面就数着切，切完核对真的换了没有；到头了直说那边没有了，不许说“到了”。刚切完，“再往左”“切回来”说的就是桌面。
-测试：`test_short.Desks.test_counts_and_checks` `test_short.Desks.test_at_the_edge_it_says_so`
+数得出有几个桌面就数着切，切完核对真的换了没有；到头了直说那边没有了，不许说“到了”。刚切完，“再往左”“切回来”说的就是桌面；没切过，“切回来”就直说没得回，不动。
+测试：`test_short.Desks.test_counts_and_checks` `test_short.Desks.test_at_the_edge_it_says_so` `test_short.Desks.test_nothing_to_go_back_to`
 
 ### 38. 只念名字就够了
-眼前的按钮、标题、标签页，开着的窗口，装着的软件，认识的网站，设置里的某一页：念出名字就是要它，不用说“点击”。好几处同名，不乱点。删除、发送、确认、退出登录、付款这类收不回来的，光念名字不点。
-测试：`test_short.Names.test_just_the_name_is_enough` `test_short.Names.test_heavy_buttons_need_a_verb`
+眼前的按钮、标题、标签页，开着的窗口，装着的软件，认识的网站，设置里的某一页：念出名字就是要它，不用说“点击”。好几处同名，不乱点。删除、发送、确认、退出登录、付款这类收不回来的，光念名字不点。是软件的名字就开那个软件，不拿碰巧音近的网页标题顶替。
+测试：`test_short.Names.test_just_the_name_is_enough` `test_short.Names.test_heavy_buttons_need_a_verb` `test_short.Names.test_an_app_beats_a_title_that_happens_to_sound_alike`
 
 ### 39. 没听懂，先问模型，再问他
-本机规则不认得的短句，先请模型翻成一句明白的口令，再由本机去办；模型也拿不准才问他。他没说关、删、发送、付款，模型不许替他加上。
-测试：`test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth`
+本机规则不认得的短句，先请模型翻成一句明白的口令，再由本机去办；模型也拿不准才问他。他没说关、删、发送、付款，模型不许替他加上。试了十几秒一步都没做成，就停下来问他一句好接的；有进展的长活不掐。
+测试：`test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth` `test_short.NotGettingAnywhere.test_a_bare_question_reaches_him` `test_short.NotGettingAnywhere.test_stops_and_asks_when_nothing_works` `test_short.NotGettingAnywhere.test_a_long_job_that_moves_on_is_not_cut`
 
 ### 40. 差权限就直说
 Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：说清差的是它、在哪里打开，不一遍遍试。

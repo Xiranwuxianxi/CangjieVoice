@@ -158,16 +158,16 @@ When it quits or updates, windows opened by voice stay open; agents it sent out 
 Tests: `test_cross_platform.MainRsTest.test_kill_per_platform`
 
 ### 37. A desktop switch counts only when it happened
-Where the desktops can be counted, count them, switch, then check that the desktop really changed. At the end of the row, say there is none further; never say it got there. Right after a switch, “再往左” (further left) and “切回来” (switch back) mean desktops.
-Tests: `test_short.Desks.test_counts_and_checks` `test_short.Desks.test_at_the_edge_it_says_so`
+Where the desktops can be counted, count them, switch, then check that the desktop really changed. At the end of the row, say there is none further; never say it got there. Right after a switch, “再往左” (further left) and “切回来” (switch back) mean desktops; if nothing was switched, “切回来” gets a plain “nothing to go back to” and nothing moves.
+Tests: `test_short.Desks.test_counts_and_checks` `test_short.Desks.test_at_the_edge_it_says_so` `test_short.Desks.test_nothing_to_go_back_to`
 
 ### 38. Just the name is enough
-A button, title or tab on screen, an open window, an installed app, a known website, a settings page: saying its name means the user wants it, no “点击” (click) needed. If several places carry the name, do not click blindly. Names that cannot be undone, such as delete, send, confirm, log out and pay, are not clicked from the name alone.
-Tests: `test_short.Names.test_just_the_name_is_enough` `test_short.Names.test_heavy_buttons_need_a_verb`
+A button, title or tab on screen, an open window, an installed app, a known website, a settings page: saying its name means the user wants it, no “点击” (click) needed. If several places carry the name, do not click blindly. Names that cannot be undone, such as delete, send, confirm, log out and pay, are not clicked from the name alone. The name of an app opens that app; a page title that happens to sound alike does not stand in for it.
+Tests: `test_short.Names.test_just_the_name_is_enough` `test_short.Names.test_heavy_buttons_need_a_verb` `test_short.Names.test_an_app_beats_a_title_that_happens_to_sound_alike`
 
 ### 39. Not understood? Ask the model before asking the user
-A short phrase the local rules do not know is first turned into one clear command by the model, then done locally; ask the user only when the model is unsure too. The model may not add closing, deleting, sending or paying that the user did not say.
-Tests: `test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth`
+A short phrase the local rules do not know is first turned into one clear command by the model, then done locally; ask the user only when the model is unsure too. The model may not add closing, deleting, sending or paying that the user did not say. After some fifteen seconds without one step done, stop and ask a question that is easy to answer; a long job that is moving on is not cut.
+Tests: `test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth` `test_short.NotGettingAnywhere.test_a_bare_question_reaches_him` `test_short.NotGettingAnywhere.test_stops_and_asks_when_nothing_works` `test_short.NotGettingAnywhere.test_a_long_job_that_moves_on_is_not_cut`
 
 ### 40. Missing a permission? Say so
 On a Mac without the Accessibility permission, the system blocks keys and clicks: say that this is what is missing and where to turn it on, instead of trying again and again.

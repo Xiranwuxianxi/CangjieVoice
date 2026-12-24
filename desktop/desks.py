@@ -21,6 +21,12 @@ _AGAIN = re.compile(rf"{_LEAD}(?:再来一[次个下]|还要|再[切滑划换](?
 _BACK = re.compile(rf"{_LEAD}(?:切|滑|划|换|回|退)(?:回|到)?(?:来|去)(?:原来的?|刚才的?)?{_END}")
 
 
+def goes_back(text: str) -> bool:
+    """“切回来”“滑回去”：只说了回去，没说回哪。“退回去”“换回来”多半是在说网页、说改字，不算。"""
+    s = str(text or "").rsplit("当前用户要求：", 1)[-1].strip().lower()
+    return re.search(r"[切滑划]", s) is not None and _BACK.fullmatch(s) is not None
+
+
 def parse(text: str, lately: bool = False) -> Optional[Tuple[str, int]]:
     """→ ("left"/"right", 几个) / ("to", 第几个，-1 是最后一个) / ("back", 0) / ("other", 0) / ("overview", 0) / ("windows", 0)。
     lately：刚切过桌面，“再往左”“切回来”说的就是桌面。"""

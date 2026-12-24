@@ -123,7 +123,7 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
     "控制面板": {"win32": ("control",)},
     "截图工具": {"win32": ("SnippingTool", "截图工具")},
     "文件夹": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin")},
-    "finder": {"darwin": ("Finder",), "win32": ("explorer",)},
+    **{k: {"darwin": ("Finder",), "win32": ("explorer",)} for k in ("finder", "访达")},
     "arke": {"win32": ("Arke", "arke")},
     "arke文件管理器": {"win32": ("Arke", "arke")},
     "任务管理器": {"win32": ("taskmgr",), "darwin": ("Activity Monitor",), "linux": ("gnome-system-monitor", "ksysguard")},
@@ -433,6 +433,10 @@ class AppIndex:
                     if k:
                         out.append((k, res))
         return out
+
+    def goes_by(self, name: str, app: ResolvedApp) -> bool:
+        """系统里就管这个软件叫这个名字：“日历”是 Calendar.app 显示出来的名字，光看 label 认不出。"""
+        return any(k == norm_key(name) and a == app for k, a in self._entries)
 
     # -- 统一匹配
     def _match_exact(self, candidates: Sequence[str]) -> Optional[ResolvedApp]:
