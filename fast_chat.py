@@ -1780,7 +1780,7 @@ class FastVoiceBrain:
             cmd = getattr(r, "command", None)
             if getattr(cmd, "is_write", False):
                 if getattr(r, "status", "") == "executed":
-                    acts.append((cmd.verb, str(cmd.label or cmd.text or "+".join(cmd.keys or ()) or "")))
+                    acts.append((getattr(cmd, "verb", ""), str(getattr(cmd, "label", "") or getattr(cmd, "text", "") or "+".join(getattr(cmd, "keys", None) or ()))))
                 steps.append(f"{getattr(cmd, 'told', '') or cmd.to_dsl()}{'' if getattr(r, 'status', '') == 'executed' else '（没成功）'}")
         a = {"at": self.clock(), "user": text, "reply": reply, "steps": "，".join(steps)[:200], "acts": acts, "typed": text == self._typed_now}
         self._attempts = (self._attempts + [a])[-4:] if retry else [a]

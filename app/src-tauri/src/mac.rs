@@ -5,11 +5,14 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use objc2::{msg_send, runtime::AnyObject};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::msg_send;
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
@@ -80,6 +83,53 @@ pub fn vanish(window: WebviewWindow) {
     }
 }
 
+/// 小窗底下那层系统玻璃。只有 macOS 26 起才有；更老的系统是空的，界面自己画底色
+static GLASS: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
+const BALL: f64 = 64.0; // 收起时窗口多大；里面的圆四周各空 4 点，和 index.html 里的 .rest .orb 对着
+
+/// 铺上玻璃。返回这台电脑有没有
+#[tauri::command]
+pub fn glass(window: WebviewWindow) -> bool {
+    if !GLASS.load(Ordering::Acquire).is_null() {
+        return true;
+    }
+    let (Some(cls), Some(win)) = (AnyClass::get(c"NSGlassEffectView"), ns_window(&window)) else { return false };
+    // SAFETY: 主线程上对自己的窗口和新建的视图发普通消息；视图交给窗口后一直留着，不释放
+    unsafe {
+        let Some(root): Option<Retained<AnyObject>> = msg_send![win, contentView] else { return false };
+        let Some(view): Option<Retained<AnyObject>> = msg_send![cls, new] else { return false };
+        const FILL: usize = 2 | 16; // 宽高都跟着窗口变
+        const BELOW: isize = -1;
+        let none: Option<&AnyObject> = None;
+        let _: () = msg_send![&*root, setWantsLayer: true];
+        let _: () = msg_send![&*view, setAutoresizingMask: FILL];
+        let _: () = msg_send![&*root, addSubview: &*view, positioned: BELOW, relativeTo: none];
+        GLASS.store(Retained::into_raw(view), Ordering::Release);
+        let b: NSRect = msg_send![&*root, bounds];
+        shape(b.size.width, b.size.height);
+    }
+    true
+}
+
+/// 收起时是个圆，展开时是圆角的一块；展开时蒙一层淡淡的底，后面再花字也看得清
+fn shape(w: f64, h: f64) {
+    // SAFETY: 只在主线程调；指针由 glass() 存进来，永不释放
+    unsafe {
+        let Some(view) = GLASS.load(Ordering::Acquire).as_ref() else { return };
+        let rest = w <= BALL + 1.0 && h <= BALL + 1.0;
+        let (gap, radius) = if rest { (4.0, (w - 8.0) / 2.0) } else { (0.0, 26.0) };
+        let frame = NSRect::new(NSPoint::new(gap, gap), NSSize::new(w - 2.0 * gap, h - 2.0 * gap));
+        let _: () = msg_send![view, setFrame: frame];
+        let _: () = msg_send![view, setCornerRadius: radius];
+        let (Some(color), Some(ap)): (Option<&AnyClass>, Option<Retained<AnyObject>>) = (AnyClass::get(c"NSColor"), msg_send![view, effectiveAppearance]) else { return };
+        let name: Option<Retained<NSString>> = msg_send![&*ap, name];
+        let dark = name.is_some_and(|n| n.to_string().contains("Dark"));
+        let (r, g, b, a) = if rest { (1.0, 1.0, 1.0, 0.0) } else if dark { (0.04, 0.09, 0.11, 0.5) } else { (1.0, 1.0, 1.0, 0.52) };
+        let tint: Option<Retained<AnyObject>> = msg_send![color, colorWithSRGBRed: r as f64, green: g as f64, blue: b as f64, alpha: a as f64];
+        let _: () = msg_send![view, setTintColor: tint.as_deref()];
+    }
+}
+
 /// 位置和大小一次改好。传进来的是左上角为原点的物理像素，换成 macOS 左下角为原点的点
 pub fn place(window: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), String> {
     let k = window.scale_factor().map_err(|e| e.to_string())?;
@@ -89,6 +139,7 @@ pub fn place(window: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(
     let win = ns_window(window).ok_or("没有窗口")?;
     // SAFETY: 同上
     let _: () = unsafe { msg_send![win, setFrame: frame, display: true] };
+    shape(w, h);
     Ok(())
 }
 

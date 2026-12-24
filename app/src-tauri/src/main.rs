@@ -257,6 +257,8 @@ fn main() {
             #[cfg(target_os = "macos")]
             mac::vanish,
             #[cfg(target_os = "macos")]
+            mac::glass,
+            #[cfg(target_os = "macos")]
             mac::tray_state,
             #[cfg(target_os = "macos")]
             mac::open_page,

@@ -4,12 +4,22 @@
 <meta charset="utf-8">
 <title>CangjieVoice</title>
 <style>
-  /* 亮色仪表：白底、深青字；青色是它在干活，琥珀色是它在想 */
+  /* 一块玻璃，里面悬着一滴墨。青色是它在听、在做，琥珀色是它在想 */
   :root {
-    --bg: #ffffff; --line: #dce7ec; --edge: #b4c8d2; --fill: #eaf5f8;
-    --text: #062b36; --soft: #24424e; --dim: #4f6470;
-    --cyan: #00a3bf; --ink: #00748a; --amber: #ffb020; --amber-ink: #8a5600; --red: #c8281c;
+    color-scheme: light dark;
+    --bg: linear-gradient(165deg, #fdfffff2, #e9f5f8ee); --line: #04222b1f; --edge: #04222b33; --fill: #ffffff85; --field: #ffffffa6;
+    --text: #04222b; --soft: #17404c; --dim: #3b5864;
+    --cyan: #00a3bf; --ink: #00606f; --amber: #ffb020; --amber-ink: #7a4b00; --red: #b3221a;
+    --hi: #ffffff; --lo: #ffffff66; --sheen: #ffffff73;
     --ease: cubic-bezier(.16, 1, .3, 1);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: linear-gradient(165deg, #1b2b32f2, #0c171cf0); --line: #ffffff24; --edge: #ffffff3d; --fill: #ffffff26; --field: #ffffff1f;
+      --text: #f3fbfd; --soft: #d5e8ee; --dim: #b3c8d0;
+      --cyan: #35d3ec; --ink: #8be9f8; --amber: #ffc04d; --amber-ink: #ffd388; --red: #ff9b92;
+      --hi: #ffffffd9; --lo: #ffffff2e; --sheen: #ffffff24;
+    }
   }
   @property --a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -22,15 +32,24 @@
   :focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 
   /* 平时窗口只有圆环那么大；鼠标停上去，面板从它那里展开，圆环跟着变大 */
-  .card { position: absolute; inset: 0; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;
-    background: var(--bg); box-shadow: inset 0 0 0 1px var(--edge); }
+  .card { --mx: 24%; --my: -10%; position: absolute; inset: 0; border-radius: 26px; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
+  .glass .card { background: none; }      /* 系统自己有玻璃（macOS 26 起）：底下那层交给系统，这里只画光 */
   .card.flip-y { flex-direction: column-reverse; }
-  .card.rest { width: 64px; height: 64px; background: none; box-shadow: none; overflow: visible; }
+  .card.rest { width: 64px; height: 64px; background: none; overflow: visible; }
+  /* 玻璃的边：左上迎光最亮，右下透出一道反光；鼠标经过时，表面的光跟着走 */
+  .card::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.25px; pointer-events: none; z-index: 2;
+    background: linear-gradient(135deg, var(--hi), var(--lo) 28%, transparent 48%, transparent 62%, var(--lo) 82%, var(--hi));
+    mask: linear-gradient(#000 0 0), linear-gradient(#000 0 0); mask-clip: content-box, border-box; mask-composite: exclude; }
+  .card.rest::before { inset: 4px; border-radius: 50%; }
+  .sheen { position: absolute; inset: 0; pointer-events: none; opacity: .75; transition: opacity .5s;
+    background: radial-gradient(260px 150px at var(--mx) var(--my), var(--sheen), transparent 70%); }
+  .card:hover .sheen { opacity: 1; }
+  .rest .sheen { display: none; }
   .card.rest .mid, .card.rest .btns, .card.rest .ctrlbar, .card.rest .drawer, .card.rest ~ .rz { display: none; }
-  /* 思考时，一道光沿着边缘走 */
-  .card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.5px; pointer-events: none; opacity: 0;
+  /* 思考时，一道光沿着玻璃边缘走 */
+  .card::after { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 2px; pointer-events: none; opacity: 0; z-index: 3; transition: opacity .4s;
     background: conic-gradient(from var(--a), transparent 0 50%, var(--cyan) 72%, var(--amber) 88%, transparent 94%);
-    -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+    mask: linear-gradient(#000 0 0), linear-gradient(#000 0 0); mask-clip: content-box, border-box; mask-composite: exclude; }
   .card[data-state=thinking]:not(.rest)::after { opacity: 1; animation: sweep 2.4s linear infinite; }
   @keyframes sweep { to { --a: 360deg; } }
 
@@ -38,12 +57,12 @@
   .flip-x .bar { padding: 12px 156px 10px 18px; }
   .rest .bar { height: 64px; padding: 0; }
 
-  /* 圆环：刻度随声音伸缩，弧是它在转，圆心是它的状态。点它 = 静音 / 取消静音 */
+  /* 墨滴：随声音起伏，想事情时琥珀色在里面流动。点它 = 静音 / 取消静音 */
   .orb { position: absolute; left: 16px; top: 26px; width: 124px; height: 124px; border-radius: 50%; cursor: pointer; touch-action: none;
     transition: left .22s var(--ease), right .22s var(--ease), top .22s var(--ease), width .22s var(--ease), height .22s var(--ease), transform .2s var(--ease); }
   .flip-x .orb { left: auto; right: 16px; }
   .rest .orb, .shrink .orb { left: 4px; top: 4px; width: 56px; height: 56px; }
-  .rest .orb { filter: drop-shadow(0 1px 3px rgb(6 43 54 / .4)); }
+  html:not(.glass) .rest .orb { background: var(--bg); box-shadow: 0 2px 10px rgb(4 34 43 / .28); }
   .shrink.flip-x .orb { left: auto; right: 4px; } .shrink.flip-y .orb { top: 116px; }
   .orb:active { transform: scale(.96); }
   .orb canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -68,7 +87,7 @@
   .cap.long { font-size: 14.5px; line-height: 20px; font-weight: 500; -webkit-line-clamp: 3; }
   .cap.long.roomy { -webkit-line-clamp: 5; }
   .cap.wait { color: var(--dim); }
-  .btn.urge { color: #fff; background: #c8372d; }
+  .btn.urge, .btn.urge:hover { color: #fff; background: #c8372d; }
   .steps { margin-top: auto; list-style: none; font-size: 12.5px; color: var(--soft); }
   .steps:empty { display: none; }
   .steps li { display: flex; justify-content: space-between; gap: 12px; height: 22px; line-height: 21px; border-top: 1px solid var(--line); }
@@ -87,7 +106,7 @@
   .top:has(.modecap:hover, .modecap:focus-within) :is(#status, .who, .badge), .top:has(.modecap:hover, .modecap:focus-within) .modecap::before { display: none; }
 
   .btns { flex: none; display: flex; gap: 2px; }
-  .btn { flex: none; width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--dim);
+  .btn { flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; color: var(--dim);
     transition: color .15s, background .15s; }
   .btn svg { width: 17px; height: 17px; }
   .btn:hover { color: var(--text); background: var(--fill); }
@@ -101,10 +120,10 @@
   .volbtn:hover { color: var(--text); } .volbtn.off { color: var(--red); }
   .volbtn svg { width: 15px; height: 15px; fill: currentColor; stroke: none; }
   .volslider { --pct: 66.7%; flex: 1; min-width: 40px; height: 16px; -webkit-appearance: none; appearance: none; background: none; cursor: pointer; }
-  .volslider::-webkit-slider-runnable-track { height: 3px; border-radius: 2px;
+  .volslider::-webkit-slider-runnable-track { height: 4px; border-radius: 2px;
     background: linear-gradient(90deg, var(--cyan) var(--pct), var(--line) var(--pct)); }
   .volslider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 13px; height: 13px; margin-top: -5px;
-    border-radius: 50%; background: #fff; border: 3px solid var(--cyan); }
+    border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 4px rgb(4 34 43 / .45); }
   .volpct { flex: none; min-width: 34px; text-align: right; font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
 
   /* 对话记录 + 打字。记录像一张日志：左边时间，右边内容，不用气泡 */
@@ -128,12 +147,12 @@
   .msg .tag { margin-left: 6px; font-size: 11.5px; font-weight: 400; color: var(--amber-ink); }
   .empty { color: var(--dim); padding: 24px 0; text-align: center; }
   .composer { flex: none; margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 14px; }
-  .composer input { flex: 1; min-width: 0; height: 34px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 8px; outline: none;
-    font: inherit; font-size: 13.5px; color: var(--text); background: #fff; user-select: text; -webkit-user-select: text; transition: border-color .15s, box-shadow .15s; }
-  .composer input:focus { border-color: var(--cyan); box-shadow: 0 0 0 2px #cdeef4; }
+  .composer input { flex: 1; min-width: 0; height: 34px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 17px; outline: none;
+    font: inherit; font-size: 13.5px; color: var(--text); background: var(--field); user-select: text; -webkit-user-select: text; transition: border-color .15s, box-shadow .15s; }
+  .composer input:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px color-mix(in srgb, var(--cyan) 28%, transparent); }
   .composer input::placeholder { color: var(--dim); }
-  .composer #send { flex: none; height: 34px; padding: 0 14px; border-radius: 8px; background: var(--ink); color: #fff; font-weight: 600; transition: background .15s; }
-  .composer #send:hover { background: #005d6f; } .composer #send:disabled { opacity: .5; cursor: default; }
+  .composer #send { flex: none; height: 34px; padding: 0 16px; border-radius: 17px; background: #00606f; color: #fff; font-weight: 600; transition: background .15s; }
+  .composer #send:hover { background: #004b58; } .composer #send:disabled { opacity: .5; cursor: default; }
   .composer #chatclose { flex: none; width: 26px; height: 34px; font-size: 18px; color: var(--dim); }
   .composer #chatclose:hover { color: var(--text); }
 
@@ -155,6 +174,7 @@
 </head>
 <body>
 <div class="card rest" id="card" data-state="offline">
+ <div class="sheen"></div>
  <div class="bar" data-tauri-drag-region>
   <div class="orb" id="orb" role="button" tabindex="0" aria-label="开关收音" title="点一下：开 / 关收音">
    <canvas id="orbgl" width="112" height="112" aria-hidden="true"></canvas>
@@ -443,7 +463,7 @@ const calmMotion = matchMedia("(prefers-reduced-motion: reduce)");
 function unfold(open) {
   if (!card.animate || calmMotion.matches) return Promise.resolve();
   const x = `calc(100% - ${BALL}px)`, fx = card.classList.contains("flip-x"), fy = card.classList.contains("flip-y");
-  const small = { clipPath: `inset(${fy ? x : 0} ${fx ? 0 : x} ${fy ? 0 : x} ${fx ? x : 0} round 32px)` }, full = { clipPath: "inset(0 0 0 0 round 12px)" };
+  const small = { clipPath: `inset(${fy ? x : 0} ${fx ? 0 : x} ${fy ? 0 : x} ${fx ? x : 0} round 32px)` }, full = { clipPath: "inset(0 0 0 0 round 26px)" };
   return card.animate(open ? [small, full] : [full, small], { duration: open ? 220 : 180, easing: "cubic-bezier(.16,1,.3,1)", fill: "none" }).finished.catch(() => {});
 }
 
@@ -703,79 +723,98 @@ const quit = () => window.__TAURI__ ? window.__TAURI__.window.getCurrentWindow()
 $("close").onclick = () => { holdAt = 0; return MAC ? collapse() : quit(); };      // Mac 上 × 只是收起来：真要退出在菜单栏图标里，免得点一下整个就没了
 if (MAC) $("close").title = "收起（退出在菜单栏图标里）", $("close").setAttribute("aria-label", "收起");
 
-// ---------- 圆环 ----------
-// 每种状态：弧的颜色、圆心的颜色、圆心大小、三段弧各多长（度）、弧多粗。切换时都是渐变过去的
+// ---------- 墨滴 ----------
+// 每种状态：亮处、中间、暗处三种颜色，多大，起伏多大，转多快，里面混进多少琥珀色。切换时都是渐变过去的
 const LOOK = {
-  listening: ["#00a3bf", "#00a3bf", 13, [84, 84, 84], 5], thinking: ["#00a3bf", "#ffb020", 10, [150, 40, 0], 5.5],
-  speaking: ["#00a3bf", "#00a3bf", 19, [104, 60, 104], 6], idle: ["#7fc8d6", "#7fc8d6", 10, [60, 60, 60], 4],
-  muted: ["#a9b8bf", "#7d8e97", 25, [120, 120, 120], 2.5], offline: ["#a9b8bf", "#a9b8bf", 7, [120, 120, 120], 2.5],
+  listening: ["#b4fbff", "#08c4e6", "#0079a6", 34, .7, .35, 0], thinking: ["#c2faff", "#10b4d6", "#0a6d97", 34, 1.5, 1.9, 1],
+  speaking: ["#c8fdff", "#14cdee", "#0083b3", 35, 1, .7, 0], idle: ["#d6f6fb", "#83cddb", "#3f8697", 30, .5, .2, 0],
+  muted: ["#dde5e8", "#8d9ca3", "#4a585f", 30, 0, 0, 0], offline: ["#e6ecee", "#b2bfc5", "#76868d", 22, 0, 0, 0],
 };
 let faceLevel = 0, workTimer = 0;
-(function startRing() {
+(function startDrop() {
   const cv = $("orbgl"), c = cv.getContext("2d");
   if (!c) return;
-  const calm = matchMedia("(prefers-reduced-motion: reduce)"), TAU = Math.PI * 2, OFF = [197, 214, 222], ON = [0, 163, 191];
-  const rgb = (x) => [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16)), css = (v) => `rgb(${v.map(Math.round).join(" ")})`;
-  let arc = rgb("#a9b8bf"), core = rgb("#a9b8bf"), size = 7, span = [120, 120, 120], thick = 2.5;
-  let lv = 0, last = 0, turn = 0, speed = 0, kickAt = 4000;
-  const ticks = Array.from({ length: 60 }, () => ({ on: 0, len: 5 }));
-  function tick(i, s, now) {      // 第 i 根刻度该多亮、多长
-    if (s === "muted" || s === "offline") return [0, 4];
-    if (s === "thinking") { const k = (((now / 22 - i) % 60) + 60) % 60; return k < 22 ? [1 - k / 22, 5 + 5 * (1 - k / 22)] : [0, 5]; }
-    if (s === "speaking") {      // 没有逐帧音量，用几个正弦叠出说话的起伏
-      const k = calm.matches ? .4 : Math.abs(Math.sin(now / 170 + i * .52) * Math.cos(now / 410 - i * .21));
-      return [.35 + .65 * k, 4 + 11 * k];
+  const calm = matchMedia("(prefers-reduced-motion: reduce)"), TAU = Math.PI * 2, N = 40;
+  const rgb = (x) => [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16)), css = (v, a = 1) => `rgb(${v.map(Math.round).join(" ")} / ${a})`;
+  let cols = LOOK.offline.slice(0, 3).map(rgb), R = 22, wob = 0, flow = 0, warm = 0, lv = 0, last = 0, t = 0;
+  const rings = [];      // 说话时荡开的水纹
+  let ringAt = 0;
+  // 墨滴的外形：几个慢慢错开的波叠在一起，不规则，但一直是圆润的
+  function outline(r, w) {
+    const p = [];
+    for (let i = 0; i < N; i++) {
+      const a = i / N * TAU, d = r + w * (Math.sin(a * 2 + t * 1.3) + .6 * Math.sin(a * 3 - t * 1.7));
+      p.push([Math.cos(a) * d, Math.sin(a) * d]);
     }
-    const k = lv * (.45 + .55 * Math.abs(Math.sin(i * 1.9 + now / 90)));
-    return [Math.min(1, (i % 5 ? 0 : 1) + k * 1.6), (i % 5 ? 4 : 7) + 11 * k];
+    c.beginPath();
+    c.moveTo((p[N - 1][0] + p[0][0]) / 2, (p[N - 1][1] + p[0][1]) / 2);
+    for (let i = 0; i < N; i++) { const q = p[i], n = p[(i + 1) % N]; c.quadraticCurveTo(q[0], q[1], (q[0] + n[0]) / 2, (q[1] + n[1]) / 2); }
+    c.closePath();
+  }
+  function blob(x, y, r, col, a) {
+    const g = c.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, css(col, a)); g.addColorStop(1, css(col, 0));
+    c.fillStyle = g; c.fillRect(-60, -60, 120, 120);
   }
   function draw() {
-    const w = cv.width, small = w / devicePixelRatio < 90, k = w / 120;
+    const w = cv.width, small = w / devicePixelRatio < 90, k = w / 120, r = R * (small ? 1.12 : 1);
     c.setTransform(k, 0, 0, k, w / 2, w / 2);
     c.clearRect(-60, -60, 120, 120);
-    c.beginPath(); c.arc(0, 0, 58.5, 0, TAU); c.fillStyle = "#fff"; c.fill();
-    c.lineWidth = small ? 2 : 1; c.strokeStyle = "#b4c8d2"; c.stroke();
-    c.lineCap = "butt";
-    ticks.forEach((t, i) => {
-      if (small && i % 2) return;      // 小的时候刻度少画一半，不糊成一圈
-      const a = i / 60 * TAU - TAU / 4, x = Math.cos(a), y = Math.sin(a);
-      c.lineWidth = small ? 3 : 2; c.strokeStyle = css(OFF.map((v, j) => v + (ON[j] - v) * t.on));
-      c.beginPath(); c.moveTo(x * (54.5 - t.len), y * (54.5 - t.len)); c.lineTo(x * 54.5, y * 54.5); c.stroke();
-    });
-    c.lineWidth = thick * (small ? 1.35 : 1); c.strokeStyle = css(arc);
-    span.forEach((d, i) => { if (d < 4) return; const a = turn + i * TAU / 3; c.beginPath(); c.arc(0, 0, 35, a, a + d / 360 * TAU); c.stroke(); });
-    if (!small) { c.lineWidth = 1; c.strokeStyle = "#dce7ec"; c.beginPath(); c.arc(0, 0, 28.5, 0, TAU); c.stroke(); }
-    c.fillStyle = css(core); c.beginPath(); c.arc(0, 0, size * (small ? 1.12 : 1), 0, TAU); c.fill();
+    for (const q of rings) {
+      c.beginPath(); c.arc(0, 0, r + 24 * q, 0, TAU);
+      c.lineWidth = (small ? 3 : 1.8) * (1 - q); c.strokeStyle = css(cols[1], .75 * (1 - q)); c.stroke();
+    }
+    c.save();      // 墨滴落在玻璃上的影子，带一点自己的颜色
+    c.shadowColor = css(cols[2], .55); c.shadowBlur = 12 * k; c.shadowOffsetY = 4 * k;
+    outline(r, wob); c.fillStyle = css(cols[1]); c.fill();
+    c.restore();
+    c.save();
+    outline(r, wob); c.clip();
+    const g = c.createRadialGradient(-r * .35, -r * .45, r * .08, 0, 0, r * 1.18);
+    g.addColorStop(0, css(cols[0])); g.addColorStop(.5, css(cols[1])); g.addColorStop(1, css(cols[2]));
+    c.fillStyle = g; c.fillRect(-60, -60, 120, 120);
+    const u = flow * 1.1;      // 里面流动的两团：平时是亮青，想的时候变成琥珀
+    const mix = cols[0].map((v, j) => v + ([255, 176, 32][j] - v) * warm);
+    blob(Math.cos(u) * r * .52, Math.sin(u) * r * .46, r * (.62 + .2 * warm), mix, .4 + .6 * warm);
+    blob(Math.cos(u * -.8 + 2.4) * r * .5, Math.sin(u * -.8 + 2.4) * r * .55, r * .55, cols[0], .4);
+    blob(r * .34, r * .74, r * .72, cols[0], .85);      // 光穿过去，在底下聚成一小片
+    c.lineWidth = 2.2; c.strokeStyle = "rgb(255 255 255 / .5)"; outline(r, wob); c.stroke();      // 贴着边的一圈亮，看着是厚的
+    c.restore();
+    c.save();      // 左上角的高光
+    c.translate(-r * .33, -r * .5); c.rotate(-.62); c.scale(1, .5);
+    const h = c.createRadialGradient(0, 0, 0, 0, 0, r * .42);
+    h.addColorStop(0, "rgb(255 255 255 / .95)"); h.addColorStop(.55, "rgb(255 255 255 / .5)"); h.addColorStop(1, "rgb(255 255 255 / 0)");
+    c.fillStyle = h; c.beginPath(); c.arc(0, 0, r * .42, 0, TAU); c.fill();
+    c.restore();
   }
   function frame(now) {
-    const s = card.dataset.state, [toArc, toCore, r, toSpan, w] = LOOK[s] || LOOK.idle, dt = Math.min(0.1, (now - last) / 1000 || 0.03);
+    const s = card.dataset.state, [a0, a1, a2, toR, toW, spin, toWarm] = LOOK[s] || LOOK.idle, dt = Math.min(0.1, (now - last) / 1000 || 0.03);
     last = now;
-    const still = calm.matches, ease = still ? 1 : 1 - Math.exp(-dt * 11);
+    const still = calm.matches, ease = still ? 1 : 1 - Math.exp(-dt * 9), asleep = s === "muted" || s === "offline";
     let busy = false;
     const go = (from, aim, eps) => { if (Math.abs(aim - from) > eps) busy = true; return from + (aim - from) * ease; };
     lv = go(lv, s === "listening" && !still ? faceLevel : 0, .02);
     faceLevel *= Math.exp(-dt * 3);
-    arc = rgb(toArc).map((v, j) => go(arc[j], v, 1)); core = rgb(toCore).map((v, j) => go(core[j], v, 1));
-    const asleep = s === "muted" || s === "offline";
-    const pulse = still ? 0 : s === "speaking" ? 3.5 * Math.sin(now / 130) * Math.cos(now / 310) : s === "thinking" ? 2 * Math.sin(now / 260) : lv * 9;
-    size = go(size, expanded && orb.matches(":hover, :focus-visible") ? 25 : r + pulse, .15);      // 鼠标停上来：圆心变大，放得下麦克风图标
-    span = span.map((v, i) => go(v, toSpan[i], .5)); thick = go(thick, w, .05);
-    // 转多快：想的时候快，说话、听到声音时慢慢转；安静听着，隔几秒自己转一小段，表示醒着
-    if (!still && s === "listening" && now > kickAt) { speed = 2.6; kickAt = now + 5000 + Math.random() * 4000; }
-    speed = go(speed, still || asleep ? 0 : s === "thinking" ? 5.2 : s === "speaking" ? 1.1 : lv * 2.4, .03);
-    turn = (turn + speed * dt) % TAU;
-    ticks.forEach((t, i) => { const [on, len] = tick(i, s, now); t.on = go(t.on, on, .03); t.len = go(t.len, len, .15); });
+    cols = [a0, a1, a2].map((x, i) => rgb(x).map((v, j) => go(cols[i][j], v, 1)));
+    const talk = s === "speaking" && !still ? Math.abs(Math.sin(now / 170) * Math.cos(now / 410)) : 0;      // 没有逐帧音量，用两个正弦叠出说话的起伏
+    R = go(R, expanded && orb.matches(":hover, :focus-visible") ? 36 : toR + lv * 7 + talk * 4, .1);      // 鼠标停上来：变大，放得下麦克风图标
+    wob = go(wob, still ? 0 : toW + lv * 2.4 + talk * 1.2, .05); warm = go(warm, toWarm, .02);
+    if (!still) { t += dt * (.5 + spin + lv * 3 + talk * 2); flow += dt * (spin + lv * 2); }
+    if (s === "speaking" && !still && now > ringAt) { rings.push(0); ringAt = now + 620; }
+    for (let i = rings.length - 1; i >= 0; i--) if ((rings[i] += dt / 1.25) >= 1) rings.splice(i, 1);
     draw();
-    // 在动的时候跟着屏幕刷新走（定时再等下一帧会忽快忽慢，看着一顿一顿）；安静听着每 0.12 秒看一眼；睡着了 0.4 秒看一眼
-    const moves = busy || !still && (s === "speaking" || s === "thinking"), wait = MAC && !shown ? 1000 : moves ? (MAC ? 0 : 33) : asleep || still ? 400 : 120;
+    // 在动的时候跟着屏幕刷新走；安静听着时一秒二十来下，够它慢慢呼吸；睡着了 0.4 秒看一眼
+    const moves = busy || rings.length > 0 || !still && (s === "speaking" || s === "thinking"), wait = MAC && !shown ? 1000 : moves ? (MAC ? 0 : 33) : asleep || still ? 400 : 48;
     if (wait) setTimeout(() => requestAnimationFrame(frame), wait - 8); else requestAnimationFrame(frame);
   }
-  new ResizeObserver(() => {      // 圆环变大变小时按实际像素重画，刻度才清楚
+  new ResizeObserver(() => {      // 变大变小时按实际像素重画，边缘才清楚
     const w = Math.max(32, Math.round(cv.clientWidth * devicePixelRatio));
     if (w !== cv.width) { cv.width = cv.height = w; draw(); }
   }).observe(cv);
   requestAnimationFrame(frame);
 })();
+card.addEventListener("pointermove", (e) => { card.style.setProperty("--mx", e.clientX + "px"); card.style.setProperty("--my", e.clientY + "px"); });
+if (MAC) window.__TAURI__.core.invoke("glass").then((ok) => document.documentElement.classList.toggle("glass", !!ok)).catch(() => {});
 
 inTurn(() => place(false));      // 系统新建窗口有最小宽度，先收到圆环那么大
 render();
