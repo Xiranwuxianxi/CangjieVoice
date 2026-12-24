@@ -235,5 +235,13 @@ class TalkTests(unittest.TestCase):
         self.assertEqual(said("快一点", since=9.0)[1], "")
 
 
+class NotAnOrderToInstallTests(unittest.TestCase):
+    def test_taking_it_back_and_asking_are_not_orders(self):
+        for s in ("安装微信吧，等下先不装", "装上微信，一会儿再说先别装", "看看怎么安装", "这个要不要更新", "如何升级系统"):
+            self.assertFalse(spot.wants_install(s, "安装"), s)
+        for s in ("安装微信吧", "装上微信，别装那个浏览器", "能不能帮我装上微信", "把更新装了，等下再重启"):
+            self.assertTrue(spot.wants_install(s, "安装"), s)
+
+
 if __name__ == "__main__":
     unittest.main()

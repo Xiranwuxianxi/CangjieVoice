@@ -65,8 +65,9 @@ _INSTALL_KINDS = (re.compile(r"装|install", re.I), re.compile(r"更新|升级|u
 _CLAUSE = re.compile(r"[，,。；;！!？?、\n]|但是?|不过|然后|\bbut\b|\bthen\b", re.I)
 _INSTALL_PAGE = re.compile(r"(?:安装|更新|升级)(?:的?(?:那一?)?页面?|界面|包|教程|目录|位置|路径|说明|步骤|方法|日志|记录|内容)")      # 说的是一页、一个文件，不是要装
 _THE_REST = re.compile(r"别的|其[他它余]|剩下的|\b(?:others?|rest)\b", re.I)
+_HOW_TO = re.compile(r"(?:怎么|怎样|如何|咋)[^，。,.]{0,6}(?:安装|装|更新|升级|重启)(?!好|上了|不)|(?:要不要|该不该|能不能|可不可以|用不用)(?:安装|装|更新|升级|重启)[^，。,.]{0,8}[吗呢？?]?$")      # 是在问，不是要装
 _VERB = re.compile(r"(?:不是|不要|没让你?|没叫你?|没说要?|别|不用|不想|先不|谁让你?|不|没|don'?t|do not|never)|(?:立即|马上)?(?:安装|装|更新|升级|重启|重新启动|重开)|\b(?:install|update|upgrade|restart|reboot)\b", re.I)
-_NOBODY = re.compile(r"[\s了啊呀吧呢哦嗯的都也又先还就再给我你咱们]|算了|现在|马上|暂时|千万|这个|那个|这些|那些|它|他|一下|任何|东西|软件|\b(?:it|this|that|please|yet|now|anything|the|any)\b", re.I)
+_NOBODY = re.compile(r"[\s了啊呀吧呢哦嗯的都也又先还就再给我你咱们]|(?<=再)说|算了|现在|马上|暂时|千万|等[一]?[下会]儿?|过[一]?会儿?|[一]会儿|回头|改天|[今明后]天|今晚|晚点|待会儿?|吧|这个|那个|这些|那些|它|他|一下|任何|东西|软件|\b(?:it|this|that|please|yet|now|anything|the|any)\b", re.I)
 
 
 def _install_clauses(said: str) -> Tuple[List[Tuple[set, str]], List[Tuple[set, str]]]:
@@ -95,7 +96,7 @@ def wants_install(said: str, button: str = "", about: str = "") -> bool:
     """他要不要装（更新、重启）。一句里又有要的、又有不要的，分开算：“装这个播放器，捆绑的都别装”是要装的；光说“别装”，前面说过什么都不算数。
 
     button 是要按的那个按钮上的字，about 是它在哪（窗口标题、按钮旁边写的）：正好是他不要的那一样，就是不要。"""
-    if not _WANT_INSTALL.search(said or ""):
+    if not _WANT_INSTALL.search(said or "") or _HOW_TO.search(said):
         return False
     if not _NO_INSTALL.search(said):
         return True
