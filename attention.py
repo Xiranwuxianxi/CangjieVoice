@@ -121,7 +121,7 @@ _FOLLOW = re.compile(
     r"第.{1,3}[个条行页张集首项](?:.{0,6})?|(?:上|下|左|右|前|后|中间|最)(?:面|边|一)?(?:的)?(?:那?一?个|那?一?条)?|就?(?:这|那)个(?:吧|就行)?|继续|接着(?:来|做|弄)?|然后.{2,16}|"
     r"没(?:有)?(?:打开|关掉|成功|反应|点到|弄好|发出去|变|看到|保存).{0,6}|(?:还是|又)(?:没|不|错).{0,8}|(?:大|小|多|少|快|慢|高|低)(?:一?点儿?|一?些)|多了|少了|太(?:大|小|快|慢|亮|暗|响|吵)了?|够了|可以了|"
     r"(?:不对|不是|错了|点错了)[，,\s]+(?:是|要|我要|我说的是)?(?!.*[他她们]).{2,14}|取消|算了.{0,4}|不用了|别(?:发|关|删|点|弄|动|放|开|写|搜)了?.{0,4}|撤回来?|改回(?:来|去)|还原|关掉|关了|打开它?|发(?:吧|出去)?|删(?:了|掉)吧?|都要|都不要|全部|(?:不用了?[，, ]?)?(?:多?谢谢?|辛苦)(?:你|啦|了)?)$")
-_ANSWER = re.compile(r"^(?:是的?|对的?|好的?|行|可以|嗯+|没错|要|要的|确认|确定|发吧|删吧|关吧|不是?|不要|不用|不行|先不|别|取消|算了|第.{1,3}[个条]|.{1,12})$")
+_ANSWER = re.compile(r"^(?:是的?|对的?|好的?|行|可以|嗯+|没错|要|要的|确认|确定|发吧|删吧|关吧|不是?|不要|不用|不行|先不|别|取消|算了|第.{1,3}[个条]|.{1,24})$")
 _STOP = re.compile(r"^(?:停|停下|停一下|停停停|别说了|别念了|闭嘴|安静|等等|等一下|取消|不对|不是|错了|别|算了|别动|别弄了|够了|stop|wait|cancel|no)(?:吧|了|啊)?$", re.I)
 # 半句话的后半截：“的关键一环”“也在最后关头”“而另一支队伍”。口令不这么起头
 _TORN = re.compile(r"^(?:的(?!确|话|士)|们|而(?!且[把打关])|却|则|以及|并(?!排|列|[把且])|所(?!有)|也(?=在|是|有|就|不|没|许|能|会|曾|都|让|从)|是(?=(?:整个|这个|那个|一|他|她|我|最|因为|由|当).{4}))")
@@ -131,6 +131,17 @@ _WH = re.compile(r"什么|啥|哪|谁|怎么|咋|为何|多少|多久|几(?=[点
 _NOD = re.compile(r"^(?:是的?呀?|对[的啊呀]?|嗯+|好[的啊呀吧]?|行[啊吧]?|可以[啊的]?|没错|要[的啊]?|想[听看要]?|确认|确定|不是?|不对|不要|不行|不想|没有|有|先不要?|先别|别|再?来(?:一个|吧)|继续|来|yes|no|ok(?:ay)?|sure)(?:[，,\s].{1,16})?$", re.I)
 _SHRUG = re.compile(r"^(?:随便|都行|都可以|无所谓|不知道|不清楚|算了|不用了?|没事|不说了|你定|你决定|你看着办|取消)(?:吧|了|啊|呀|啦)*$")
 _PICKS = re.compile(r"^(?:就|要|是|选)?(?:第.{1,3}[个条张份]|[左右上下前后中]面?边?(?:的)?那?[一个]+|最.{1,2}(?:的|那个)|这个|那个|两个都要?|都要|都不是?|全部)(?:吧|的)?$|^(?!.*[你他她]).{2,14}(?:那|这)一?个$")
+# 办事时问了一句，答话该像什么样。问的是谁、哪个、几点、放哪儿，答的就该是个名字、时间、地方；视频里随便一句多半对不上
+_ASKED = re.compile(r"^.*[？?]|(?:吗|呢|哪个|哪一个|谁)[。.]?$")                 # “是哪个文件夹？说名字就行。”问在前半句
+_BRIEF = re.compile(r"^(?:先)?(?:不(?!过|管|仅|但|得不|知不觉|好意思|可思议|愧|得)|别(?!人|的)|算了|取消|停(?!车)|等(?:等|一下|会)|对(?!面|方|于|手)|是(?!因为|由|当|整个)|好的|好像是|行|可以|要(?!是|求|知道)|没错|确[认定]|(?:两个|三个)?都|随便|只|重|教我|你(?:直接|来|定|做|看着|帮我)|"
+                    r"我也?(?:不记得|不知道|忘了|自己)|就(?:要|用|是|叫|写|说|按|发|去|放|这|那|它|默认|最|桌面|[上下前后左右第])|第.{1,3}[个张条份列行首]|最(?:后|新|近|左|右|上|下|大|小)|[上下前后左右中]面|倒数第|留|先|还是|没(?!想|有人)|全|一个都|一样|加|往|另|换(?!上)|再(?!见)|改|做|跟(?:上次|上周|刚才|原来|之前|系统)|直接|除了|现在|定时)")
+_BE = re.compile(r"^(?:就)?(?:我(?:说的?|要的|是说|想要)|叫|是|用|按|放(?!技能|开)|存|保存到|导|翻成|发给?(?!布)|给|找|去|在|从|选|点(?!亮)|打开|写|交给|弹|标题|名字|主题|内容|备注)")
+_CROWD = re.compile(r"家人们|同学们|宝宝们|兄弟们|姐妹们|老铁|各位|观众|一键三连|直播间|弹幕|评论区|小黄车")
+_WHEN = re.compile(r"[\d零一二两三四五六七八九十半几](?:点|号|分|刻|个?(?:小时|钟头|月|星期|礼拜|周)|天|秒)|今[天晚早]|明[天晚早]|后天|周[一二三四五六日天末]|星期|礼拜|[上下]个?(?:周|月)|早上|上午|中午|下午|晚上|午[饭休]|马上|待会|一会|月底|年底|初[一二三四五六七八九十]")
+_NUMBER = re.compile(r"[\d零一二两三四五六七八九十百千半]")
+_PLACE = re.compile(r"[里上]$|里面?|盘|桌面|文件夹|目录|下载|文档|[上下左右中]面|旁边|这儿|那儿|当前")
+_CHATTY = re.compile(r"[你您他她我咱了吗呢啊呀哦啦嘛哈嘿哎]|怎么|什么|为啥|真|太|吧.|快|^(?:这|那)(?!个|张|份|首|种)|好[^\s]{1,2}$")
+
 _COMMON = re.compile(r"什么|怎么|哪[一个种些里]*|今天|昨天|明天|现在|时候|情况|一[个下种些]|这[个种些]|那[个种些]|没有|不是|还是|可以|[你我他她它的了吗呢吧啊呀是在有说要不就都也还很最这那和跟把给让会能]")
 
 
@@ -457,6 +468,8 @@ class Gate:
         self.tail = (-1e9, "")        # 上一句没放行、但明显没说完的（“帮我把”停一下“音量调小”）
         self.near = (-1e9, "")        # 上一句没放行的，看他是不是又说了一遍
         self.dropped = 0
+        self.mine = False
+        self.vouched = False          # 下一句听声音就认得出是该听的人（voices.py 说的），只管一句
 
     # -- 外面告诉它发生了什么
     def engaged(self, within: float = 60.0) -> bool:
@@ -489,7 +502,8 @@ class Gate:
         self.sure = self.sure or not (chat or asks or only_confused(s))      # 真办成了事，说明就是对它说的；陪着聊一句、反问一句不算
         # 没把握的一句引出来的反问：没听清的不算数，别的也只收真像在答那句的。不然旁边随便一句话都成了“回答”，越接越远
         self.chat, self.ask = chat, s
-        self.asked = (self.sure or not chat and not only_confused(s)) and bool(re.search(r"[？?]$|(?:吗|呢|哪个|哪一个|谁)[。.]?$", s)) and self.clock() - self.acted_at < 300
+        self.asked = (self.sure or not chat and not only_confused(s)) and bool(re.search(r"[？?]$|(?:吗|呢|哪个|哪一个|谁)[。.]?$" if chat else r"[？?][^？?]{0,16}$|(?:吗|呢|哪个|哪一个|谁)[。.]?$", s)) \
+            and self.clock() - self.acted_at < 300
         self.open_ask = self.asked and re.search(r"什么|哪|谁|怎么", s) is not None
         self.loose = chat or not self.sure and not _WHAT_TO.search(s)
 
@@ -502,10 +516,36 @@ class Gate:
             return True
         return bool(_PICKS.match(s) and re.search(r"哪|还是|谁", last)) or _on_topic(s, self.ask if "还是" in self.ask or "「" in self.ask else last)
 
+    def _fits(self, s: str) -> bool:
+        """它办事时问了一句，这句话的样子对不对得上那个问题。只凭“正等着回答”就什么都收，旁边视频里十句能进来六七句。"""
+        q = (_ASKED.search(self.ask) or re.search(".*", self.ask)).group().rstrip("？?。.，, ")
+        q = re.split(r"[。！!？?]", q)[-1]
+        if re.search(r"(?:写|说|发|回|输入|记|提醒|搜|查)[^，,？?]{0,4}(?:什么|啥)|内容|正文|具体点|哪几件", q):      # 要写进去、说出去的话，什么样都有
+            return True
+        part = [re.sub(r"(?:吧|啊|呀|哦|呗)+$", "", c) for c in re.split(r"[，,。\s]+(?![a-z])", re.sub(r"^(?:那个|这个|就)[，,\s]+", "", s), flags=re.I)]
+        t = next((c for c in part if len(c) > 1), s)      # 头一小句最说明问题，后半句多半是解释
+        if len(s) > 26 or _CROWD.search(s):
+            return False
+        if _BRIEF.match(t) and len(t) <= 8 or _BE.match(t) and len(t) <= 12 and not _CHATTY.search(t[3:]):
+            return True
+        if _on_topic(s, q) and len(t) <= 14:
+            return True
+        if re.search(r"什么时候|几点|哪[一]?天|多久|几分钟|时间", q):
+            return _WHEN.search(t) is not None and len(t) <= 9 and not re.search(r"了$", t)
+        if re.search(r"几|多少", q) and _NUMBER.search(t) and len(t) <= 9:
+            return True
+        if re.search(r"哪里|哪儿|哪个盘|哪个文件夹|什么地方|位置|里面有什么", q) and _PLACE.search(t) and len(t) <= 9 and not _CHATTY.search(t):
+            return True
+        if re.search(r"吗$|对吧$|要不要|是不是|行不行|好不好", q):      # 是或不是的问题：点头摇头之外的，前面几条都对不上就算了
+            return False
+        return len(t) <= 10 and not _CHATTY.search(t) and (len(t) <= 6 or re.search(r"(?:的|[那这]个|版|群)$|[a-z\d]", t, re.I) is not None)      # 名字、软件、格式：短短一个词，没有聊天的口气
+
     # -- 判断
-    def judge(self, text: str, peek: bool = False) -> Verdict:
-        """peek：话还没说完，先看一眼，不留记录。"""
+    def judge(self, text: str, peek: bool = False, mine: bool = False) -> Verdict:
+        """peek：话还没说完，先看一眼，不留记录。mine：听声音就知道是登记过、该听他的人（voices.py），正等他回答时答什么都收。"""
         text = str(text or "").strip()
+        self.mine = mine or self.vouched
+        self.vouched = self.vouched and peek
         v, now = self._judge(text), self.clock()
         if not v.ok and self.tail[1] and now - self.tail[0] < 4.0:      # 跟上半句接起来再看
             v2 = self._judge(self.tail[1] + text)
@@ -543,7 +583,8 @@ class Gate:
         waits, torn = self.asked and now - self.replied_at < ANSWER_S, _TORN.match(s) is not None
         if waits and self._answers(s):
             return Verdict(True, "answer", raw)
-        if waits and not self.loose and self.open_ask and not _VIEWERS.search(s) and (len(s) <= 60 if _WHAT_TO.search(self.ask) else len(s) <= 24 and not torn):
+        fits = self.mine or waits and not self.loose and self._fits(s)
+        if waits and not self.loose and self.open_ask and fits and not (_CROWD if _WHAT_TO.search(self.ask) else _VIEWERS).search(s) and (len(s) <= 60 if _WHAT_TO.search(self.ask) else len(s) <= 24 and not torn):
             return Verdict(True, "answer", raw, sure=not self.bare)
         if now - self.called_at < 120 and self.engaged(20.0) and len(s) <= 30 and _ASKING.search(s) and not _VIEWERS.search(s) and not re.match(r"^(?:他|她|你们)", s):
             return Verdict(True, "talk", raw)          # 点名聊起来了，接着问不用再叫
@@ -551,10 +592,12 @@ class Gate:
             return Verdict(True, "message", raw)
         if self.half and now - self.acted_at < 6.0:
             return Verdict(True, "rest", raw)
-        if waits and not self.loose and not torn and len(s) <= 12 and _ANSWER.match(s) and not _VIEWERS.search(s) and not re.search(r"[吗呢吧]$", s):
+        if waits and not self.loose and fits and not torn and len(s) <= (24 if self.mine else 16) and _ANSWER.match(s) and not _VIEWERS.search(s) and not re.search(r"[吗呢吧]$", s):
             return Verdict(True, "answer", raw, sure=not self.bare)
         if (self.sure or self.asked and not self.chat) and now - max(self.acted_at, self.replied_at) < FOLLOW_S and len(s) <= 18 and _FOLLOW.match(s) and not _VIEWERS.search(s):
             return Verdict(True, "follow", raw)
+        if waits and self.near[1] and now - self.near[0] < 12.0 and _alike(self.near[1], s) and len(s) <= 24:      # 刚才没收，他又说了一遍：那就是在答
+            return Verdict(True, "answer", raw)
         if (v := self.plain(s, raw)).why == "quiet":
             return v
         got = Verdict(False, "piece", raw) if torn else self.weigh(s, raw, v)

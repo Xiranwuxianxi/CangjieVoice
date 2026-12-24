@@ -76,6 +76,7 @@ import engine
 from history import HistoryStore
 from housekeeper import Housekeeper
 import first_run
+import voices
 import heard as names
 import settings_store
 import usage
@@ -543,6 +544,8 @@ class VoiceService:
         self.writing: tuple = ("", 0.0)      # (正往哪个软件里记, 从什么时候起)
         self.talk = asr_context.Talk()
         self.chatting = False          # 大脑正在陪他聊，不是在办事
+        self.voices = voices.Voices(persist=realtime, pick=lambda: self.settings.get("preferences").get("download_from") or "auto",
+                                    tell=lambda t: self.say_async("CangjieVoice", t))      # 是谁在说话；没人登记就什么都不做
         self.seen = attention.Seen()   # 眼前的窗口、标签页、按钮、写着的字：他光念一个名字时用来对，只留在内存里
         self.screen_words: tuple = ()  # 直连大脑报来的屏幕上的名字，帮识别选对字
         self.asr_errors = 0
@@ -1237,6 +1240,7 @@ class VoiceService:
                         self.emit("hear", stage="pause")
                 if fresh and self._direct_routing_active():
                     self.emit("hear", stage="guess", text=heard)      # 多半就是这句了：大脑可以先算着
+                self.voices.ahead(job[1], job[2]["text"], fresh, self.gate)      # 趁还没断句，先听是谁说的
         else:
             early = job[4] if len(job) > 4 else None
             ready = early["text"] if early is not None and early["done"].is_set() else None
@@ -1599,7 +1603,7 @@ class VoiceService:
             self.settings.reload()
         text = self.recognize(seg) if ready is None else ready
         text = self.known_names(text)
-        if not text or re.fullmatch(r"[\W_]*", text):
+        if not text or re.fullmatch(r"[\W_]*", text) or self.voices.taking(seg, text):      # 正在登记声音：念的不是吩咐
             return
         if self.stops_hold(text):
             return
@@ -1627,9 +1631,18 @@ class VoiceService:
             self.quiet_turn = False
             self.gate.took(text)
         elif not (quick and owner):
+            if not self.voices.allows(seg, text, self.gate, ready, self.taking_notes() or not self.selective()):
+                self.emit("ignored", why="voice")      # 听得出不是该听的人
+                return
             text = self.for_me(text)
             if not text:
                 return
+        known = self.voices.hello(seg, text)      # “记住我的声音，我是小王”
+        if known:
+            self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
+            self.history.add("user", text, agent="CangjieVoice", asr_ms=asr_ms)
+            self.say_async("CangjieVoice", known)
+            return
         if attention.wants_quiet(text):      # “别听了”“把收音关掉”：马上关，不用回话
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=False)
             self.set_listening(False)
@@ -2365,6 +2378,8 @@ def make_handler(svc: VoiceService):
                 return self._settings_get(path)
             if path == "/api/memory":
                 return self._json({"items": longterm.Memory().facts})
+            if path == "/api/voices":
+                return self._json(svc.voices.status())
             if path == "/health":
                 return self._json({"ok": True, "load_s": round(svc.load_s, 1)})
             if path == "/state":
@@ -2427,6 +2442,8 @@ def make_handler(svc: VoiceService):
             if path == "/api/memory":
                 r = change_memory(longterm.Memory(), body)
                 return self._json(r, 200 if r["ok"] else 400)
+            if path == "/api/voices":
+                return self._json(svc.voices.act(body))
             if path == "/api/update":
                 up, what = getattr(svc, "updater", None), body.get("action")
                 if up is None or what not in ("check", "install"):

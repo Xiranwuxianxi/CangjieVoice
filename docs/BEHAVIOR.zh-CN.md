@@ -196,3 +196,11 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 46. 不来回点
 「加入」已经变成「移除」，就是加上了，别忘了又点回去；点成了就不能又告诉模型没点成。点上、取消、又要点上，照这样永远办不完：先想清楚再点，再犯就停下来问他一句，不闷着花几十秒。一直点“下一步”、加五份、他自己说了来回点几遍的，照做到底。
 测试：`test_circles.Stops.test_on_off_on_again_is_told_to_think_then_asked` `test_circles.Stops.test_thinking_it_over_still_gets_it_done` `test_circles.Stops.test_a_button_whose_word_turned_is_not_undone_by_mistake` `test_circles.Stops.test_he_may_still_take_it_back` `test_circles.LetsThrough.test_next_many_times` `test_circles.LetsThrough.test_only_the_page_number_far_away_changes` `test_circles.LetsThrough.test_adding_five` `test_circles.LetsThrough.test_he_asked_for_back_and_forth`
+
+### 47. 认得是谁，拿不准就照旧
+没人登记声音时，跟没有这个功能一样。登记只要说一句“记住我的声音，我是谁”，或在设置页念三句；认声音的模型这时才自己下，没下好之前跟没登记一样。登记过以后，只拦明明白白不该听的：没登记过的、说的不算数的人，又没叫它名字。拿不准是谁就照原来的办；万一把他当成了外人，再说一遍就算。谁都不会被关在外面：“停”、叫它名字、打字、点按钮，谁来都行。以后边用边学，只收跟登记那几句非常像的，学来的不拿来当标准，外人的声音没法一点一点混进来。声纹只存本机，不进日志，删掉就马上没了。它只用来不理视频和旁人，不是锁：放录音能骗过它，不能拿来代替动手前的核对。
+测试：`test_voices.Off.test_nobody_enrolled_changes_nothing` `test_voices.Who.test_unsure_is_the_same_as_today` `test_voices.Who.test_a_stranger_has_to_call_its_name` `test_voices.Who.test_stop_is_obeyed_from_anyone` `test_voices.Who.test_nobody_is_ever_locked_out` `test_voices.Off.test_the_model_is_fetched_only_when_somebody_enrols` `test_voices.ByMouth.test_a_voice_cannot_drift_towards_someone_else` `test_voices.ByMouth.test_a_deleted_person_does_not_come_back` `test_voices.Keeping.test_removing_one_leaves_the_others` `test_voices.Keeping.test_voiceprints_never_leave`
+
+### 48. 问了一句，答的要对得上
+办事时问“发给谁”“哪一个”“几点”，只收样子对得上的话；旁边视频里随便一句，不能因为正等着回答就当成回答。问的是要写什么、说什么，答什么都收。没收的话他再说一遍就算；听声音认得出是登记过的人，答得再怪也收。
+测试：`test_voices.Asked.test_answers_and_bystanders` `test_voices.Asked.test_saying_it_again_counts` `test_voices.Who.test_known_voice_may_answer_anything`

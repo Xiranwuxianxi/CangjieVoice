@@ -179,6 +179,7 @@
 
   <nav class="nav-capsule" id="quickNav" aria-label="快速导航">
     <button type="button" data-target="secBrain" class="on">怎么听、怎么做</button>
+    <button type="button" data-target="secWho">听谁的</button>
     <button type="button" data-target="secMe">它记住的你</button>
     <button type="button" data-target="secChat">模型</button>
     <button type="button" data-target="secUse">花了多少</button>
@@ -222,6 +223,35 @@
           <textarea id="bHot" placeholder="每行一个你常说的专用词，例如：药灵&#10;老是听错的写成 错词=正词，例如：廖云=药灵" spellcheck="false"></textarea>
           <div class="hint">人名、公司名、作品名、行话这类词典里没有的词写在这里，听到读音相近的会优先当成它。你打字写过的、它自己学会的也会进来，不对的删掉那一行。</div>
         </div>
+      </section>
+
+      <!-- ================= 听谁的 ================= -->
+      <section class="card" id="secWho">
+        <h2><span class="dot"></span>听谁的</h2>
+        <div class="desc">让它认得每个用这台电脑的人，再定谁说的算数。旁边放视频、来了别人，就不容易被当成吩咐。对它说一句“记住我的声音，我是谁谁”就行，也可以在这里加。没人登记时，这里什么都不做。</div>
+        <div class="field">
+          <span class="lbl">登记过的人<span class="badge ok hidden" id="wLast"></span></span>
+          <div id="wList"></div>
+          <div class="hint hidden" id="wGet" role="status" style="margin:0 0 8px"></div>
+          <div class="row" id="wAddRow"><input id="wNew" type="text" maxlength="20" placeholder="名字，例如：妈妈"><button class="btn blue sm" id="wAdd" type="button">加一个人</button></div>
+        </div>
+        <div class="field hidden" id="wAsk" role="group" aria-label="登记声音">
+          <div id="wAgree">
+            <div class="hint" id="wAgreeText" style="margin:0 0 10px"></div>
+            <div class="row"><button class="btn blue sm" id="wYes" type="button">本人同意，开始</button><button class="btn sm" id="wNo" type="button">不登记了</button></div>
+          </div>
+          <div id="wRead" class="hidden">
+            <span class="lbl" id="wStep"></span>
+            <div id="wSay" style="font-size:18px;font-weight:600;margin:4px 0 8px"></div>
+            <div class="hint" id="wNote" role="status" style="margin:0 0 10px"></div>
+            <button class="btn sm" id="wStop" type="button">不登记了</button>
+          </div>
+        </div>
+        <div class="field" id="wOthers">
+          <div class="hint">没登记过的人、说的不算数的人，叫一声“电脑”它才理，光说话不理。说“停”，谁说都算；打字、点按钮也照常。<br>很短的话、听不准是谁的时候，跟没登记时一样办。感冒了、换了麦克风，偶尔会认不出你：叫它一声，或者再说一遍就行。它听得很准的话会接着学，越用越认得；老是认不出就点“重录”。</div>
+        </div>
+        <div class="hint"><b>这是用来不理视频和旁人的，不是锁。</b>把你的声音录下来放给它听，它分不出来。发消息、付款、删东西，该停几秒的照样停。<br>存的是一串数，不是录音，只在这台电脑里，不发出去，也不写进日志。删掉一个人，他的马上就没了，不影响别人。</div>
+        <button class="btn danger sm hidden" id="wWipe" type="button" style="margin-top:10px">全部删掉</button>
       </section>
 
       <!-- ================= 它记住的你 ================= -->
@@ -1027,8 +1057,83 @@ $("tWipe").addEventListener("click", async () => {
 });
 setInterval(() => { if (!document.hidden && spent) loadSpent(); }, 15000);
 
+// 听谁的：改了马上存，不用按保存
+let who = null, whoAsk = null, whoTimer = 0;      // whoAsk：{id, name} 正等他点同意
+async function whoAct(body) {
+  try {
+    const j = await api("/api/voices", { method: "POST", body: JSON.stringify(body) });
+    if (!j.ok) { toast("没成：" + (j.error || "未知错误"), "bad"); return false; }
+    renderWho(j); return true;
+  } catch (e) { toast("没成：" + e.message, "bad"); return false; }
+}
+function renderWho(j) {
+  const was = who; who = j;
+  const box = $("wList"), a = j.asking, m = j.model || {};
+  if (!box.contains(document.activeElement) || !was || JSON.stringify(was.people) !== JSON.stringify(j.people)) {
+    box.textContent = "";
+    if (!j.people.length) { const d = document.createElement("div"); d.className = "hint"; d.style.margin = "0 0 8px"; d.textContent = "还没有。现在谁说都一样。"; box.append(d); }
+    for (const p of j.people) {
+      const row = document.createElement("div"), name = document.createElement("input"), seg = document.createElement("div"), again = document.createElement("button"), del = document.createElement("button");
+      row.className = "row"; row.style.marginBottom = "8px"; row.style.flexWrap = "wrap";
+      name.type = "text"; name.maxLength = 20; name.value = p.name; name.style.minWidth = "90px"; name.setAttribute("aria-label", "名字，可以直接改");
+      name.addEventListener("change", async () => { if (!await whoAct({ action: "rename", id: p.id, name: name.value })) name.value = p.name; });
+      seg.className = "seg";
+      for (const [v, t] of [[true, "算数"], [false, "不算"]]) {
+        const b = document.createElement("button");
+        b.type = "button"; b.textContent = t; b.className = p.obey === v ? "on" : ""; b.setAttribute("aria-pressed", String(p.obey === v)); b.setAttribute("aria-label", `${p.name}说的${t}`);
+        b.addEventListener("click", () => whoAct({ action: "obey", id: p.id, value: v }));
+        seg.append(b);
+      }
+      again.type = "button"; again.className = "btn sm"; again.textContent = "重录"; again.addEventListener("click", () => askWho({ id: p.id, name: p.name }));
+      del.type = "button"; del.className = "btn danger sm"; del.textContent = "删除"; del.addEventListener("click", () => whoAct({ action: "remove", id: p.id }));
+      row.append(name, seg, again, del); box.append(row);
+    }
+  }
+  $("wOthers").classList.toggle("hidden", !j.people.length);
+  $("wWipe").classList.toggle("hidden", !j.people.length);
+  $("wLast").classList.toggle("hidden", !(j.last && j.last.kind));
+  $("wLast").textContent = j.last && j.last.kind ? "刚才那句：" + ({ known: j.last.name, stranger: "没登记过的人" }[j.last.kind] || "没听准是谁") : "";
+  const mb = Math.round((m.size || 0) / 1e6), getting = m.ready ? "" : m.error || (m.busy ? `正在下载认声音的小模型，${Math.round((m.got || 0) / 1e6)} / ${mb} MB。` : "");
+  $("wAsk").classList.toggle("hidden", !a && !whoAsk);
+  $("wAddRow").classList.toggle("hidden", !!a || !!whoAsk);
+  $("wAgree").classList.toggle("hidden", !!a);
+  $("wRead").classList.toggle("hidden", !a);
+  if (a) {
+    $("wStep").textContent = a.ready ? `${a.name}来念，第 ${a.n + 1} 句，一共 ${a.of} 句` : `${a.name}先等一下，好了再念`;
+    $("wSay").textContent = a.ready ? `“${a.say}”` : "";      // 模型没好就先不给他看：这会儿念出来会当成吩咐去办
+    $("wNote").textContent = a.note || (a.ready ? "像平时说话那样念。先把旁边的视频停一下。" : getting || "正在准备，等几秒。");
+  } else if (whoAsk) {
+    $("wAgreeText").textContent = `要${whoAsk.name}本人来念 3 句话，十几秒。声音会变成一串数，只存在这台电脑里，随时能删。` + (m.ready ? "" : `认声音要用一个 ${mb} MB 的小模型，点了会自己下，只下一次。`);
+  }
+  $("wGet").classList.toggle("hidden", !!a || !j.waiting && !(j.people.length && !m.ready)); $("wGet").textContent = (getting || "正在准备。") + (j.waiting ? `好了就记住${j.waiting}。` : "没好之前，跟没登记时一样。");
+  if (was && was.asking && !a && j.done) toast(j.done, "ok");
+  else if (was && was.asking && !a && !j.done) toast("登记停下了，没有存", "bad");
+  if (j.broken) toast(j.broken + "。先照原来的办法听", "bad");
+  clearTimeout(whoTimer);
+  if (a || j.waiting || j.people.length && !m.ready) whoTimer = setTimeout(loadWho, 700);
+}
+async function loadWho() { try { const j = await api("/api/voices"); if (j.people) renderWho(j); } catch (_) { clearTimeout(whoTimer); whoTimer = setTimeout(loadWho, 3000); } }
+function askWho(p) { whoAsk = p; renderWho(who); $("wYes").focus(); }
+async function startWho() {
+  const p = whoAsk; whoAsk = null;
+  try { const st = await api("/state"); if (st.muted) { await api("/control", { method: "POST", body: JSON.stringify({ action: "unmute" }) }); toast("收音打开了，好听你念", "ok"); } } catch (_) { /* 下一步会报错 */ }
+  if (!await whoAct({ action: "enrol", agree: true, id: p.id || "", name: p.name })) { whoAsk = p; renderWho(who); }
+}
+const addWho = () => { const n = $("wNew").value.trim(); if (!n) { $("wNew").focus(); return toast("先写个名字", "bad"); } if (who) { $("wNew").value = ""; askWho({ name: n }); } };
+$("wAdd").addEventListener("click", addWho);
+$("wNew").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) addWho(); });
+$("wYes").addEventListener("click", startWho);
+$("wNo").addEventListener("click", () => { whoAsk = null; renderWho(who); });
+$("wStop").addEventListener("click", () => whoAct({ action: "cancel" }));
+let whoArmed = 0;
+$("wWipe").addEventListener("click", () => {
+  if (Date.now() - whoArmed < 4000) { whoArmed = 0; $("wWipe").textContent = "全部删掉"; whoAct({ action: "wipe" }); return; }
+  whoArmed = Date.now(); $("wWipe").textContent = "再点一次，全部删掉";
+  setTimeout(() => { $("wWipe").textContent = "全部删掉"; }, 4000);
+});
+
 // 有改动才把保存条摆出来；自己会马上存的、只是试一试的不算
-const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secUp, #secUse, #aTry, #profName, .mp-search")) document.body.classList.add("dirty"); };
+const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secWho, #secUp, #secUse, #aTry, #profName, .mp-search")) document.body.classList.add("dirty"); };
 document.addEventListener("input", touched);
 document.addEventListener("click", (e) => { if (e.target.closest(".seg button, .preset, .model-chip, .mp-status button, #cKeyClear, #dKeyClear")) touched(e); });
 for (const id of ["pDuckMac", "pIgnoreMac"]) $(id).classList.toggle("hidden", !/Mac/.test(navigator.platform));
@@ -1064,6 +1169,7 @@ async function load() {
     render();
     loadMemory();
     loadSpent();
+    loadWho();
   } catch (e) {
     $("pSvc").textContent = "服务未连接"; $("pSvc").className = "pill bad";
     toast("连不上 CangjieVoice 服务：" + e.message, "bad");

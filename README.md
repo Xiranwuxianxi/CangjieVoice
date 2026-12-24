@@ -198,11 +198,13 @@ Does it keep mishearing a name or a technical term? It learns:
 - It also remembers names of people, companies and works that you typed, and prefers them when something sounds similar.
 - Learned names stay in the local config. See, edit or delete them on the settings page under 「语音热词/人名纠偏」 (hotwords and name correction), or say "忘掉青茶山IF这个名字" (forget the name …). To add your own, write one word per line, or `wrong=right` for one it keeps mishearing, or run `av hotword add <wrong> <right>`.
 - Over time it notes your personality and habits, such as "impatient: conclusion first", and adjusts how it talks and works. See, edit, delete or switch this off under 「它记住的你」 (what it remembers about you) on the settings page.
+- Several people on one computer, or videos playing nearby: each person says one sentence to it, “记住我的声音，我是小王” (remember my voice, I am Xiao Wang), or enrols under 「听谁的」 (whose orders count) on the settings page, where you choose whose orders count. Someone it does not know has to call it by name; “停” (stop) counts from anyone; when it cannot tell who spoke, everything works as if nobody had enrolled. Off by default; the first enrolment downloads 28 MB by itself.
 
 ## Where your data goes
 
 - **Sound**: recognised on your computer only. It is not uploaded and no recording is kept.
 - **What the computer is playing**: while a video plays, its sound is compared with the microphone, so words in the video are not taken for yours. That sound is never saved or sent. You can turn this off under 「声音和鼠标」 (sound and mouse) on the settings page. On a Mac (macOS 14.2 or later) it is off until you turn it on there; the system then asks once whether system audio may be recorded, and a purple dot shows in the menu bar while it is.
+- **Voiceprints**: none by default. Only when someone enrols, by saying so or on the settings page, is a list of numbers kept for them in `voices/` on your computer. It is not a recording, is not sent anywhere, and can be deleted one person at a time. It helps tell who is speaking. It is not a lock: a recording can fool it.
 - **Text and screenshots**: when it has to think or look at the screen, your words, a screenshot taken at that moment and the text read from the screen go to **the model service you configured**, and to nobody else. Anything it can handle locally is not sent.
 - **Chat apps**: “给某某发消息” (message so-and-so) runs locally, and chat content is not sent to the model. If you ask it to “看看妈妈发了什么” (see what Mum sent), it has to look at the screen, so a screenshot is sent.
 - **What it remembers about you**: stored on your computer in `memory.json`. When you talk to it or have it do something, these entries are sent along to the model service you configured.
@@ -257,3 +259,4 @@ The speech models and third-party dependencies are **not covered** by this licen
 | Kokoro v1.1 | Speech synthesis (fallback) | Apache-2.0 |
 | matcha-icefall-zh-en | Speech synthesis (default) | Not stated in the model package; check the [model page](https://modelscope.cn/models/dengcunqin/matcha_tts_zh_en_20251010) before commercial use |
 | matcha-icefall-zh-baker | Speech synthesis (fallback) | Training data is **for non-commercial use only** |
+| CAM++ zh-cn (3D-Speaker) | Telling voices apart; downloaded only once somebody enrols | [Apache 2.0](https://github.com/modelscope/3D-Speaker/blob/main/LICENSE) |
