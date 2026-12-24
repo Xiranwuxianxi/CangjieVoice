@@ -2571,18 +2571,22 @@ def hold_words(what: str) -> str:
     return f"马上{kind}了。" if kind else "马上就做了。"
 
 
+DOOR_S = 60.0      # 语音服务最多等这么久
+
+
 def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout: float = 100.0) -> None:
     import av
     client = LocalAVClient(av_url)
     if os.environ.get("AV_CHILD") != "1":
         av.ensure_server()
     else:      # 语音服务带起来的：只认它。等它开好门；它没了就跟着结束，绝不自己另开一个（那会多出一只开着的麦克风）
+        began = time.monotonic()
         for i in range(100):
             try:
                 client.call("/state", None, timeout=5.0)
                 break
-            except OSError:
-                if i == 99:
+            except OSError:      # Windows 上敲一扇没开的门，一次就要等四秒：不能只数次数
+                if i == 99 or time.monotonic() - began > DOOR_S:
                     raise
                 time.sleep(0.1)
     agent = cfg.agent_name or "CangjieVoice"

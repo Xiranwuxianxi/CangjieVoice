@@ -35,7 +35,7 @@ LangString Kept ${LANG_ENGLISH} "The program was removed. Settings in %APPDATA%\
   ; 只关自己：不能带 /T，用语音打开的窗口也算它的子进程，会跟着没掉
   nsExec::Exec 'taskkill /F /IM CangjieVoice.exe'
   Pop $0
-  nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process python -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith('$INSTDIR\') } | Stop-Process -Force"`
+  nsExec::Exec /TIMEOUT=20000 `powershell -NoProfile -NonInteractive -InputFormat None -Command "Get-Process python -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith('$INSTDIR\', 'OrdinalIgnoreCase') } | Stop-Process -Force"`
   Pop $0
   Sleep 800
 !macroend

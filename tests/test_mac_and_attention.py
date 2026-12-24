@@ -298,7 +298,7 @@ class BrainStaysWithItsServerTests(unittest.TestCase):
             svc.set_brain_mode("direct")
         cmd, env = popen.call_args.args[0], popen.call_args.kwargs["env"]
         self.assertEqual((cmd[cmd.index("--url") + 1], env["AV_CHILD"]), ("http://127.0.0.1:8799", "1"))
-        with mock.patch.dict(os.environ, {"AV_CHILD": "1"}), mock.patch.object(fast_chat.time, "sleep"), mock.patch("av.ensure_server") as another:
+        with mock.patch.dict(os.environ, {"AV_CHILD": "1"}), mock.patch.object(fast_chat.time, "sleep"), mock.patch.object(fast_chat, "DOOR_S", 1.0), mock.patch("av.ensure_server") as another:
             with self.assertRaises(OSError):
                 fast_chat.run_loop(fast_chat.FastChatConfig(), av_url="http://127.0.0.1:9")
         another.assert_not_called()
