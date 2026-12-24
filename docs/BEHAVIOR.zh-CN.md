@@ -220,3 +220,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 52. 一按就反的键，最多按一次
 空格这种键，按一下停，再按一下又放。先弄清楚视频在不在放，再决定按不按：已经停了又说“暂停”，正放着又说“播放”，都不按。Mac 上浏览器里的视频，看有没有声音、画面动不动；刚停下那几秒系统还说有声音，就只看画面。要按也只按一次，按完再看一眼成没成；看不出来，就告诉模型已经按过了，看图点一次，别再按空格。光标在输入框里，空格是打字，不按。
 测试：`test_rest.WebVideo.test_pressed_once_and_never_guessed` `test_rest.WebVideo.test_right_after_pausing_the_system_still_says_it_plays` `test_rest.WebVideo.test_a_muted_video_can_be_paused` `test_rest.WebVideo.test_when_space_does_nothing_the_model_looks_and_is_told` `test_rest.WebVideo.test_space_is_not_typed_into_a_box` `test_rest.WebVideo.test_other_systems_are_untouched`
+
+### 53. 让它别吵，就回一句暖的，然后真的安静
+“跟你没关系”“你别吵”“没跟你说话”：正在说就马上停，回一句短的，体谅他，不委屈、不说教、不反问，然后不再出声，也不等他接话。收音不关，叫它名字、说口令照样马上办。一分钟里又说，就一个字也不回。只有冲着它说的才算：它正在说话、刚办完事或刚说过话，或者叫了它名字；电视里的“别吵了”照旧不理。这句话由模型现想，最多等一秒半，没等到、不合适就用现成的，不跟上一句重样。平时聊天也是这个口气，但不说自己真的难过，没做的不说做了；他在设置里写了语气，听他的。
+测试：`test_companion.Words.test_a_tv_line_is_left_alone` `test_companion.Words.test_meant_for_it` `test_companion.Words.test_words_to_write_down_are_not_about_it` `test_companion.Service.test_one_warm_line_then_really_quiet` `test_companion.Service.test_said_again_gets_no_words` `test_companion.Service.test_speaking_stops_at_once` `test_companion.Service.test_a_stranger_is_still_turned_away` `test_companion.Line.test_unfit_answers_are_replaced` `test_companion.Line.test_slow_or_broken_model_never_holds_it_up` `test_companion.Tone.test_his_own_style_reaches_the_chat`

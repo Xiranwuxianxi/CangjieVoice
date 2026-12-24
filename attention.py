@@ -181,6 +181,22 @@ def wants_quiet(text: str) -> bool:
     return called is not None and _QUIET_NAMED.match(called) is not None
 
 
+# “跟你没关系，你别吵”：不是要它做事，也不是关收音，是让它先别出声。整句就是这个意思才算；“停”“闭嘴”“安静”照旧归 _STOP
+_NOT_YOU = (r"(?:(?:这|那)(?:件)?(?:事儿?|话)?)?(?:又|真|都|可)?(?:(?:跟|和|与|关)你(?:又|可)?(?:没有?|无)(?:什么|啥|半点)?关(?:系)?的?|不关你的?事儿?|没你的?(?:什么|啥)?事儿?|"
+            r"(?:我们?)?(?:又|真)?(?:没有?|不是|没在|不是在)(?:跟|和|对|同)你(?:说话?|讲话?|聊天?)?的?|(?:我们?)?(?:又)?(?:没|不是)(?:叫|喊|问)你的?)")
+_HUSH = (r"你?(?:先|就|给我|能不能|可以|快)*(?:(?:别|不要|不许|甭)(?:再|在(?:这儿?|那儿?|旁边)?|给我)*(?:吵|闹|插嘴|插话|出声|吱声|吭声|说话|搭话|接话|搭腔)(?:我们?|人)?|"
+         r"安静(?:一会儿?|一下|会儿|一?点儿?|一?些))|你(?:先|就|给我|快)*(?:安静|闭嘴)")
+_AWAY = re.compile(rf"^(?:哎|呀|诶|欸|喂|嗯|啊|那|好了?|行了?|没事|仓颉|电脑(?=[，,。\s])|{_PUNCT})*(?:{_NOT_YOU}|{_HUSH})(?:(?:了|啦|啊|呀|吧|哈|哦|嘛|行吗|好吗|行不行|好不好|{_PUNCT})*(?:{_NOT_YOU}|{_HUSH})){{0,3}}(?:了|啦|啊|呀|吧|哈|哦|嘛|行吗|好吗|行不行|好不好)*$")
+# 问的是要写什么、说什么，或者就在问“热闹还是安静”：这时“安静一点”是在答话
+_CONTENT = re.compile(r"(?:说|写|发|回|输入|打|记|提醒|搜|标题)[^，,。？?]{0,4}(?:什么|啥)|内容|正文|安静|吵|闹")
+
+
+def sent_away(text: str) -> bool:
+    """“跟你没关系”“你别吵”“没跟你说话”：让它先别出声。是不是冲着它说的，要看 Gate.meant。"""
+    s = _END.sub("", str(text or "").strip())
+    return len(s) <= 30 and _AWAY.match(s) is not None
+
+
 _HUH = re.compile(r"听不(?:太|大)?(?:清|懂|明白)|没(?:太)?听(?:清|懂|明白)|听不(?:清|懂)|没(?:太)?(?:明白|懂)|再说一[遍次]|^你(?:是|这)(?:想|要|说|指).{0,40}[？?吗呢]")
 
 
@@ -448,6 +464,7 @@ def _alike(a: str, b: str) -> bool:
 
 
 NAME_S = 90.0       # 他明明白白吩咐过一句，这么久以内，光念一个眼前就有的名字也算叫它点
+AWAY_S = 25.0       # 它刚办完事、刚说过话这么久以内，“你别吵”才当成冲着它说的
 DESK_S = 20.0       # 刚切过桌面这么久以内，“左边那个”“再往左”说的是桌面（跟办事那边记的一样长）
 
 
@@ -455,7 +472,8 @@ class Gate:
     """一句话进来，判断要不要理。clock 可注入，方便离线测试。"""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic, in_chat: Callable[[], bool] = lambda: False, own: Callable[[str], object] = lambda s: None,
-                 seen: Callable[[], object] = tuple):
+                 seen: Callable[[], object] = tuple, talking: Callable[[], bool] = lambda: False):
+        self.talking = talking        # 它这会儿是不是正在出声
         self.seen = seen              # 眼前有哪些名字（窗口、标签页、按钮）
         self.own = own                # 说的是不是它自己（“你声音小一点”）
         self.clock, self.in_chat = clock, in_chat      # in_chat：最前面是不是聊天软件（“跟他说……”要看这个）
@@ -484,6 +502,23 @@ class Gate:
     def engaged(self, within: float = 60.0) -> bool:
         """正跟它打着交道：刚让它做过事，或它刚说过话。"""
         return self.clock() - max(self.acted_at, self.replied_at) < within
+
+    def meant(self) -> bool:
+        """“你别吵”是不是冲着它说的：它正在出声、刚说过话，或刚照他明白的吩咐办了事。电视剧里也常有这句，别的时候一概不理。"""
+        now = self.clock()
+        return self.talking() or now - self.replied_at < AWAY_S or self.surely and now - self.acted_at < AWAY_S
+
+    def wants_words(self) -> bool:
+        """正等着他说要写、要发的内容，或者上一句才说了一半：这时说的“你别吵”是内容，不是说它。"""
+        now = self.clock()
+        return self.asked and now - self.replied_at < ANSWER_S and _CONTENT.search(self.ask) is not None or bool(self.half) and now - self.acted_at < 6.0 \
+            or bool(self.tail[1]) and now - self.tail[0] < 4.0
+
+    def leave(self) -> None:
+        """他让它别吵：当成没打过交道，不等回答、不收接话。叫名字、明白的口令照样马上管用。"""
+        self.acted_at = self.replied_at = self.sure_at = self.called_at = -1e9
+        self.asked = self.open_ask = self.surely = self.desk = self.bare = self.chat = False
+        self.half, self.ask, self.tail, self.near = "", "", (-1e9, ""), (-1e9, "")
 
     def _on_desks(self) -> bool:
         """上一句就是在切桌面，而且刚切完。"""
@@ -585,6 +620,8 @@ class Gate:
             return Verdict(True, "hello", raw)
         if (busy or now - self.replied_at < FOLLOW_S and self.replied_at > 0) and _STOP.match(s):
             return Verdict(True, "stop", raw)
+        if sent_away(s) and not self.wants_words():
+            return Verdict(self.meant(), "away", raw, sure=False)
         # 问了一句，听到的却是一整串不像吩咐的英文：多半是旁边的声音
         noise = not _HAN.search(s) and len(s.split()) > 3 and not _DO_EN.match(s)
         if noise and self.asked:

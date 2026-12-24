@@ -2900,6 +2900,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     usage.start()
     brain.finder = finder.search
     brain.memory = mem.Memory()
+    brain.style = lambda: str(settings_store.SettingsStore.default().get("smart_ack").get("style_hint") or "")      # 他设的“语气风格”，改了下一句就用上
     brain.pc = pc
     brain.reminders = reminders.Reminders()
     brain._learn_name()      # 把记着的名字取过来

@@ -504,7 +504,8 @@ class VoiceService:
         self.used_at = time.monotonic()      # 上次有人用它：说话、打字、办事、回话
         self.muted = self.quiet_turn = False
         self.mic_lock = threading.Lock()
-        self.gate = attention.Gate(in_chat=attention.chat_in_front, own=parse_voice_volume_cmd, seen=lambda: self.seen)      # 听到的话是不是对电脑说的
+        self.gate = attention.Gate(in_chat=attention.chat_in_front, own=parse_voice_volume_cmd, seen=lambda: self.seen,
+                                   talking=lambda: bool(self.speaking_agent))      # 听到的话是不是对电脑说的
         self.mode = "vad"  # vad=自动断句；ptt=按住说话
         self.ptt_buf: list[np.ndarray] | None = None
         self.interrupt = threading.Event()
@@ -563,6 +564,8 @@ class VoiceService:
         self.last_courtesy = 0.0
         self.last_hello = 0.0
         self.said_hello = False   # 刚收下的这句只是在试它听不听得到
+        self.sent_off = False     # 刚收下的这句是让它别吵
+        self.away_at, self.away_line = 0.0, ""      # 上次让它别吵的时刻、它回的那句
         self.housekeeper: Housekeeper | None = None
         # 本地配置中心：真实运行时用用户配置目录（AV_CONFIG_PATH / --config 可改）；测试 / --out 离线模式只在内存里，
         # 绝不读写用户真实的 %APPDATA%\AgentVoice\config.json
@@ -1259,7 +1262,7 @@ class VoiceService:
                 fresh = job[2] is self.early_job and self.meaningful(heard) and not self.looks_like_noise(heard)
                 if fresh and self.selective() and not self.taking_notes():
                     v = self.gate.judge(heard, peek=True)
-                    fresh, heard = v.ok and v.why != "hello", v.text      # 打招呼在本机就回了，不用惊动大脑
+                    fresh, heard = v.ok and v.why not in ("hello", "away") and not attention.sent_away(v.text), v.text      # 打招呼、让它别吵，在本机就回了，不用惊动大脑
                     if fresh:                    # 是对电脑说的，大脑这才开始准备
                         if not self.gate.engaged():
                             self.emit("hear", stage="speech")
@@ -1554,7 +1557,9 @@ class VoiceService:
 
     def for_me(self, text: str) -> str:
         """是对电脑说的就返回要办的话（去掉开头叫它的名字），不是就返回空串：不显示、不记录、不交给大脑。"""
+        self.sent_off = False
         if not self.selective():
+            self.sent_off = self._sends_off(text) and self.gate.meant()
             return text
         if self.taking_notes():
             self.said_hello = False
@@ -1569,10 +1574,35 @@ class VoiceService:
             self.emit("ignored", why=v.why)      # 只说有一句没理，不带内容
             return ""
         self.said_hello = v.why == "hello"
+        self.sent_off = v.why == "away" or v.why == "called" and attention.sent_away(v.text)
         self.gate.took(v.text, v.sure or v.why == "hello")
         self.gate.half = self.gate.half or (text if spell_word.half(text) else "")      # 还差一个字没说，下半句也收
         self.quiet_turn = not v.sure and v.why != "answer"      # 没把握：悬浮窗先别出来，真动手了再说
         return v.text
+
+    def _sends_off(self, text: str) -> bool:
+        """这句是让它别吵，不是说给外部 agent 的，也不是正要写下来的内容。"""
+        return attention.sent_away(text) and (self._direct_routing_active() or not self._active_listener()) and not self.taking_notes() and not self.gate.wants_words()
+
+    def be_quiet(self, text: str, **seen) -> None:
+        """“跟你没关系”“你别吵”：马上住嘴，回一句暖的，然后真的安静。收音不关；一分钟里又说，就一个字也不回。"""
+        self.trigger_interrupt(text, grace=0.0)
+        self.interrupt_deadline = 0.0      # 刚打断的那句不用再等他说什么了
+        self.words_n += 1                  # 正要开口的那句也作废
+        self.gate.leave()
+        again, self.away_at = time.time() - self.away_at < 60, time.time()
+        self.emit("user", text=text, queued=False, **seen)
+        self.history.add("user", text, agent="CangjieVoice")
+        self.emit_state()
+        if not again and self.voice is not None and self.player is not None:
+            threading.Thread(target=self._warm_word, args=(text, (self.words_n, self.muted)), name="warm-word", daemon=True).start()
+
+    def _warm_word(self, text: str, then: tuple) -> None:
+        line, _ = self.smart_ack.away(text, known=lambda: longterm.Memory().lines(kind="me") if self.settings.persist else "")
+        if then != (self.words_n, self.muted) or self.user_speaking or self.speaking_agent:      # 想的工夫他又说话了：那就不说了
+            return
+        self.away_line = line
+        self.say_async("CangjieVoice", line)
 
     def taking_notes(self) -> bool:
         """他开着记事本在记东西：最前面还是那个软件，说的就是要写进去的。"""
@@ -1659,8 +1689,9 @@ class VoiceService:
         if self.speaking_agent and not self.interrupt.is_set():
             self.trigger_interrupt(text)      # 前面没赶上停（短、或被回声盖住），现在听懂了他在说话：马上停
             owner = self.interrupt_owner()
+        self.sent_off = False
         if sure:
-            self.quiet_turn = False
+            self.quiet_turn, self.sent_off = False, self._sends_off(text)
             self.gate.took(text)
         elif not (quick and owner):
             if not self.voices.allows(seg, text, self.gate, ready, self.taking_notes() or not self.selective()):
@@ -1669,6 +1700,9 @@ class VoiceService:
             text = self.for_me(text)
             if not text:
                 return
+        if self.sent_off:
+            self.be_quiet(text, asr_ms=asr_ms, rms=rms)
+            return
         known = self.voices.hello(seg, text)      # “记住我的声音，我是小王”
         if known:
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
@@ -1747,6 +1781,9 @@ class VoiceService:
         self.quiet_turn = False
         if self.talk:
             self.talk.note(text, time.monotonic())
+        if self._sends_off(text):
+            self.be_quiet(text, asr_ms=0, rms=0.0, source="text")
+            return {"ok": True, "queued": False, "interrupted": True}
         self.typed = text      # 打出来的字是准的：大脑拿它对照刚才听错的那句
         self.gate.took(text)
         if interrupt and self.speaking_agent:
@@ -2029,7 +2066,8 @@ class VoiceService:
                 self.ducker.release("agent_say")
                 self.speaking_agent = ""
                 self.say_end = time.time()
-                self.gate.replied(raw, chat=self.chatting)
+                if self.say_start >= self.away_at and raw != self.away_line:      # 他让它别吵：被打断的那句、回他的那句，都不开“接着说”的口子
+                    self.gate.replied(raw, chat=self.chatting)
                 self._said_end = text.strip()[-1:] or " "
                 self.emit_state()
                 prod.join(timeout=0.5)

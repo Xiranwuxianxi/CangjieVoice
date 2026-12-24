@@ -116,6 +116,7 @@ Mute, dark and light mode, keeping awake and settings pages were done on a Cloud
 |---|---|
 | “别听了” (stop listening), “把收音关掉” (turn listening off), “收音关一下” (listening off, please), “你自己静音” (mute yourself) | Turns listening off at once, without a reply |
 | “电脑，你先休息吧” (computer, take a rest), “仓颉，休息吧” (Cangjie, take a rest), “电脑，静音一会儿” (computer, mute for a while) | Also turns listening off, but you have to call it first. “休息吧” (take a rest) on its own does not count, because videos often say things like that |
+| “跟你没关系” (nothing to do with you), “你别吵” (be quiet, you), “没跟你说话” (I wasn't talking to you) | Stops talking at once, says one warm line, then stays quiet. Listening stays on, so just speak when you need it. Counts only right after it did or said something, or after its name; the same words on TV do not |
 | “把你自己关掉” (shut yourself down), “自我关闭” (self-close), “退出仓颉” (quit Cangjie) | Says goodbye, then quits completely |
 
 It can also turn listening off by itself: under 「声音和鼠标」 (sound and pointer) on the settings page, set 「多久没叫它，就自己关掉收音」 (turn listening off when not called for) to 10 minutes, 30 minutes or 1 hour. Unless you choose one, it keeps listening.

@@ -202,6 +202,7 @@ Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极�
 | Tell it that it got something wrong | “不是这个” (not this one) or “没打开” (it didn't open). It tries another way and won't click the same spot again |
 | Make it remember something | “记住我的导师姓周” (remember that my supervisor's surname is Zhou). To undo it, say “忘掉……” (forget …) |
 | Turn listening off | Say “别听了” (stop listening) or “你自己静音” (mute yourself), or call it first: “电脑，你先休息吧” (computer, take a rest). Clicking the ring works too. To have it turn off by itself when nobody uses it, pick 10 minutes, 30 minutes or 1 hour under 「多久没叫它，就自己关掉收音」 (turn listening off when not called for) on the settings page. By default it keeps listening |
+| Hush it | “跟你没关系” (nothing to do with you) or “你别吵” (be quiet, you). It says one line and stays quiet; listening stays on |
 | Turn listening back on | Once it is off it cannot hear you, so calling it does nothing: click the ring. On a Mac the ring goes away, so click the menu bar microphone or press ⌃⌥Space |
 | Ask a question | “电脑，……” (computer, …). To have it answer every sentence, change 「什么话才理」 on the settings page |
 | Type instead of talking | Expand the panel and click the keyboard icon |
