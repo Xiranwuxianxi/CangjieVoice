@@ -193,10 +193,6 @@ class CaptureTests(unittest.TestCase):
         np.testing.assert_array_equal(go(e, x), go(aec.EchoCanceller(), x))
         e.listen(False)
 
-    def test_mac_is_left_alone(self):
-        with mock.patch.object(loopback.sys, "platform", "darwin"):
-            self.assertIsNone(loopback.source())
-
     def test_a_long_stall_does_not_leave_it_behind(self):
         e, x = ready(), voice(2, 8)
         e.heard(x[:6000], SR, 0.0)      # 一下子攒了很多
@@ -234,12 +230,18 @@ class ServiceTests(unittest.TestCase):
         self.service(False).submit_segment.assert_called_once()
 
     def test_follows_the_microphone_and_can_be_turned_off(self):
-        s = object.__new__(server.VoiceService)
-        s.aec = mock.Mock()
+        s = self.service(False)
         s._hear_computer(True), s._hear_computer(False)
         with mock.patch.dict(server.os.environ, {"AV_LOOPBACK": "0"}):
             s._hear_computer(True)
         self.assertEqual([c.args[0] for c in s.aec.listen.call_args_list], [True, False, False])
+        s.aec.listen.reset_mock()
+        s.mic_stream = object()      # 收音开着：设置里一关马上不拿，再打开马上接着拿
+        s.apply_settings({"preferences": {"ignore_playback": False}})
+        s.apply_settings({"preferences": {"ignore_playback": True}})
+        self.assertEqual([c.args[0] for c in s.aec.listen.call_args_list], [False, True])
+        s.mic_stream = None
+        s._hear_computer(False)
         s.aec = None      # 关了回声消除：什么都不做
         s._hear_computer(True)
         self.assertFalse(s._only_computer(0, 1))

@@ -999,7 +999,8 @@ class VoiceService:
     def _hear_computer(self, on: bool) -> None:
         """跟着麦克风开关：收音关了，电脑放的声音也不拿。"""
         if hasattr(self.aec, "listen"):
-            self.aec.listen(on and flag(os.environ.get("AV_LOOPBACK"), True))
+            want = self.settings.get("preferences").get("ignore_playback") is not False and flag(os.environ.get("AV_LOOPBACK"), True)
+            self.aec.listen(on and want)      # 设置里和环境变量，关了哪个都算关
 
     def _only_computer(self, start: int, end: int) -> bool:
         """这一段（ring 里的位置）是不是只有电脑放的声音，没有人在说话。"""
@@ -1395,6 +1396,9 @@ class VoiceService:
             duck = self._duck_patch(prefs)
             if duck:
                 self.ducker.configure(duck)
+        if "ignore_playback" in prefs_patch:
+            with self.mic_lock:
+                self._hear_computer(getattr(self, "mic_stream", None) is not None)
         if "history_keep_days" in prefs_patch and prefs.get("history_keep_days") is not None \
                 and self.housekeeper is not None:
             self.housekeeper.history_keep_days = int(prefs["history_keep_days"])

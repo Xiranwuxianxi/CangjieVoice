@@ -184,3 +184,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 43. 花了多少 token，照实说
 数从服务商的回话里来；没给的单独估、标明是估的，估不出就说不知道，绝不混在一起。只记数，不记话。没填单价就不谈钱；派给别的 agent 的活没算进去，要说明白。只有问的是它自己花了多少才答，问“一个 token 多少钱”这类照常去聊。
 测试：`test_usage.Counting.test_an_estimate_is_never_mixed_into_the_real_numbers` `test_usage.Counting.test_a_picture_nobody_counted_is_unknown_not_guessed` `test_usage.Counting.test_money_only_with_his_own_price` `test_usage.Keeping.test_no_words_and_no_key_on_disk` `test_usage.Asking.test_ordinary_questions_are_left_alone` `test_usage.Page.test_the_page_says_what_is_not_included`
+
+### 44. 电脑放的声音，不是人说的
+放着视频，里面的话不算数；人盖着视频说，照样要听见。拿电脑正在放的声音来对照，只在收音开着时拿，不存、不上传，关得掉。拿不准是不是人，就当是人。
+测试：`test_loopback.VideoTests.test_video_goes_and_the_person_stays` `test_loopback.VideoTests.test_someone_talks_while_the_computer_plays_into_headphones` `test_loopback.ServiceTests.test_playback_goes_no_further` `test_loopback.ServiceTests.test_a_person_goes_on` `test_loopback.ServiceTests.test_follows_the_microphone_and_can_be_turned_off` `test_loopback.CaptureTests.test_only_while_listening_and_nothing_is_left`

@@ -297,6 +297,10 @@
           <div class="row"><input id="pLevel" type="range" min="0" max="80" step="1"><span class="val" id="pLevelV">12%</span></div>
         </div>
         <div class="field">
+          <label class="switch"><input id="pIgnore" type="checkbox"><span class="tr"></span><span>电脑放的声音，不当成有人说话</span></label>
+          <div class="hint">放视频时，拿电脑正在放的声音对照一下，视频里的话就不会被当成你说的。这些声音不存、不上传。</div>
+        </div>
+        <div class="field">
           <span class="lbl">它替你点的时候，小箭头走多快</span>
           <div class="seg" id="pCursor">
             <button type="button" data-v="natural">自然</button>
@@ -843,6 +847,7 @@ function render() {
   setCursorTheme(p.cursor_theme || "cyan");
   setUpdateMode(p.update_mode || "ask");
   $("mLearn").checked = p.learn_me !== false;
+  $("pIgnore").checked = p.ignore_playback !== false;
   setHold(p.hold_s == null ? 3 : p.hold_s);
   $("pPath").textContent = data.config_path || "（仅内存，未落盘）";
   $("pPathHint").textContent = data.load_error || (data.persist ? "升级或重装程序不会丢失这里的配置。" : "当前为测试 / 隔离模式，配置不会写入磁盘。");
@@ -893,7 +898,8 @@ function collect() {
                  timeout_s: Number($("aTimeout").value), style_hint: $("aStyle").value.trim() },
     preferences: { volume: Number($("pVol").value) / 100, media_duck_mode: duckMode,
                    media_duck_level: Number($("pLevel").value) / 100, history_keep_days: keep === "" ? null : Number(keep),
-                   cursor_preset: cursorPreset, cursor_theme: cursorTheme, update_mode: updateMode, hold_s: holdS, learn_me: $("mLearn").checked },
+                   cursor_preset: cursorPreset, cursor_theme: cursorTheme, update_mode: updateMode, hold_s: holdS, learn_me: $("mLearn").checked,
+                   ignore_playback: $("pIgnore").checked },
   };
 }
 

@@ -220,22 +220,22 @@ People talking in a video must not be taken for you, and you must still be under
 1. **Subtract it.** A linear frequency-domain Kalman filter first removes the video from the microphone, then AEC3 cleans up. AEC3 alone also damages the voice of someone talking over the video.
 2. **Compare each sentence once more.** If its rise and fall is almost the same as what the computer played, and what is left after subtracting still resembles it, it is the video leaking in, and it is dropped.
 
-Windows uses the system's own WASAPI loopback. Linux uses the monitor of the default output (needs `parec` or `pw-record`). macOS needs the user's consent to record system audio; that is not built, so nothing changes there.
+Windows uses the system's own WASAPI loopback. Linux uses the monitor of the default output (needs `parec` or `pw-record`). macOS is not covered yet, so nothing changes there.
 
 - It captures only while listening is on. The sound itself is kept for at most 2 s and is never written to a file, logged or sent anywhere.
 - When the computer is silent, when only the assistant is speaking, or when capture is unavailable, everything is exactly as it was without this layer.
-- When a video plays into headphones, the microphone cannot hear it, and nothing should change either. At present a chance match sometimes makes it believe the video is leaking in, and more commands are lost (see the table). This still needs fixing.
-- The environment variable `AV_LOOPBACK=0` turns it off.
+- When a video plays into headphones, the microphone cannot hear it, and nothing is touched either. To know whether the microphone hears it, the filter must really remove more than 60% of the sound, twice within 1.5 s; after 5 s without that, it no longer believes it. Two sounds can rise and fall alike by chance, but the wrong sound cannot be subtracted by chance. It usually takes 2 s from the start of a video. Until then it listens as before, and only step 2 blocks whole sentences.
+- Turn it off under 「声音和鼠标」 (sound and mouse) on the settings page, or with the environment variable `AV_LOOPBACK=0`.
 
 Simulated test (real echo cancellation, endpointing and recognition; recordings of real people from MAGICDATA; room, speaker distortion and delay are computed; 40 scenes, 246 commands, thresholds set on a different group of speakers; not tested in a real room with real speakers):
 
 | | Before | Video fed to AEC3 only | Per-sentence comparison only | Now |
 |---|---|---|---|---|
-| Video playing: command understood and accepted | 15.4% | 52.8% | 15.0% | 76.8% |
-| Video speech taken for a command (per hour of video speech) | 245 | 30 | 130 | 18 |
-| Command-like video sentences accepted | 51.4% | 0% | 13.9% | 1.4% |
+| Video playing: command understood and accepted | 15.4% | 52.8% | 15.0% | 77.2% |
+| Video speech taken for a command (per hour of video speech) | 245 | 30 | 130 | 20 |
+| Command-like video sentences accepted | 51.4% | 0% | 13.9% | 0% |
 | Nothing playing: command understood and accepted | 95.9% | 95.9% | 95.9% | 95.9% |
-| Video playing into headphones: command understood and accepted | 95.9% | 83.7% | 93.9% | 87.8% |
+| Video playing into headphones: command understood and accepted | 95.9% | 83.7% | 93.9% | 95.9% |
 
 There are three layers of protection, so if one misses, the next can catch it: the signal layer (AEC3 subtracts the speaker's sound), the text layer (the recognized text is compared with what it just said), and the common-sense layer (single English words and very short noises are ignored).
 
@@ -678,7 +678,7 @@ Stand-ins can prove the logic is correct. They cannot prove the model is smart. 
 ## 15. Known limits
 
 - Day-to-day use has been on Windows. The macOS version has been tried on one M1 Mac; the Linux code has not been verified on a real machine.
-- The comparison with what the computer is playing exists only on Windows and Linux, and has not been tested in a real room with real speakers. Sound from a TV or a phone is unknown to the computer, so this cannot block it.
+- The comparison with what the computer is playing has not been tested in a real room with real speakers. Sound from a TV or a phone is unknown to the computer, so this cannot block it.
 - With multiple monitors, it sees only the primary screen.
 - It does not look things up online by itself and then explain them to you. Apart from reminders that are due, it does not start talking when nobody is speaking.
 - For file content, it can read only text and `.docx`. It cannot read PDFs or spreadsheets yet.

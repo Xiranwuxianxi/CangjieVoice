@@ -7,7 +7,7 @@
 怎么拿到电脑放的声音：
 - Windows：WASAPI 回录默认播放设备。走系统自带的接口，不用装别的。
 - Linux：默认播放设备的 monitor，用系统里的 parec（PulseAudio / PipeWire 都行）或 pw-record。
-- macOS：要用户在系统里同意一次，这里没做，等于没有。
+- macOS：还没接，等于没有。
 拿不到（没有设备、没有命令、系统不给）就跟没有这个文件一样，只减助手自己的声音。
 
 隐私：只在收音开着时拿；声音本身最多留 2 秒，用过就扔；留得久一点的只有“每个频段多响”（24 秒），还原不成声音。
@@ -160,7 +160,7 @@ def source() -> Optional[Source]:
         return WindowsSource()
     if sys.platform.startswith("linux") and LinuxSource.command():
         return LinuxSource()
-    return None      # macOS 要用户先同意录系统声音，没得到同意之前碰都不碰
+    return None
 
 
 # ---------------------------------------------------------------- 从麦克风里减掉
@@ -191,7 +191,7 @@ class Cleaner:
     WebRTC 那一套减完还会把剩下的压下去，人盖着视频说话时，人声也一起被压坏；这里只减不压，人声留得住。
     减不干净的那点残余，由 only_playback 按句挡掉。"""
 
-    LEAK = 40      # 半秒看一次，连着 20 秒都对不上，才当麦克风听不到（换成耳机了）
+    LEAK = 10      # 半秒看一次，连着 5 秒没有证据，就当麦克风听不到了（换成耳机了）
 
     KEEPS = 0.998  # 越小越跟得上变化，越大减得越干净
 
@@ -203,7 +203,7 @@ class Cleaner:
         self.refs = np.zeros((BACK + 1, B), np.float32)         # 最近的参考声，等麦克风赶上来
         self.late = 0                                           # 参考先往后挪几块再比
         self.wait = 0                                           # 想让麦克风等几块
-        self.leak = 0                                           # 大于 0：麦克风确实听得到电脑放的声音（不是戴着耳机）
+        self.leak, self.proof = 0, [0, 0, 0]                     # leak 大于 0：麦克风确实听得到电脑放的声音（不是戴着耳机）
         self.near = self.left = 0.0
         self.log = np.zeros((KEEP, 3, BANDS), np.float32)       # 麦克风、减完的、参考，各频段多响
         self.n = 0
@@ -262,8 +262,7 @@ class Cleaner:
         lag, sure = self.lag(max(self.n - 250, self.since), self.n)
         past = self._rows(self.n - 250, self.n)
         near, left = past[:, 0].sum(), past[:, 1].sum()
-        again = sure > 0.5 and self.seen[1] and abs(lag - self.seen[0]) <= 2      # 连着两次在同一个位置对上，不是碰巧
-        self.leak = self.LEAK if again or left < 0.6 * near else max(0, self.leak - 1)
+        self._heard_it(past[-32:].sum(2))
         if sure < 0.5:
             self.seen = (0, 0)
             return
@@ -281,6 +280,18 @@ class Cleaner:
             to = int(np.clip(lag - 3, 0, BACK))
             self.shift(self.late - to)
             self.late = to
+
+    def _heard_it(self, p: np.ndarray) -> None:
+        """麦克风到底听不听得到电脑放的声音。起伏像不像会碰巧，减不减得掉不会：对不上的声音，怎么学也减不下去。
+
+        八分之一秒一格，电脑在放、又减掉六成以上，算一次证据；一秒半里有两次才信。"""
+        p = p[:len(p) // 8 * 8].reshape(-1, 8, 3).sum(1)
+        on = p[:, 2] > 1e-3
+        self.proof = [*self.proof[1:], int((on & (p[:, 1] < 0.4 * p[:, 0])).sum())]
+        if sum(self.proof) >= 2:
+            self.leak = self.LEAK
+        elif on.any():
+            self.leak = max(0, self.leak - 1)
 
     def shift(self, d: int) -> None:
         """回声在滤波器里的位置挪了 d 块：已经学到的跟着挪，不用重学。"""
