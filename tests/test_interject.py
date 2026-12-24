@@ -119,6 +119,11 @@ class Midway(unittest.TestCase):
         self.assertEqual(len(b.screen.log), 2)
         self.assertEqual(b.asides.apart("把那个小窗摆到旁边去吧")[0][0], "把那个小窗摆到旁边去吧")
 
+    def test_once_more_needs_no_model(self):
+        b = self.brain("错", *self.TWO, during=once("再关一个。"))
+        b.hear("连着按几个键试试看")
+        self.assertEqual((len(b.screen.log), b.asked, b.asides.said[0].kind), (2, [], interject.NEW))
+
     def test_what_the_service_already_did_is_not_weighed(self):
         b = self.brain("错", *self.TWO, during=lambda me, n: n == 1 and me.interrupted("声音大一点", True))
         b.hear("连着按几个键试试看")

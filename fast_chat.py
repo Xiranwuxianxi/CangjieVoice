@@ -1172,7 +1172,9 @@ class FastVoiceBrain:
         try:
             did = "，".join(getattr(runner, "so_far", lambda: [])())
             out = ""
-            for piece in self._model({"model": self.config.model, "stream": True, "max_tokens": 4, "temperature": 0,
+            if _ONCE_MORE.fullmatch(re.sub(r"[。.！!，,\s]+$", "", one.text)):      # “再关一个”：就是再来一次，不用问
+                kind = interject.NEW
+            for piece in () if kind else self._model({"model": self.config.model, "stream": True, "max_tokens": 4, "temperature": 0,
                                       "messages": [{"role": "system", "content": interject.SYSTEM}, {"role": "user", "content": interject.prompt(self._hearing, did, one.text)}],
                                       **self._thinking(False), **(self.config.extra_body or {})}, stop, "aside"):
                 out += piece
