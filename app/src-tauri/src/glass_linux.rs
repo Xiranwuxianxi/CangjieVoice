@@ -37,7 +37,7 @@ fn on_x11(surface: &gdk::Window) -> bool {
 }
 
 /// 开窗口之前：KDE 开机自启时，桌面特效可能还没起来。窗口先开、特效后起，窗口就再也不画了（收起再显示也没用，
-/// 只有重开才行），所以先等它，最多 6 秒。用户自己关了特效的不等。
+/// 只有重开才行），所以先等它，最多 20 秒（慢机器实测要 10 秒）。用户自己关了特效的、桌面早就起好了的，不等。
 pub fn wait_for_desktop() {
     if !kde() || gtk::init().is_err() {
         return;
@@ -47,12 +47,25 @@ pub fn wait_for_desktop() {
     });
     let Some(screen) = gdk::Screen::default().filter(|s| !off && s.display().type_().name() == "GdkX11Display") else { return };
     let start = std::time::Instant::now();
-    while !screen.is_composited() && start.elapsed().as_secs() < 6 {
+    while !screen.is_composited() && start.elapsed().as_secs() < 20 && kwin_age().is_none_or(|age| age < 30.0) {
         while gtk::events_pending() {
             gtk::main_iteration();
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// KWin 起来多少秒了；没找到就是还没起
+fn kwin_age() -> Option<f64> {
+    let up: f64 = std::fs::read_to_string("/proc/uptime").ok()?.split(' ').next()?.parse().ok()?;
+    std::fs::read_dir("/proc").ok()?.flatten().find_map(|p| {
+        let stat = std::fs::read_to_string(p.path().join("stat")).ok()?;
+        let (name, rest) = stat.rsplit_once(") ")?;
+        if !name.ends_with("(kwin_x11") {
+            return None;
+        }
+        Some(up - rest.split(' ').nth(19)?.parse::<f64>().ok()? / 100.0)
+    })
 }
 
 fn kde() -> bool {
