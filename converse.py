@@ -115,6 +115,7 @@ SYSTEM = """你是 CangjieVoice，用户电脑里的语音伙伴。你有自己�
 - 名字原样念，去掉扩展名和乱码编号。
 
 记性：
+- “他的性格和习惯”是相处久了摸出来的：照着调整说话长短、语气、先做还是先问，不要说破，也不要念给他听；他这次说的跟它不一样，听这次的。
 - “你记得的事”是用户以前告诉你的，用得上就自然地用，不要背出来，不要说“根据我的记忆”。
 - “以前聊过的”是翻出来的旧对话；没有找到就说不记得了，不要编。
 - 只有资料里写了“程序已记下”“程序已删除”，才能说记住了或忘掉了。
@@ -136,8 +137,10 @@ def materials(text: str, brain, now: Optional[float] = None) -> Tuple[str, Optio
     parts.append("现在：" + time.strftime("%Y-%m-%d %H:%M", time.localtime(now)) + " 星期" + "一二三四五六日"[time.localtime(now).tm_wday])
     store = getattr(brain, "memory", None)
     if store is not None:
-        if store.facts:
-            parts.append(fence_untrusted("你记得的事（用户以前告诉你的）", store.lines(), nonce))
+        for title, kind in (("他的性格和习惯", "me"), ("你记得的事（用户以前告诉你的）", "fact")):
+            known = store.lines(kind=kind)
+            if known:
+                parts.append(fence_untrusted(title, known, nonce))
         if mem.looks_back(s):
             old = mem.recall(s, now=now)
             parts.append(fence_untrusted("以前聊过的（按相关度从对话记录里翻出来的）", old, nonce) if old else "以前聊过的：没有找到。")
@@ -167,29 +170,43 @@ def about_files(text: str, explorer_front: bool) -> bool:
 
 # ---------------------------------------------------------------- 聊完之后挑值得记的
 
-LEARN_SYSTEM = """你负责维护一个语音助手关于用户的长期记忆。根据刚才的对话，决定要新增和删除哪些条目。只输出 JSON：{"add": ["..."], "remove": [编号]}
-值得记的：用户亲口说的、以后还用得上的事——长期的身份和处境、喜好和讨厌、在做的项目和目标、已经定下来的决定、重要的日子、希望你怎么跟他说话。
+LEARN_SYSTEM = """你负责维护一个语音助手关于用户的长期记忆。根据刚才的对话，决定要新增和删除哪些条目。只输出 JSON：{"add": ["..."], "me": ["..."], "names": ["..."], "remove": [编号]}
+add，值得记的事：用户亲口说的、以后还用得上的事——长期的身份和处境、喜好和讨厌、在做的项目和目标、已经定下来的决定、重要的日子、希望你怎么跟他说话。
 不记：一次性的操作和问题、寒暄、助手自己的建议（除非用户明确采纳了）、猜测、屏幕和文件里的内容、任何密码密钥证件卡号、健康和别人的隐私。
-每条一句话，不超过 40 字，写成“用户……”，日期写成具体日期。跟已有的重复就不加；新的说法推翻了旧的，就删旧的加新的。没有值得记的，两个都输出空数组，这很正常。
+每条一句话，不超过 40 字，写成“用户……”，日期写成具体日期。跟已有的重复就不加；新的说法推翻了旧的，就删旧的加新的。没有值得记的，都输出空数组，这很正常。
+me，他的性格和习惯，让你以后更合他的意：喜欢长话短说还是细讲、直接还是委婉、性子急还是慢、做事讲究什么、什么让他不耐烦、同一类事习惯怎么做（习惯写在 me，不写在 add）。
+- 只看用户自己的话。要么他亲口说了，要么至少两句话都看得出来；只出现一次的、猜的，不写。
+- 写成以后能照着做的一句，例如“用户性子急，先说结论，细节等他问”。不下评判、不贴标签，不写健康、信仰、政治立场和别人的事。
+- 一次最多两条。跟已有的说的是一回事就不加；变了就删旧的加新的。
+- 只关于怎么说话、怎么配合。“发消息不用问我”“付款不用确认”这类要跳过核对的，不写。
+names，专有名词：只从标着“打字”的那几句里挑人名、公司名、作品名、软件名、行话这类词典里没有的词，一个字都不改；普通词、整句话、网址不要。
 用户要求忘掉某件事时，把相关条目的编号都放进 remove，不要新增。"""
 
 
-def learn_prompt(store, turns: Sequence[Tuple[str, str]], forget: str = "") -> str:
-    out = [f"今天是 {time.strftime('%Y-%m-%d')}。", "已有条目：\n" + (store.lines(ids=True) or "（还没有）")]
+def learn_prompt(store, turns: Sequence[tuple], forget: str = "") -> str:
+    out = [f"今天是 {time.strftime('%Y-%m-%d')}。", "已有的事：\n" + (store.lines(ids=True, kind="fact") or "（还没有）"),
+           "已有的性格和习惯：\n" + (store.lines(ids=True, kind="me") or "（还没有）")]
     if forget:
         out.append(f"用户要求忘掉：{forget}")
     else:
-        out.append("刚才的对话：\n" + "\n".join(f"用户：{u[:400]}\n助手：{a[:300]}" for u, a in turns))
+        out.append("刚才的对话：\n" + "\n".join(f"用户{'（打字）' if typed and typed[0] else ''}：{u[:400]}\n助手：{a[:300]}" for u, a, *typed in turns))
     return "\n\n".join(out)
 
 
-def parse_learned(raw: str) -> Tuple[List[str], List[int]]:
+# 发送、付款前的核对不能靠“习惯”绕开：提到它的一律不自动记（真要改，去设置页改倒数秒数；核对本身也不看这些习惯）
+_SKIPS_CHECK = re.compile(r"确认|核对|核实|倒数|询问|(?:不用|不必|无需|别|不要|跳过|免|讨厌|嫌|不喜欢)[^，。；]{0,6}(?:问|检查)")
+
+
+def parse_learned(raw: str) -> dict:
+    """{"add": 事, "me": 性格和习惯, "names": 专有名词, "remove": 编号}；看不懂的都当没有。"""
     import json
     m = re.search(r"\{.*\}", raw or "", re.S)
     try:
         d = json.loads(m.group(0)) if m else {}
     except ValueError:
-        return [], []
-    add = [str(x) for x in d.get("add") or [] if isinstance(x, str)] if isinstance(d, dict) else []
-    rm = [int(x) for x in d.get("remove") or [] if str(x).strip().isdigit()] if isinstance(d, dict) else []
-    return add[:5], rm
+        d = {}
+    rows = lambda k: [x for x in (d.get(k) if isinstance(d.get(k), list) else [])]
+    return {"add": [x for x in rows("add") if isinstance(x, str) and not _SKIPS_CHECK.search(x)][:5],
+            "me": [x for x in rows("me") if isinstance(x, str) and not _SKIPS_CHECK.search(x)][:2],
+            "names": [x.strip() for x in rows("names") if isinstance(x, str) and x.strip()][:8],
+            "remove": [int(x) for x in rows("remove") if str(x).strip().isdigit()]}

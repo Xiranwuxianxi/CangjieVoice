@@ -333,6 +333,10 @@ Code: `desktop/phonetic.py`, `_sound_hints` in `desktop/deepseek.py`.
 - Learned names go into `hotwords` in the config. For ordinary two-character words only the name is kept and nothing is rewritten, so normal speech is not changed.
 - Two sounds count as your accent only after they were mixed up in two or more different words.
 
+**Special terms and words you have typed**:
+- After 20 quiet seconds, names of people, companies, works and similar words that no dictionary has are picked out of what you **typed** and saved into the same `hotwords`. A word must appear exactly as you typed it. Nothing is learned this way from speech, so a misheard spelling is never taken as correct.
+- Measured (12 made-up names, 3 sentences each, synthetic speech, local recognition): 2 / 36 written correctly before learning, 25 / 36 after; 10 ordinary sentences were left unchanged. Most of the misses are two-character names that sound like an ordinary word ("柚见" and "右键"); those are deliberately not rewritten.
+
 The Chinese word-frequency list `assets/jieba.dict.utf8` comes from jieba (MIT, see `assets/jieba.LICENSE.txt`). The default speech package does not include it, and homophone correction does not work without it.
 
 ## 9. Look carefully, then click
@@ -502,6 +506,8 @@ The rules would rather say "not sure" than risk treating an action as chat: in t
 - **This conversation:** the last few rounds are included as they are. After a restart, it picks up the last half day.
 - **Earlier conversations:** when you mention “上次” ("last time") or “昨天” ("yesterday"), the relevant rounds are looked up in `history/` by text similarity.
 - **Long term:** `memory.py`, stored in `memory.json` in the config directory (`%APPDATA%\AgentVoice\` on Windows), not in the project. When you say “记住……” ("remember..."), it really saves it first and then tells you it has remembered. After the chat has been quiet for 20 s, the model picks out what is worth keeping long term. Saying “忘掉……” ("forget...") deletes it. Passwords, keys, ID numbers and card numbers are not stored.
+- **Personality and habits:** kept in the same file, marked `me`, 20 entries at most. Only your own words count: something you said outright, or something at least two sentences show. Each entry is one line that can be acted on ("impatient: conclusion first"). Entries are used both in conversation and when acting, for length, tone and way of doing things. Health, beliefs and other people's affairs are not recorded. Requests such as "stop asking me to confirm" are not recorded automatically, and the check before sending or paying does not look at these habits.
+- **You are in control:** 「它记住的你」 (what it remembers about you) on the settings page lets you see, add, edit, delete or clear entries. With “边用边记” (learn as you go) off, only what you ask it to remember is kept. The file stays on your computer, but the entries are sent along with your words to the model you configured, and that model also does the sorting.
 
 ### If it wasn't done, it must not say it was
 

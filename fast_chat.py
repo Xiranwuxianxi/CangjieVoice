@@ -95,6 +95,8 @@ _AGREE = re.compile(r"^(?:(?:对|是|嗯+|好|行|可以|要|没错|当然|确�
                     r"[吧呀啊的了嘛哦嘞啦呗么它这个，,。.!！\s]*)+$")
 _ASKED_DO = re.compile(r"(?:打开|(?<![讲说早晚几有一快多少差])点(?![儿别什吗])|播|放|关|切|搜|开|找).{0,40}[？?]\s*$")
 ASKED_TTL_S = 45
+HABIT_TURNS = 8          # 光动手没聊天时，攒够这么多句才整理一次习惯
+_HABIT = re.compile(r"以后|每次|每回|总是|一直都|下次|别再|不要再|(?:说|讲|回答)?(?:太|别那么|不要那么)(?:长|慢|啰嗦|吵|快)|啰嗦|我(?:这个?人)?(?:不|最|很|比较)?(?:喜欢|讨厌|习惯)|直接(?:说|做)就")
 NAME_TTL_S = 180         # 请他打字写名字，等这么久
 _NOT_CAUGHT = re.compile(r"没听准|名字.{0,6}没(?:听清|听懂|听明白)")
 _NAME_LOST = re.compile(r"没(?:有)?(?:看到|看见|找到|搜到|找着|听清|听明白|听懂)|找不到|没太(?:听)?明白|没有(?:叫|这个)")
@@ -672,7 +674,11 @@ class FastVoiceBrain:
         self._instant_report = None
         self.memory: Optional[mem.Memory] = None   # 长期记忆；只有真实对话（run_loop）才接上
         self._talked: Tuple[float, str] = (-1e9, "")  # 上次聊天的时间和我说的话
-        self._to_learn: List[Tuple[str, str]] = []
+        self._to_learn: List[tuple] = []               # 聊过的、还没整理进记忆的：(他说的, 我说的, 是不是打字)
+        self._acted: List[tuple] = []                  # 动手的那些话：攒够几句才看一次习惯
+        self._last_turn = -1e9
+        self._was_typed = False
+        self._wiped: Optional[int] = None
         self._folders: Tuple[float, str, list] = (-1e9, "", [])
         self.finder: Optional[Callable] = None  # 在硬盘里找文件夹 / 文件（finder.search）；只有真实对话才接上
         self.opener: Callable = finder.open_hit
@@ -1325,13 +1331,13 @@ class FastVoiceBrain:
             return "", ""
         if mem.wants_wipe(text):
             n = self.memory.wipe()
-            self._to_learn = []
+            self._to_learn, self._acted = [], []
             return (f"关于你的 {n} 条都清掉了。" if n else "我这儿本来就没记什么。"), ""
         what = mem.wants_keep(text)
         if what:
             if mem.SECRET.search(what):
                 return "", "程序没有记：像是密码、证件或卡号这类，不存。"
-            return "", f"程序已记下：{what}" if self.memory.add([what]) else "这条早就记着了。"
+            return "", f"程序已记下：{what}" if self.memory.add([what], mem.kind_of(what)) else "这条早就记着了。"
         what = mem.wants_forget(text)
         if what:
             gone = self._learn(forget=what)
@@ -1340,23 +1346,43 @@ class FastVoiceBrain:
 
     def _learn(self, forget: str = "") -> List[str]:
         """从刚聊的内容里挑出值得长期记的（或按要求删掉）；返回删掉的条目。"""
-        store, turns = self.memory, self._to_learn
-        if store is None or not (turns or forget) or (forget and not store.facts):
+        store, turns = self.memory, self._acted[-12:] + self._to_learn
+        if store is None or not (turns or forget) or (forget and not store.sync().facts):
             return []
         if not forget:
-            self._to_learn = []
+            self._to_learn, self._acted = [], []
         payload = {"model": self.config.model, "stream": True, "max_tokens": 400, "temperature": 0.1,
                    "messages": [{"role": "system", "content": converse.LEARN_SYSTEM},
                                 {"role": "user", "content": converse.learn_prompt(store, turns, forget)}], **self._thinking(False)}
-        add, rm = converse.parse_learned("".join(self._model(payload)))
-        gone = store.remove(rm)
+        got = converse.parse_learned("".join(self._model(payload)))
+        gone = store.remove(got["remove"])
         if not forget:
-            store.add(add)
+            store.add(got["add"])
+            store.add(got["me"], "me")
+            self._learn_typed(got["names"], [t[0] for t in turns if len(t) > 2 and t[2]])
         return gone
+
+    def _learn_typed(self, names: Sequence[str], typed: Sequence[str]) -> None:
+        """他打字写过的专有名词：记住，以后听到读音相近的优先往它上靠。必须原样出现在他打的字里，普通词不记。"""
+        known = {heard.plain(v) for v in self.words.values()}
+        for name in names:
+            if heard.plain(name) not in known and heard.is_name(name) and any(name in t for t in typed) and not heard.common_word(name) and not mem.SECRET.search(name):
+                self._learn_name(word=name)
 
     def learn_when_idle(self, idle_s: float = 20.0) -> None:
         """聊完安静一会儿再整理记忆，不占用正在进行的对话。"""
-        if self.memory is None or not self._to_learn or self.busy or self.clock() - self._talked[0] < idle_s:
+        if self.memory is None:
+            return
+        wiped, self._wiped = self._wiped, self.memory.sync().wiped
+        if wiped is not None and wiped != self._wiped:      # 刚在设置页清空过：清空之前说的不再记回来
+            self._to_learn, self._acted = [], []
+        if self.busy or self.clock() - max(self._talked[0], self._last_turn) < idle_s:
+            return
+        if not self._to_learn and len(self._acted) < HABIT_TURNS and not any(t[2] or _HABIT.search(t[0]) for t in self._acted):
+            return
+        from desktop.prefs import read_desktop_prefs
+        if read_desktop_prefs().get("learn_me") is False:      # 设置里关了“边用边记”：只记他明说要记的
+            self._to_learn, self._acted = [], []
             return
         try:
             self._learn()
@@ -1427,7 +1453,9 @@ class FastVoiceBrain:
         if reply:
             self._remember(text, reply + ("……（说到这里被用户打断）" if cut else ""))
             self._note_dialogue(text, reply)
-            self._to_learn = (self._to_learn + [(text, reply)])[-12:]
+            self._to_learn = (self._to_learn + [(text, reply, self._was_typed)])[-12:]
+            if self._acted and self._acted[-1][0] == text:
+                self._acted.pop()
             if record_fn is not None:
                 record_fn(reply)
         self._attempts = []
@@ -1556,13 +1584,16 @@ class FastVoiceBrain:
                     if getattr(r, "status", "") == "executed" and getattr(getattr(r, "command", None), "is_write", False))
             reply += f"（实际执行了 {n} 步操作）" if n else "（没有执行操作）"
         self._dialogue = (self._dialogue + [(self.clock(), user_text, reply)])[-DIALOGUE_TURNS * 2:]
+        if reply and self.memory is not None:
+            self._acted, self._last_turn = (self._acted + [(user_text, reply, self._was_typed)])[-20:], self.clock()
         said = re.sub(r"（[^（）]*操作）$", "", reply or "")
         self._asked = (self.clock(), said, user_text) if re.search(r"[？?]\s*$", said) else None
 
     # ------------------------------------------------ 名字：听错了怎么学
     def _known(self) -> str:
         """给模型看的：用户告诉过的事，加上他常说的名字。"""
-        return "\n".join(x for x in (heard.note(getattr(self, "words", None) or {}), self.memory.lines() if self.memory is not None else "") if x)
+        me, facts = (self.memory.lines(kind=k) if self.memory is not None else "" for k in ("me", "fact"))
+        return "\n".join(x for x in (me, heard.note(getattr(self, "words", None) or {}), facts) if x)
 
     def _learn_name(self, **v) -> bool:
         """交给语音服务存（它那边听写时要用）；真有变化返回 True。不带参数就是取一份现有的。"""
@@ -1719,7 +1750,7 @@ class FastVoiceBrain:
         """先试秒通道，默认用截图规划，显式关闭后可走纯文本流式回复。"""
         t0 = self.clock()
         self._last_instant_error = ""
-        was_typed = self.typed
+        was_typed = self._was_typed = self.typed
         user_text = self._taught(user_text, say_fn, t0)
         self._typed_now = user_text if was_typed else None
         if not user_text:

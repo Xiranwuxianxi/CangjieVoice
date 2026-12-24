@@ -266,7 +266,7 @@ class MemoryTests(unittest.TestCase):
 
     def test_bad_model_output(self):
         for raw in ("", "没有", "{坏的", '{"add": "x", "remove": null}', "[1,2]"):
-            self.assertEqual(converse.parse_learned(raw)[1], [])
+            self.assertEqual(converse.parse_learned(raw), {"add": [], "me": [], "names": [], "remove": []})
 
     def test_recall_finds_the_old_talk(self):
         d, now = Path(tempfile.mkdtemp()), time.mktime(time.localtime()[:3] + (12, 0, 0, 0, 0, -1))      # 固定在中午：半夜跑时“一分钟前”会算成昨天

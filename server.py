@@ -75,6 +75,7 @@ import first_run
 import heard as names
 import settings_store
 import smart_ack
+import memory as longterm
 from memory import SECRET
 import where
 from media_duck import MediaDucker, NoopAudioDucker
@@ -369,6 +370,26 @@ def offer(q: queue.Queue, item) -> None:
                 q.get_nowait()
             except queue.Empty:
                 pass
+
+
+def change_memory(store, body: dict) -> dict:
+    """设置页对长期记忆的增、改、删、清空。大脑那边下次用到时会看到文件变了。"""
+    what, text, n = body.get("action"), re.sub(r"\s+", " ", str(body.get("text") or "")).strip(), body.get("id")
+    error = ""
+    if what in ("add", "edit"):
+        if SECRET.search(text):
+            error = "像是密码、证件或卡号，这类不存"
+        elif not 3 <= len(text) <= longterm.MAX_FACT_CHARS:
+            error = f"写 3 到 {longterm.MAX_FACT_CHARS} 个字"
+        elif what == "add" and not store.add([text], str(body.get("kind") or "fact")) or what == "edit" and not store.edit(n, text):
+            error = "这条已经有了，或者刚被删掉"
+    elif what == "remove":
+        store.remove([n])
+    elif what == "wipe":
+        store.wipe()
+    else:
+        error = "不认识的操作"
+    return {"ok": not error, "items": store.facts, **({"error": error} if error else {})}
 
 
 def flag(value, default: bool = True) -> bool:
@@ -2067,6 +2088,8 @@ def make_handler(svc: VoiceService):
                 return self._json({"error": "语音模型还没下好"}, 503)
             if path.startswith("/api/settings"):
                 return self._settings_get(path)
+            if path == "/api/memory":
+                return self._json({"items": longterm.Memory().facts})
             if path == "/health":
                 return self._json({"ok": True, "load_s": round(svc.load_s, 1)})
             if path == "/state":
@@ -2126,6 +2149,9 @@ def make_handler(svc: VoiceService):
                 return self._json(r)
             if getattr(svc, "starting", False):
                 return self._json({"error": "语音模型还没下好"}, 503)
+            if path == "/api/memory":
+                r = change_memory(longterm.Memory(), body)
+                return self._json(r, 200 if r["ok"] else 400)
             if path == "/api/update":
                 up, what = getattr(svc, "updater", None), body.get("action")
                 if up is None or what not in ("check", "install"):

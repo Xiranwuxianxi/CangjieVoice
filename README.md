@@ -179,13 +179,16 @@ Does it keep mishearing a name or a technical term? It learns:
 - When the characters are wrong but the sound is right, it looks for something on screen that sounds the same: "青茶山爱抚" is the tab called "青茶山IF". If you don't object, it remembers, and recognizes the name directly next time.
 - When nothing matches, it opens the typing box and asks you to write the name. Write it once: it remembers, then finishes what you asked for without you repeating it.
 - It picks up your accent from the words you corrected. If two or more words show that you say h as f, it treats those two sounds as close from then on.
-- Learned names stay in the local config. See, edit or delete them on the settings page under 「语音热词/人名纠偏」 (hotwords and name correction), or say "忘掉青茶山IF这个名字" (forget the name …). To add your own, write one `wrong=right` pair per line, or run `av hotword add <wrong> <right>`.
+- It also remembers names of people, companies and works that you typed, and prefers them when something sounds similar.
+- Learned names stay in the local config. See, edit or delete them on the settings page under 「语音热词/人名纠偏」 (hotwords and name correction), or say "忘掉青茶山IF这个名字" (forget the name …). To add your own, write one word per line, or `wrong=right` for one it keeps mishearing, or run `av hotword add <wrong> <right>`.
+- Over time it notes your personality and habits, such as "impatient: conclusion first", and adjusts how it talks and works. See, edit, delete or switch this off under 「它记住的你」 (what it remembers about you) on the settings page.
 
 ## Where your data goes
 
 - **Sound**: recognised on your computer only. It is not uploaded and no recording is kept.
 - **Text and screenshots**: when it has to think or look at the screen, your words, a screenshot taken at that moment and the text read from the screen go to **the model service you configured**, and to nobody else. Anything it can handle locally is not sent.
 - **Chat apps**: “给某某发消息” (message so-and-so) runs locally, and chat content is not sent to the model. If you ask it to “看看妈妈发了什么” (see what Mum sent), it has to look at the screen, so a screenshot is sent.
+- **What it remembers about you**: stored on your computer in `memory.json`. When you talk to it or have it do something, these entries are sent along to the model service you configured.
 - **Conversation history**: stored on your computer in `history/`, for 30 days by default. Keys are stored in a local configuration file, and the settings page only shows them masked.
 
 ## What still needs work
