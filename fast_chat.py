@@ -1360,7 +1360,7 @@ class FastVoiceBrain:
         """开着的文件夹窗口，最前面的排第一。查一次要近 1 秒，所以停顿时先查好（HeadStart），短时间内复用。"""
         from desktop import explorer
         at, k, got = self._folders
-        if k == key and self.clock() - at < 20:
+        if key and k == key and self.clock() - at < 20:      # key 空着：Mac，看一眼只要几十毫秒，每次看新的
             return got
         got = sorted(explorer.list_open_folders(), key=lambda w: w.get("z", 0))
         self._folders = (self.clock(), key, got)
@@ -1382,8 +1382,11 @@ class FastVoiceBrain:
             front = f"{w.get('process') or ''} {w.get('title') or ''}".strip()
             path = self._folder_now[1] if self.clock() - self._folder_now[0] < 20 else folders.named(text)   # 刚替他打开的，说的就是它
             is_folder = bool(w) and (explorer.is_explorer_window(w) or explorer.is_arke_window(w))
+            mac = sys.platform == "darwin" and not w
+            opened = self._opened_folders("") if mac and path is None else []
+            is_folder = is_folder or bool(opened and opened[0].get("front"))
             if path is None and converse.about_files(text, is_folder):
-                opened = self._opened_folders(str(w.get("title") or ""))
+                opened = opened if mac else self._opened_folders(str(w.get("title") or ""))
                 path = opened[0]["path"] if opened else None
             return path, front
         except Exception as e:  # noqa: BLE001 —— 资料拿不到就不带，照样回答

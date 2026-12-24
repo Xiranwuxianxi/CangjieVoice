@@ -120,13 +120,12 @@ foreach($w in (New-Object -ComObject Shell.Application).Windows()){if($w.HWND -e
 def front() -> Tuple[Optional[Path], List[Path]]:
     """(最前面的文件夹窗口在哪, 选中的)；最前面不是文件夹窗口就是 (None, [])。"""
     if MAC:
-        from AppKit import NSWorkspace
-        app = NSWorkspace.sharedWorkspace().frontmostApplication()
-        if app is None or app.bundleIdentifier() != "com.apple.finder":
-            return None, []
         from desktop.backends.macos import native
         n = native()
-        seen = n.finder_selection(int(app.processIdentifier())) if n is not None else None
+        pid = n.finder_pid() if n is not None else 0
+        if not pid or n.front_app()[0] != pid:
+            return None, []
+        seen = n.finder_selection(pid)
         if seen is not None:
             return Path(seen[0]), [Path(p) for p in seen[1]]
         import macsys

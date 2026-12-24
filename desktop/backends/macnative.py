@@ -127,6 +127,13 @@ def is_self(name: str, pid: int = 0) -> bool:
     return pid == os.getpid() or any(n in (name or "").lower() for n in SELF_NAMES)
 
 
+def running_apps() -> list:
+    """现在开着的软件。每次现查：NSWorkspace 的软件表和“谁在最前面”，在没有事件循环的进程里停在启动那一刻，不会更新。"""
+    raw = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID) or []
+    pids = dict.fromkeys(int(w.get("kCGWindowOwnerPID", 0)) for w in raw)
+    return [r for r in (NSRunningApplication.runningApplicationWithProcessIdentifier_(p) for p in pids if p) if r is not None and not r.isTerminated()]
+
+
 def onscreen_windows() -> List[dict]:
     """从最上面到最下面、看得见的普通窗口。不含自己、菜单栏、程序坞。"""
     raw = Quartz.CGWindowListCopyWindowInfo(
@@ -283,7 +290,7 @@ def windows(limit: int = 24) -> List[Win]:
     """全部软件的窗口，最上面的在前，收进程序坞的在后。"""
     order = onscreen_windows()
     pids = list(dict.fromkeys(w["pid"] for w in order))
-    for r in NSWorkspace.sharedWorkspace().runningApplications():
+    for r in running_apps():
         if r.activationPolicy() == 0 and int(r.processIdentifier()) not in pids and not is_self(str(r.localizedName() or ""), int(r.processIdentifier())):
             pids.append(int(r.processIdentifier()))
     found: List[Win] = []
@@ -466,6 +473,11 @@ def _path_of(el, depth: int = 0) -> Optional[str]:
     return None
 
 
+def finder_pid() -> int:
+    runs = NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.apple.finder")
+    return int(runs[0].processIdentifier()) if runs else 0
+
+
 def finder_selection(pid: int) -> Optional[Tuple[Optional[str], List[str]]]:
     """(眼前这个文件夹, 选中的)。从窗口上读，不用另外要“控制访达”的权限；看不出来返回 None。"""
     app = AX.AXUIElementCreateApplication(int(pid))
@@ -478,10 +490,16 @@ def finder_selection(pid: int) -> Optional[Tuple[Optional[str], List[str]]]:
         if paths:
             return paths[0].rstrip("/").rpartition("/")[0] or "/", list(dict.fromkeys(paths))
         el = attr(el, "AXParent")
-    from Foundation import NSFileManager
     win = attr(app, "AXFocusedWindow")
-    title = window_title(win) if win is not None else ""
-    todo = [(win, 0)]      # 什么都没选中：看里面随便一样东西在哪个文件夹
+    here = _folder_of(win) if win is not None else None
+    return (here, []) if here else None
+
+
+def _folder_of(win) -> Optional[str]:
+    """这个访达窗口开着哪个文件夹：看里面随便一样东西在哪。空文件夹看不出来，返回 None。"""
+    from Foundation import NSFileManager
+    title = window_title(win)
+    todo = [(win, 0)]
     while todo and title:
         el, d = todo.pop(0)
         if el is None or attr(el, "AXIdentifier") == "sidebar" or attr(el, "AXRole") in ("AXToolbar", "AXMenuButton", "AXButton"):
@@ -490,9 +508,23 @@ def finder_selection(pid: int) -> Optional[Tuple[Optional[str], List[str]]]:
         first = next((p for p in (_path_of(x) for x in list(rows or [])[:3]) if p), None)
         here = first.rstrip("/").rpartition("/")[0] if first else ""
         if here and title in (here.rpartition("/")[2], str(NSFileManager.defaultManager().displayNameAtPath_(here))):      # 边栏里也有带地址的，名字对得上窗口标题才算
-            return here, []
+            return here
         todo += [(k, d + 1) for k in (attr(el, "AXChildren") or [])[:12]] if d < 7 and not first else []
     return None
+
+
+def finder_folders() -> List[dict]:
+    """访达开着的文件夹，最前面的排第一；front 是访达正在最前面。"""
+    pid = finder_pid()
+    if not pid:
+        return []
+    is_top = front_app()[0] == pid
+    out: List[dict] = []
+    for win in list(attr(AX.AXUIElementCreateApplication(pid), "AXWindows") or [])[:8]:
+        path = _folder_of(win)
+        if path:
+            out.append({"title": window_title(win), "path": path, "selected": [], "hwnd": 0, "z": len(out), "front": is_top and not out})
+    return out
 
 
 # ---------------------------------------------------------------- 焦点里的字、粘贴

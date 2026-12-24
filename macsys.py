@@ -201,8 +201,8 @@ def audio_processes() -> List[Tuple[int, bool]]:
 def audio_levels() -> Dict[str, Tuple[bool, float]]:
     """{软件名小写: (是否在出声, 1.0 / 0.0)}。浏览器的声音出自辅助进程，算到浏览器头上。"""
     import psutil
-    from AppKit import NSWorkspace
-    names = {str(r.bundleURL().path()): str(r.localizedName() or "") for r in NSWorkspace.sharedWorkspace().runningApplications() if r.bundleURL()}
+    from desktop.backends.macnative import running_apps
+    names = {str(r.bundleURL().path()): str(r.localizedName() or "") for r in running_apps() if r.bundleURL()}
     out: Dict[str, Tuple[bool, float]] = {}
     for pid, on in audio_processes():
         if pid == os.getpid():
@@ -225,12 +225,11 @@ PLAYERS = ("Music", "Spotify")
 
 
 def players() -> List[dict]:
-    from AppKit import NSWorkspace
+    from AppKit import NSRunningApplication
     ids = {"com.apple.Music": "Music", "com.spotify.client": "Spotify"}
     out = []
-    for r in NSWorkspace.sharedWorkspace().runningApplications():
-        app = ids.get(str(r.bundleIdentifier() or ""))
-        if not app:
+    for bid, app in ids.items():
+        if not NSRunningApplication.runningApplicationsWithBundleIdentifier_(bid):
             continue
         got = script(f'tell application "{app}"\nset s to player state as text\nif s is "stopped" then return s\n'
                      'return s & tab & (name of current track) & tab & (player position as text) & tab & (duration of current track as text)\nend tell').split("\t")

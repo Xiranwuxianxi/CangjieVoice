@@ -466,6 +466,11 @@ def list_open_folders(
         ) if need_shell else []
         return merge_open_folders(arke, explorer_wins, windows)
     if plat == "darwin":
+        if runner is None:      # 直接看窗口：几十毫秒，也不用另要“控制访达”的权限（没给时脚本会一直卡着）
+            from .backends.macos import native
+            n = native()
+            if n is not None:
+                return n.finder_folders()
         return parse_macos_finder_lines(_run(["osascript", "-e", _MAC_OPEN_FINDER_AS]))
     # Linux：尝试读取活动窗口标题中可能带有的路径（无侵入）
     out = _run(["xdotool", "getactivewindow", "getwindowname"]) if runner is not None else ""

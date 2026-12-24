@@ -327,6 +327,14 @@ class Windows(unittest.TestCase):
     def test_a_name_in_another_language(self):
         self.assertEqual(self.run_it("把计算器关掉", ("Calculator", "win32calc.exe"))[0], [("close", "win32calc.exe")])
 
+    def test_mac_never_trusts_the_stale_table(self):
+        """NSWorkspace 的软件表和最前面的软件，在没有事件循环的进程里不会更新：真机上切到访达说“压缩这个文件”它没认出来。"""
+        root = Path(__file__).resolve().parent.parent
+        for p in [*root.glob("*.py"), *(root / "desktop").rglob("*.py")]:
+            code = p.read_text(encoding="utf-8")
+            for word in ("frontmostApplication()", ".runningApplications()"):
+                self.assertNotIn(word, code, p.name)
+
     def test_a_window_that_cannot_change_size(self):
         with mock.patch.object(Screen, "window_op", lambda s, w, op: False):
             self.assertIn("大小是定死的", self.run_it("窗口调大一点", ("计算器", "Calculator"))[1])

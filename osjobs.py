@@ -641,8 +641,8 @@ def battery_health() -> str:
 
 def running() -> List[str]:
     if MAC:
-        from AppKit import NSWorkspace
-        return [str(a.localizedName()) for a in NSWorkspace.sharedWorkspace().runningApplications() if a.activationPolicy() == 0]
+        from desktop.backends.macnative import running_apps
+        return [str(a.localizedName()) for a in running_apps() if a.activationPolicy() == 0]
     if WIN:
         import pc
         return [x for x in pc._ps("(Get-Process|?{$_.MainWindowTitle}|%{if($_.Description){$_.Description}else{$_.Name}}|select -Unique) -join \"`n\"").splitlines() if x]
