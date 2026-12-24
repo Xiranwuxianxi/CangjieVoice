@@ -151,6 +151,11 @@ class HardJobs(unittest.TestCase):
         self.assertEqual((easy["max_tokens"], hard["max_tokens"]), (512, 2400))
         self.assertNotIn("enable_thinking", easy)
         self.assertTrue(hard["enable_thinking"])
+        self.assertNotIn("enable_thinking", p.build_payload(PlanRequest(task="x", frame=frame, hard=True, round=2)))      # 只有第一轮先想，不然步步都慢
+        for url, thinks in (("https://dashscope.aliyuncs.com/v1", True), ("https://api.deepseek.com/v1", False)):
+            b = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(base_url=url, api_key="k", model="m"))
+            self.addCleanup(b.close)
+            self.assertEqual(bool(b._build_desktop_planner().config.hard_extra), thinks)
 
 
 class Apart(unittest.TestCase):
