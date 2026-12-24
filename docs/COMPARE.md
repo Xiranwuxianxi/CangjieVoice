@@ -64,19 +64,53 @@ When to look at this again: once there is a model that takes audio and screensho
 
 ## Compared with the other three
 
-Their numbers come from their own published material, measured on different tasks and machines, and **cannot be compared directly with the tables above**.
+Taken from their own pages on 24 December 2026. All of them are still changing, so their pages have the last word. "Not stated" means we did not find it on the pages we read, not that it is missing. The numbers they publish come from different tasks and machines and **cannot be compared directly with the tables above**, so they are not listed here.
 
 | | Skydive | Freefall | MiniSkydive | CangjieVoice |
 |---|---|---|---|---|
-| Seeing the screen | Continuous video | Sends when the screen changes | Screenshots, a fast and a slow model | Local text recognition first, local watching during a task, images or a few frames when needed |
-| Listening | Audio tokens | Text while you speak | Not found | On-device; starts recognizing and planning during the pause |
-| Actions that cannot be undone | Real-time monitoring, pauses first | Safety check | Verifies afterwards | Rules plus a model check, with a countdown you can stop |
-| You touch the mouse | You have priority | – | – | Gives way, looks again, carries on |
-| Price and licence | Paid, closed source | MIT | Apache-2.0 | Apache-2.0, bring your own model |
+| Systems | Mac (macOS 26 or later), Windows (10 version 2004 or later) | Mac (Apple silicon, macOS 14 or later); Windows and Linux in preview | Most complete on Mac; Windows, Linux and Android in preview | Windows 11, Mac (Apple silicon, macOS 14 or later); on Linux it installs and opens but has not been used on a real machine |
+| Price and licence | Closed source. Needs ChatGPT Pro (from $100 a month) or a Business Premium seat | MIT, free, you pay for the model | Apache-2.0 | Apache-2.0, free, you pay for the model |
+| Whose model | OpenAI's own | Your choice, including one on your computer | Your choice | Your choice, including local Ollama; to see the screen it must accept images |
+| Seeing the screen | Continuous video | Sends when the screen changes | Watches the screen, sends screenshots to a vision model | Local text recognition first, local watching during a task, images or a few frames when needed |
+| Listening | Sound goes straight to OpenAI's model; they say recordings are not kept | Online recognition by default, on-device optional | On-device by default, online optional | On-device by default, CPU only, recordings never leave the computer; starts recognizing and planning during the pause |
+| Done without asking a model | Not stated | Scrolling, switching tabs, opening apps, typing and more | Not stated | Volume, windows, tabs, scrolling, shortcuts, in-site search and more |
+| Knows who is speaking | Not stated | Not stated | Not stated | Say “记住我的声音，我是小王” (remember my voice, I am Xiao Wang) once to enrol, then choose whose orders count; does nothing if nobody enrols |
+| A video playing nearby | Not stated | Judges whether speech is meant for it; nothing stated about sound from the computer itself | Not stated | Compares with what the computer is playing and ignores speech from it; on a Mac this is off until you turn it on |
+| Actions that cannot be undone | Pauses a few seconds for you to look before sending, permanent deletion and the like; also real-time monitoring | Asks before sending, deleting, paying or entering a password | Verifies afterwards | Rules plus a model check, then a 3-second countdown you can stop; asks before paying or shutting down; you type passwords yourself |
+| You touch the mouse | You have priority and it pauses | Background mode leaves your mouse alone; in the mode that uses the real mouse, it stops when you move | Not stated | Uses the real mouse; gives way when you move, looks again, carries on |
 
-Where they are stronger: Skydive and MiniSkydive both have results on public benchmarks. We have not run any, so we cannot claim to match them.
+A few more things ours does:
 
-We borrowed ideas and copied no code. Sources: [Skydive](https://openai.com/index/meet-skydive/), [Freefall](https://github.com/walidboulanouar/freefall), [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive).
+- **Teach it a word.** Explain a word once, out loud, and it remembers. You can also paste in a batch, or turn on a ready-made word group.
+- **See what it used.** The settings page shows tokens for today, the last 7 days and this month, what they went on and which model.
+- **Downloads that work in China.** If the official address is unreachable or slow, it moves to a mirror by itself, checks every file, and refuses one that does not match.
+- **Updates come only from published GitHub releases.** By default it asks first and changes nothing until you click.
+
+### Where they are stronger
+
+- **Public results.** Skydive and MiniSkydive have both been tested on public benchmarks. Freefall wrote its own tasks and publishes the raw runs. We have not run a public benchmark, so we cannot claim to match them.
+- **Skydive**: the model is their own, continuous video and sound go into the same one, and it can start before you finish talking. We have to join separate parts for hearing, seeing and thinking.
+- **Freefall**: Background mode works in another app without moving your pointer, so you can carry on with your own work. Used directly, our app moves your real mouse. Other agents can also use it through MCP, with the same safety checks. We have MCP too, but every step takes a detour, so we do not recommend it for controlling the computer.
+- **Languages.** Freefall can be set to many languages. Ours is built for Chinese: it copes with English words inside Chinese sentences, but its interface and replies are in Chinese.
+
+### Where we still fall short
+
+- Tasks that need arithmetic, or comparing things and choosing one, are unreliable. Check the result.
+- Speech from a video can still be taken as an order. It happens less than before, but not never. Knowing the speaker is not a lock either: a recording can fool it.
+- On a Mac, comparing with what the computer is playing has only been tested with simulated sound, not yet by recording on a real Mac.
+- In unfamiliar software it relies on the model to look and click, so it will not succeed every time.
+
+### Which one to pick
+
+- You already pay for ChatGPT Pro and want the least setup: try Skydive first.
+- You use a Mac and want it to work in the background while you carry on, or you speak a language other than Chinese: look at Freefall.
+- You speak Chinese, use an ordinary Windows PC or an Apple silicon Mac, do not want recordings sent anywhere, and want to choose the model: give CangjieVoice a try.
+
+We borrowed ideas and copied no code. Sources:
+
+- Skydive: [announcement](https://openai.com/index/meet-skydive/) (Windows added on 18 December), [help page](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac), [guide](https://learn.chatgpt.com/docs/features/skydive), [pricing](https://learn.chatgpt.com/docs/pricing). Pro users in the European Economic Area, the UK and Switzerland cannot use it yet. Plus users have a limited trial that ends on 2 January 2027.
+- Freefall: [README](https://github.com/walidboulanouar/freefall), whose install section gives version 0.3.0 (17 December 2026) while other parts already mention 0.3.1; [benchmarks](https://github.com/walidboulanouar/freefall/blob/HEAD/BENCHMARKS.md).
+- MiniSkydive: [README](https://github.com/MiG-NJU/MiniSkydive).
 
 ## Does it slow the computer down?
 

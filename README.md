@@ -44,6 +44,22 @@ It keeps to a few rules:
 - **It minds its own business.** A small model on your computer (about 1–2 ms per sentence) decides whether you were asking the computer to do something. If not, nothing is sent anywhere and it says nothing. To ask it a question, start with “电脑” (computer): “电脑，明天天气怎么样”.
 - **You can stop it at any time.** Say “停” (stop), or press Esc twice within 0.6 seconds.
 
+## Compared with Skydive and Freefall
+
+All three let you talk and have the computer do the work, in different ways. This is taken from their own pages on 24 December 2026:
+
+| | OpenAI Skydive | Freefall | CangjieVoice |
+|---|---|---|---|
+| Price | ChatGPT Pro (from $100 a month) or a Business Premium seat | Free and open source, you pay for the model | Free and open source, you pay for the model |
+| Systems | Mac, Windows | Mac; Windows and Linux in preview | Windows 11, Mac with Apple silicon; not used on a real Linux machine yet |
+| Model | OpenAI's own | Your choice, including one on your computer | Your choice, including local Ollama |
+| Where your speech is recognised | Sound goes straight to OpenAI's model | Online by default, on-device optional | On-device by default, CPU only, recordings are not uploaded |
+| Your mouse while it works | It pauses when you move | Background mode leaves it alone | Uses the real mouse and gives way when you move |
+| Several people, or a video playing | Not stated | Judges whether speech is meant for it | Can learn voices, and then others have to call it by name; speech from a video is still sometimes taken as an order |
+| Public benchmark results | Yes | Results on its own tasks | None |
+
+This one suits you if you speak Chinese, want to choose the model, and do not want recordings sent anywhere. If you want it to work in the background while you keep using the mouse, Freefall fits better, and if you speak another language, do not pick ours. Tasks that need arithmetic or comparing and choosing are still unreliable here. For more detail, where the others are stronger, and sources, see [Compared with the other three](docs/COMPARE.md#compared-with-the-other-three).
+
 ## Why it is fast
 
 Many voice setups put a voice layer on top of an agent. You say something, the agent decides whether to call a tool, calls it, waits for the result, then thinks about the next step. Every step takes that detour, so even “往下翻一点” (scroll down a bit) takes several seconds.
