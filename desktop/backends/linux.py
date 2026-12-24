@@ -34,7 +34,7 @@ import numpy as np
 from .. import apps, sites, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_WINDOWS, Scene, WindowInfo
-from .base import (BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb,  # noqa: F401
+from .base import (BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb,  # noqa: F401
                    has_modifier, is_sensitive_field, which)  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_LINUX = sys.platform.startswith("linux")
@@ -333,8 +333,7 @@ class LinuxBackend(DesktopBackend):
                                if restore_cursor is None else bool(restore_cursor))
         self.auto_front = os.environ.get("AV_AUTO_FRONT", "1") != "0" if auto_front is None else bool(auto_front)
         self._esc = DoubleTapDetector(esc_window)
-        self._watch: Optional[threading.Thread] = None
-        self._watch_stop = threading.Event()
+        self._watch = EscWatch(self._esc)
         self._xlib: Optional[_Xlib] = None
         self._xlib_error: Optional[str] = None
         self._size: Optional[Tuple[int, int]] = None
@@ -588,26 +587,15 @@ class LinuxBackend(DesktopBackend):
     # -- 急停（仅 X11）
     def _ensure_watch(self):
         xl = self.xlib()
-        if xl is None or (self._watch is not None and self._watch.is_alive()):
-            return
-        self._watch_stop.clear()
-
-        def loop():
-            while not self._watch_stop.is_set():
-                try:
-                    self._esc.feed(xl.key_down(XK_ESCAPE), time.monotonic())
-                except OSError:
-                    return
-                time.sleep(0.015)
-
-        self._watch = threading.Thread(target=loop, name="desktop-esc-watch", daemon=True)
-        self._watch.start()
+        if xl is not None:
+            self._watch.on(lambda: xl.key_down(XK_ESCAPE))
 
     def emergency_stop(self) -> bool:
+        self._watch.asked()
         return self._esc.triggered
 
     def close(self):
-        self._watch_stop.set()
+        self._watch.off()
 
     # -- drive
     def _drive(self, cmd: ActionCommand) -> str:

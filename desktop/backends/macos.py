@@ -30,7 +30,7 @@ import numpy as np
 from .. import apps, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo, tab_title
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, is_sensitive_field, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb, is_sensitive_field, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_MACOS = sys.platform == "darwin"
 EVENT_MARK = 0x43414E47      # 自己发的键鼠事件都盖这个戳
@@ -316,8 +316,7 @@ class MacOSBackend(DesktopBackend):
     def __init__(self, esc_window: float = 0.6, osascript_timeout: float = 4.0, restore_cursor: Optional[bool] = None,
                  auto_front: Optional[bool] = None):
         self._esc = DoubleTapDetector(esc_window)
-        self._watch: Optional[threading.Thread] = None
-        self._watch_stop = threading.Event()
+        self._watch = EscWatch(self._esc)
         self.osascript_timeout = osascript_timeout
         self.restore_cursor = (os.environ.get("AV_RESTORE_CURSOR", "1").strip().lower() not in ("0", "false", "no", "off")
                                if restore_cursor is None else bool(restore_cursor))
@@ -754,24 +753,15 @@ class MacOSBackend(DesktopBackend):
 
     # -- 急停
     def _ensure_watch(self):
-        if self._watch is not None and self._watch.is_alive():
-            return
-        self._watch_stop.clear()
-
-        def loop():
-            state = self.q.cg.CGEventSourceKeyState
-            while not self._watch_stop.is_set():
-                self._esc.feed(bool(state(K_CG_EVENT_SOURCE_COMBINED, KVK_ESCAPE)), time.monotonic())
-                time.sleep(0.015)
-
-        self._watch = threading.Thread(target=loop, name="desktop-esc-watch", daemon=True)
-        self._watch.start()
+        state = self.q.cg.CGEventSourceKeyState
+        self._watch.on(lambda: bool(state(K_CG_EVENT_SOURCE_COMBINED, KVK_ESCAPE)))
 
     def emergency_stop(self) -> bool:
+        self._watch.asked()
         return self._esc.triggered
 
     def close(self):
-        self._watch_stop.set()
+        self._watch.off()
 
     # -- drive：Quartz 事件
     _held = 0      # 点的时候按住的修饰键

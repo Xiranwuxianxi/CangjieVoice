@@ -7,10 +7,11 @@ import importlib
 import io
 import shutil
 import struct
+import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -466,6 +467,54 @@ class DoubleTapDetector:
             self._last_press = now
         self._down = pressed
         return self.triggered
+
+
+class EscWatch:
+    """动手时盯着 Esc 键。闲下来 IDLE 秒就歇着，不然动过一次手，往后一整天都在每秒看六十几次。
+    下次动手、或者有哪一步来问“喊停了没有”，就接着盯。"""
+
+    POLL, IDLE = 0.015, 120.0
+
+    def __init__(self, esc: DoubleTapDetector, clock: Callable[[], float] = time.monotonic):
+        self.esc, self.clock = esc, clock
+        self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
+        self._down: Optional[Callable[[], bool]] = None      # 看一眼 Esc 按着没有
+        self._used, self._closed = 0.0, False
+
+    def on(self, down: Callable[[], bool]) -> None:
+        """要动手了：开始盯，或者接着盯。"""
+        self._down, self._closed = down, False
+        self.asked()
+
+    def asked(self) -> None:
+        """有人来问喊停了没有。还没动过手的，用不着盯。"""
+        if self._down is None or self._closed:
+            return
+        with self._lock:
+            self._used = self.clock()
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._loop, name="desktop-esc-watch", daemon=True)
+                self._thread.start()
+
+    def off(self) -> None:
+        self._closed = True
+
+    def watching(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _loop(self) -> None:
+        while True:
+            with self._lock:
+                if self._closed or self.clock() - self._used > self.IDLE:
+                    self._thread = None
+                    return
+            try:
+                self.esc.feed(self._down(), time.monotonic())
+            except OSError:
+                self._down = None      # 看不了：等下次动手再试
+                return
+            time.sleep(self.POLL)
 
 
 # ---------------------------------------------------------------- 后端抽象

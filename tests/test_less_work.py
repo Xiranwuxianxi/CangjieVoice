@@ -1,5 +1,6 @@
 """没人用的时候少干活：结果得和原来一模一样。"""
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -7,6 +8,65 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+from desktop.backends.base import DoubleTapDetector, EscWatch  # noqa: E402
+
+
+def until(ok, seconds=5.0):
+    end = time.monotonic() + seconds
+    while not ok() and time.monotonic() < end:
+        time.sleep(0.005)
+    return ok()
+
+
+class EscWatchTests(unittest.TestCase):
+    def setUp(self):
+        self.now, self.looks, self.pressed = 0.0, 0, False
+        self.esc = DoubleTapDetector()
+        self.w = EscWatch(self.esc, clock=lambda: self.now)
+        self.addCleanup(self.w.off)
+
+    def down(self):
+        self.looks += 1
+        return self.pressed
+
+    def test_rests_when_nothing_is_being_done(self):
+        self.w.on(self.down)
+        self.assertTrue(until(lambda: self.looks > 2))
+        self.now += EscWatch.IDLE + 1
+        self.assertTrue(until(lambda: not self.w.watching()))
+        n = self.looks
+        time.sleep(0.08)
+        self.assertEqual(self.looks, n)
+
+    def test_keeps_watching_while_someone_asks(self):
+        self.w.on(self.down)
+        for _ in range(5):      # 等一件久的事：一直没动手，但一直在问喊停了没有
+            self.now += EscWatch.IDLE - 1
+            self.w.asked()
+            time.sleep(0.03)
+            self.assertTrue(self.w.watching())
+
+    def test_double_tap_still_stops_after_a_rest(self):
+        self.w.on(self.down)
+        self.now += EscWatch.IDLE + 1
+        self.assertTrue(until(lambda: not self.w.watching()))
+        self.w.asked()
+        for self.pressed in (True, False, True):
+            n = self.looks
+            self.assertTrue(until(lambda: self.looks > n + 1))
+        self.assertTrue(self.esc.triggered)
+
+    def test_never_starts_before_the_first_action(self):
+        self.w.asked()
+        self.assertFalse(self.w.watching())
+
+    def test_off_means_off(self):
+        self.w.on(self.down)
+        self.w.off()
+        self.assertTrue(until(lambda: not self.w.watching()))
+        self.w.asked()
+        self.assertFalse(self.w.watching())
 
 
 class SilenceTests(unittest.TestCase):

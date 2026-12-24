@@ -32,7 +32,7 @@ import numpy as np
 from .. import apps, sites, window_words
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, encode_png_rgb, has_modifier  # noqa: F401
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
 from .uia import drop_occluded, occlusion_suspects, visible_point  # noqa: F401
 
@@ -327,8 +327,7 @@ class WindowsBackend(DesktopBackend):
                  uia_timeout: Optional[float] = None, restore_cursor: Optional[bool] = None,
                  auto_front: Optional[bool] = None, click_settle_ms: Optional[float] = None):
         self._esc = DoubleTapDetector(esc_window)
-        self._watch: Optional[threading.Thread] = None
-        self._watch_stop = threading.Event()
+        self._watch = EscWatch(self._esc)
         # 0 = 极速直达（默认）；>0 = 先按这么多毫秒平滑微步滑过去再点（演示/录屏更自然）
         self.cursor_glide_ms = max(0.0, _env_float("AV_CURSOR_GLIDE_MS", 0.0) if cursor_glide_ms is None
                                    else float(cursor_glide_ms))
@@ -1033,24 +1032,15 @@ class WindowsBackend(DesktopBackend):
 
     # -- 急停
     def _ensure_watch(self):
-        if self._watch is not None and self._watch.is_alive():
-            return
-        self._watch_stop.clear()
-
-        def loop():
-            ks = self.w.user32.GetAsyncKeyState
-            while not self._watch_stop.is_set():
-                self._esc.feed(bool(ks(VK_ESCAPE) & 0x8000), time.monotonic())
-                time.sleep(0.015)
-
-        self._watch = threading.Thread(target=loop, name="desktop-esc-watch", daemon=True)
-        self._watch.start()
+        ks = self.w.user32.GetAsyncKeyState
+        self._watch.on(lambda: bool(ks(VK_ESCAPE) & 0x8000))
 
     def emergency_stop(self) -> bool:
+        self._watch.asked()
         return self._esc.triggered
 
     def close(self):
-        self._watch_stop.set()
+        self._watch.off()
         if self._uia is not None:
             self._uia.close()
         with self._gdi_lock:
