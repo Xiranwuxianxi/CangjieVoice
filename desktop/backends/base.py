@@ -220,6 +220,33 @@ def which(name: str) -> Optional[str]:
 OBSERVE_MAX_SIDE = 1280   # desktop_observe(image=true) 默认长边上限：2560 宽屏像素量缩到 1/4，编码与视觉模型首字都更快
 
 
+def _block_mean(px: np.ndarray, f: int) -> np.ndarray:
+    """每 f×f 个点取平均。横着分几条同时算，每条里先竖着加再横着加，中间结果留在 CPU 缓存里。"""
+    th, tw = px.shape[0] // f, px.shape[1] // f
+    out = np.empty((th, tw, 3), np.uint8)
+    kind = np.uint16 if f <= 16 else np.uint32
+
+    def part(lo: int, hi: int) -> None:
+        for i in range(lo, hi, 16):
+            j = min(i + 16, hi)
+            rows = px[i * f:j * f:f].astype(kind)
+            for k in range(1, f):
+                rows += px[i * f + k:j * f:f]
+            acc = rows[:, ::f].copy()
+            for k in range(1, f):
+                acc += rows[:, k::f]
+            acc //= f * f
+            out[i:j] = acc
+
+    if th < 200:
+        part(0, th)
+    else:
+        cut = [th * k // 3 for k in range(4)]
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(part, cut[:-1], cut[1:]))
+    return out
+
+
 def downscale_rgb(pixels, max_side: int = OBSERVE_MAX_SIDE) -> Tuple[np.ndarray, float]:
     """长边等比缩到 ≤ max_side → (新数组, 缩放比例)。永远返回独立副本，调用方可放心在上面画标注（原帧不受污染）。
 
@@ -235,8 +262,7 @@ def downscale_rgb(pixels, max_side: int = OBSERVE_MAX_SIDE) -> Tuple[np.ndarray,
     src = px
     if f >= 2:
         hh, ww = (h // f) * f, (w // f) * f
-        blk = px[:hh, :ww].reshape(hh // f, f, ww // f, f, 3)
-        src = (blk.sum(axis=(1, 3), dtype=np.uint32) // (f * f)).astype(np.uint8)
+        src = _block_mean(px[:hh, :ww], f)
     sh, sw = src.shape[:2]
     if (sh, sw) == (th, tw):
         return np.ascontiguousarray(src), tw / float(w)

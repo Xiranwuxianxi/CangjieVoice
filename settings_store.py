@@ -80,7 +80,7 @@ _SMART_ACK_DEFAULT: Dict[str, Any] = {
 # None = 沿用服务当前值（prefs.json / 环境变量 / 内置默认）
 _PREFS_DEFAULT: Dict[str, Any] = {
     "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
-    "cursor_preset": None, "cursor_theme": None, "update_mode": None,
+    "cursor_preset": None, "cursor_theme": None, "update_mode": None, "hold_s": None,
 }
 
 
@@ -381,6 +381,8 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             if v not in CURSOR_THEMES:
                 raise SettingsError(f"preferences.cursor_theme 只能是 {' / '.join(CURSOR_THEMES)}")
             out[k] = v
+        elif k == "hold_s":
+            v = _as_float(v, "preferences.hold_s", 0, 10)
         elif k == "update_mode":
             v = _as_text(v, "preferences.update_mode", 10).lower()
             if v not in UPDATE_MODES:

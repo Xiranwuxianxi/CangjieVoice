@@ -409,12 +409,20 @@ class MacOSBackend(DesktopBackend):
         return px
 
     def capture(self) -> ScreenFrame:
+        # 截屏（约 80 毫秒）和读控件（约 150 毫秒）同时做；读好的控件留着，紧接着的 elements() 直接用
+        ax = threading.Thread(target=self._ax_ahead, name="ax-ahead", daemon=True)
+        ax.start()
         px = self.grab()
+        ax.join(2.0)
         title, proc = self.foreground()
         h, w = px.shape[:2]
         self._pixel_size = (w, h)
         return ScreenFrame(w, h, pixels=px, png=None, platform=Platform.MACOS,
                            window_title=title, process_name=proc)
+
+    def _ax_ahead(self) -> None:
+        with contextlib.suppress(Exception):
+            self._ax(0.0)
 
     # -- 前台窗口与元素
     def _ax(self, max_age: float = 0.3) -> Tuple[str, str, List[UIElement]]:

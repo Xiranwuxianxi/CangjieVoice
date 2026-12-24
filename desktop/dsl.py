@@ -419,7 +419,9 @@ class LineParser:
         if verb in ("say", "think", "office"):
             return mk(verb=verb, text=_unquote(rest) if rest.startswith('"') else rest)
 
-        if verb in ("talk", "look"):
+        if verb == "talk":      # 后面写的话不念，只用来看它是不是光说打算、没动手
+            return mk(verb=verb, text=_unquote(rest) if rest.startswith('"') else rest)
+        if verb == "look":
             return mk(verb=verb)
 
         if verb == "done":

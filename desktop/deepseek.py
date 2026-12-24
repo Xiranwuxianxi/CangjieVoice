@@ -117,6 +117,7 @@ class PlanRequest:
     direct: bool = True                 # office 指令能用；弹着窗口之类用不了时别再教它写
     retry: str = ""                     # 用户在重复 / 纠正时：上次做了什么、这次要注意什么（程序写的，可信）
     vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
+    clip: List[np.ndarray] = field(default_factory=list)     # 上一步之后屏幕闪过的样子（小图，从旧到新）；模型收视频才发
 
 
 @dataclass
@@ -339,6 +340,29 @@ def _encode_frame(frame: ScreenFrame, max_side: int, fmt: str, quality: int, ele
     return ("image/png", png) if png else None
 
 
+def takes_video(base_url: str, model: str) -> bool:
+    """这个服务上的这个型号能不能直接收一串画面当视频（百炼上能看图的通义千问可以）。"""
+    return "aliyuncs.com" in (base_url or "") and bool(re.match(r"qwen(?!.*(?:audio|image|tts|asr))", model or "", re.I))
+
+
+def clip_part(views: List[np.ndarray], quality: int = 50) -> Optional[dict]:
+    from .backends.base import encode_jpeg_rgb
+    shots = [encode_jpeg_rgb(v, quality) for v in views]
+    if len(shots) < 2 or not all(shots):
+        return None
+    shots += [shots[-1]] * (4 - len(shots))       # 少于四张有的型号不收
+    return {"type": "video", "video": ["data:image/jpeg;base64," + base64.b64encode(s).decode("ascii") for s in shots], "fps": 4}
+
+
+def _drop_clip(payload: dict) -> bool:
+    found = False
+    for m in payload.get("messages", []):
+        if isinstance(m.get("content"), list):
+            kept = [p for p in m["content"] if p.get("type") != "video"]
+            found, m["content"] = found or len(kept) < len(m["content"]), kept
+    return found
+
+
 def _restored(req: PlanRequest) -> str:
     """整段同音时直接给出还原后的话（“点下在” → “点下载”）；拿不准返回空串。"""
     try:
@@ -373,7 +397,7 @@ def _without_listed_tabs(elements: ElementTable, scene) -> ElementTable:
 
 def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool = True, image_format: str = "png",
                    max_side: int = MAX_IMAGE_SIDE, quality: int = JPEG_QUALITY,
-                   elements: Optional[ElementTable] = None, annotate: bool = False) -> List[dict]:
+                   elements: Optional[ElementTable] = None, annotate: bool = False, clips: bool = False) -> List[dict]:
     nonce = nonce or new_nonce()
     f = req.frame
     plat = f.platform.value if isinstance(f.platform, Platform) else str(f.platform)
@@ -434,7 +458,10 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
     if img:
         mime, data = img
         url = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
-        content: Union[str, List[dict]] = [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": url}}]
+        film = clip_part(req.clip) if clips and req.clip else None
+        if film:
+            text += "\n\n（附的视频是上一步之后屏幕上变过的样子，已经过去了，用来判断那一步做成没有；最后那张截图才是现在，坐标只按截图来）"
+        content: Union[str, List[dict]] = [{"type": "text", "text": text}, *([film] if film else []), {"type": "image_url", "image_url": {"url": url}}]
     else:
         content = text
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]
@@ -858,6 +885,7 @@ class DeepSeekFlashPlanner:
         self._log = log
         self.clock = clock
         self.last_payload: Optional[dict] = None
+        self.clips = self.config.vision and takes_video(self.config.base_url, self.config.model)
 
     def close(self) -> None:
         """关闭连接池里的空闲连接。"""
@@ -878,7 +906,7 @@ class DeepSeekFlashPlanner:
         c = self.config
         messages = build_messages(req, nonce, vision=c.vision, image_format=c.image_format,
                                   max_side=int(c.max_image_side), quality=int(c.jpeg_quality),
-                                  elements=req.elements, annotate=c.annotate_som)
+                                  elements=req.elements, annotate=c.annotate_som, clips=self.clips)
         payload = {
             "model": c.model,
             "messages": messages,
@@ -938,6 +966,19 @@ class DeepSeekFlashPlanner:
             return None
         return int(m.group(1)) / 1000.0, int(m.group(2)) / 1000.0
 
+    def ask(self, prompt: str, pixels: Optional[np.ndarray] = None, max_tokens: int = 60) -> str:
+        """问一句、要一句短答（安全核对、收工前核对用）；没答上来抛 PlannerError。"""
+        from .backends.base import encode_jpeg_rgb
+        c = self.config
+        content: List[dict] = [{"type": "text", "text": prompt}]
+        if pixels is not None and c.vision:
+            url = "data:image/jpeg;base64," + base64.b64encode(encode_jpeg_rgb(_downscale(np.asarray(pixels), 1440), 60)).decode("ascii")
+            content.insert(0, {"type": "image_url", "image_url": {"url": url}})
+        payload = {"model": c.model, "stream": True, "max_tokens": max_tokens, "temperature": 0, "messages": [{"role": "user", "content": content if len(content) > 1 else prompt}]}
+        if c.thinking:
+            payload["thinking"] = {"type": c.thinking}
+        return "".join(t for _, t in self._run(payload, PlanTiming(model=c.model))).strip()
+
     def _open(self, payload: dict):
         c = self.config
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -963,7 +1004,13 @@ class DeepSeekFlashPlanner:
 
     def _run(self, payload: dict, timing: PlanTiming) -> Iterator[Tuple[int, str]]:
         t0 = self.clock()
-        resp = self._open(payload)
+        try:
+            resp = self._open(payload)
+        except PlannerError as e:
+            if not (self.clips and "HTTP 4" in str(e) and _drop_clip(payload)):
+                raise
+            self.clips = False          # 这个型号不收视频：去掉再发，以后也不发了
+            resp = self._open(payload)
         offset, done = 0, False
         try:
             for data in iter_sse(resp):

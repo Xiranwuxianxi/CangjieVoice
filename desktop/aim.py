@@ -103,6 +103,8 @@ class Aimer:
         if near is None and hit is None and self.reader is not None and len(name) >= 4 and not name.isascii() and ocr._blank(px, x, y):
             # 点在一片空白上，附近也没有这几个字：坐标整个飘了。整屏只有一处写着它，就是那儿
             at = {b for b, _ in ocr.matches(self.reader.read(px) or [], label) if b[3] - b[1] >= 12}
+            if any(t - 24 <= y <= b + 24 for _, t, _, b in at):
+                return x, y          # 跟那几个字在同一行：左边是名字、右边是开关或输入框，点的就是那个开关，别拽回字上去
             if len(at) == 1:
                 l, t, r, b = at.pop()
                 self.sure = True

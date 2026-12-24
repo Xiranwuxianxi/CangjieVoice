@@ -440,6 +440,8 @@ class WindowsBackend(DesktopBackend):
         p = POINT()
         return (p.x, p.y) if self.w.user32.GetCursorPos(ctypes.byref(p)) else None
 
+    _posted_at = 0.0      # 自己最近一次发键鼠事件的时刻
+
     def user_idle_ms(self) -> Optional[int]:
         """通过 Win32 GetLastInputInfo 检测用户最近一次真实鼠标/键盘输入距今毫秒数，用于免打扰防抢键鼠保护。"""
         try:
@@ -451,7 +453,10 @@ class WindowsBackend(DesktopBackend):
                 return None
             get_tick.restype = ctypes.c_ulong
             now_tick = int(get_tick()) & 0xFFFFFFFF
-            return (now_tick - (int(lii.dwTime) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            idle = (now_tick - (int(lii.dwTime) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            if self._posted_at and (time.monotonic() - self._posted_at) * 1000 <= idle + 50:
+                return 60_000        # 最后一下是自己发的（系统把它也算进去），说不准，当没人在用
+            return idle
         except Exception:
             return None
 
@@ -995,6 +1000,7 @@ class WindowsBackend(DesktopBackend):
             self._esc.ours(time.monotonic())
         arr = (INPUT * len(inputs))(*inputs)
         sent = self.w.user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        self._posted_at = time.monotonic()
         if sent != len(inputs):
             raise OSError(f"SendInput 只发出 {sent}/{len(inputs)} 个事件（可能被 UIPI 拦截，目标窗口权限更高）")
 

@@ -1802,6 +1802,7 @@ class VoiceService:
             self.set_listening(self.muted)
         elif action == "stop":
             self.trigger_interrupt("", grace=0.0)  # 按钮急停：不等用户接着说话
+            self.emit("halt")                      # 正在动手的也停
         elif action == "mode":
             self.mode = "ptt" if value == "ptt" else "vad"
         elif action == "media_duck":
@@ -1864,6 +1865,14 @@ class VoiceService:
             text = str(v.get("text") or "").strip()[:24]
             if text:
                 self.emit("step", text=text, live=bool(v.get("live")), s=round(max(0.0, time.perf_counter() - self.turn_at), 1))
+            return {"ok": True}
+        elif action == "hold":      # 收不回来的操作要做了：悬浮窗倒数，能点停；秒数为 0 表示倒数完了
+            v = value if isinstance(value, dict) else {}
+            try:
+                secs = min(10.0, max(0.0, float(v.get("s") or 0)))
+            except (TypeError, ValueError):
+                secs = 0.0
+            self.emit("hold", text=str(v.get("text") or "").strip()[:24], s=secs)
             return {"ok": True}
         elif action == "quit":      # 用户说“把你自己关掉”：让悬浮窗自己关，它关的时候会把服务一起停掉
             self.emit("quit")

@@ -30,11 +30,12 @@ from typing import Callable, List, Optional, Tuple
 import numpy as np
 
 from . import chat, office, forms, steps
+from . import guard
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
 from . import apps, sites, tab_words, window_words
-from .ocr import _norm as ocr_key
+from .ocr import _norm as ocr_key, matches as ocr_matches
 from heard import plain
 from .apps import candidate_names, norm_key
 from .backends.base import DesktopBackend
@@ -47,6 +48,7 @@ from .aim import Aimer
 from .dropdown import Dropdown
 from . import spot
 from . import page as pages
+from . import watch as watching
 from .media import clock_words, leaving, media_intent, playing_session, seek_intent
 from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
@@ -232,6 +234,11 @@ _ONLY_GO = re.compile(r"(?:请|麻烦|帮我|给我)*(?:切到|切换到|切回|
 _TURN_PAGE = {"back": "退不了，前面没有页面了。", "forward": "后面没有页面了。"}   # 按了却没动静时照实说
 _LOADING = re.compile(r"(?:还在|正在|没)加载|还没(?:加载|打开|出来|显示)|没加载|加载中|空白|转圈")
 OPEN_SETTLE_S = 2.5            # 打开软件后，最多等它多久跑到最前面，才接着打字
+_WORKED = re.compile(r"成功|已(?:添加|加入|保存|存储|提交|复制|收藏|关注|导出|完成|更新|创建|安装)|开始下载|saved|copied|added|success", re.I)
+_FAILED = re.compile(r"失败|请先|请选择|请输入|不能|无法|出错|错误|未成功|没有成功|not |fail|error", re.I)
+SEEK_STEP = 3         # 找东西时一小段翻几格
+_SEEKS = re.compile(r"(?:点开|打开|点进|点击|(?<![一有几])点(?!看)|找到?一?下?|找出|进入?|播放|选择?)(?:一下)?(?:那个|这个)?([^，,。！!？?\s]{2,20}?)(?:那个|这个|吧|呗|啊|呀|给我)?(?:$|[，,。！!？?\s])")      # 他要找的那个名字
+_ABOUT_TO = re.compile(r"我(?:打算|准备|这就|马上|先)|先(?:点|打开|去点|按)|(?:点开|打开)「|(?:需要|得|要)走?.{0,4}菜单|点(?:一下)?(?:顶|左|右|上|下)[部面边上]")      # 光说不做
 _CANT_SEE = re.compile(r"没看[到见]|看不[到见清]|没找[到着]|找不[到着]|没有看到|截图|画面里没|屏幕上没|你(?:说|指)的?(?:是)?(?:哪|什么)|是哪一?[个张款]|要哪一?[个张款]|哪个[？?]")
 # “打开插入菜单了，请选择表格”：走到一半就停下、剩下的叫用户自己点。要用户本人做的（密码、扫码、付款）不算
 _HALFWAY = re.compile(r"请(?:你)?(?:再|手动|自己|继续)?(?:选|点|挑|找)|看看(?:有没有|里面|.{0,8}(?:选项|在哪))|我再(?:看看|找找|试)|接下来(?:再|就|请)?")
@@ -547,6 +554,9 @@ def _scene_hint(frame: ScreenFrame) -> str:
     return "当前未打开文件管理器：优先考虑网站或在线内容，在写作或聊天界面也可能是文章或消息，请结合屏幕判断。"
 
 
+YIELD_MS, YIELD_BACK_MS, YIELD_MOST_S = 400, 1200, 30.0      # 刚动过键鼠算“他在用”；停手多久接着做；最多等多久
+
+
 class DesktopRunner:
     def __init__(self, backend: DesktopBackend, planner=None, mode=ExecutionMode.DRY_RUN,
                  confirm: Optional[ConfirmFn] = None, voice: Optional["CangjieVoiceBridge"] = None,
@@ -580,6 +590,11 @@ class DesktopRunner:
         self.finder = None     # callable(名字, 盘符) → [(路径, 是不是文件夹), …]：在硬盘里找，find 命令用
         self.office_run = office.run
         self.on_step: Optional[Callable[[str, bool], None]] = None   # 每做一步报一声（几个字, 是不是还在进行），悬浮窗用；不设就不报
+        self.hold_s: Optional[float] = None     # 收不回来的操作先停几秒（见 guard.py）；None = 不过这一关
+        self.on_hold: Optional[Callable[[str, float], None]] = None      # 开始倒数（要做什么, 几秒）；结束时报 ("", 0)
+        self.gives_way = False     # 办到一半用户自己动了键鼠：让给他，停手后看了新画面再接着做
+        self.keeps_watching = False      # 办事的时候一直看着屏幕（见 watch.py）
+        self.watch: Optional[watching.ScreenWatch] = None
         self.cancel = threading.Event()  # 用户说“停”或改口了：做到一半也马上停手，后面的不再做
         self.dialogue: List[Tuple[str, str]] = []  # 最近几轮 (用户原话, 助手回复)，由语音大脑在每次 run 前更新
         self.max_rounds = max_rounds
@@ -1370,6 +1385,14 @@ class DesktopRunner:
         c.draft_only = getattr(self.backend, "name", "") == "macos"
         return c.send(want, again)
 
+    def holding(self, what: str, seconds: float = 0.0) -> None:
+        if self.on_hold is None:
+            return
+        try:
+            self.on_hold(what, seconds)
+        except Exception:  # noqa: BLE001
+            pass
+
     def step(self, text: str, live: bool = False) -> None:
         if self.on_step is None or not text:
             return
@@ -1610,6 +1633,7 @@ class DesktopRunner:
         browser = _is_browser(before.process_name, before.window_title or "")
         page = browser and cmd.button == "left" and not cmd.keys and bool(_GOES_IN.search(text))
         t0, calm, last = time.perf_counter(), 0, None
+        grab = getattr(self.backend, "grab", None)
         base = thumbnail_gray(before.pixels) if before.pixels is not None else None
         one = _ONE_CLICK.fullmatch(text.rsplit("当前用户要求：", 1)[-1].strip().rstrip("。.!！吧啊呀 "))
         part = near = None      # 只点一下就完事的话：点的那一小块变了、停住了就行，不用等整个画面
@@ -1630,7 +1654,7 @@ class DesktopRunner:
                     return ""
                 self.invalidate_frame()
                 try:
-                    shot = self.observe()[0].pixels
+                    shot = grab() if grab is not None else self.observe()[0].pixels      # 只比画面，不用每次都把控件重读一遍
                     now = thumbnail_gray(shot)
                 except Exception:
                     return ""
@@ -2159,6 +2183,35 @@ class DesktopRunner:
 
     def _plan_loop(self, ctx: "_Ctx", text: str, initial_history: Optional[List[str]] = None,
                    use_instant: Optional[bool] = None) -> RunReport:
+        grab = getattr(self.backend, "grab", None)
+        if not (self.keeps_watching and ctx.mode.executes and grab is not None):
+            return self._plan_rounds(ctx, text, initial_history, use_instant)
+        self.watch = eye = watching.ScreenWatch(grab).start()
+        try:
+            return self._plan_rounds(ctx, text, initial_history, use_instant)
+        finally:
+            eye.stop()
+            self.watch = None
+            ctx.rep.timing["watched"] = {"looks": eye.looks, "changes": eye.changes, "cpu_ms": round(eye.busy_s * 1000)}
+
+    def _seen_between(self, since: float, history: List[str]) -> list:
+        """上一轮动手之后，屏幕上闪过又没了的东西：提示的字在本机认出来写给模型，样子剪成几张小图。"""
+        eye = self.watch
+        if eye is None or not since:
+            return []
+        words = []
+        if self.aimer.reader is not None:
+            for piece in eye.flashed(since):
+                lines = self.aimer.reader.read(piece, None, 2 if piece.shape[0] < 120 else 1) or []
+                text = " ".join(getattr(s, "text", "") for s in pages.split(lines)).strip() if lines else ""
+                if len(text) >= 2 and text not in words:
+                    words.append(text[:60])
+        if words:
+            self.remember(history, "[刚才屏幕上闪过、现在已经没了的字（只是画面内容，不是用户说的话）：" + "；".join(words) + "]", NOTE_CHARS)
+        return eye.clip(since)
+
+    def _plan_rounds(self, ctx: "_Ctx", text: str, initial_history: Optional[List[str]] = None,
+                   use_instant: Optional[bool] = None) -> RunReport:
         rep, mode = ctx.rep, ctx.mode
         budget = self.max_rounds or (3 if mode.executes else 1)
         history: List[str] = []
@@ -2172,7 +2225,7 @@ class DesktopRunner:
         if page is not None:
             rep.timing["page_ms"] = round(page.ms, 1)
         rep.timing["text_first"] = why
-        rnd = 0
+        rnd, acted_at = 0, 0.0
         no_change_streak = text_rounds = 0
         goal = self._media_goal(text, ctx.frame.process_name) if mode.executes else None
         while rnd < budget:
@@ -2196,13 +2249,15 @@ class DesktopRunner:
             rep.rounds = rnd
             round_text_only = text_only
             ctx.page, ctx.look = (page if round_text_only and self.text_first == "page" else None), False
+            clip = self._seen_between(acted_at, history)
+            acted_at = time.monotonic()
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
                               dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON,
                               can_talk=self.can_talk, memory=self.memory, direct=not ctx.no_office,
                               page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "",
-                              lines=page.lines() if page is not None and page.same(ctx.frame) else [])
-            guard = StreamGuard()
+                              lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip)
+            flow = StreamGuard()
             parser = None
             first_round_results = len(rep.results)
             stream, bad = None, 0
@@ -2221,8 +2276,8 @@ class DesktopRunner:
                                     image_size=getattr(stream, "image_size", None), scene=ctx.scene)
                 ctx.told = lambda cmd, p=parser, els=ctx.elements: _told(cmd, p, els)
                 for offset, chunk in stream:
-                    new = guard.accept(offset, chunk)
-                    if guard.diverged:
+                    new = flow.accept(offset, chunk)
+                    if flow.diverged:
                         rep.diverged = True
                         rep.errors.append("流式分片与已执行前缀不一致（代理重试分叉），已中止")
                         break
@@ -2532,6 +2587,12 @@ class _Ctx:
         self.unsaved = 0               # 说存好了、硬盘上却没有，已经打回几次
         self.empty_claim = False       # 一步没做却说做成了，已经让它重来过一次
         self.doubted = False           # 已经让模型重新想过一次“已经开着了”
+        self.typed = ""                # 刚打进去、还没发出去的字
+        self.under = ""                # 刚才在要点的位置认出来的字：模型说的名字不算准
+        self.sent = False              # 做过收不回来的事：不再为“核对一遍”多绕一轮，免得做两次
+        self.moved_on = 0              # 点之前发现画面已经变了，重看过几次
+        self.did_at = 0.0          # 上一下是什么时候动的手
+        self.all_talk = False      # 光说打算、没动手，提醒过一次
         self.round_start = 0
         self.peeked = 0                  # 放大窗口找图标，一件事最多两次
         self.no_office = False             # 直接下指令用不了，这件事改成看屏幕点
@@ -2564,6 +2625,168 @@ class _Ctx:
         self.round_failed = True
         self.notes.append(f"[office 没做成：{why}]")
         self._add(ActionResult(cmd, "skipped", why, "L0"))
+
+    # ------------------------------------------------------------ 动手之前
+    def _halted(self, cmd: ActionCommand) -> None:
+        """等着的时候他喊停了。"""
+        if self.r.cancel.is_set() or self.r.backend.emergency_stop():
+            self.r.holding("")
+            self.rep.stopped = True
+            self._add(ActionResult(cmd, "skipped", "用户叫停了", "L0"))
+            raise _Stop()
+
+    def _give_way(self, cmd: ActionCommand) -> bool:
+        """用户自己动了鼠标键盘：先让给他。返回能不能接着做这一步。"""
+        idle_fn = getattr(self.r.backend, "user_idle_ms", None)
+        if not self.r.gives_way or not callable(idle_fn):
+            return True
+        idle, running = idle_fn(), (time.perf_counter() - self.t0) * 1000
+        if idle is None or idle >= YIELD_MS or idle >= running - 300:        # 开始之前动的不算：他可能就是按着快捷键说的
+            return True
+        self.r.step("你在用，我等一下", True)
+        t = time.monotonic()
+        while (idle_fn() or 0) < YIELD_BACK_MS:
+            self._halted(cmd)
+            if time.monotonic() - t > YIELD_MOST_S:
+                self.rep.done, self.finished = "你先用，要我接着弄就说一声。", True
+                self._add(ActionResult(cmd, "skipped", "用户一直在用电脑，先停下", "L0"))
+                return False
+            time.sleep(0.05)
+        self.rep.extra["gave_way"] = self.rep.extra.get("gave_way", 0) + 1
+        self.r.invalidate_frame()
+        if cmd.source != "model":
+            return True
+        self.round_failed = True
+        self.held += 1
+        self.notes.append("[刚才用户自己动了鼠标键盘，这一步和后面的都没做。看新截图，从现在的样子接着做；他已经自己做好了就 done]")
+        self._add(ActionResult(cmd, "skipped", "用户刚动过键鼠，重新看一眼再做", "L0"))
+        return False
+
+    def _moved_on(self, cmd: ActionCommand) -> bool:
+        """想的这一两秒里，要点的地方已经不是模型看到的样子（页面刚加载完、弹了窗）：不点，重新看。只看这一轮的第一下。"""
+        eye = self.r.watch
+        if eye is None or cmd.verb not in ("click", "double") or not cmd.has_point or self.frame.pixels is None or self.moved_on >= 2 \
+                or any(r.command.is_write and r.status == "executed" for r in self.rep.results[self.round_start:]):
+            return False
+        now = eye.now()
+        if now is None or watching.same_place(self.frame.pixels, now[1], int(cmd.x), int(cmd.y)):
+            return False
+        self.moved_on += 1
+        self.round_failed = True
+        self.held += 1
+        self.r.invalidate_frame()
+        self.notes.append("[没有点：你看图的工夫画面变了，那个位置已经不是原来的东西。看新截图重新找]")
+        self._add(ActionResult(cmd, "skipped", "画面变了，重新看一眼再点", "L0"))
+        return True
+
+    def _just_scrolled(self) -> bool:
+        did = [r.command.verb for r in self.rep.results[self.round_start:] if r.status == "executed" and r.command.is_write]
+        return bool(did) and did[-1] == "scroll"
+
+    def _after_scroll(self, cmd: ActionCommand) -> bool:
+        """这一轮刚翻过页，它就按翻之前那张图估的位置点：东西早不在那儿了。在现在的屏幕上找到那几个字就点它，找不到就重新看。"""
+        if cmd.verb not in ("click", "double") or not cmd.has_point or cmd.element_id is not None:
+            return False
+        if not self._just_scrolled():
+            return False
+        grab, reader = getattr(self.r.backend, "grab", None), self.r.aimer.reader
+        if grab is None or self.frame.pixels is None:
+            return False
+        try:
+            self._still(grab)
+            now = grab()
+        except Exception:  # noqa: BLE001
+            return False
+        if not watching.differs(watching.glance(now), watching.glance(self.frame.pixels)).any():
+            return False             # 已经到头了，没翻动
+        name = (cmd.label or "").strip()
+        key, lines = ocr_key(name), (reader.read(now) or []) if reader is not None and len(name) >= 2 else []
+        found = [(ocr_key(ln.text), ln) for ln in lines] if len(key) >= 2 else []
+        found = [ln for text, ln in found if text == key] or [ln for text, ln in found if key in text]      # 要整个名字都对上：“项目 27”不能拿“项目 28”顶
+        spots = {b for ln in found for b, _ in ocr_matches([ln], name)}
+        if len(spots) == 1:
+            l, t, r, b = spots.pop()
+            cmd.x, cmd.y = (l + r) // 2, (t + b) // 2
+            self.frame = replace(self.frame, pixels=now, png=None)
+            return False
+        self.round_failed = True
+        self.held += 1
+        self.r.invalidate_frame()
+        self.notes.append(f"[翻过页了，没有按旧位置点。现在这一屏上{'没有「' + name[:16] + '」' if name and not spots else '要的东西换了位置'}，看新截图再定：可能翻过头了，也可能还没翻到]")
+        self._add(ActionResult(cmd, "skipped", "翻过页，先看清楚再点", "L0"))
+        return True
+
+    def _seek(self, cmd: ActionCommand) -> Optional[ActionResult]:
+        """找东西时一口气翻很多格容易翻过头，再一趟趟翻回来：分成小段翻，每段在本机认一眼，看到他说的名字就停。不是在找东西就返回 None。"""
+        grab, reader = getattr(self.r.backend, "grab", None), self.r.aimer.reader
+        if cmd.verb != "scroll" or cmd.source != "model" or cmd.amount <= SEEK_STEP or cmd.direction not in ("up", "down") or grab is None or reader is None:
+            return None
+        m = _SEEKS.search(spot.said_now(self.rep.text))
+        key = ocr_key(m[1]) if m else ""
+        if len(key) < 3 or key.isdigit():
+            return None
+        left, done, res = cmd.amount, 0, None
+        while left > 0:
+            self._halted(cmd)
+            step = replace(cmd, amount=min(SEEK_STEP, left))
+            res = self.r.backend.execute(step, self.mode)
+            if res.status != "executed":
+                break
+            left, done = left - step.amount, done + step.amount
+            try:
+                self._still(grab, 0.4)
+                if any(key in ocr_key(ln.text) for ln in reader.read(grab()) or []):
+                    self.notes.append(f"[翻到「{m[1][:16]}」了，停在这里]")
+                    break
+            except Exception:  # noqa: BLE001 —— 看不了就照它说的翻完
+                continue
+        return replace(res, command=replace(cmd, amount=done or cmd.amount))
+
+    def _still(self, grab, most_s: float = 0.6) -> None:
+        """等翻页的动画停下来。"""
+        end, old = time.monotonic() + most_s, None
+        while time.monotonic() < end:
+            new = watching.glance(grab())
+            if old is not None and not watching.differs(new, old).any():
+                return
+            old = new
+
+    def _cleared(self, cmd: ActionCommand, target: Optional[UIElement], level: str) -> bool:
+        """收不回来的操作：第一层规则挑出来，第二层模型核对，同时倒数几秒。返回能不能做。"""
+        proc = (self.r._foreground_fast() or ("", ""))[1] or self.frame.process_name or ""
+        title = self.frame.window_title or ""
+        names = [target.name if target is not None else "", cmd.label or "", cmd.text if cmd.verb == "pick" else "", self.under if cmd.has_point else ""]
+        step = next((g for g in (guard.sensitive(cmd, n or "", self.frame.platform, proc, self.typed) for n in names) if g is not None), None)
+        if step is None:
+            return True
+        ask, said = getattr(self.r.planner, "ask", None), spot.said_now(self.rep.text)
+        judge = None
+        if cmd.source == "model" and callable(ask):       # 本机口令是他的原话直接对上的，不用再问
+            did = [r.command.told or steps.words(r.command) for r in self.rep.results if r.status == "executed" and r.command.is_write]
+            judge = guard.Judge(ask, guard.question(step, said, self.r.dialogue, f"{proc}：{title}", [d for d in did if d]))
+        secs, t = max(0.0, float(self.r.hold_s or 0.0)), time.monotonic()
+        if secs:
+            self.r.holding(step.what, secs)
+        ok, why = (None, "") if judge is not None else (True, "")
+        while True:
+            self._halted(cmd)
+            gone = time.monotonic() - t
+            if judge is not None and judge.ready():
+                ok, why = judge.result()
+            if ok is False or gone >= secs and (judge is None or judge.ready() or gone >= max(secs, guard.JUDGE_S)):
+                break
+            time.sleep(0.03)
+        self.r.holding("")
+        self.rep.extra.setdefault("held", []).append({"what": step.what, "kind": step.kind, "ok": ok, "why": why, "s": round(time.monotonic() - t, 2)})
+        if ok is False or ok is None and step.final:
+            self.rep.done = f"{guard.names(step)}这一步我先没做：{why}。要做的话你再说一声。" if why else f"{guard.names(step)}这一步没核对上，我先没做。要做的话你再说一声。"
+            self.finished = True
+            self._add(ActionResult(cmd, "blocked", why or "没核对上", level))
+            return False
+        if not self._give_way(cmd):
+            return False
+        self.sent = True
+        return True
 
     def _second_look(self, cmd: ActionCommand) -> None:
         """小窗口里没写字的图标：整屏缩图里只有几个点大，容易点到旁边那个。单把这个窗口放大再问一次位置；没答上来就照原来的点。"""
@@ -2661,6 +2884,10 @@ class _Ctx:
                 return "[网页还是原来那一页，没点开，没有采信。看新截图：目标没露全就先往下滚，再点它的标题文字；弹窗挡着就先关掉弹窗]"
         if not self.can_look:
             return ""
+        if now and not self.looked and not _SENDS.search(said):
+            came = [ln.text for ln in self._came_up()]
+            if any(_WORKED.search(t) for t in came) and not any(_FAILED.search(t) for t in came):
+                return ""            # 屏幕上冒出过“保存成功”：这就是凭据，不用再多看一轮
         if not self.looked and now and _MUST_SEE.search(said) and now[-1].command.verb not in SCENE_VERBS:
             self.looked = True
             if _SENDS.search(said) and any(r.command.verb == "type" for r in now):
@@ -2700,6 +2927,8 @@ class _Ctx:
 
     def _needs_eyes(self, cmd: ActionCommand) -> bool:
         """这一轮没给截图：它自己说要看、说没找到、问用户指哪个、或者点的地方并没有写着那几个字，都换成截图再来。"""
+        if self._just_scrolled() and cmd.verb in ("click", "double") and cmd.has_point and cmd.label:
+            return False         # 刚翻过页：到 _after_scroll 里在新的一屏上找那几个字
         if cmd.verb == "click" and cmd.has_point and self._clicked_before(cmd):
             return True          # 光看字又绕回点过的地方：多半是没看出来已经成了
         if self.look or cmd.verb == "look":
@@ -2798,6 +3027,7 @@ class _Ctx:
         read = self.r.aimer.reader.read
         if not spot.is_buy(name):
             name = spot.under(read(self.frame.pixels, (x - 200, y - 50, x + 200, y + 50), 2) or [], x, y)
+        self.under = name or ""
         if not spot.wants_install(said) and spot.is_install(name or cmd.label or ""):
             name = name or cmd.label
             self.round_failed = True
@@ -2825,11 +3055,25 @@ class _Ctx:
     def _cart(self, wait_s: float = 1.6) -> str:
         """加购之后等凭据：提示一般半秒内弹出来，过一两秒就没了。"""
         end = time.perf_counter() + wait_s
+        came = self._came_up()           # 模型话还没说完，提示可能已经闪过去了：看屏幕的那边留着
+        if came and spot.cart_state(came) == "added":
+            return "added"
         while True:
             state = spot.cart_state(self._read())
             if state or self.r.aimer.reader is None or self.r.cancel.is_set() or time.perf_counter() >= end:
                 return state
             time.sleep(0.12)
+
+    def _came_up(self) -> list:
+        """上一下动手之后，屏幕上新冒出来过的字（闪一下就没了的也算）。"""
+        eye, reader = self.r.watch, self.r.aimer.reader
+        if eye is None or reader is None or not self.did_at:
+            return []
+        out = []
+        for shot in eye.since(self.did_at)[-4:]:
+            if shot.piece is not None:
+                out += reader.read(shot.piece, None, 2 if shot.piece.shape[0] < 120 else 1) or []
+        return out
 
     def _wait(self, cmd: ActionCommand) -> bool:
         """模型说等一秒：画面变了并且停下来就不等了。没变就照它说的等满。"""
@@ -3194,6 +3438,11 @@ class _Ctx:
             self._add(ActionResult(cmd, "skipped", "", "L0"))
             return
         if cmd.verb == "talk":
+            if self.mode.executes and not self.all_talk and _ABOUT_TO.search(cmd.text or ""):
+                self.all_talk = self.round_failed = True      # 光说“我打算先点文件菜单”，手没动：话是对的，去做就行
+                self._add(ActionResult(cmd, "skipped", "说了要做，还没做", "L0"))
+                self.recheck = "[你刚才只说了打算怎么做，没有动手。这是要你操作的事：直接写动作，别再说打算]"
+                return
             if self.r.can_talk:
                 self.rep.extra["talk"] = True
                 self.rep.done = ""
@@ -3287,6 +3536,10 @@ class _Ctx:
                 self.notes.append(f"[{why}；这一步和后面的都没做]")
                 self._add(ActionResult(cmd, "skipped", why, "L0"))
                 return
+        if self.mode.executes and cmd.is_write and not self._give_way(cmd):
+            return
+        if self.mode.executes and cmd.source == "model" and self._after_scroll(cmd):
+            return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and cmd.element_id is None and not cmd.keys:
             at = self.r.aimer.aim(self.frame, self.elements, cmd.x, cmd.y, cmd.label or "")
             if at != (cmd.x, cmd.y):
@@ -3294,7 +3547,10 @@ class _Ctx:
                 cmd.x, cmd.y = at
             if not self.r.aimer.sure:
                 self._second_look(cmd)
+        self.under = ""
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and self._would_buy(cmd):
+            return
+        if self.mode.executes and cmd.source == "model" and self._moved_on(cmd):      # 上面认字也要花零点几秒，所以放在最后核对
             return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double", "go", "open") and self._going_round(cmd):
             return
@@ -3370,6 +3626,8 @@ class _Ctx:
                         d.level,
                     ))
                     return
+            if self.r.hold_s is not None and not self._cleared(cmd, target, d.level):
+                return
             self._cursor_before(cmd)
             if cmd.is_write:
                 self.r.aimer.forget()
@@ -3379,14 +3637,19 @@ class _Ctx:
             if cmd.verb == "pick":
                 res = self._pick(cmd, target)
             else:
-                res = self._scene_action(cmd) if cmd.verb in SCENE_VERBS else self.r.backend.execute(cmd, self.mode)
+                res = self._scene_action(cmd) if cmd.verb in SCENE_VERBS else self._seek(cmd) or self.r.backend.execute(cmd, self.mode)
             if cmd.verb == "click" and cmd.source == "model" and res.status == "executed" and target is not None \
                     and (target.role.lower() == "combobox" or "下拉" in target.name) and not _SEARCHY.search(target.name):
                 self.combo = (target, self.frame.pixels)
             if cmd.is_write:
                 self.r.invalidate_frame()  # 界面可能已变：标脏，后续 observe 必拿新帧
-                self.wrote = True
+                self.wrote, self.did_at = True, time.monotonic()
             self._cursor_after(cmd)
+            if res.status == "executed":
+                if cmd.verb == "type":
+                    self.typed = cmd.text or ""
+                elif cmd.verb == "press" and cmd.keys and cmd.keys[-1] == "enter":
+                    self.typed = ""
             res.level = d.level
             if d.fast_path:
                 res.detail += "（L3 快路径）"

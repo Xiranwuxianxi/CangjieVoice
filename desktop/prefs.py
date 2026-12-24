@@ -23,7 +23,7 @@ _CACHE: Dict[str, tuple] = {}
 
 
 def defaults() -> Dict[str, Any]:
-    return {"cursor_preset": None, "cursor_theme": None, "assist_tier": "auto", "source": "default"}
+    return {"cursor_preset": None, "cursor_theme": None, "assist_tier": "auto", "hold_s": None, "source": "default"}
 
 
 def settings_disabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -41,6 +41,9 @@ def _extract(prefs: Any, desk: Any) -> Dict[str, Any]:
     t = str(prefs.get("cursor_theme") or "").strip().lower()
     if t in CURSOR_THEMES:
         out["cursor_theme"] = t
+    h = prefs.get("hold_s")
+    if isinstance(h, (int, float)) and not isinstance(h, bool) and 0 <= h <= 10:
+        out["hold_s"] = float(h)
     a = str(desk.get("assist_tier") or "auto").strip().lower()
     out["assist_tier"] = a if a in ASSIST_TIERS else "auto"
     out["source"] = "settings"

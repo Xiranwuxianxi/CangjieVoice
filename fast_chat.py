@@ -466,6 +466,7 @@ class FastChatConfig:
     desktop_enabled: bool = True
     desktop_mode: str = "drive"    # drive | dry-run | guide
     require_confirm: bool = False
+    hold_s: float = 3.0         # 发送、付款、彻底删除之类收不回来的，动手前停几秒（0 = 不停，安全核对照做）
     source: str = ""               # env | settings | opencode | none（凭据来源，不含密钥）
     extra_headers: Optional[Dict[str, str]] = None   # 来自配置后台的自定义请求头 / 请求体字段
     extra_body: Optional[Dict[str, object]] = None
@@ -661,6 +662,7 @@ class FastVoiceBrain:
         self._runner = None
         self._desktop_runner = desktop_runner
         self.on_step = lambda text, live=False: None      # 每做一步报一声，悬浮窗用
+        self.on_hold = lambda what, seconds: None         # 收不回来的操作要做了，倒数几秒
         self._instant_router = None
         self._last_desktop_task = None
         self._previous_desktop_task = None
@@ -764,6 +766,9 @@ class FastVoiceBrain:
             text_first="page" if self.config.desktop_always else "auto",      # 先只发本机整理好的整页文字，不够用再给截图
         )
         self._desktop_runner.on_step = lambda text, live=False: self.on_step(text, live)
+        self._desktop_runner.on_hold = lambda what, seconds: self.on_hold(what, seconds)
+        self._desktop_runner.hold_s = self.config.hold_s
+        self._desktop_runner.gives_way = self._desktop_runner.keeps_watching = True
         try:  # 认字找按钮：本机的文字识别，提前启动好
             from desktop.ocr import ScreenReader
             reader = ScreenReader()
@@ -1808,6 +1813,10 @@ class FastVoiceBrain:
             try:
                 runner = self._get_desktop_runner()
                 runner.dialogue = self._recent_dialogue()
+                if getattr(runner, "hold_s", None) is not None:
+                    from desktop.prefs import read_desktop_prefs
+                    held = read_desktop_prefs()["hold_s"]         # 设置里改了马上生效
+                    runner.hold_s = self.config.hold_s if held is None else held
                 runner.retry = retry
                 runner.exact = exact
                 runner.can_talk = chat_ok
@@ -2065,6 +2074,8 @@ class HeadStart:
                         if line.startswith(b'data: {"type": "hear"'):
                             ev = json.loads(line[6:])
                             self.on(ev.get("stage", ""), str(ev.get("text") or ""))
+                        elif line.startswith(b'data: {"type": "halt"'):
+                            self.brain.interrupted("停")
                         elif line.startswith(b'data: {"type": "interrupted"'):
                             self.brain.interrupted()
                         elif line.startswith(b'data: {"type": "user"'):
@@ -2188,14 +2199,30 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         def report() -> None:       # 单独一条连接、单独一个线程：报进度不能拖慢干活
             own = LocalAVClient(av_url)
             while True:
-                text, live = todo.get()
+                action, value = todo.get()
                 try:
-                    own.call("/control", {"action": "step", "value": {"text": text, "live": live}}, timeout=2.0)
+                    own.call("/control", {"action": action, "value": value}, timeout=2.0)
                 except Exception:  # noqa: BLE001
                     pass
 
         threading.Thread(target=report, name="steps", daemon=True).start()
-        brain.on_step = lambda text, live=False: todo.put((text, live))
+        brain.on_step = lambda text, live=False: todo.put(("step", {"text": text, "live": live}))
+
+        def holding(what: str, seconds: float) -> None:
+            todo.put(("hold", {"text": what, "s": seconds}))
+            if seconds > 0:
+                threading.Thread(target=warn, args=(what,), name="hold-say", daemon=True).start()
+
+        def warn(what: str) -> None:       # 他可能没在看悬浮窗：也说一声。单独一条连接，不挡倒数
+            own = LocalAVClient(av_url)
+            try:
+                own.call("/say", {"agent": agent, "text": f"马上{what}，不要就喊停。", "wait": False, "record": False}, timeout=3.0)
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                own.close()
+
+        brain.on_hold = holding
     words = ScreenWords(brain, lambda w: client.call("/control", {"action": "words", "value": w}, timeout=5.0)) if cfg.desktop_enabled else None
     if words is not None:
         words.start()

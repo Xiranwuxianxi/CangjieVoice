@@ -68,6 +68,7 @@
   .cap.long { font-size: 14.5px; line-height: 20px; font-weight: 500; -webkit-line-clamp: 3; }
   .cap.long.roomy { -webkit-line-clamp: 5; }
   .cap.wait { color: var(--dim); }
+  .btn.urge { color: #fff; background: #c8372d; }
   .steps { margin-top: auto; list-style: none; font-size: 12.5px; color: var(--soft); }
   .steps:empty { display: none; }
   .steps li { display: flex; justify-content: space-between; gap: 12px; height: 22px; line-height: 21px; border-top: 1px solid var(--line); }
@@ -189,7 +190,7 @@
         <span class="volpct" id="volpct">100%</span>
       </div>
 <button class="btn" id="mute" type="button" title="开 / 关收音" aria-label="开关收音" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-3 0h6"/></svg></button>
-<button class="btn" id="stop" type="button" title="停止播报" aria-label="停止播报" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
+<button class="btn" id="stop" type="button" title="停下（不说了，正在做的也停）" aria-label="停下" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="1"/></svg></button>
 <button class="btn" id="chatbtn" type="button" title="打字开关" aria-label="打字开关" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 9h.01M11 9h.01M15 9h.01M18 9h.01M7 12h.01M11 12h.01M15 12h.01M7 15h10"/></svg></button>
 <button class="btn" id="hist" type="button" title="对话记录" aria-label="对话记录" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5z"/></svg></button>
 <div class="btns"><button class="btn" id="setbtn" type="button" title="设置" aria-label="设置" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></svg></button><button class="btn" id="close" type="button" title="关闭" aria-label="关闭" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div></div>
@@ -332,6 +333,21 @@ function addStep(e) {
   if (steps.length > 8) steps.shift();
   if ($("cap").dataset.kind === "wait") $("cap").textContent = "正在做…";
   renderSteps();
+}
+// 发送、付款、彻底删除之前倒数几秒：写清楚要做什么，点一下就停
+let holdTimer = 0;
+function holding(what, seconds) {
+  clearInterval(holdTimer);
+  $("stop").classList.toggle("urge", seconds > 0);
+  if (!(seconds > 0)) { if ($("cap").dataset.kind === "hold") caption("wait", "正在做…"); return; }
+  const end = performance.now() + seconds * 1000;
+  const tick = () => {
+    const left = Math.ceil((end - performance.now()) / 1000);
+    if (left > 0) { caption("hold", `${left} 秒后${what}`); return; }
+    clearInterval(holdTimer); caption("hold", "正在核对…");
+  };
+  tick(); holdTimer = setInterval(tick, 200);
+  if (MAC) { peek(seconds * 1000 + LINGER); expand(); }
 }
 function renderSteps() {
   const c = $("cap"), n = c.textContent.length, long = n > 22;
@@ -537,6 +553,7 @@ function connect() {
         caption(e.queued ? "user" : "ignored", e.text);
         if (MAC && e.queued) { working = true; clearTimeout(workTimer); workTimer = setTimeout(() => { working = false; }, 90000); if (e.sure !== false) peek(LINGER); } break;
       case "step": addStep(e); if (MAC && (shown || !e.live)) peek(LINGER); break;
+      case "hold": holding(e.text, Number(e.s) || 0); break;      // 收不回来的操作：倒数，能停
       case "ignored": if (e.why === "unsure") { thinkingAgent = ""; working = false; } break;
       case "update": if (MAC) shell("open_page", { name: "update" }); break;      // 新版本下好了：开个小窗口问一声
       case "mic_error": caption("agent", e.text); if (MAC) { peek(12000); expand(); } break;

@@ -16,6 +16,12 @@ import Quartz
 from AppKit import NSRunningApplication, NSScreen, NSWorkspace  # noqa: F401
 from Foundation import NSData, NSMutableData
 
+# 这些名字第一次用到时才去系统里取，好几个线程同时取会出错（截屏、压图、读控件是同时做的）：先挨个取好
+for _name in ("CGColorSpaceCreateDeviceGray", "CGColorSpaceCreateDeviceRGB", "CGDataProviderCreateWithCFData", "CGImageCreate", "CGImageDestinationAddImage",
+              "CGImageDestinationCreateWithData", "CGImageDestinationFinalize", "CGPointMake", "CGSizeMake", "CGWindowListCopyWindowInfo", "kCGImageAlphaNoneSkipLast",
+              "kCGImageDestinationLossyCompressionQuality", "kCGNullWindowID", "kCGWindowListExcludeDesktopElements", "kCGWindowListOptionOnScreenOnly"):
+    getattr(Quartz, _name)
+
 Box = Tuple[float, float, float, float]      # 左 上 宽 高（点）
 SELF_NAMES = ("cangjievoice",)
 BROWSERS = ("chrome", "safari", "edge", "firefox", "brave", "opera", "vivaldi", "arc", "chromium", "tabbit", "dia")

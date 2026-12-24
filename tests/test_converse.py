@@ -269,7 +269,7 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(converse.parse_learned(raw)[1], [])
 
     def test_recall_finds_the_old_talk(self):
-        d, now = Path(tempfile.mkdtemp()), time.time()
+        d, now = Path(tempfile.mkdtemp()), time.mktime(time.localtime()[:3] + (12, 0, 0, 0, 0, -1))      # 固定在中午：半夜跑时“一分钟前”会算成昨天
         rows = [(now - 86400, "user", "我想做一个帮大学生找工作的网站"), (now - 86395, "agent", "先从实习切入"),
                 (now - 60, "user", "帮我打开微信窗口"), (now - 59, "agent", "微信打开了")]
         for ts, role, text in rows:
