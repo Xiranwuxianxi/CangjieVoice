@@ -3079,13 +3079,15 @@ class DesktopRunner:
                 a.done = True
                 if ctx.lasting:
                     self.remember(history, longjob.told(a.text), NOTE_CHARS)
+                    ctx.added.append(a.text)
                     ctx.claims, ctx.claim_px, busy_at = 0, None, time.perf_counter()
                     continue
                 text, rep.text = f"{text}，{a.text}", f"{rep.text}，{a.text}"
                 self.remember(history, f"[他刚刚又补了一句：「{a.text[:80]}」。这是给手上这件事加的要求，合在一起办；已经做好的别重做]", NOTE_CHARS)
             clip = self._seen_between(acted_at, history)
             acted_at = time.monotonic()
-            req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
+            past = longjob.did([(r.command.told or r.command.to_dsl())[:60] for r in rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait"]) if ctx.lasting else ""
+            req = PlanRequest(task=longjob.whole(text, ctx.added), frame=ctx.frame, elements=ctx.elements, history=([past] if past else []) + list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
                               dialogue=list(self.dialogue), scene=ctx.scene, retry="" if checking else self.retry if rnd == 1 or not self.retry else RETRY_ON, hard=bool(self.retry or pages.hard(text)), long=ctx.lasting, coding=code is not None or pages.about_code(text, self.retry),
                               can_talk=self.can_talk, memory=self.memory, direct=not ctx.no_office,
@@ -3215,6 +3217,11 @@ class DesktopRunner:
             acted = [r for r in executed if r.command.verb != "wait"]
             if acted and not (ctx.recheck and ctx.claims):
                 ctx.claims, ctx.claim_px, busy_at = 0, None, time.perf_counter()
+            if mode.executes and round_results and not ctx.finished and all(r.command.verb in ("say", "think") for r in round_results) \
+                    and any(r.command.verb == "say" and not re.search(r"[？?]\s*$", r.command.text or "") for r in round_results) and ctx.only_said < 2:
+                ctx.only_said += 1      # 只说了要怎么弄、还没动手：不算办完
+                self.remember(history, longjob.SAID, NOTE_CHARS)
+                continue
             if ctx.lasting and not acted and not ctx.mismatch and (ctx.claims or round_results and all(r.command.verb in ("wait", "think", "done") for r in round_results)):
                 # 眼下没有能做的：在本机盯着画面，动了、他说话了再问模型
                 if time.perf_counter() - busy_at > longjob.IDLE_S:
@@ -3489,6 +3496,9 @@ class _Ctx:
         self.looked = False            # 已经为“打开 / 切换”多看过一眼
         self.first_title = frame.window_title or ""   # 这句话开始时最前面窗口的标题
         self.lasting = False           # 长活：做到他说的终点才算完
+        self.around = 0                # 长活里同一个软件、网页反复去开，被拦了几次
+        self.only_said = 0             # 只说了一句、没动手的有几轮
+        self.added: List[str] = []     # 长活办到一半他又交代的
         self.quiet = 0                 # 长活里连着等了几回都没动静
         self.claims = 0                # 长活里连着说了几次“做完了”，中间什么也没再做
         self.claim_px = None           # 上次这么说时画面的样子
@@ -4263,6 +4273,14 @@ class _Ctx:
             return self._blocked(cmd, "这里点过、没反应，不再点同一个地方", self.r.aimer.advice(self.frame, cmd.x, cmd.y, cmd.label or ""))
         if self._undoes(cmd, said) or self._to_and_fro(cmd, said):
             return True
+        if self.lasting and cmd.verb in ("open", "go", "find"):      # 开过两回了还要开：东西不在那儿
+            if sum(1 for r in self.rep.results if r.status == "executed" and r.command.to_dsl() == cmd.to_dsl()) >= 2:
+                self.around += 1
+                self._blocked(cmd, "这个开过两回了，要的不在那儿", "[这个已经开过两回了，没有再开。对照上面做成了哪些：要的结果已经有了就 done；没有就在眼前这个窗口里接着做]")
+                self.circles = 0
+                if self.around >= 3:
+                    self.rep.done, self.finished = longjob.AROUND, True
+                return True
         if self.lasting:
             return False      # 每一关都要点同一个“完成”“下一步”：不算重复
         took = self.took

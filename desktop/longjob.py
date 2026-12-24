@@ -29,6 +29,8 @@ RULE = """这件事要好几步才办得完，一直做到他要的结果出现�
 
 NOT_YET = "[先别收工，程序替你对一遍：他要的是整件事办完，不是刚才那一小步。看最新截图，他要的结果出现了吗？有没有漏的？出现了就再写一次 done；没有就接着做下一步；在加载、在等就 wait 2]"
 TIRED = "没动静了，要接着做就说继续。"
+AROUND = "来回试了几次没进展，你看下屏幕？"
+SAID = "[话已经说给他听了，还没动手。现在就做，别只说不做]"
 LONG_ENOUGH = "还没到头，要接着做就说继续。"
 RESUMED = "[他说「继续」：这件事刚才没办完就停了。先看截图走到哪一步了，从这里接着做，前面做过的别重来]"
 
@@ -41,6 +43,18 @@ def lasts(said: str) -> bool:
     if len(s) < 6 or re.search(r"[？?]\s*$|怎么|为什么|是什么", s[-12:]):
         return False
     return bool(_UNTIL.search(s) or _WHOLE.search(s)) or len(s) >= 14 and len(_THEN.findall(s)) >= 2 or len(s) >= 60 and len(_LIST.findall(s)) >= 2
+
+
+def whole(task: str, added: list) -> str:
+    """原来交代的，加上半路又说的：后说的一直压过先说的，免得做着做着又照最早那句改回去。"""
+    return task if not added else task + "\n（办到一半他又交代，从早到晚：" + "；".join(f"「{x[:80]}」" for x in added[-6:]) + "。跟前面不一样的一律以后说的为准；已经照做过的别再做，也别改回去）"
+
+
+def did(steps: list) -> str:
+    """从头到现在做成了哪些：历史只留最近几条，步骤一多它就忘了前面做过，又从头来。"""
+    if len(steps) < 4:
+        return ""
+    return f"[这件事从头到现在做成了 {len(steps)} 步：" + "；".join(steps[-40:]) + "。东西不在眼前了，多半是已经弄好了，不是丢了]"
 
 
 def told(said: str) -> str:

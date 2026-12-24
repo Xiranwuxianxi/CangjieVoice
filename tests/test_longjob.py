@@ -120,6 +120,35 @@ class Lasting(unittest.TestCase):
             self.assertIn(("click", "完成这一步"), me.did(), cue)
             self.assertTrue(any(cue in h and "又交代的" in h for h in me.planner.requests[1].history), cue)
 
+    def test_saying_the_plan_is_not_doing_it(self):
+        """真实出过的错：说了句“先填姓名”，一步没动就回“弄好了”。"""
+        for text in ("把这张报名表填完", "把名字填上"):
+            me = Moving('say "先填姓名"\n', 'click 100 200 "姓名"\n', 'done "名字填上了。"\n', 'done "名字填上了。"\n')
+            self.assertEqual(self.play(me, text), "名字填上了。", text)
+            self.assertEqual(me.did(), [("click", "姓名")], text)
+
+    def test_remembers_what_it_did_from_the_start(self):
+        """真实出过的错：图片全归好了，前面做过的从历史里滚掉了，又满电脑去找图片。"""
+        me = Moving(*[f'drag {100 + 60 * i} 200 500 700\n' for i in range(12)], 'done "都归好了。"\n', 'done "都归好了。"\n')
+        self.play(me, "把下载文件夹里的图片按月份整理好")
+        first = me.planner.requests[-1].history[0]
+        self.assertIn("做成了 12 步", first)
+        self.assertEqual(first.count("drag"), 12)
+
+    def test_opening_the_same_thing_over_and_over_ends(self):
+        me = Moving(*['open "备忘录"\nwait 0.1\n'] * 30)
+        self.assertEqual(self.play(me, "把下载文件夹里的图片按月份整理好"), longjob.AROUND)
+        self.assertEqual(sum(v == "open" for v, _ in me.did()), 2)
+
+    def test_what_he_said_later_keeps_winning(self):
+        """真实出过的错：半路说改成周日下午，选好了又照最早那句改回周六。"""
+        me = Moving('click 100 200 "姓名"\n', 'click 300 300 "周日下午"\n', NEXT, 'done "报名成功了。"\n', 'done "报名成功了。"\n',
+                    during=lambda me, n: me.interrupted("时间改成周日下午吧") if n == 1 else None)
+        self.play(me, "把这张报名表填完，时间选周六上午")
+        self.assertNotIn("周日下午", me.planner.requests[0].task)
+        for r in me.planner.requests[1:]:
+            self.assertRegex(r.task, "周六上午[\\s\\S]*周日下午[\\s\\S]*以后说的为准")
+
     def test_a_cue_is_not_done_again_afterwards(self):
         me = Moving('click 100 200 "开始"\n', NEXT, 'done "成绩出来了。"\n', 'done "成绩出来了。"\n', during=lambda me, n: me.interrupted("把背景换成晨光色") if n == 1 else None)
         self.play(me)
