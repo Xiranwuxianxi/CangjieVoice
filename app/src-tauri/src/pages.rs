@@ -1,5 +1,5 @@
 //! 引导窗口：第一次打开，马上就有一个窗口告诉人它在忙什么，不等语音服务起来。
-//! 服务起来之前先摆 starting.html，起来了换成引导页。macOS 上窗口怎么摆由 mac.rs 管，这里只管“马上出来”。
+//! 服务起来之前先摆 starting.html，起来了换成引导页。macOS 和 Windows 上窗口怎么摆由 shell.rs 管，这里只管“马上出来”。
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -22,6 +22,19 @@ fn guide_url() -> Option<tauri::Url> {
     format!("http://127.0.0.1:{}/welcome", super::PORT).parse().ok()
 }
 
+/// 小屏幕、放大到 150% 的屏幕上也得整个露出来
+pub fn fit(app: &AppHandle, w: f64, h: f64) -> (f64, f64) {
+    app.primary_monitor().ok().flatten().map_or((w, h), |m| {
+        let (a, k) = (m.work_area().size, m.scale_factor());
+        (w.min(f64::from(a.width) / k - 16.0), h.min((f64::from(a.height) / k - 48.0).max(420.0)))
+    })
+}
+
+/// 语音模型还没下：第一次用
+pub fn first_time() -> bool {
+    super::data_dir().is_some_and(|d| !d.join("models").join("silero_vad.onnx").is_file())
+}
+
 /// 开出引导窗口；已经开着就叫到前面。ready：服务已经能答话，直接开引导页
 pub fn open(app: &AppHandle, ready: bool) -> Result<WebviewWindow, String> {
     if let Some(w) = app.get_webview_window("welcome") {
@@ -31,11 +44,10 @@ pub fn open(app: &AppHandle, ready: bool) -> Result<WebviewWindow, String> {
         return Ok(w);
     }
     let url = guide_url().filter(|_| ready).map_or_else(|| WebviewUrl::App("starting.html".into()), WebviewUrl::External);
-    // 小屏幕、放大到 150% 的屏幕上也得整个露出来
-    let high = app.primary_monitor().ok().flatten().map_or(720.0, |m| (f64::from(m.work_area().size.height) / m.scale_factor() - 48.0).clamp(420.0, 720.0));
+    let (wide, high) = fit(app, 640.0, 720.0);
     let w = WebviewWindowBuilder::new(app, "welcome", url)
         .title("欢迎使用 CangjieVoice")
-        .inner_size(640.0, high)
+        .inner_size(wide, high)
         .center()
         .build()
         .map_err(|e| e.to_string())?;
@@ -45,8 +57,10 @@ pub fn open(app: &AppHandle, ready: bool) -> Result<WebviewWindow, String> {
 
 /// 软件一打开就叫：第一次用，立刻开窗口；以前用过，等服务起来问一声，还差东西才开
 pub fn greet(app: AppHandle) {
-    let Some(data) = super::data_dir() else { return }; // 从源码跑的不管
-    let first = !data.join("models").join("silero_vad.onnx").is_file();
+    if super::data_dir().is_none() {
+        return; // 从源码跑的不管
+    }
+    let first = first_time();
     std::thread::spawn(move || {
         if first {
             if let Err(e) = open(&app, false) {
@@ -83,7 +97,7 @@ pub fn greet(app: AppHandle) {
 }
 
 /// 程序开着时又点了一次图标：还没弄好就把引导叫到前面，不然看着像没反应
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 pub fn reopen(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -93,7 +107,7 @@ pub fn reopen(app: &AppHandle) {
     });
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub async fn open_page(app: AppHandle, name: String) -> Result<(), String> {
     if name != "welcome" {
@@ -102,7 +116,7 @@ pub async fn open_page(app: AppHandle, name: String) -> Result<(), String> {
     open(&app, true).map(|_| ())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub fn close_page(app: AppHandle, name: String) {
     if let Some(w) = (name == "welcome").then(|| app.get_webview_window("welcome")).flatten() {

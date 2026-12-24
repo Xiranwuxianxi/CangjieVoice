@@ -155,7 +155,7 @@ def _warm(text: str, recent: Sequence[str] = ()) -> str:
     return t
 
 
-NO_MODEL = "这个要用模型，还没接。" + ("点菜单栏的图标，选“权限和模型”。" if sys.platform == "darwin" else "去设置里填一下密钥。")
+NO_MODEL = "这个要用模型，还没接。" + {"darwin": "点菜单栏的图标，选“权限和模型”。", "win32": "点任务栏右下角的图标，选“接模型”。"}.get(sys.platform, "去设置里填一下密钥。")
 
 
 _CAUSES = (      # 模型那边出的错 → 他能照着办的一句话

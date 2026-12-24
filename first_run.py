@@ -435,7 +435,7 @@ def _mark(step: str) -> None:
 
 class Flow:
     """一口气开完三个权限：开好一个就把引导叫到前面，接着要下一个，都开了自己重开。
-    由服务来盯：引导页被系统设置盖住时会慢下来，靠不住。窗口由悬浮窗那边（mac.rs）隔一会儿来问一次 window()。"""
+    由服务来盯：引导页被系统设置盖住时会慢下来，靠不住。窗口由悬浮窗那边（shell.rs）隔一会儿来问一次 window()。"""
 
     TICK, LEAVE = 1.2, 2.0      # 打上勾给人看多久；说了“要重开”再等多久
 
@@ -735,7 +735,7 @@ def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[st
             FLOW.pin = which
         return {"ok": True, "permissions": got}
     if what == "trying":
-        FLOW.trying = app_path() is not None and body.get("on") is True
+        FLOW.trying = (app_path() is not None or sys.platform == "win32") and body.get("on") is True
         return {"ok": True}
     if what == "flow":
         if body.get("on") is False:

@@ -409,7 +409,7 @@ $("tryGo").onclick = async () => {
 $("micOn").onclick = async () => { if (await listen()) { $("micOn").hidden = true; $("mic").hidden = false; fresh(); help(""); } else help("收音没打开，再点一次。", true); };
 $("skip").onclick = () => step("past");
 $("tryNo").onclick = $("tryEnd").onclick = stopTry;
-$("where").textContent = MAC ? "开关收音：点菜单栏的话筒，或同时按 Control、Option 和空格。设置也在话筒里" : "开关收音：点一下小圆环。鼠标停上去会展开，设置在齿轮里";
+$("where").textContent = MAC ? "开关收音：点菜单栏的话筒，或同时按 Control、Option 和空格。设置也在话筒里" : WIN ? "开关收音：点一下小圆环，或同时按 Ctrl、Alt 和空格。设置、退出在任务栏右下角的图标里，没看到就点那里的小箭头" : "开关收音：点一下小圆环。鼠标停上去会展开，设置在齿轮里";
 $("begin").onclick = async () => {
   $("begin").disabled = true;
   try { await call({ action: "finish", tried: marks.filter((m) => m === "ok").length }); put("endMsg", "它在听了，这一页可以关了。"); $("endMsg").className = "msg ok"; }

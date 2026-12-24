@@ -21,8 +21,10 @@ mod glass_linux;
 #[cfg(windows)]
 mod glass_win;
 mod pages;
+#[cfg(any(windows, target_os = "macos"))]
+mod shell;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use tauri::Manager;
 use tauri::{RunEvent, WebviewWindow};
 
@@ -406,15 +408,15 @@ fn main() {
     let app = tauri::Builder::default()
         // 全机只跑一份：再次启动时只把已有窗口调到前面
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            #[cfg(target_os = "macos")]
-            mac::reopen(app);
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos"))]
+            shell::reopen(app);
+            #[cfg(target_os = "linux")]
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             pages::reopen(app);
         }))
         .invoke_handler(tauri::generate_handler![
@@ -425,20 +427,22 @@ fn main() {
             mac::appear,
             #[cfg(target_os = "macos")]
             mac::vanish,
-            #[cfg(target_os = "macos")]
-            mac::tray_state,
-            #[cfg(target_os = "macos")]
-            mac::open_page,
-            #[cfg(target_os = "macos")]
-            mac::close_page,
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos"))]
+            shell::tray_state,
+            #[cfg(any(windows, target_os = "macos"))]
+            shell::open_page,
+            #[cfg(any(windows, target_os = "macos"))]
+            shell::close_page,
+            #[cfg(target_os = "linux")]
             pages::open_page,
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             pages::close_page
         ])
         .setup(|_app| {
             #[cfg(target_os = "macos")]
             mac::setup(_app)?;
+            #[cfg(windows)]
+            shell::setup(_app)?;
             std::thread::spawn(keep_server);
             pages::greet(_app.handle().clone());
             Ok(())
@@ -449,7 +453,14 @@ fn main() {
     app.run(|_h, ev| {
         #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = ev {
-            mac::reopen(_h);
+            shell::reopen(_h);
+        }
+        // 小窗没了就是退出：设置、引导还开着的话，不这样会剩下一个没有小窗的程序
+        #[cfg(windows)]
+        if let RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = &ev {
+            if label == "main" {
+                _h.exit(0);
+            }
         }
         if let RunEvent::Exit = ev {
             stop_spawned_server();

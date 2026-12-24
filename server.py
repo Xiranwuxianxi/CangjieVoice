@@ -771,9 +771,9 @@ class VoiceService:
                 self.rest_if_idle()
 
     def tell_update(self, type_: str, **kw) -> None:
-        """新版本下好了。macOS 的悬浮窗自己会开小窗口问；别的系统用浏览器打开更新页。"""
+        """新版本下好了。macOS 和 Windows 的悬浮窗自己会开小窗口问；Linux 用浏览器打开更新页。"""
         self.emit(type_, **kw)
-        if sys.platform != "darwin":
+        if sys.platform not in ("darwin", "win32"):
             self.open_page("update")
 
     def subscribe(self) -> queue.Queue:

@@ -4,6 +4,7 @@
 //! 而这个小窗平时恰恰不能抢焦点。小圆球不铺（窗口是方的，铺了会露出四个角），展开了才铺。
 
 use std::ffi::c_void;
+use std::sync::atomic::Ordering;
 use tauri::{Theme, WebviewWindow};
 
 #[repr(C)]
@@ -34,6 +35,36 @@ extern "system" {
     fn RegGetValueW(key: isize, sub: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
 }
 
+#[link(name = "user32")]
+extern "system" {
+    fn ShowWindow(hwnd: isize, how: i32) -> i32;
+}
+
+/// 露出来（最小化了也还原），不抢键盘焦点
+pub fn appear(window: WebviewWindow) {
+    let main = window.label() == "main";
+    if main && super::shell::QUIET.load(Ordering::SeqCst) {
+        return;
+    }
+    const NOACTIVATE: i32 = 4;
+    const NOSIZE_NOMOVE_NOACTIVATE: u32 = 0x0001 | 0x0002 | 0x0010;
+    if let Ok(h) = window.hwnd().map(|h| h.0 as isize) {
+        // SAFETY: 句柄来自本进程自己的窗口；-1 是“一直在最上面”，0 是“放到前面”
+        unsafe {
+            ShowWindow(h, NOACTIVATE);
+            super::SetWindowPos(h, if main { -1 } else { 0 }, 0, 0, 0, 0, NOSIZE_NOMOVE_NOACTIVATE);
+        }
+    }
+}
+
+/// 收起来，不退出
+pub fn vanish(window: WebviewWindow) {
+    if let Ok(h) = window.hwnd().map(|h| h.0 as isize) {
+        // SAFETY: 同上；0 是隐藏
+        unsafe { ShowWindow(h, 0) };
+    }
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -52,7 +83,7 @@ fn wanted() -> bool {
 /// 铺上 / 撤掉。返回 "win"（Windows 11，圆角）、"win10"（那代系统的毛玻璃切不了圆角，窗口本来也都是直角）或空（没铺）
 pub fn set(window: &WebviewWindow, on: bool) -> &'static str {
     let Ok(hwnd) = window.hwnd().map(|h| h.0 as isize) else { return "" };
-    let on = on && wanted();
+    let on = on && wanted() && build() >= 17134; // 更老的 Windows 10 没有这种毛玻璃，界面自己画底色
     // SAFETY: 取系统库里的函数地址；签名是公开已久的那一个，取不到就算没有
     let apply = unsafe {
         let p = GetProcAddress(GetModuleHandleW(wide("user32.dll").as_ptr()), c"SetWindowCompositionAttribute".as_ptr().cast());

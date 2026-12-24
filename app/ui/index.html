@@ -253,6 +253,7 @@
 const API = "http://127.0.0.1:8765";
 const BALL = 64, DEFAULT_W = 400, H_SMALL = 220, H_CHAT = 270, H_BIG = 420, H_HIST = 360, MIN_W = 390;   // 收起时的圆环窗口；展开后的宽和三种高度；记录开着时最矮多少
 const MAC = /Mac/.test(navigator.platform) && !!window.__TAURI__;      // macOS 悬浮窗：平时收着，有事才出来
+const TRAY = /Mac|Win/.test(navigator.platform) && !!window.__TAURI__;      // 有菜单栏 / 任务栏图标的：退出、设置在那里也有，× 只是收起来
 const DWELL = 480, LEAVE = 650;      // 停稳多久才展开（只是路过、还在移动都不算）、离开多久才收起
 const SIZE_KEY = "agentvoice.winSize.v3";
 const $ = (id) => document.getElementById(id);
@@ -315,16 +316,17 @@ function render() {
   if (typeof st.volume_pct === "number") renderVol(st.volume_pct);
   else if (typeof st.volume === "number") renderVol(st.volume * 100);
   renderBrainMode();
-  if (MAC) sync(s);
+  if (TRAY) sync(s);
 }
 
 // macOS：收音开着时小圆环一直浮在最前面，看得见就是在听；关掉收音，露个脸就收起来（菜单栏图标还在）。
 // 收音关着时，接了活、要说话才出来，办完过几秒自己收。出来时不抢键盘焦点。
 const LINGER = 5000, PEEK = 1800, RAISE = 3000;
 let shown = false, hideAt = 0, raisedAt = -1e9, wasMuted = null, wasUp = false;
-const shell = (cmd, args) => MAC ? window.__TAURI__.core.invoke(cmd, args).catch(() => {}) : Promise.resolve();
+const shell = (cmd, args) => TRAY ? window.__TAURI__.core.invoke(cmd, args).catch(() => {}) : Promise.resolve();
 const page = (cmd, name) => window.__TAURI__ ? window.__TAURI__.core.invoke(cmd, { name }).catch(() => {}) : Promise.resolve();      // 引导窗口：三个系统都是自己的窗口
 function peek(ms) {
+  if (!MAC) return;      // 别的系统上小圆环一直都在，不用叫
   hideAt = Math.max(hideAt, performance.now() + ms);
   if (!shown || performance.now() - raisedAt > 1000) { shown = true; raisedAt = performance.now(); shell("appear"); }      // 露着也再叫一次：换了桌面、被系统收过，自己是不知道的
 }
@@ -353,11 +355,11 @@ if (MAC) {
     if (!shown || expanded || over || working || performance.now() < hideAt) return;
     shown = false; shell("vanish");
   }, 200);
-  window.__TAURI__.event.listen("tray", (e) => {
-    if (e.payload === "back") { peek(8000); return; }      // 引导走完或关掉了：小窗回来
-    present().then(() => e.payload === "type" && setTyping(true));
-  });
 }
+if (TRAY) window.__TAURI__.event.listen("tray", (e) => {
+  if (e.payload === "back") { peek(8000); return; }      // 引导走完或关掉了：小窗回来
+  present().then(() => e.payload === "type" && setTyping(true));
+});
 let working = false;      // 正在办一件事：不收
 if (window.__TAURI__) $("status").onclick = () => { if (st.state === "setup" || /模型|差“/.test(st.limit || "")) page("open_page", "welcome"); };      // 说还差什么的那行字：点一下就到引导
 
@@ -691,7 +693,7 @@ function connect() {
       case "step": addStep(e); if (MAC && (shown || !e.live)) peek(LINGER); break;
       case "hold": holding(e.text, Number(e.s) || 0); break;      // 收不回来的操作：倒数，能停
       case "ignored": if (e.why === "unsure") { thinkingAgent = ""; working = false; } break;
-      case "update": if (MAC) shell("open_page", { name: "update" }); break;      // 新版本下好了：开个小窗口问一声
+      case "update": if (TRAY) shell("open_page", { name: "update" }); break;      // 新版本下好了：开个小窗口问一声
       case "mic_error": caption("agent", e.text); if (MAC) peek(12000); expand(); break;
       case "ptt": if (MAC && e.down) peek(LINGER); break;
       case "delivered": thinkingAgent = e.agent; lastAgent = e.agent; break;
@@ -827,14 +829,14 @@ document.querySelectorAll("#modecap button").forEach((b) => {
 $("chatbtn").onclick = toggleTyping;
 $("hist").onclick = toggleHist;
 $("chatclose").onclick = () => setTyping(false);
-// 设置：浏览器里直接新标签打开 /settings；Tauri 悬浮窗里让服务用系统默认浏览器打开
+// 设置：浏览器里直接新标签打开 /settings；悬浮窗里开成自己的窗口，Linux 上让服务用默认浏览器打开
 function openSettings() {
   const local = /^https?:$/.test(location.protocol) && ["127.0.0.1", "localhost"].includes(location.hostname);
   if (!window.__TAURI__ && local) {
     window.open("/settings", "_blank", "noopener");
     return;
   }
-  if (MAC) shell("open_page", { name: "settings" }); else post("open_settings");
+  if (TRAY) shell("open_page", { name: "settings" }); else post("open_settings");
 }
 $("setbtn").onclick = openSettings;
 
@@ -879,8 +881,8 @@ $("txt").addEventListener("keydown", (e) => {
 $("copy").onclick = copyHist;
 $("newsess").onclick = () => post("new_session");
 const quit = () => window.__TAURI__ ? window.__TAURI__.window.getCurrentWindow().close() : window.close();
-$("close").onclick = () => { holdAt = 0; return MAC ? collapse() : quit(); };      // Mac 上 × 只是收起来：真要退出在菜单栏图标里，免得点一下整个就没了
-$("close").title = MAC ? "收起（退出在菜单栏图标里）" : "退出 CangjieVoice"; $("close").setAttribute("aria-label", MAC ? "收起" : "退出");
+$("close").onclick = () => { holdAt = 0; return TRAY ? collapse() : quit(); };      // 有图标的系统上 × 只是收起来：真要退出在图标里，免得点一下整个就没了
+$("close").title = MAC ? "收起（退出在菜单栏图标里）" : TRAY ? "收起（退出在任务栏右下角的图标里）" : "退出 CangjieVoice"; $("close").setAttribute("aria-label", TRAY ? "收起" : "退出");
 
 // ---------- 白底的字母 C ----------
 // 和软件图标是同一个样子：一圈开口的环，中间三根声波。每种状态：环的上端、下端、声波三种颜色。切换时都是渐变过去的
