@@ -45,7 +45,7 @@ fi
 cp -R "$CACHE/python-$KEY/python" "$RES/python"
 cp ./*.py LICENSE CHANGES-macOS.md "$RES/app/"; rm -f "$RES/app/bench.py" "$RES/app/install.py"
 if [ -n "$VERSION" ] && [ -n "$RELEASE_REPO" ]; then printf '{"version": "%s", "repo": "%s"}\n' "$VERSION" "$RELEASE_REPO" > "$RES/app/release.json"; fi
-cp -R desktop assets "$RES/app/"; cp -R app/ui "$RES/app/app/ui"; cp attention_data/model.json "$RES/app/attention_data/"
+cp -R desktop assets "$RES/app/"; cp -R app/ui "$RES/app/app/ui"; cp attention_data/model.json attention_data/video.json "$RES/app/attention_data/"
 find "$RES/app" -name __pycache__ -type d -prune -exec rm -rf {} +
 "$RES/python/bin/python3" -I -m compileall -q --invalidation-mode unchecked-hash "$RES/app" >/dev/null
 

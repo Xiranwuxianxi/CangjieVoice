@@ -162,6 +162,12 @@ _NAMELESS = re.compile(r"^(?:帮我|请|麻烦)?(?:点开|打开|点一下|点�
 _MAX_CLICK_RUN = 5     # 一轮里连着点这么多下，就得先看一眼结果
 _WANT_CLOSE = re.compile(r"(?:保留|保佑|留下?|剩下?)了?一[个页张]|关|叉|(?:删|清).{0,6}(?:标签|网页)|(?:标签|网页).{0,8}(?:删|清)|退出|去掉|取消|收起|不要了|close|quit|exit|dismiss", re.I)
 
+# “关键”“相关”里的关不是要关东西
+_NOT_CLOSE = re.compile(r"[有相机海公难开]关|关(?=于|注|系|键|心|联|节|卡|怀|头)")
+# 他自己念了这几个键（“按 Command 加 W”）；重开一个软件得先退掉它
+_SAID_KEYS = re.compile(r"(?:command|cmd|ctrl|control|alt|option|⌘|⌥).{0,14}(?<![a-z])(?:w|q|f\s?4|esc(?:ape)?)(?![a-z])|(?:重启|重开|重新(?:打开|启动|开))|强退|强制|结束|杀掉|注销|登出|log ?out", re.I)
+_GOES_ON = re.compile(r"也|还|都|再|这|那|它|另|剩|其他|其它|其余|全部|继续|第.|不对|不是|^是|^对")      # 接着上一句说的
+
 
 def open_query(text: str) -> Optional[str]:
     """“打开 Gemini”：没说是标签页，但可能就是已经开着的那一页。不是单纯的“打开 X”时返回 None。"""
@@ -2878,6 +2884,8 @@ class DesktopRunner:
             ctx.can_look = rnd < budget
             ctx.round_start = len(rep.results)
             ctx.scene = self._scene()
+            if ctx.had is None:
+                ctx.had = ctx.scene or Scene()
             ctx.mismatch = ""
             rep.rounds = rnd
             round_text_only = text_only
@@ -3227,6 +3235,7 @@ class _Ctx:
         self.challenged: set = set()   # 已经让模型重新判断过的目标：再要点它就改成问用户
         self.wrote = False
         self.scene: Optional[Scene] = None   # 本轮给规划器看的窗口 / 标签页清单
+        self.had: Optional[Scene] = None     # 这件事开始时就开着的：不是他要的，不能关
         self.just_opened: Optional[tuple] = None  # 这一轮刚 open 的：(目标, 打开前的前台窗口)
         self.notes: List[str] = []     # 本轮查到的事实 / 没看懂的行，下一轮告诉规划器
         self.held = 0                  # 前一步没成，跟着没做的步数
@@ -4020,6 +4029,50 @@ class _Ctx:
                        or (_WINDOW_BUTTON.match(e.name or "") and abs(e.center[0] - cmd.x) <= 0.08 * self.frame.width))
                    for e in self.elements)
 
+    def _wants_shut(self, what: str = "window") -> bool:
+        """他说没说要关。只看他这次说的话；“那个也是”这种接着上一句说的，连上一句一起看。"""
+        said = self._his_words()
+        if what == "files":
+            return heavy.wants("delete", said) or re.search(r"改名|重命名|名字?|改成|改为", said) is not None or bool(_GOES_ON.search(said)) and not self.r.told and heavy.wants("delete", self.rep.text)
+        yes = lambda s: bool(_WANT_CLOSE.search(_NOT_CLOSE.sub("", s)) or heavy.wants("close", s))      # noqa: E731
+        return yes(said) or _SAID_KEYS.search(said) is not None or bool(_GOES_ON.search(said)) and not self.r.told and yes(self.rep.text)
+
+    def _own_doing(self, what: str, ref: str = "") -> bool:
+        """要关的是不是这次我自己打开的（窗口、标签页、弹出来的对话框）。看不准就当不是。"""
+        did = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write]
+        if not did or what not in ("window", "app"):
+            return False
+        now, had = self.r._scene(), self.had or Scene()
+        if now is None or not now.windows:      # 这台电脑列不出窗口：只认刚打开过东西、最前面又真换了的
+            title = (self.r._foreground_fast() or ("", ""))[0]
+            return what == "window" and bool(title) and title != self.first_title and any(
+                c.verb == "open" or c.verb == "press" and list(c.keys or ())[-1:] in (["n"], ["t"], ["o"]) for c in did)
+        it = (self.scene or now).get(ref) if ref else next((w for w in now.windows if w.foreground), None)
+        if it is None:
+            return False
+        if hasattr(it, "process"):
+            if what == "app":
+                return any(c.verb == "open" for c in did) and it.process not in {w.process for w in had.windows}
+            if it.hwnd not in {w.hwnd for w in had.windows}:
+                return True
+            if ref:
+                return False
+            it = next((t for t in now.tabs if t.hwnd == it.hwnd and t.selected), None)
+        olds = [t for t in had.tabs if it is not None and t.hwnd == it.hwnd]
+        return it is not None and it.name not in {t.name for t in olds} and sum(t.hwnd == it.hwnd for t in now.tabs) > len(olds)
+
+    def _shuts_unasked(self, cmd: ActionCommand) -> str:
+        """这一步会关掉、删掉东西，他又没说要：返回原因。按快捷键跟 close 一样算。"""
+        mac = self.frame.platform is Platform.MACOS
+        fg = self.r._foreground_fast() or (self.frame.window_title or "", self.frame.process_name or "")
+        what = "window" if cmd.verb == "close" else heavy.shuts(cmd.keys, mac, _is_file_manager(fg[1], fg[0])) if cmd.verb == "press" else ""
+        if not what or self._wants_shut(what):
+            return ""
+        whole = cmd.verb == "press" and len(cmd.keys) > 2      # 连窗口带里面的标签页一起关：只有整个窗口都是我开的才行
+        if what != "files" and not whole and self._own_doing(what, str(cmd.text or "") if cmd.verb == "close" else ""):
+            return ""
+        return "用户没说要删文件" if what == "files" else "用户没说要关东西"
+
     def _overlay_close(self, cmd: ActionCommand, target: Optional[UIElement]) -> bool:
         """点的是网页里挡路那层的小叉。只认小方块：写着“关闭”两个字的长按钮可能是关订单、关账号，照样要问。"""
         if cmd.verb != "click" or target is None or target.popup or target.where or not _OVERLAY_CLOSE.fullmatch(target.name.strip()):
@@ -4241,10 +4294,10 @@ class _Ctx:
             return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and self._clicks_blindly(cmd):
             return
-        if self.mode.executes and cmd.source == "model" and cmd.verb == "close" and not (_WANT_CLOSE.search(self.r.told) or heavy.wants("close", self.r.told) if self.r.told else _WANT_CLOSE.search(self.rep.text)):
+        if self.mode.executes and cmd.source == "model" and cmd.verb in ("close", "press") and (why := self._shuts_unasked(cmd)):
             self.round_failed = True
-            self.notes.append("[用户没说要关东西，没有关]")
-            self._add(ActionResult(cmd, "skipped", "用户没说要关东西", "L0"))
+            self.notes.append(f"[{why}，没有做。换成按快捷键、点叉也一样不行；拿不准他要什么就直接 done 问他]")
+            self._add(ActionResult(cmd, "skipped", why, "L0"))
             return
         if self.must_click and self.mode.executes and cmd.source == "model" and cmd.verb in ("open", "go"):
             name, self.must_click, self.round_failed = self.must_click, "", True

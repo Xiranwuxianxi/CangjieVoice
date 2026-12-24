@@ -48,8 +48,23 @@ _JUST_A_PAGE = re.compile(r"支付宝|(?:购买|付款|支付|充值|缴费|退�
 _NOT = re.compile(r"(?:别|甭|勿|不要|不用|不想|不许|先不|没让|没叫|don'?t|do not|never)[^的，,。]{0,3}$", re.I)
 _CLOSE = re.compile(r"关(?!于|注|系|键|心|联|节|卡|怀|机)|(?<![交分刀开])叉(?!车|子|路|口|开)|退(?!款|货|订|票|后|回|休|群)|不要了|不看了|不用了|(?<![A-Za-z])(?:close|quit|exit)(?![A-Za-z])", re.I)
 
+_sets = lambda *combos: frozenset(frozenset(c.split("+")) for c in combos)      # noqa: E731
+_SHUTS_MAC = {"window": _sets("cmd+w", "shift+cmd+w", "alt+cmd+w", "alt+shift+cmd+w"), "app": _sets("cmd+q", "alt+cmd+q"),
+              "force": _sets("alt+cmd+esc", "alt+shift+cmd+esc", "shift+cmd+q", "alt+shift+cmd+q")}
+_SHUTS = {"window": _sets("alt+f4", "ctrl+w", "ctrl+f4", "ctrl+shift+w"), "app": _sets("ctrl+q", "ctrl+shift+q"), "force": _sets("ctrl+alt+backspace", "ctrl+alt+esc")}
+_DELETES_MAC = _sets("cmd+backspace", "cmd+delete", "alt+cmd+backspace", "alt+cmd+delete", "shift+cmd+backspace", "shift+cmd+delete")
+_DELETES = _sets("delete", "shift+delete", "ctrl+d")
+
 _RUNS = re.compile(r"\.(?:exe|bat|cmd|com|msi|msix|appx|ps1|vbs|js|jar|sh|bash|zsh|command|app|scr|lnk|reg|pkg|dmg|deb|rpm|appimage|run|py|scpt|workflow|hta|wsf|cpl|url|webloc)\s*$", re.I)
 _RUNS_KIND = re.compile(r"^(?:应用程序(?!扩展)|应用$|windows\s?(?:批处理|安装程序|installer|powershell)|(?:unix\s?)?可执行|安装(?:包|程序)|磁盘映像|快捷方式|application$|shortcut|disk\s?image)|脚本|script", re.I)
+
+
+def shuts(keys: Iterable[str], mac: bool, files: bool = False) -> str:
+    """这个组合键按下去等于关掉、删掉什么：window 窗口或标签页，app 整个软件，force 强制结束或注销，files 删文件（files：眼前是文件管理器）。都不是返回空串。"""
+    k = frozenset(keys)
+    if files and k in (_DELETES_MAC if mac else _DELETES):
+        return "files"
+    return next((what for what, sets in (_SHUTS_MAC if mac else _SHUTS).items() if k in sets), "")
 
 
 def runs(name: str, row: Iterable[str] = ()) -> bool:

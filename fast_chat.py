@@ -38,6 +38,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import asr_names  # noqa: E402
+import attention  # noqa: E402
 import heard  # noqa: E402
 import memory as mem  # noqa: E402
 import settings_store  # noqa: E402
@@ -286,6 +287,7 @@ _COMPLAIN = re.compile(
 _WRONG_NOW = re.compile(r"谁让你|谁叫你|没让你|没叫你|我(?:都|又|可)?没(?:说|让|叫|要)|不是这个|不要这个|别点|别买|不是购买|点错|弄错|搞错|怎么(?:又|点进)|关掉(?:这个|它)|我要(?:看|的)?就是|回去|退回去")
 LONG_RUN_S = 6.0         # 一件事做了这么久还没完，他又说了件明确的事：先听新的
 _EN_PLAIN = re.compile(r"\b(?:open|close|play|pause|resume|next|previous|search|find|show|go|click|type|scroll|please|what|why|how|who|where|when|which|can|could|would|is|are|do|does|hello|hi|hey|thanks?|thank|volume|mute|louder|help|tell|write|read|translate|start)\b", re.I)
+_EVERYDAY_EN = re.compile(r"ok(?:ay)?|app|pdf|ppt|word|excel|wi|fi|wifi|vip|ip|cpu|gpu|usb|ai|bug|csv|html|css|python|java|tab|esc|enter|ctrl|cmd|command|control|shift|alt|option|mac|windows|pc|agents?|claude|codex|gemini", re.I)
 _MURMUR = re.compile(r"(?:(?:so|okay|ok|well|yeah|yep|um+|uh+|oh|ah|hmm+|mm+|right|and|but|the|you|i|it|let me see|let's see|i see|thank you(?: very much| so much)?|thanks|bye(?: bye)?|"
                      r"one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty)[\s,.!?]*)+", re.I)      # 旁边视频里漏进来的，或把咳嗽、翻书听成了英文
 _FILLER = re.compile(r"^(?:(?:嗯+|呃+|额+|啊+|哦+|哎|诶|欸|那个|就是)[，,。、\s]+|(?:嗯+|呃+|额(?!头|度|外)|哎(?![呀哟])|诶|欸)(?:那个|就是)*(?=[\u4e00-\u9fffA-Za-z]{2}))+(?=\S{2})")
@@ -801,6 +803,8 @@ class FastVoiceBrain:
         self._typed_now: Optional[str] = None
         self._exact = ""                                # 他刚打字写明的名字
         self.notes = dictation.Notes(self)              # 开了记事本，接着说的直接写进去
+        self.unsure = False                             # 门口没把握这句是不是对我说的
+        self._in_chat = False                           # 告诉过语音服务“现在是在聊天”
         self.typed = False                              # 这句是打字来的：字是准的，拿来对照刚才听错的
         self._began, self._full, self._note_later, self._yours = -1e9, "", "", False
         self._name_asked: Optional[dict] = None         # 刚请他打字告诉我一个名字：{at, user, heard}
@@ -1698,6 +1702,7 @@ class FastVoiceBrain:
         """好好回答一句。返回和 handle_turn 一样的结果；其实该动手时返回 {"act": 要做的事}。"""
         self._stop_talk.clear()
         self._hearing = text
+        self._chatting(True)
         direct, note = self._memory_command(text)
         if after:
             note += "\n程序说明：这句话里要动手的部分已经处理过了，现在只需要回答或讲解，不要输出“[做]”。"
@@ -1752,6 +1757,7 @@ class FastVoiceBrain:
                 if got.startswith("[写]"):
                     return self._code(got[3:] or text, say_fn, record_fn, t0, force=True) or self._answered(text, "这边没接上写代码的工具，写不了。", say_fn, record_fn, t0)
                 if got:
+                    self._chatting(False)
                     return {"act": got}
                 return {"reply": "", "instant": False, "aborted": False, "first_token_ms": 0.0, "first_clause_ms": 0.0,
                         "total_ms": round((self.clock() - t0) * 1000.0, 1), "clauses": [], "silent": True}
@@ -1771,6 +1777,25 @@ class FastVoiceBrain:
         ms = round((self.clock() - t0) * 1000.0, 1)
         return {"reply": reply, "instant": False, "talk": True, "aborted": cut, "first_token_ms": first[0] if first else ms,
                 "first_clause_ms": first[0] if first else ms, "total_ms": ms, "clauses": spoken}
+
+    def _chatting(self, on: bool) -> None:
+        """告诉语音服务接下来说的是聊天还是办事：聊天时的反问，不能让旁边随便一句话都成了回答。"""
+        if on == self._in_chat or self.control_fn is None:
+            return
+        self._in_chat = on
+        try:
+            self.control_fn("chat", on)
+        except Exception:  # noqa: BLE001 —— 没报上，只是门口松一点
+            self._in_chat = not on
+
+    def _nobody_knows(self, text: str) -> str:
+        """“TTG 从眼前撤走”：点了个名字，可屏幕上没有、没装、没聊过，又不是一句明白的吩咐。返回那个名字。"""
+        s = text.strip()
+        words = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9]+", s) if not _EVERYDAY_EN.fullmatch(w)]
+        if not words or not re.search(r"[\u4e00-\u9fff]", s) or converse.route(s) or attention.wants_answer(s) or attention.Gate().plain(s.rstrip("。.!！?？ ")).ok:
+            return ""
+        around = " ".join([*self.on_screen, *(u + a for _, u, a in self._dialogue[-6:]), *self.words, *self.words.values()]).lower()
+        return "" if any(w.lower() in around or self._known_app(w) for w in words) else words[0]
 
     def _hear_out(self, payload: dict, full: List[str], speak: Callable[[str], None]) -> Optional[str]:
         """边收边说。开头是“[做] …”时返回要做的事，“[静]”返回空串；正常说完返回 None。"""
@@ -2240,6 +2265,7 @@ class FastVoiceBrain:
         if self._as_told:      # 还是刚才那一句，换成了明白话接着办：收场、记账都由外面那一层做一次
             return self._turn(user_text, say_fn, record_fn, is_interrupted, on_clause)
         self._began = t0
+        self._chatting(False)
         text = self._meant(user_text, say_fn, record_fn, t0)
         res = text if isinstance(text, dict) else self._turn(text, say_fn, record_fn, is_interrupted, on_clause)
         try:
@@ -2311,6 +2337,9 @@ class FastVoiceBrain:
             follow = False
         if not agreed and not messaging and self._stray(user_text):
             return {"reply": "", "instant": True, "silent": True, "first_token_ms": 0.0, "first_clause_ms": 0.0, "total_ms": 0.0, "clauses": []}
+        strange = "" if agreed or messaging or was_typed or self._asked is not None or self._pick is not None or not self.config.desktop_enabled else self._nobody_knows(user_text)
+        if strange:      # 没听准的话不拿去动屏幕：没把握是对我说的就当没听见，有把握就问一句
+            return dict(_HUSH) if self.unsure else self._answered(user_text, f"「{strange[:12]}」是哪个？我这儿没看到。", say_fn, record_fn, t0)
         done = None if agreed or messaging else self._hand_out(user_text, say_fn, record_fn, t0) or self._pc_jobs(user_text, say_fn, record_fn, t0) or self._files(user_text, say_fn, record_fn, t0)
         if isinstance(done, dict):
             return done
@@ -2460,6 +2489,8 @@ class FastVoiceBrain:
             if not handed and chat_ok and report is not None and getattr(report, "ok", False) is True and converse.tell_after(user_text) \
                     and any(getattr(r, "status", "") == "executed" for r in getattr(report, "results", None) or []):
                 handed = True
+            if handed and self.unsure and not attention.wants_answer(user_text) and not manners.did(report):
+                return dict(_HUSH)      # 本来就没把握是对我说的，看了也没事可做，又没问我什么：别接话
             if handed:   # 规划器看过了：这句是要聊的（或做完了要接着讲）
                 if self.trace:
                     _trace_desktop(user_text, target, report, "（转去回答）")
@@ -2541,6 +2572,10 @@ class FastVoiceBrain:
             "total_ms": total_ms,
             "clauses": clauses,
         }
+
+
+# 当没听见：不出声，也不记成一件事
+_HUSH = {"reply": "", "instant": True, "silent": True, "first_token_ms": 0.0, "first_clause_ms": 0.0, "total_ms": 0.0, "clauses": []}
 
 
 class _Teller:
@@ -2881,7 +2916,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                 continue
             print(f"你：{text}", flush=True)
             head.used()
-            brain.typed = r.get("typed") is True
+            brain.typed, brain.unsure = r.get("typed") is True, r.get("sure") is False
             if EXIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):
                 say_fn("好的，回头聊。", True, True)
                 break

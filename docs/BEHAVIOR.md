@@ -16,8 +16,8 @@ The microphone picks up the speaker. Drop a sentence that is entirely its own; i
 Tests: `test_behavior.OwnVoice.test_its_own_words_are_cut_off` `test_behavior.OwnVoice.test_his_words_stay`
 
 ### 3. Not for it? Stay silent
-Other people talking, sound from a video, half a sentence out of nowhere: no answer, and no "I didn't catch that".
-Tests: `test_converse.TalkTests.test_background_speech_stays_silent` `test_heard.LearnTests.test_noise_never_opens_the_box`
+Other people talking, sound from a video, half a sentence out of nowhere: no answer, and no "I didn't catch that". One wrong sentence let in must not let in the next through its own question: after small talk, only what really answers that question counts. A doubtful sentence naming something nobody knows moves nothing on screen.
+Tests: `test_converse.TalkTests.test_background_speech_stays_silent` `test_heard.LearnTests.test_noise_never_opens_the_box` `test_background.Door.test_the_five_that_got_in` `test_background.Door.test_background_stays_out` `test_background.Door.test_real_words_still_get_in` `test_background.Quiet.test_a_doubtful_remark_gets_no_reply` `test_background.Quiet.test_a_name_nobody_knows_moves_nothing`
 
 ### 4. Think from the last step
 After a note is opened or created, what is said next is the note. "Bring it to the front" means what was just opened. The user should not have to explain each time.
@@ -46,8 +46,8 @@ If the recipient does not match, type nothing. What was sent is never sent again
 Tests: `test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
 
 ### 10. Never damage the user's work
-Do not write into existing files, do not select all and overwrite, do not save unasked, leave unsent drafts alone.
-Tests: `test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone`
+Do not write into existing files, do not select all and overwrite, do not save unasked, leave unsent drafts alone. If the user did not ask to close or delete, a shortcut (Cmd+W, Cmd+Q, Alt+F4, the delete key) counts the same as clicking the cross: not allowed. What it opened itself for this task may be closed.
+Tests: `test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works`
 
 ### 11. Ask before what cannot be undone
 Shut down, empty the trash, force quit, go offline: ask first. Silence is not a yes.

@@ -137,7 +137,7 @@ class SafetyGate:
         # L2：必确认
         if cmd.verb == "press":
             table = _L2_COMBOS[Platform.MACOS] if self.platform is Platform.MACOS else _L2_COMBOS["other"]
-            why = table.get(tuple(cmd.keys))
+            why = next((w for keys, w in table.items() if set(keys) == set(cmd.keys)), None)      # 修饰键谁先谁后都算（shift+cmd+w）
             if why:
                 return SafetyDecision("confirm", "L2", f"组合键 {'+'.join(cmd.keys)}：{why}")
         if cmd.verb == "close":

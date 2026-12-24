@@ -24,7 +24,7 @@ copy_app() {
   local to="${1:?}"
   mkdir -p "$to/app" "$to/attention_data"
   cp ./*.py LICENSE "$to/"; rm -f "$to/bench.py" "$to/install.py"
-  cp -R desktop assets "$to/"; cp -R app/ui "$to/app/ui"; cp attention_data/model.json "$to/attention_data/"
+  cp -R desktop assets "$to/"; cp -R app/ui "$to/app/ui"; cp attention_data/model.json attention_data/video.json "$to/attention_data/"
   if [ -n "$VERSION" ] && [ -n "$RELEASE_REPO" ]; then printf '{"version": "%s", "repo": "%s"}\n' "$VERSION" "$RELEASE_REPO" > "$to/release.json"; fi
   find "$to" -name '*.pyc' -type f -delete
   "$2" -I -m compileall -q --invalidation-mode unchecked-hash "$to" >/dev/null

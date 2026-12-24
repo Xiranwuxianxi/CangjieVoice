@@ -535,6 +535,7 @@ class VoiceService:
         self.typed = ""                # 刚打进来、还没交出去的那句
         self.writing: tuple = ("", 0.0)      # (正往哪个软件里记, 从什么时候起)
         self.talk = asr_context.Talk()
+        self.chatting = False          # 大脑正在陪他聊，不是在办事
         self.seen = attention.Seen()   # 眼前的窗口、标签页、按钮、写着的字：他光念一个名字时用来对，只留在内存里
         self.screen_words: tuple = ()  # 直连大脑报来的屏幕上的名字，帮识别选对字
         self.asr_errors = 0
@@ -1480,7 +1481,7 @@ class VoiceService:
             return ""
         self.said_hello = v.why == "hello"
         self.gate.took(v.text, v.sure or v.why == "hello")
-        self.quiet_turn = not v.sure      # 没把握：悬浮窗先别出来，真动手了再说
+        self.quiet_turn = not v.sure and v.why != "answer"      # 没把握：悬浮窗先别出来，真动手了再说
         return v.text
 
     def taking_notes(self) -> bool:
@@ -1927,7 +1928,7 @@ class VoiceService:
                 self.ducker.release("agent_say")
                 self.speaking_agent = ""
                 self.say_end = time.time()
-                self.gate.replied(raw)
+                self.gate.replied(raw, chat=self.chatting)
                 self._said_end = text.strip()[-1:] or " "
                 self.emit_state()
                 prod.join(timeout=0.5)
@@ -2001,6 +2002,9 @@ class VoiceService:
             return {"ok": True}
         if action == "writing":      # 记事本开着，大脑在替他记：说的都算数
             self.writing = (str(value or "")[:80], time.monotonic())
+            return {"ok": True}
+        if action == "chat":      # 接下来说的是聊天还是办事：聊天里的反问，不能让旁边随便一句话都成了回答
+            self.chatting = value is True
             return {"ok": True}
         if action == "words":  # 直连大脑在前台窗口变化时报来：屏幕上的名字（只留在内存里）
             words = value if isinstance(value, list) else []
@@ -2392,7 +2396,7 @@ def make_handler(svc: VoiceService):
             if path == "/listen":
                 text = svc.listen(agent, timeout)
                 typed, svc.typed = svc.typed, ""
-                return self._json({"text": text, "typed": bool(text) and text.strip() == typed})
+                return self._json({"text": text, "typed": bool(text) and text.strip() == typed, "sure": not svc.quiet_turn})
             if path == "/reply":
                 svc.wait_async_idle()
                 r = svc.say(agent, str(body.get("text", "")))

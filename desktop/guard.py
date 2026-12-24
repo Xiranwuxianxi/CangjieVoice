@@ -63,11 +63,12 @@ def sensitive(cmd: ActionCommand, name: str, platform: Platform, process: str, t
         return None
     if cmd.verb == "press":
         keys = tuple(cmd.keys)
-        gone = {("cmd", "alt", "backspace"), ("cmd", "alt", "delete")} if platform is Platform.MACOS else {("shift", "delete")}
+        held = frozenset(keys)      # 修饰键谁先谁后都算
+        gone = {frozenset(("cmd", "alt", "backspace")), frozenset(("cmd", "alt", "delete"))} if platform is Platform.MACOS else {frozenset(("shift", "delete"))}
         if _FILES_APP.match(proc):
-            if keys in gone:
+            if held in gone:
                 return Sensitive("delete", "彻底删除选中的文件", "在文件管理器里按“立即删除”快捷键：选中的文件不进回收站，找不回来")
-            if platform is Platform.MACOS and keys in {("cmd", "shift", "backspace"), ("cmd", "shift", "delete")}:
+            if platform is Platform.MACOS and held in {frozenset(("cmd", "shift", "backspace")), frozenset(("cmd", "shift", "delete"))}:
                 return Sensitive("delete", "清空废纸篓", "清空废纸篓，里面的东西找不回来")
         if not keys or keys[-1] != "enter":
             return Sensitive("send", "发送", f"发送：{_short(typed, 300)}") if keys == ("alt", "s") and typed and _CHAT_APP.search(proc) else None

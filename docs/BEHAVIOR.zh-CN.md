@@ -16,8 +16,8 @@
 测试：`test_behavior.OwnVoice.test_its_own_words_are_cut_off` `test_behavior.OwnVoice.test_his_words_stay`
 
 ### 3. 不是对它说的，就不出声
-旁边人聊天、视频里的声音、半句没头没尾的话，不回应，也不反问“没听清”。
-测试：`test_converse.TalkTests.test_background_speech_stays_silent` `test_heard.LearnTests.test_noise_never_opens_the_box`
+旁边人聊天、视频里的声音、半句没头没尾的话，不回应，也不反问“没听清”。放错进来一句，不能靠自己反问把后面的也放进来：闲聊时的反问，只有真像在答那句的才收。没把握的话里点了个谁都不认识的名字，不拿去动屏幕。
+测试：`test_converse.TalkTests.test_background_speech_stays_silent` `test_heard.LearnTests.test_noise_never_opens_the_box` `test_background.Door.test_the_five_that_got_in` `test_background.Door.test_background_stays_out` `test_background.Door.test_real_words_still_get_in` `test_background.Quiet.test_a_doubtful_remark_gets_no_reply` `test_background.Quiet.test_a_name_nobody_knows_moves_nothing`
 
 ### 4. 接着上一步想
 打开或新建了记事本，接着说的就是要记的内容；“放到前面来”说的就是刚打开的那个。不用他每次交代要干什么。
@@ -46,8 +46,8 @@
 测试：`test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
 
 ### 10. 不毁用户的东西
-不往他原有的文件里乱写，不全选覆盖，没让存就不存；没发出去的草稿不动。
-测试：`test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone`
+不往他原有的文件里乱写，不全选覆盖，没让存就不存；没发出去的草稿不动。他没说要关、要删，点叉、按快捷键（⌘W、⌘Q、Alt+F4、删除键）都算，一样不许；这次自己打开的可以关。
+测试：`test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works`
 
 ### 11. 收不回来的，先问一句
 关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。
