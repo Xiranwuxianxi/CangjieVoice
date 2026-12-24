@@ -43,6 +43,7 @@ from .backends import create_backend
 from .deepseek import DeepSeekConfig, DeepSeekFlashPlanner, FakePlanner, redact
 from .protocol import COORD_SPACES, ExecutionMode, px_to_norm1000
 from . import providers as prov
+from . import prefs
 from .prefs import CURSOR_PRESETS
 from .runner import CLICK_ACTION_NAMES, VOICE_URL, CangjieVoiceBridge, DesktopRunner
 
