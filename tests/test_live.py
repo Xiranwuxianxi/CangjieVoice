@@ -294,6 +294,36 @@ class SeekTests(unittest.TestCase):
         self.assertEqual([x for x in s.log if "scroll" in x], ["scroll down 10"])
 
 
+class AllNextTests(unittest.TestCase):
+    """“一路下一步”：第一下是模型点的，后面同样的按钮本机接着点；要他拿主意的页面停下来。"""
+
+    def wizard(self, *pages):
+        states = {"start": [("欢迎使用安装向导", 300, 200), ("下一步", 900, 600)]}
+        states.update({f"p{i}": list(p) for i, p in enumerate(pages)})
+        names = ["start"] + [f"p{i}" for i in range(len(pages))]
+        moves = {(a, w[0]): b for a, b in zip(names, names[1:]) for w in states[a] if w[0] in ("下一步", "安装", "完成")}
+        return App(states, moves, proc="setup.exe", title="安装向导")
+
+    def test_goes_through_by_itself(self):
+        s = self.wizard([("选择安装位置", 300, 200), ("下一步", 900, 600)], [("准备好了", 300, 200), ("安装", 900, 600)], [("装好了", 300, 200), ("完成", 900, 600)], [("桌面", 300, 200)])
+        r, p = runner(s, at("下一步", 900, 600), 'done "好了。"\n')
+        rep = r.run("把这个装完，一路点下去")
+        self.assertEqual((s.state, rep.rounds, rep.done), ("p3", 1, "一路点完了。"))
+
+    def test_stops_where_he_has_to_decide(self):
+        for words in ("我接受许可协议的条款", "推荐安装：某某浏览器", "请输入管理员密码"):
+            s = self.wizard([(words, 300, 200), ("下一步", 900, 600)], [("装好了", 300, 200), ("完成", 900, 600)])
+            r, p = runner(s, at("下一步", 900, 600), 'done "这一页要你自己看一下。"\n')
+            rep = r.run("把这个装完，一路点下去")
+            self.assertEqual((s.state, rep.rounds), ("p0", 2), words)
+
+    def test_only_when_he_says_so(self):
+        s = self.wizard([("选择安装位置", 300, 200), ("下一步", 900, 600)], [("装好了", 300, 200), ("完成", 900, 600)])
+        r, _ = runner(s, at("下一步", 900, 600), 'done "到选位置这一页了。"\n')
+        r.run("看看这个向导的第二页写了什么")
+        self.assertEqual(s.state, "p0")
+
+
 class TalkTests(unittest.TestCase):
     def test_announcing_is_not_doing(self):
         s = App({"start": [("文件", 20, 20), ("正文", 100, 200)], "menu": [("导出", 20, 60), ("正文", 100, 200)]}, {("start", "文件"): "menu"})

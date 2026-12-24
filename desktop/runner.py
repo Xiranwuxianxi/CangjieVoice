@@ -248,6 +248,13 @@ _TAP = re.compile(r"(?:点(?:一?个|一下)?赞|关注|举(?:一?个|一下)?�
 _NO_TWICE = re.compile(_TAP.pattern + r"|收藏|投(?:一?个|两个)?币|(?:视频|语音)(?:电话|通话)|打(?:一?个|一下)?(?:视频|电话|语音)")
 # 往前 / 往后挪一格：动了一下就是办完了，看着新画面再点又多挪一格
 _STEP = re.compile(r"(?:帮我|给我|请|麻烦|切到?|切换到?|换到?|跳到?|播放?|放|看|去|到|点|翻到?|来|\s)*(?:下|上)一?(?:集|首|曲|个视频|条|张|页|章|节|题|步|封|期|关|话|回)(?:吧|啊|呀)?[。.!！]*")
+# 他明说了一路点下去：同一个窗口里的“下一步”不用每页都去问模型。要他自己拿主意的页面（协议、密码、付款、捆绑、报错）还是交给模型
+_ALL_NEXT = re.compile(r"一路(?:往下|点|下一步|继续|默认|到底)|一直(?:往下)?(?:点|下一步|继续|默认)|(?:全部?|都)(?:选|用|按|点)?(?:默认|下一步)|next到底", re.I)
+_NEXT = re.compile(r"(?:下一步|继续|安装|立即安装|开始安装|完成|next|continue|install|finish)(?:\([a-z]\))?[>›»]?", re.I)
+_LAST = re.compile(r"完成|finish", re.I)
+_MINE_TO_SAY = re.compile(r"协议|许可|同意|条款|隐私|密码|口令|购买|付款|支付|试用|激活|序列号|推荐|捆绑|附加|赠送|请输入|请选择|必填|错误|失败|警告|无法|覆盖|删除|卸载|重启|"
+                          r"licen[sc]e|agree|terms|privacy|password|purchase|trial|serial|error|fail|warning|overwrite|remove|restart", re.I)
+_BUSY = re.compile(r"正在|请稍候|请稍等|安装中|剩余|installing|please wait|copying", re.I)
 # 只让点一下、点完就没别的事的话：点中了、画面也动了就是办完，不用再问一遍模型（多等几秒，还可能又点一次）
 _ONE_CLICK = re.compile(r"(?:请|麻烦|你|帮我|给我|就|呃|嗯|，|,|\s)*(?P<how>点(?:一下|一点|开|进|击|选|中)?|按(?:一下|下)?|选中?|打开|进)"
                         r"(?!.*(?:然后|再|；|;|[，,].*(?:点|开|按|切|看|写|放|说|告诉|别|不)|里的|里面|菜单|下面的|搜|输入|填|写|发|关|删|买|加|直到|几[下次]|[两二三四五六七八九十\d]+[下次遍]))[^？?]{1,24}")
@@ -1624,6 +1631,46 @@ class DesktopRunner:
         return m is not None and m["how"] not in _GOING_IN and el is not None and el.enabled \
             and "button" in (el.role or "").lower() and bool(flat(cmd.label)) and flat(el.name) == flat(cmd.label)
 
+    def _keep_next(self, ctx: "_Ctx", cmd: ActionCommand, said: str, history: List[str], most: int = 12) -> bool:
+        """“一路下一步”：模型点了第一下，后面同一个窗口里的下一步本机认着字接着点。点到“完成”、窗口也变了返回 True；拿不准就停下交回给模型。"""
+        if cmd.verb != "click" or cmd.keys or cmd.button != "left" or not _NEXT.fullmatch((cmd.label or "").strip()) or not _ALL_NEXT.search(said):
+            return False
+        app, waited = ctx.frame.process_name, time.monotonic()
+        while most > 0 and not self.cancel.is_set() and not ctx.finished:
+            page = self.read_page(ctx.frame, fresh=True)
+            if page is None or ctx.frame.process_name != app:
+                return False
+            box = self.backend.front_box()
+            segs = [s for s in page.segs if box is None or box[0] <= s.center[0] < box[2] and box[1] <= s.center[1] < box[3]]
+            if any(_MINE_TO_SAY.search(s.text) for s in segs):
+                return False
+            hits = [s for s in segs if _NEXT.fullmatch(s.text.strip())]
+            if not hits and any(_BUSY.search(s.text) for s in segs) and time.monotonic() - waited < 60:
+                time.sleep(0.3)      # 正在装：等它
+                self.invalidate_frame()
+                ctx.frame, ctx.elements = self.observe()
+                continue
+            if len(hits) != 1:
+                return False
+            seg, before = hits[0], ctx.frame
+            n = len(ctx.rep.results)
+            ctx.handle(ActionCommand(verb="click", x=seg.center[0], y=seg.center[1], label=seg.text.strip(), source="model"))
+            new = ctx.rep.results[n:]
+            for r in new:
+                self.remember(history, f"{_told(r.command, None, ctx.elements)} → {r.status}{('：' + r.detail) if r.detail else ''}")
+            if not any(r.command.verb == "click" and r.status == "executed" for r in new):
+                return False
+            self._settle(ctx, new[-1].command, said)
+            ctx.frame, ctx.elements = self.observe()
+            how, _ = self.aimer.outcome(ctx.frame)
+            if how != "changed" and ctx.frame.window_title == before.window_title:
+                return False
+            most, waited = most - 1, time.monotonic()
+            if _LAST.match(seg.text.strip()):
+                now = self.read_page(ctx.frame, fresh=True)
+                return now is not None and not any(_NEXT.fullmatch(s.text.strip()) or _MINE_TO_SAY.search(s.text) for s in now.segs)
+        return False
+
     def _settle(self, ctx: "_Ctx", cmd: Optional[ActionCommand], text: str) -> str:
         """点完等结果出来再看：网页开得慢时，马上截图还是旧的，会以为没点中又点一次——结果开了两份，
         或者点在刚打开的播放器上把它停了。返回要告诉规划器的话。"""
@@ -2455,6 +2502,9 @@ class DesktopRunner:
                 break
             if said_so:
                 self.remember(history, said_so, NOTE_CHARS)
+            if (how == "changed" or decision.changed) and did and not ctx.round_failed and not self.retry and self._keep_next(ctx, did[-1], said, history):
+                rep.done = "一路点完了。"
+                break
             self._feedback(decision.changed or how == "changed")
             if decision.changed or how == "changed":      # 按钮变了个颜色、换了两个字，整张图看不出来，但它就是成了
                 no_change_streak = 0
