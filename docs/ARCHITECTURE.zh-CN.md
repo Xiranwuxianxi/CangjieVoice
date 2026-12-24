@@ -779,6 +779,7 @@ python bench/words.py 型号一 型号二
 | `desktop/spot.py` | 认出要按的按钮上写着什么：挡住误购买，念按钮名直接点，看加购凭据 |
 | `desktop/steps.py` | 把做过的一步写成几个字，给悬浮窗显示 |
 | `desktop/chat.py` | QQ、微信发消息：找人、核对名字、打字、核对发出去没有 |
+| `desktop/codebox.py` | 往代码框里写代码：整份换掉、读回来核对；认出整个网页、测试用例的框 |
 | `desktop/dropdown.py` | 选下拉框里的一项：点开、找、点中、核对 |
 | `desktop/office.py` | Word、Excel、PPT 里直接办事：听懂、下指令、读回核对 |
 | `desktop/com.py` | 调用 Office 操作接口的最小客户端，只用标准库 |

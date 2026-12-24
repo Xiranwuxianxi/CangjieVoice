@@ -148,6 +148,8 @@ class SafetyGate:
             return SafetyDecision("confirm", "L2", "输入内容含换行，可能直接提交/发送")
         if cmd.has_point and elements is not None and elements.hit_sensitive(cmd.x, cmd.y):
             return SafetyDecision("confirm", "L2", "目标位于敏感控件（密码框）区域")
+        if cmd.verb == "code":      # 只换代码框里的字，不提交、不运行；换之前先核对会不会冲掉他原来写的（见 runner._code）
+            return SafetyDecision("allow", "L4", "整份换掉代码框里的内容")
         if cmd.verb == "open" and cmd.text:
             t = cmd.text.strip()
             m = _URL_SCHEME.match(t)

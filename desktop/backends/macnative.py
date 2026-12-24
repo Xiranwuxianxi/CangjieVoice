@@ -17,6 +17,8 @@ import Quartz
 from AppKit import NSRunningApplication, NSScreen, NSWorkspace  # noqa: F401
 from Foundation import NSData, NSMutableData
 
+from .. import codebox
+
 # 这些名字第一次用到时才去系统里取，好几个线程同时取会出错（截屏、压图、读控件是同时做的）：先挨个取好
 for _name in ("CGColorSpaceCreateDeviceGray", "CGColorSpaceCreateDeviceRGB", "CGDataProviderCreateWithCFData", "CGImageCreate", "CGImageDestinationAddImage",
               "CGImageDestinationCreateWithData", "CGImageDestinationFinalize", "CGPointMake", "CGSizeMake", "CGWindowListCopyWindowInfo", "kCGImageAlphaNoneSkipLast",
@@ -613,6 +615,28 @@ def in_a_box() -> bool:
     return _text(attr(focused(), "AXRole")) in ("AXTextArea", "AXTextField", "AXComboBox", "AXSearchField")
 
 
+def focus_kind() -> str:
+    """光标在什么里面（见 backends/base.py）。网页里的看它的类名，类名常写在外面一两层上。"""
+    el = focused()
+    role = _text(attr(el, "AXRole")) if el is not None else ""
+    if secure_focus() or role in ("AXTextField", "AXComboBox", "AXSearchField"):
+        return "field"
+    if role == "AXWebArea":
+        return "page"
+    marks, up = _text(attr(el, "AXDescription")) if el is not None else "", el
+    for _ in range(4):
+        if up is None:
+            break
+        marks += " " + " ".join(str(c) for c in attr(up, "AXDOMClassList") or [])
+        up = attr(up, "AXParent")
+    if codebox.TERMINAL.search(marks):
+        return "field"
+    if codebox.EDITOR.search(marks) or codebox.NAMED.search(marks):
+        return "code"
+    err, all_names = AX.AXUIElementCopyAttributeNames(el, None) if el is not None else (1, None)
+    return "text" if role == "AXTextArea" and err == 0 and not any(str(n).startswith("AXDOM") for n in all_names or []) else ""
+
+
 def secure_focus() -> bool:
     el = focused()
     return el is not None and "AXSecureTextField" in (_text(attr(el, "AXSubrole")), _text(attr(el, "AXRole")))
@@ -651,33 +675,64 @@ def drop_last(text: str) -> Optional[bool]:
     return focused_value() == now[:-len(text)]
 
 
+class Clipboard:
+    """借剪贴板用一下，用完把他原来复制的东西原样放回去；中途他自己又复制了别的就不动。"""
+
+    def __init__(self, pb=None):
+        from AppKit import NSPasteboard
+        self.pb = pb if pb is not None else NSPasteboard.generalPasteboard()
+
+    def __enter__(self) -> "Clipboard":
+        from AppKit import NSPasteboardItem
+        self.kept = []
+        for it in self.pb.pasteboardItems() or []:
+            new = NSPasteboardItem.alloc().init()
+            for t in it.types() or []:
+                data = it.dataForType_(t)
+                if data is not None:
+                    new.setData_forType_(data, t)
+            self.kept.append(new)
+        self.mine = None      # 还没动过它
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self.mine is not None and self.pb.changeCount() == self.mine:
+            self.pb.clearContents()
+            if self.kept:
+                self.pb.writeObjects_(self.kept)
+
+    def put(self, text: str) -> bool:
+        from AppKit import NSPasteboardItem
+        item = NSPasteboardItem.alloc().init()
+        item.setString_forType_(text, "public.utf8-plain-text")
+        item.setString_forType_("", "org.nspasteboard.TransientType")      # 剪贴板历史一类的软件看到它就不记
+        self.pb.clearContents()
+        ok = bool(self.pb.writeObjects_([item]))
+        self.mine = self.pb.changeCount()
+        return ok
+
+    def mark(self) -> None:
+        self.was = self.pb.changeCount()
+
+    def got(self, most_s: float) -> Optional[str]:
+        end, s = time.monotonic() + most_s, None
+        while s is None and time.monotonic() < end:
+            time.sleep(0.02)
+            if self.pb.changeCount() != self.was:      # 先清空、再放上来，中间差一小会儿
+                s = self.pb.stringForType_("public.utf8-plain-text")
+        if self.pb.changeCount() == self.was:
+            return None
+        self.mine = self.pb.changeCount()
+        return str(s or "")
+
+
 def with_clipboard(text: str, paste) -> bool:
-    """借剪贴板贴一下，贴完把他原来复制的东西原样放回去；中途他自己又复制了别的就不动。"""
-    from AppKit import NSPasteboard, NSPasteboardItem
-    pb = NSPasteboard.generalPasteboard()
-    kept = []
-    for it in pb.pasteboardItems() or []:
-        new = NSPasteboardItem.alloc().init()
-        for t in it.types() or []:
-            data = it.dataForType_(t)
-            if data is not None:
-                new.setData_forType_(data, t)
-        kept.append(new)
-    item = NSPasteboardItem.alloc().init()
-    item.setString_forType_(text, "public.utf8-plain-text")
-    item.setString_forType_("", "org.nspasteboard.TransientType")      # 剪贴板历史一类的软件看到它就不记
-    pb.clearContents()
-    if not pb.writeObjects_([item]):
-        return False
-    mine = pb.changeCount()
-    try:
+    """借剪贴板贴一下。"""
+    with Clipboard() as clip:
+        if not clip.put(text):
+            return False
         paste()
         time.sleep(0.3)      # 有的软件收到按键后过一会儿才来取
-    finally:
-        if pb.changeCount() == mine:
-            pb.clearContents()
-            if kept:
-                pb.writeObjects_(kept)
     return True
 
 
