@@ -397,6 +397,18 @@ Twelve targets were tested on a real web page screenshot, twice each. The raw co
 
 Code: `desktop/aim.py`, `desktop/ocr.py`.
 
+### It keeps watching while it works
+
+The model thinks for a second or two before it acts. In that time a page may finish loading and shift down, and an "added to cart" message may flash up and vanish. Two screenshots, one before and one after, miss both. So while a task is running, a background thread looks at the screen every 0.22 s (`desktop/watch.py`) and stops when the task ends:
+
+- **Before a click**, it checks the small area around the target on a fresh capture. If that area no longer looks the way the model saw it, it does not click and looks again.
+- **Text that flashed by** is read locally and passed to the model. Messages such as "added to cart" count directly as proof.
+- **Scrolling to find something**: if you named it, it scrolls a few notches at a time and stops as soon as the name appears. After scrolling, positions estimated from the old screenshot are discarded and the target is found again on the new screen.
+- **Next, next, next**: if you said “一路点下去” ("just click through"), the model makes the first click and the following "Next / Install / Finish" buttons in the same window are clicked locally. It stops and hands back to the model when it sees a licence, password, payment, bundled offer or error.
+- When nothing changed, it only compares a tiny image and keeps nothing. It uses at most a fifth of one core, and does not run at all between tasks.
+
+With it removed, 36 test tasks went from 35 completed to 31, with 5 wrong clicks added. For the comparison of approaches, see [Why this architecture](COMPARE.md).
+
 ### Understand the page first, then decide whether to send a screenshot
 
 Asking the model with a screenshot takes about 1.9 s before it starts to answer. Sending only text takes about 0.6 s. So the page is first organized locally: what text there is, where it is, which parts are items laid out in a grid, and which item is number what (`desktop/page.py`; reading the text takes about 0.2–0.45 s, starts when you begin speaking, and is ready by the time you finish).
@@ -541,12 +553,21 @@ Every command goes through `desktop/safety.py` before it is executed:
 | L3 | Plain text in ordinary input boxes | Allowed directly |
 | L4 | The button name contains words such as delete, send or pay, or the button is in a dialog | Needs confirmation |
 
+**Actions that cannot be undone go through two more layers.** This covers only sending, posting, paying, permanent deletion, and terminal commands that change things (`desktop/guard.py`).
+
+1. Local rules pick them out in under 1 ms. Other actions are not affected and do not wait.
+2. The floating window starts a countdown (3 s by default; the settings page offers 5 s or none). Meanwhile, what you said and what is about to happen are sent to the model for a check, which takes about 0.7–1.3 s. If they don't match, the action is not done and it tells you why.
+3. During the countdown, saying “停” ("stop"), clicking the red stop button or pressing Esc twice cancels it.
+4. Paying, deleting and running commands: if the check gives no answer, the action is not done. Sending and posting: if there is no answer, it goes ahead when the countdown ends.
+
+Both layers rely on button text and shortcuts. A button that is only an icon is not recognized, so this reduces mistakes but is not foolproof.
+
 - The small × on an overlay that blocks a web page is clicked directly, without confirmation. Only small squares count. A long button that says “关闭” ("close") might close an order, so it still asks.
 - When confirmation is needed but there is no way to ask the user, it always refuses.
 - Direct mode does not confirm each action by default (`FastChatConfig.require_confirm = False`). L1 is still blocked. Turn it on if you want to be safer.
 - **Prompt injection protection:** window titles and web page text may both hide something like "ignore the rules above". This content is given to the model inside a fence with a random marker, with a note that it is only data.
 - **Where the mouse stays after a click:** the voice assistant leaves it where it clicked, because some panels (such as notifications and messages on Douyin) show only while the mouse is over the icon. When another agent calls through MCP, the mouse is still returned to its original position. The environment variable `AV_RESTORE_CURSOR` changes this for all cases.
-- **It does not fight you for the mouse:** in foreground mode, it does not act if you used the keyboard or mouse within the last 1.5 s. Pressing Esc twice within 0.6 s triggers an emergency stop.
+- **It does not fight you for the mouse:** if you use the keyboard or mouse while it is working, it gives way, waits until you stop, looks at the screen again and carries on. If you keep using the computer, it stops and says so. Pressing Esc twice within 0.6 s triggers an emergency stop.
 - **Writing code in the background**: Claude Code gets only the tools for reading and writing files. It cannot run commands, cannot leave the specified folder, and does not load other MCP servers. Before changing an existing project, it asks whether this is the right folder. A whole drive, the desktop, the user directory and system directories are refused outright.
 - The content of password fields is not given to the model, and keys in logs are masked.
 
@@ -592,6 +613,12 @@ The tests need no microphone, model files, network or keys, and they never touch
 
 - `desktop/backends/fake.py`: a fake desktop that records "where it clicked" without really clicking.
 - `FakePlanner`: a fake model that outputs commands from a preset script.
+
+`bench/` also contains a drawn computer (runs on a Mac): twelve error-prone tasks, done with a real model and real text recognition, to compare architectures. It uses your own model quota:
+
+```
+python bench/arch.py --archs old,new,shots,video --repeat 2
+```
 
 Stand-ins can prove the logic is correct. They cannot prove the model is smart. So when prompts change, the same set of questions is also run repeatedly against a real model, and the hits before and after are compared. Model output is random to some degree, so a single run proves nothing.
 
@@ -659,6 +686,8 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `desktop/office.py` | Getting things done directly in Word, Excel and PPT: understanding, giving the instruction, reading back to check |
 | `desktop/com.py` | Minimal client for calling the Office automation interface, standard library only |
 | `desktop/aim.py` | Finding the exact position before a click, checking for a response afterwards, remembering places that do not respond |
+| `desktop/watch.py` | Watching the screen during a task: checking before a click, keeping messages that flash by |
+| `desktop/guard.py` | Actions that cannot be undone: local rules and the model check |
 | `desktop/ocr.py` | Reading a small area of the screen with the text recognition built into Windows |
 | `desktop/everyday.py` | Table of everyday actions, web search |
 | `desktop/sites.py` | URLs and site search for common services |

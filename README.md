@@ -38,7 +38,8 @@ It keeps to a few rules:
 
 - **If it didn't work, it says so.** It looks at the screen again after acting. If it can't see the result, it doesn't say "done".
 - **It asks only when unsure, and offers choices.** "There's Wang Wei (王伟) and Wang Wei (王薇). Which one?", never just "I didn't catch that".
-- **Saying it is agreeing to it.** Sending messages and deleting things are not confirmed again. Only a few things make it stop and ask: paying, shutting down or restarting, emptying the recycle bin, force-quitting a program and turning off Wi-Fi. You always type passwords and verification codes yourself.
+- **Saying it is agreeing to it.** It does not keep asking. Before something that cannot be undone (sending, posting, paying, permanent deletion), it checks once more and counts down 3 seconds; say “停” (stop) and it won't do it. You can change the seconds in the settings. It asks first before paying, shutting down or restarting, emptying the recycle bin, force-quitting a program or turning off Wi-Fi. You always type passwords and verification codes yourself.
+- **It gives way when you touch the mouse.** Once you stop, it looks at the screen again and carries on.
 - **It minds its own business.** A small model on your computer (about 1–2 ms per sentence) decides whether you were asking the computer to do something. If not, nothing is sent anywhere and it says nothing. To ask it a question, start with “电脑” (computer): “电脑，明天天气怎么样”.
 - **You can stop it at any time.** Say “停” (stop), or press Esc twice within 0.6 seconds.
 
@@ -66,6 +67,8 @@ flowchart LR
 | Interfaces it hasn't seen | Sends the screen to the vision model | 2–4 s per look; median about 5 s over 49 everyday requests |
 
 The figures for messaging and for the 49 everyday requests come from simulated interfaces, not real software. In a log of one full day of real use, the median of 262 responses was 3.7 s. The slowest tenth took more than 16 s, mostly tasks that meant searching step by step through unfamiliar web pages.
+
+For why it is built this way, with measurements before and after, see [Why this architecture](docs/COMPARE.md).
 
 **When the model stalls, another one answers.** A hosted model that usually replies in a second sometimes hangs for ten or more. After about twice the usual wait, the same question also goes to a second vision model from the same provider, and whichever replies first is used. The backup is found and tested automatically with the same key. This costs an extra request only when the first one is late.
 
@@ -191,7 +194,7 @@ Does it keep mishearing a name or a technical term? It learns:
 - Telling requests from chatter is a judgement and will sometimes be wrong. On 350 made-up test sentences it missed 6% of requests and reacted to 1.5% of chatter; there are no figures for real conversations yet.
 - The Mac version is new. Opening apps, windows, typing and clicking were tried on one Mac; Office, browsers and chat apps have not been checked systematically there.
 - In unfamiliar software it relies on the model to look and click, so it won't succeed every time.
-- It stops to ask before paying. That depends on instructions to the model plus a check against clicking "buy" by mistake; it is not a watertight block. Don't let it handle large payments.
+- It stops to ask before paying, with two checks and a countdown on top. These go by the text on buttons, so they are not a watertight block. Don't let it handle large payments.
 - English words inside Chinese sentences are sometimes misheard.
 - It only sees the main display, not additional monitors.
 - The floating window doesn't appear in your screenshots or screen recordings. This is deliberate: otherwise it would block the model's view.
