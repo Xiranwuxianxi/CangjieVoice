@@ -142,6 +142,16 @@ def close():
         subprocess.run(cmd, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def kept(data, mark=False):
+    """登记过的声音：更新、卸载都不许动。mark：先放一个文件当记号。"""
+    f = data / "voices" / "keep.txt"
+    if mark:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("留着", "utf-8")
+    elif not f.is_file():
+        sys.exit("登记过的声音没留住，没问过人")
+
+
 if sys.argv[1] == "old":
     make_old(Path(sys.argv[2]))
     sys.exit()
@@ -150,7 +160,8 @@ if sys.argv[1] == "gone":
     until("程序删干净了", lambda: not (app / "app" / "server.py").exists() and not (app / "python").exists(), 60)
     if not any((data / "models").iterdir()):
         sys.exit("卸载把语音模型也删了，没问过人")
-    print("设置和语音模型还在")
+    kept(data)
+    print("设置、登记过的声音和语音模型还在")
     sys.exit()
 if get("/state") is not None:
     sys.exit("8765 端口已经有服务在跑，测不出来")
@@ -163,7 +174,7 @@ site = Downloads()
 quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 app = subprocess.Popen([str(exe)], env={**os.environ, "AV_MODEL_BASE": "http://127.0.0.1:8798"}, **quiet)
 until("引导窗口出来了", guide_window, 90)
-wait("服务起来了", "/api/setup", lambda d: "models" in d, 90, app)
+data = Path(wait("服务起来了", "/api/setup", lambda d: "folder" in d["models"], 90, app)["models"]["folder"]).parent
 print("断网时说的是：", wait("说清楚了卡在哪", "/api/setup", lambda d: d["models"]["error"], 180, app)["models"]["error"])
 again = subprocess.Popen([str(exe)], **quiet)      # 没反应就又点了一次图标
 try:
@@ -178,6 +189,7 @@ wait("语音模型下好了", "/api/setup", lambda d: d["models"]["ready"], 600,
 print(wait("语音服务就绪", "/health", lambda d: d.get("ok"), 180, app))
 wait("没点什么，自己就准备好了", "/state", lambda d: d.get("state") not in (None, "setup") and not d.get("muted"), 60, app)
 print("状态", get("/state"))
+kept(data, mark=True)
 
 post("/api/update", {"action": "check"})
 print("更新前", wait("新版本下载好了", "/api/update", lambda d: d["ready"] or d["error"], 300, app))
@@ -201,5 +213,6 @@ print(f"新的换上了：{time.time() - t0:.0f} 秒", flush=True)
 print(wait("新版本自己打开了", "/health", lambda d: d.get("ok"), 180, None))
 now = get("/api/update")
 print("更新后", now)
+kept(data)
 if (now or {}).get("version") != version:
     sys.exit(f"换上了，可是版本号不是 {version}")

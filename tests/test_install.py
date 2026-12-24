@@ -440,6 +440,9 @@ class WindowsInstallerTests(unittest.TestCase):
         ask, wipe = self.TEXT.index("$(Wipe)\" /SD IDNO IDNO keep"), self.TEXT.index('RMDir /r "$LOCALAPPDATA\\AgentVoice"')
         self.assertLess(ask, wipe)
         self.assertIn("MB_DEFBUTTON2", self.TEXT)      # 随手按回车是留着
+        self.assertEqual(1, self.TEXT.count('"$LOCALAPPDATA\\AgentVoice"'))      # 装和更新都不碰：模型、整理好的那份、登记过的声音全在里面
+        for word in ("登记过的声音", "enrolled voices"):
+            self.assertIn(word, self.TEXT)
 
 
 class StartingPageTests(unittest.TestCase):

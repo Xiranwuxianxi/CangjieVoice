@@ -40,8 +40,8 @@ LangString GetView ${LANG_SIMPCHINESE} "这台电脑少一个微软的组件（W
 LangString GetView ${LANG_ENGLISH} "Installing a Microsoft component this computer lacks (WebView2). This needs the internet and takes about a minute..."
 LangString Failed ${LANG_SIMPCHINESE} "没有装上：可能磁盘满了，或者有程序占着旧文件。原来的版本还在，可以重启电脑后再装一次。"
 LangString Failed ${LANG_ENGLISH} "Installation failed: the disk may be full, or another program is using the old files. The previous version is still there. Restart the computer and try again."
-LangString Wipe ${LANG_SIMPCHINESE} "程序已经卸载。$\r$\n$\r$\n设置、密钥、对话记录和下载的语音模型，也一起删掉吗？删了找不回来。$\r$\n$\r$\n以后还想用，就点“否”，留着。"
-LangString Wipe ${LANG_ENGLISH} "The program was removed.$\r$\n$\r$\nAlso delete its settings, API key, conversation history and downloaded speech models? They cannot be recovered.$\r$\n$\r$\nIf you may use it again, choose No to keep them."
+LangString Wipe ${LANG_SIMPCHINESE} "程序已经卸载。$\r$\n$\r$\n设置、密钥、对话记录、登记过的声音和下载的语音模型，也一起删掉吗？删了找不回来。$\r$\n$\r$\n以后还想用，就点“否”，留着。"
+LangString Wipe ${LANG_ENGLISH} "The program was removed.$\r$\n$\r$\nAlso delete its settings, API key, conversation history, enrolled voices and downloaded speech models? They cannot be recovered.$\r$\n$\r$\nIf you may use it again, choose No to keep them."
 
 !macro Close
   ; 只关自己：不能带 /T，用语音打开的窗口也算它的子进程，会跟着没掉
