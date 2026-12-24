@@ -639,8 +639,11 @@ class TestServerSmartAck(unittest.TestCase):
         texts = []
         for _ in range(4):
             self.svc._arm_think_ack("opencode", "帮我看看内存为什么占满了")
-            time.sleep(0.3)
-            texts += [e["text"] for e in self.backchannels(q)]
+            got, end = [], time.monotonic() + 3      # 等到它出声为止：机器忙时晚一点也算
+            while not got and time.monotonic() < end:
+                time.sleep(0.02)
+                got = [e["text"] for e in self.backchannels(q)]
+            texts += got
         self.assertEqual(len(texts), 4)
         self.assertTrue(all(a != b for a, b in zip(texts, texts[1:])))
         self.assertFalse(any("我看一下" in x or "我想一下" in x for x in texts))
