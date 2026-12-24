@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import struct
 from pathlib import Path
@@ -281,7 +282,7 @@ def ensure_vocab(model_dir: Path) -> Path:
     vocab = Path(model_dir) / "bpe.vocab"
     if not vocab.is_file() or not vocab.stat().st_size:
         pieces = read_pieces((Path(model_dir) / "bpe.model").read_bytes())
-        tmp = vocab.with_suffix(".tmp")
+        tmp = vocab.with_suffix(f".{os.getpid()}.tmp")      # 两份同时启动时别抢同一个临时文件
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write("".join(f"{p}\t{s}\n" for p, s in pieces))
         tmp.replace(vocab)

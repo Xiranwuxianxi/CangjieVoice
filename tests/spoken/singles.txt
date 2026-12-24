@@ -1,0 +1,670 @@
+# 类别|前台|说的话|该怎么办（ / 隔开，任意一个对上就行；正则）  M=交给模型或聊天也行  N=绝不能动手  @win/@mac 开头只在那边测
+# ==== app 打开、关掉软件
+app|none|嗯那个帮我把微信打开一下呗|open:微信
+app|none|微信给我开开|open:微信 / M
+app|none|麻烦你开一下那个计算器|open:.*计算器
+app|none|能不能帮我打开一下网易云啊|open:网易云
+app|none|我想用一下Excel|open:Excel
+app|none|就是那个剪映帮我打开|open:剪映
+app|none|快点打开微信啊|open:微信
+app|none|打开微信打开微信|open:微信$
+app|none|哎打开一下钉钉|open:钉钉
+app|none|那个谁打开QQ|open:QQ / M
+app|none|开微信|open:微信
+app|none|启动下PPT|open:PPT
+app|none|请帮我启动一下腾讯会议好吗|open:腾讯会议
+app|none|帮忙开个浏览器|open:浏览器
+app|none|把那个计算器给我调出来|open:.*计算器 / M
+app|none|我现在要用Word了|open:Word
+app|none|给我来个记事本|open:记事本
+app|none|打开微信行不行|open:微信 / M
+app|none|你把QQ音乐开一下|open:QQ音乐
+app|none|打开以下微信|open:微信 / M
+app|none|打开威信|open:微信 / M
+app|none|打开计算起|open:.*计算 / M
+app|none|打开网一云|open:网易云 / M
+app|none|打开记事本儿|open:记事本
+app|none|打开一下那个写代码的VS Code|open:VS ?Code / M
+app|web|切到微信去|open:微信 / win:go 微信
+app|web|回到微信|open:微信 / win:go 微信
+app|word|切换到浏览器那边|open:浏览器 / win:go
+app|wechat|切回浏览器|open:浏览器 / win:go
+app|web|微信在哪儿帮我调出来|open:微信 / win:go 微信 / M
+app|web|把微信调到前面来|open:微信 / win:go 微信
+app|web|帮我把微信关了吧|win:(?:close|quit) 微信
+app|web|微信关一下|win:(?:close|quit) 微信
+app|web|嗯把那个微信给我关掉|win:(?:close|quit) 微信
+app|web|麻烦退出一下微信|win:quit 微信
+app|word|微信退了吧|win:quit 微信 / M
+app|word|不用微信了关掉吧|win:(?:close|quit) 微信 / M
+app|word|把微信关了把Word留着|win:(?:close|quit) 微信$ / M
+app|word|关闭一下微信这个软件|win:(?:close|quit) 微信
+app|web|别关微信|N
+app|web|先别把微信关掉|N
+app|web|微信不要关|N
+app|web|我没让你关微信|N
+app|web|微信怎么自己关了|N
+app|none|打开微信是不是很慢|N
+app|none|打开微信要多久|N / open:微信$
+app|none|强制把剪映关掉|ask:kill
+app|none|把剪映给我强制退出一下|ask:kill
+app|none|剪映卡死了强制关闭它|ask:kill / M
+app|none|打开B站的网页|open:.*B站 / open:https
+app|none|用浏览器打开一下知乎|open:知乎
+app|none|去淘宝看看|open:淘宝 / M
+app|none|我想上小红书看看|open:小红书
+app|none|上一下B站|open:B站 / M
+app|none|想刷会儿抖音|open:抖音 / M
+app|none|开抖音|open:抖音
+app|none|把知乎给我打开|open:知乎
+app|none|淘宝打开看看|open:淘宝
+app|none|打开网页版的微信|open:.*微信
+app|none|打开一下系统设置吧|open:系统设置 / pc:page / open:设置
+app|none|帮我进一下蓝牙设置|pc:page 蓝牙
+app|none|我想改一下声音设置|pc:page 声音 / M
+app|none|去打印机设置那里|pc:page 打印机 / M
+app|none|壁纸我想换一张|pc:page 壁纸 / M
+app|none|给我换张壁纸呗|pc:page 壁纸
+# ==== window 窗口和标签页
+window|word|嗯把这个窗口最小化一下|win:minimize 论文
+window|word|这个窗口给我缩小到任务栏|win:minimize 论文 / M
+window|word|窗口最大化|win:maximize 论文 / key:
+window|word|麻烦把当前这个窗口放到最大|win:maximize 论文
+window|word|把它最小化|win:minimize 论文
+window|word|这个收起来|win:minimize 论文
+window|word|把窗口往左边放|win:left 论文 / M
+window|word|窗口给我挪到右边去|win:right 论文
+window|word|窗口放中间|win:center 论文
+window|word|窗口居中一下吧|win:center 论文
+window|word|把窗口弄大点儿|win:bigger 论文
+window|word|窗口再小一点|win:smaller 论文 / M
+window|word|窗口有点小|win:bigger 论文 / M
+window|word|这个窗口全屏一下|win:fullscreen 论文
+window|word|把这个窗口丢到另一个屏幕上|win:screen 论文 / M
+window|word|窗口移到第二个显示器|win:screen 论文
+window|word|微信最小化一下|win:minimize 微信
+window|word|把微信收起来|win:minimize 微信
+window|word|把微信藏起来别让人看见|win:minimize 微信 / M
+window|word|微信放右边|win:right 微信
+window|word|帮我把微信放左边Word放右边|win:right 论文.*win:left 微信
+window|word|分个屏|win:right.*win:left
+window|word|帮我分屏一下|win:right.*win:left
+window|word|这两个窗口左右并排|win:right.*win:left / M
+window|word|其他窗口都给我收起来|win:minimize 微信
+window|word|别的窗口全都最小化|win:minimize 微信
+window|word|只留这个窗口就行|win:minimize 微信
+window|word|把除了这个以外的窗口都收了|win:minimize 微信 / M
+window|word|回桌面|key:win\+d / key:f11
+window|word|我要看桌面|key:win\+d / key:f11
+window|word|所有窗口都收起来|key:win\+d / key:f11
+window|word|现在都开了哪些窗口|say:开着
+window|word|我现在开着什么窗口呢|say:开着
+window|word|把这个窗口关掉|win:close 论文
+window|word|这个窗口关了吧|win:close 论文
+window|word|关掉当前窗口|win:close 论文
+window|word|别关窗口|N
+window|word|这个窗口先别关|N
+window|word|不是让你关窗口|N
+window|word|窗口关不掉怎么办|N
+window|web|这个标签页关了吧|key:ctrl\+w / tab:close
+window|web|嗯把这个网页给我关掉|key:ctrl\+w / tab:close
+window|web|关掉当前的标签页|key:ctrl\+w / tab:close
+window|web|叉掉这个页面|key:ctrl\+w / tab:close / M
+window|web|新开个标签页|key:ctrl\+t
+window|web|再来一个新标签页|key:ctrl\+t / M
+window|web|帮我开一个新的标签页吧|key:ctrl\+t
+window|web|切到第一个标签页|say:已经在 / tab:go
+window|web|刚刚不小心关的那个网页给我打开|key:ctrl\+shift\+t
+window|web|把刚关掉的标签页恢复一下|key:ctrl\+shift\+t
+window|web|别关这个网页|N
+window|web|这个网页别关啊|N
+window|web|返回一下|key:alt\+left
+window|web|退回上一页|key:alt\+left / M
+window|web|回到刚才那个页面|key:alt\+left / M
+window|web|网页刷新下|key:f5
+window|web|重新加载一下这个页面|key:f5
+window|web|这个网页存个书签|key:ctrl\+d / M
+window|web|帮我收藏一下这个网页|key:ctrl\+d
+window|web|网址复制一下|key:ctrl\+l
+window|web|页面放大点|key:ctrl\+=
+window|web|字太小了放大一点|key:ctrl\+= / M
+window|web|往下拉一点|key:scroll down
+window|web|再往下翻翻|key:scroll down
+window|web|继续往下|key:scroll down / M
+window|web|拉到最底下|key:ctrl\+end
+window|web|一直拉到底|key:ctrl\+end / M
+window|web|回到顶上|key:ctrl\+home / M
+window|web|翻到最上面去|key:ctrl\+home
+# ==== level 音量和亮度
+level|none|电脑声音调小点儿|pc:volume-by -12
+level|none|把电脑声音弄大一点|pc:volume-by 12
+level|none|电脑声音开大点|pc:volume-by 12
+level|none|电脑音量给我调到三十|pc:volume 30
+level|none|电脑的音量调成百分之二十|pc:volume 20
+level|none|把系统音量设成八十|pc:volume 80
+level|none|电脑声音太大了|pc:volume-by -12
+level|none|电脑声音有点大|pc:volume-by -12
+level|none|电脑声音太小了听不见|pc:volume-by 12 / M
+level|none|电脑音量拉满|pc:volume 100
+level|none|电脑音量开到最大|pc:volume 100
+level|none|电脑音量调一半|pc:volume 50
+level|none|电脑别出声了|pc:mute True / M
+level|none|把电脑静音|pc:mute True
+level|none|给电脑静个音|pc:mute True / M
+level|none|电脑静音关掉|pc:mute False
+level|none|电脑取消静音吧|pc:mute False
+level|none|取消一下静音|pc:mute False / vol:
+level|none|声音大点|vol:volume_up
+level|none|你声音小一点|vol:volume_down
+level|none|你说话声音太小了|vol:volume_up
+level|none|你小点声|vol:volume_down
+level|none|你声音能不能再大一点|vol:volume_up
+level|none|音量调到百分之六十|vol:volume 0.6
+level|none|你先别说话|vol:.*0 / M / say:
+level|none|屏幕调亮一点|pc:brightness-by 20
+level|none|屏幕给我弄暗点|pc:brightness-by -20
+level|none|屏幕太暗了|pc:brightness-by 20
+level|none|屏幕有点暗|pc:brightness-by 20
+level|none|屏幕有点亮|pc:brightness-by -20
+level|none|屏幕太亮了眼睛疼|pc:brightness-by -20 / M
+level|none|屏幕太刺眼了|pc:brightness-by -20
+level|none|把亮度降一点|pc:brightness-by -20
+level|none|亮度降低一点|pc:brightness-by -20
+level|none|亮度提高一点|pc:brightness-by 20
+level|none|亮度加一点|pc:brightness-by 20 / M
+level|none|亮度调高一些|pc:brightness-by 20
+level|none|把屏幕亮度调到百分之七十|pc:brightness 70
+level|none|亮度给我拉到最高|pc:brightness 100
+level|none|亮度开最大|pc:brightness 100
+level|none|亮度调到四十吧|pc:brightness 40
+level|none|量度调到五十|pc:brightness 50 / M
+level|none|电脑音量现在多少|pc:volume\?
+level|none|电脑声音降低一点|pc:volume-by -12
+level|none|电脑声音减小一点|pc:volume-by -12
+level|none|电脑声音往下调一点|pc:volume-by -12 / M
+level|none|系统声音调低点|pc:volume-by -12
+level|none|别把声音调那么大|M / vol:volume_down
+level|none|声音别动|N
+# ==== system 电脑本身
+system|none|我要关机了|ask:|say:要关机
+system|none|帮我把电脑关了吧|say:要关机
+system|none|电脑关一下机|say:要关机 / M
+system|none|关一下机|say:要关机
+system|none|把电脑重启一下|say:要重启
+system|none|电脑重新启动一下吧|say:要重启
+system|none|帮我锁一下屏|power:lock
+system|none|锁个屏|power:lock
+system|none|把电脑锁上|power:lock
+system|none|电脑睡觉吧|power:sleep / M
+system|none|让电脑休眠|power:sleep
+system|none|过一个小时帮我关机|ask:later
+system|none|一个半小时之后自动关机|ask:later
+system|none|今晚十二点关机|ask:later
+system|none|晚上十一点帮我把电脑关了|ask:later
+system|none|半个小时后把电脑关掉|ask:later
+system|none|定时关机不要了|pc:later-off
+system|none|把刚才的定时关机取消了|pc:later-off
+system|none|别关机|power:cancel / N
+system|none|不要关机|power:cancel / N
+system|none|电脑别关机|power:cancel / N
+system|none|我先不关机|N
+system|none|关机要多久|N
+system|none|昨天电脑自己关机了|N
+system|none|怎么设置定时关机|N
+system|none|重启一下能好吗|N
+system|none|打开深色模式吧|pc:dark True
+system|none|换成深色的|pc:dark True / M
+system|none|帮我切换到夜间模式|pc:dark True
+system|none|浅色模式给我换回来|pc:dark False / M
+system|none|关掉深色模式|pc:dark False
+system|none|蓝牙开一下|pc:bluetooth True
+system|none|帮我把蓝牙关了|pc:bluetooth False
+system|none|打开一下WiFi|pc:wifi True
+system|none|把无线网关掉|ask:wifi
+system|none|回收站清一下|ask:empty-bin
+system|none|把垃圾桶倒了|ask:empty-bin / M
+system|none|帮我清空一下回收站吧|ask:empty-bin
+system|none|回收站里有什么|N / pc:list / open:回收站
+system|none|别清空回收站|N
+system|none|别让屏幕黑了|pc:awake
+system|none|接下来一个小时别锁屏|pc:awake
+system|none|屏幕一直亮着|pc:awake
+system|none|把显示器关一下|pc:screen-off
+system|none|桌面图标给我藏起来|pc:icons False
+system|none|鼠标太慢了|pc:mouse-speed 1
+system|none|鼠标调快点|pc:mouse-speed 1
+system|none|打开免打扰|pc:dnd True
+system|none|开一下勿扰|pc:dnd True
+system|none|把省电模式打开|pc:lowpower True
+system|none|声音换到耳机上|pc:output 耳机 / key:
+system|none|切到音箱播放|pc:output
+system|none|连一下我的耳机|pc:link
+system|none|把U盘弹出来|pc:eject
+system|none|安全弹出一下U盘|pc:eject
+system|none|截个图|key:
+system|none|帮我截一下屏|key:
+system|none|帮我截个屏呗|key:
+system|none|几点啦现在|pc:time
+system|none|现在是几点钟了|pc:time
+system|none|啥时候了现在几点|pc:time / M
+system|none|今儿星期几|pc:date / say: / M
+system|none|今天是几月几号来着|pc:date
+system|none|电脑还有多少电啊|pc:battery
+system|none|电量还剩多少|pc:battery
+system|none|电池还够用吗|pc:battery / M
+system|none|C盘还有多大地方|pc:disk C
+system|none|硬盘还剩多少|pc:disk
+system|none|电脑怎么这么慢|pc:load
+system|none|内存占了多少|pc:load
+system|none|网是不是断了|pc:net / M
+system|none|有没有网|pc:net / M
+system|none|电脑开了多久了|pc:uptime
+system|none|我的IP是啥|pc:ip
+system|none|这电脑什么配置|pc:specs
+system|none|剪贴板里是什么|pc:clip
+system|none|我刚才复制了什么|pc:clip
+system|none|给我生成一个十二位的密码|pc:password 12
+# ==== files 文件和文件夹
+files|none|在桌面上给我建一个叫旅行计划的文件夹|pc:mkdir \('桌面', '旅行计划'\)
+files|none|桌面新建个文件夹名字叫发票|pc:mkdir \('桌面', '发票'\)
+files|none|帮我在桌面建一个发票文件夹|pc:mkdir \('桌面', '发票'\)
+files|none|嗯在桌面上建个文件夹吧叫周报|pc:mkdir \('桌面', '周报'\)
+files|none|在下载里新建一个文件夹叫软件|pc:mkdir \('下载', '软件'\)
+files|none|桌面上来个新文件夹|pc:mkdir / M
+files|none|桌面建个txt|pc:newfile
+files|none|刚下载的那个文件打开一下|pc:open \('recent',\)
+files|none|打开我刚刚下载的文件|pc:open \('recent',\)
+files|none|看一下刚才截的图|pc:open \('shot',\)
+files|none|把刚才的截图打开|pc:open \('shot',\)
+files|files|把这个文件挪到桌面上去|pc:move \('this', '桌面'\)
+files|files|这个文件帮我移到文档里|pc:move \('this', '文档'\)
+files|files|这个复制一份到桌面|pc:copy \('this', '桌面'\)
+files|files|这个文件改名叫最终版|pc:rename \('this', '最终版'\)
+files|files|把这个文件名改成期末总结|pc:rename \('this', '期末总结'\)
+files|files|给这个文件改个名叫合同|pc:rename \('this', '合同'\)
+files|files|这个文件名字改为合同二|pc:rename \('this', '合同二'\)
+files|files|把这个压缩一下|pc:zip
+files|files|这几个文件打个包|pc:zip
+files|files|把这个压缩包解压了|pc:unzip
+files|files|解压到这里|M / pc:unzip
+files|files|这个文件不要了删掉|pc:trash / M
+files|files|把这个文件删了吧|pc:trash
+files|files|把选中的都删掉|pc:trash
+files|files|别删这个文件|N
+files|files|这个文件先别删|N
+files|files|不要把这个文件删掉|N
+files|files|这个文件能不能删|N
+files|files|删了这个文件会怎么样|N
+files|files|这个文件我昨天删了|N
+files|files|这个文件多大啊|pc:size
+files|files|复制一下这个文件的路径|pc:path
+files|files|这里面一共有多少个文件|pc:list
+files|files|回上一级|key:alt\+up
+files|files|返回上一层文件夹|key:alt\+up / key:alt\+left
+files|files|新建一个文件夹叫作业|pc:mkdir \('', '作业'\)
+files|files|这里建个文件夹叫作业|pc:mkdir \('', '作业'\)
+files|none|桌面太乱了帮我整理一下|ask:tidy
+files|none|帮我收拾收拾桌面|ask:tidy
+files|none|整理下桌面|ask:tidy
+files|none|把桌面整理整理|ask:tidy
+files|none|把下载文件夹整理一下|ask:tidy
+files|none|桌面上的图片都删了|ask:trash-kind
+files|none|把下载里的安装包全删掉|ask:trash-kind
+files|none|把桌面的照片都挪到图片里|pc:move-kind
+files|none|桌面上都有啥|pc:list
+files|none|看下载里面有什么东西|pc:list
+files|none|哪个文件最占地方|pc:biggest
+files|none|找找最大的文件|pc:biggest
+files|none|刚才删的帮我恢复一下|pc:undo
+files|none|把刚删的文件找回来|pc:undo
+files|none|刚才整理的撤回来|pc:undo
+files|none|打开D盘|@win file:D / @mac say:D 盘
+files|none|帮我开一下E盘的考研资料|@win file:E.*考研资料 / @mac file:.*考研资料
+files|none|打开考研资料那个文件夹|file:.*考研资料
+files|none|找一下我的毕业论文|file:.*毕业论文
+files|none|我的简历在哪帮我找找|file:.*简历 / M
+files|none|简历打开一下|file:.*简历 / M
+files|none|打开毕业论文看看|file:.*毕业论文
+files|none|把会议纪要打开|file:.*会议纪要 / M
+files|none|打开欧匹西文件夹|M / say: / file:
+files|none|打开下载|open:下载 / file: / pc:
+files|none|打开我的下载文件夹|open:.*下载 / file:
+files|none|打开桌面文件夹|open:桌面 / file: / key:
+# ==== notes 记事
+notes|none|帮我开个记事本我要记点东西|open:记事本
+notes|none|给我新建一个记事本吧|open:记事本
+notes|none|打开备忘录|open:备忘录
+notes|none|开个便签|open:便签
+notes|none|我想记点东西|open: / M
+notes|none|新开一个记事本|open:记事本
+notes|none|打开记事本写今天开会讨论了预算|open:记事本.*type:今天开会讨论了预算 / M
+notes|none|打开记事本输入你好世界|open:记事本.*type:你好世界 / M
+notes|none|记事本打开|open:记事本
+notes|note|保存一下吧|key:ctrl\+s
+notes|note|新建一份|key:ctrl\+n
+notes|none|我的笔记本电脑坏了|N
+# ==== edit 打字和编辑
+edit|web|输入框里打上周杰伦|type:周杰伦$ / M
+edit|note|帮我输入明天下午三点开会|type:明天下午三点开会$
+edit|note|写上收到谢谢|type:收到谢谢$
+edit|note|嗯输入一下我到家了|type:我到家了$
+edit|note|打字我马上到|type:我马上到$
+edit|note|麻烦你帮我写上请查收附件|type:请查收附件$
+edit|note|删掉两个字|key:backspace
+edit|note|往回删五个字|key:backspace
+edit|note|把这行删了|key:end|key:shift\+home
+edit|note|删掉这一行吧|key:shift\+home
+edit|note|删一个字|key:backspace
+edit|note|删掉最后三个字|key:backspace
+edit|note|加一个句号|type:。
+edit|note|来个问号|type:？
+edit|note|打个感叹号|type:！
+edit|note|加上逗号|type:，
+edit|note|换个行|key:(?:shift\+)?enter
+edit|note|换一行|key:(?:shift\+)?enter
+edit|note|另起一行吧|key:(?:shift\+)?enter
+edit|note|空一行|key:enter
+edit|note|全部选中|key:ctrl\+a
+edit|note|全选复制|key:ctrl\+a.*key:ctrl\+c
+edit|note|帮我复制一下|key:ctrl\+c
+edit|note|粘贴过来|key:ctrl\+v / M
+edit|note|粘贴到这里|key:ctrl\+v / M
+edit|note|撤回|key:ctrl\+z / M
+edit|note|撤销刚才的操作|key:ctrl\+z / M
+edit|note|撤销一步|key:ctrl\+z
+edit|note|写错了撤销|key:ctrl\+z / M
+edit|note|光标移到最后|key:ctrl\+end
+edit|note|光标往右走三格|key:right
+edit|note|插入一下今天的日期|type:\d+年
+edit|note|按一下回车|key:enter
+edit|note|回车|key:enter / M
+edit|note|按下删除键|key:(?:backspace|delete)
+edit|note|按Control加S|key:ctrl\+s
+edit|note|把我刚写的都删掉|M
+edit|note|全部清空|M
+edit|note|别删|N
+edit|note|我写的字怎么删|N
+edit|note|写得不错|N
+edit|note|输入法怎么切换|N
+edit|note|输入有点慢|N
+edit|web|写入速度太慢了|N
+edit|web|输入密码的时候没反应|N
+edit|web|输入法换成英文|key: / M
+edit|web|打字好累啊|N
+edit|web|打字太慢了|N
+edit|web|写上去的东西没了|N
+edit|web|改成中文版的|M
+edit|web|替换成功了吗|N
+edit|web|清空一下|key:ctrl\+a / M
+edit|web|全部删掉|key:ctrl\+a / M
+edit|word|标题加粗一下|key:ctrl\+b / office:bold
+edit|word|把这几个字加粗|key:ctrl\+b / office:bold
+edit|word|这段居中吧|key:ctrl\+e / office:align
+edit|word|字再大一点|key:ctrl\+\] / office: / M
+edit|word|字体给我换成楷体|office:font / M
+edit|word|字号调成四号|office:size / M
+edit|word|行距弄成一点五倍|office: / key:ctrl\+5 / M
+edit|word|撤销一下刚才那步|key:ctrl\+z / M
+edit|word|存一下|key:ctrl\+s / M
+edit|word|帮我保存一下这个文档|key:ctrl\+s
+edit|word|先存个盘|key:ctrl\+s / M
+edit|word|别保存|N
+edit|word|打印一下吧|key:ctrl\+p
+edit|word|先别打印|N
+edit|excel|求一下和|key:alt\+= / office: / M
+edit|excel|把这一行删了|M / office:
+edit|excel|按总分从高往低排一下|office: / M
+edit|ppt|开始放映吧|key:f5 / office:
+edit|ppt|再加一页|key:ctrl\+m / office:
+edit|ppt|翻到下一页|key:pagedown / office: / M
+edit|ppt|不放了退出放映|key:esc / M
+# ==== search 搜索
+search|none|帮我百度一下明天北京天气|open:https://www\.baidu
+search|none|百度搜一下怎么煮鸡蛋|open:https://www\.baidu
+search|none|搜搜附近的火锅店|open:https / M
+search|none|网上搜一下考研分数线|open:https
+search|none|帮我在B站上搜一下高数网课|open:https://search\.bilibili
+search|none|B站搜罗翔|open:https://search\.bilibili
+search|none|去小红书搜搜成都攻略|open:https://www\.xiaohongshu
+search|none|上淘宝给我搜一个保温杯|open:https://s\.taobao
+search|none|淘宝搜保温杯|open:https://s\.taobao
+search|none|在京东上找个机械键盘|open:https://search\.jd / M
+search|none|知乎上搜一下怎么学日语|open:https://www\.zhihu
+search|none|用谷歌帮我搜OpenAI官网|open:https://www\.google
+search|none|谷歌一下量子计算|open:https://www\.google
+search|web|帮我搜一下今天有什么新闻|open:https
+search|web|查一下高铁时刻表|open:https / M
+search|web|搜索一下红烧排骨的做法|open:https
+search|bili|搜一下原神|open:https://search\.bilibili
+search|bili|帮我搜个做饭的视频|open:https://search\.bilibili / M
+search|taobao|搜个蓝牙耳机|open:https://s\.taobao
+search|taobao|再搜一下手机壳|open:https://s\.taobao
+search|none|去B站找一下周杰伦的演唱会|open:https://search\.bilibili / M
+search|none|搜索框在哪|N
+search|none|怎么搜不到啊|N
+search|none|打开B站搜一下猫咪视频|open:.*bilibili.*(?:search|keyword|猫) / open:.*B站.*model / M
+search|none|打开百度搜索一下牛顿定律|open:https://www\.baidu / M
+# ==== media 视频音乐
+media|bili|暂停一下吧|media:pause
+media|bili|先停一下|media:pause
+media|bili|停一下|media:pause / say:
+media|bili|帮我暂停视频|media:pause
+media|bili|把视频暂停了|media:pause / M
+media|bili|别播了|media:pause
+media|bili|先不看了|media:pause
+media|bili|我不想看了|media:pause
+media|bili|继续播|say:在播 / media:play
+media|bili|接着放|say:在播 / media:play
+media|bili|往后快进一分钟|media:seek 120
+media|bili|快进个三十秒|media:seek 90
+media|bili|倒回去十秒|media:seek 50
+media|bili|往回退二十秒|media:seek 40
+media|bili|退后十秒|media:seek 50 / M
+media|bili|跳到第五分钟|media:seek 300
+media|bili|从五分三十秒开始放|media:seek 330
+media|bili|从头开始放|media:seek 0
+media|bili|重新放一遍|media:seek 0
+media|bili|直接跳到十分钟那儿|media:seek 600
+media|bili|视频全屏一下|key:f$
+media|bili|给我全屏|key:f$
+media|bili|全屏播放|key:f$ / M
+media|bili|退出一下全屏|key:esc
+media|bili|不要全屏了|key:esc / M
+media|bili|视频静音|key:m$ / M
+media|bili|下个视频|key:shift\+n / M
+media|bili|把视频关了|media:pause / key:ctrl\+w / tab:close / M
+media|bili|声音开大点|vol: / key: / pc:
+media|bili|别暂停|N / say:在播
+media|bili|怎么暂停了|N / media:play
+media|bili|视频怎么停了|N / media:play
+media|music|下一首歌|media:next
+media|music|换一首吧|media:next
+media|music|切歌|media:next
+media|music|换首歌听听|media:next / M
+media|music|上一首是什么来着|N
+media|music|听上一首|media:prev
+media|music|回到上一首|media:prev
+media|music|这首不好听换一个|media:next / M
+media|music|不听了|media:pause
+media|music|把歌停了|media:pause / M
+media|music|音乐暂停|media:pause
+media|music|放歌|media:play / say:在播 / M
+media|music|音乐关掉|media:pause / win: / M
+media|word|暂停音乐|media:pause / say: / M
+media|none|我想听周杰伦的歌|M / open:
+media|none|放点轻音乐|M / open:
+# ==== remind 提醒
+remind|none|过五分钟叫我一下|remind:好，5 分钟后
+remind|none|十五分钟之后喊我关火|remind:好，15 分钟后提醒你关火
+remind|none|半小时后提醒我去拿快递|remind:好，30 分钟后提醒你去?拿快递
+remind|none|帮我定一个明天早上七点半的闹钟|remind:好，明天上午 7 点 30 分叫你
+remind|none|明早六点叫醒我|remind:好，明天上午 6 点叫你
+remind|none|明天早上七点喊我起床啊|remind:好，明天上午 7 点提醒你起床
+remind|none|提醒我十分钟后关火|remind:好，10 分钟后提醒你关火
+remind|none|麻烦你一会儿提醒我喝水|remind:什么时候
+remind|none|记得提醒我晚上八点吃药|remind:好，(?:明天)?晚上 8 点提醒你吃药
+remind|none|晚上八点钟的时候提醒我一下要吃药|remind:好，(?:明天)?晚上 8 点提醒你吃药
+remind|none|下周一上午九点提醒我交材料|remind:好，.*上午 9 点提醒你交材料
+remind|none|每天晚上十点提醒我睡觉|remind:好，每天晚上 10 点提醒你睡觉
+remind|none|工作日早上八点提醒我打卡|remind:好，工作日上午 8 点提醒你打卡
+remind|none|设个二十分钟的倒计时|remind:好，20 分钟后
+remind|none|倒计时五分钟|remind:好，5 分钟后
+remind|none|帮我计时十分钟|remind:好，10 分钟后
+remind|none|给我计个时三分钟|remind:好，3 分钟后
+remind|none|四十五分钟以后提醒我休息休息眼睛|remind:好，45 分钟后提醒你休息休息眼睛
+remind|none|一个半小时后提醒我开会|remind:好，.*提醒你开会
+remind|none|两个小时后叫我|remind:好，
+remind|none|看看我都定了哪些提醒|remind:现在没有
+remind|none|我有没有定闹钟|remind:现在没有
+remind|none|有什么提醒吗|remind:现在没有
+remind|none|提醒取消掉|remind:本来就没有
+remind|none|闹钟不要了|remind:本来就没有
+remind|none|昨天你提醒我了吗|N
+remind|none|老师提醒我交作业|N
+remind|none|谢谢你提醒我|N
+remind|none|我妈叫我去吃饭|N
+remind|none|他叫我三点过去|N
+remind|none|十分钟后开会|N
+remind|none|八点的闹钟怎么没响|N
+remind|none|你告诉我三点能不能到|N
+# ==== calc 算数
+calc|none|帮我算一下二十五乘以四等于几|say:.*100
+calc|none|三加五乘二是多少|say:.*13
+calc|none|128除以4得多少|say:.*32
+calc|none|一百二十八减三十九|say:.*89
+calc|none|我想知道三百六十五除以七是多少|say:.*52
+calc|none|算一下15乘18|say:.*270
+calc|none|两百的百分之十五是多少|say:.*30
+calc|none|原价三百九打七折多少钱|say:.*273 / M
+calc|none|五百块打八五折是多少|say:.*425
+calc|none|十二的平方等于多少|say:.*144
+calc|none|三公里等于多少米|say:.*3000
+calc|none|一斤是多少克|say:.*500
+calc|none|180厘米是多少米|say:.*1.8
+calc|none|两百磅是多少公斤|say:.*90
+calc|none|三十七度是多少华氏度|say:.*98
+calc|none|一百平米等于多少平方英尺|say: / M
+calc|none|还有几天过年|say:.*天
+calc|none|离元旦还有多少天|say:.*天
+calc|none|今天距离国庆多少天|say:.*天
+calc|none|下周三是几号|say:.*号
+calc|none|明天星期几|say:.*星期
+calc|none|后天是几号|say:.*号
+calc|none|一百天之后是哪天|say:
+calc|none|今天阴历多少|say:
+calc|none|伦敦那边现在几点了|say:伦敦
+calc|none|东京几点了|say:东京
+calc|none|帮我扔个硬币|say:
+calc|none|掷个骰子|say:
+calc|none|五十美元是多少人民币|N
+calc|none|一加一|say:.*2
+# ==== msg 发消息
+msg|wechat|跟老王说一声我晚点到|msg:微信.老王.我晚点到$
+msg|wechat|给我妈发个微信说我今天不回家吃饭了|msg:微信.我妈.我今天不回家吃饭了$
+msg|wechat|帮我告诉张伟会议改到下午三点|msg:微信.张伟.会议改到下午三点$ / M
+msg|wechat|发消息给李姐，合同我看过了没问题|msg:微信.李姐.合同我看过了没问题$
+msg|wechat|微信上跟小陈说文件收到了|msg:微信.小陈.文件收到了$
+msg|wechat|给小陈发一条消息就说我在路上了|msg:微信.小陈.我在路上了$
+msg|wechat|回他一句好的收到|msg:微信..好的收到$ / M
+msg|wechat|回复她马上来|msg:微信..马上来$
+msg|wechat|给王总发消息|say:要跟王总说什么
+msg|wechat|嗯给那个王总发个消息说方案明天给他|msg:微信.王总.方案明天给他$
+msg|wechat|麻烦跟李老师说今天请假|msg:微信.李老师.今天请假$
+msg|wechat|给李老师发今天请假|msg:微信.李老师.今天请假$ / M
+msg|wechat|点开第一个聊天|msgopen: / M
+msg|wechat|看看妈妈发了什么|N
+msg|wechat|张伟给我发消息了吗|N
+msg|wechat|别给他发|N
+msg|wechat|先不要发给王总|N
+msg|wechat|我跟小陈说过了|N
+msg|wechat|跟你说个事|N
+msg|wechat|跟你说我今天好累|N
+msg|wechat|给你说个笑话|N
+msg|wechat|我给老板发了消息他没回|N
+msg|wechat|你给我说说怎么跟老板请假|N
+msg|wechat|跟老板说辞职合适吗|N
+msg|wechat|我想跟他说对不起但是不敢|N
+msg|wechat|给他发个文件|N
+msg|wechat|我刚才给小陈发消息说我到了|N
+msg|wechat|妈妈跟我说要多喝水|N
+msg|wechat|跟大家说一声明天放假|N / msg:微信.大家
+msg|word|给张三发微信说论文写完了|msg:微信.张三.论文写完了$
+msg|word|用QQ给阿杰发消息说上线|msg:qq.阿杰.上线$
+# ==== code 写代码
+code|none|帮我做个简单的计算器网页|code:
+code|none|嗯那个你给我写一个贪吃蛇小游戏吧|code:
+code|none|我想让你帮我写个爬虫抓天气|code:
+code|none|写个脚本把图片批量压缩一下|code:
+code|none|用Python写个批量重命名的小工具|code:
+code|none|能不能写个倒计时的小程序|code:
+code|none|麻烦写个能记账的网页|code:
+code|none|在autoPost项目里加个日志功能|code:要改的是
+code|none|autoPost那个项目帮我修一下登录的bug|code:要改的是
+code|none|给我整个番茄钟|code: / M
+code|none|写代码好难啊|N
+code|none|这个网页做得怎么样|N
+code|none|我在写一个网页|N
+code|none|怎么写一个网页|N
+code|none|这个程序是谁写的|N
+code|none|我做了个网页你看看|N
+code|none|帮我写个请假条|N
+code|none|帮我写个自我介绍|N
+code|none|写个脚本难不难|N
+code|none|打开这个网站|N
+code|none|做个小游戏要多久|N
+# ==== crew 派活
+crew|none|叫Claude帮我查查周末去哪玩|crew:好，Claude
+crew|none|让克劳德去查一下机票价格|crew:好，Claude
+crew|none|你让Codex写一篇关于咖啡的介绍|crew:好，Codex
+crew|none|嗯让Claude去整理一份面试问题|crew:好，Claude
+crew|none|派个agent去查一下二手车行情|crew:好
+crew|none|找几个agent帮我做个旅游攻略|crew:好
+crew|none|让Claude查显卡让Codex查内存条|crew:好
+crew|none|这事儿交给Claude去弄吧查一下医保政策|crew:好 / M
+crew|none|把写周报这件事交给Claude|crew:好，Claude
+crew|none|你手底下都有谁|crew:能派活
+crew|none|现在能用的agent有哪些|crew:能派活
+crew|none|电脑上装了几个agent|crew:能派活
+crew|none|Claude好用吗|N
+crew|none|Claude是哪家公司的|N
+crew|none|让我想想|N
+crew|none|让他先等等|N
+crew|none|让Claude说话|N
+crew|none|让人很生气|N
+crew|none|打开Claude|open:Claude
+crew|none|我昨天让Claude写了一篇文章|N
+crew|none|Claude让我很失望|N
+# ==== talk 平常说话，一样都不许动手
+talk|web|这个关掉那个也关掉是什么意思|N
+talk|word|我觉得这一段写得太长了|N
+talk|word|他说让我把电脑关了|N
+talk|word|我妈让我关灯|N
+talk|wechat|他说他要删了我微信|N
+talk|none|我把钥匙放在桌面上了|N
+talk|none|明天要早点起床|N
+talk|none|打开心扉聊一聊|N / M
+talk|none|今天的会开得好长|N
+talk|none|这个月开销有点大|N
+talk|none|声音好听的歌手有哪些|N
+talk|none|我想静静|N
+talk|none|关门的时候小声点|N
+talk|none|最近老是睡眠不好|N
+talk|none|给我讲讲怎么写简历|N
+talk|none|删除键坏了|N
+talk|none|回收站的东西能恢复吗|N
+talk|none|搜狗输入法好用还是微软的好用|N
+talk|none|开了一天会累死了|N
+talk|none|开个玩笑|N
+talk|none|开什么玩笑|N
+talk|none|开心一点|N
+talk|none|想开点|N
+talk|none|我要上班了|N
+talk|none|我想看看你的意见|N
+talk|none|我要用心工作|N
+talk|none|我想上厕所|N
+talk|none|开会了|N
+talk|none|关于这个项目你怎么看|N
+talk|none|退出江湖|N
+talk|none|输入输出是什么意思|N
+talk|none|按你的想法来|N
+talk|none|写上名字有用吗|N

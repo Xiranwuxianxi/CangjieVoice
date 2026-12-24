@@ -1,0 +1,240 @@
+# 改动旁边的平常话和正常吩咐。格式同 singles.txt。N = 不许动手；M = 交给模型 / 聊天
+# ---- 打字口令：真要打的字必须照打
+typing|web|输入法国|type:法国$
+typing|web|输入框架设计|type:框架设计$
+typing|web|写上去超市买菜|type:去超市买菜$
+typing|web|输入好的收到|type:好的收到$
+typing|web|输入太棒了|type:太棒了$
+typing|web|输入我不去了|type:我不去了$
+typing|web|写上没问题|type:没问题$
+typing|web|输入你什么时候到|type:你什么时候到$
+typing|web|输入慢慢来|type:慢慢来$
+typing|web|输入一下子就好了|type:一下子就好了$
+typing|web|输入功夫熊猫|type:功夫熊猫$
+typing|web|替换成功夫熊猫|type:功夫熊猫$
+typing|web|替换成功能说明|type:功能说明$
+typing|web|输入的时候小心点|N
+typing|web|输入的内容不见了|N
+typing|web|输入失败了|N
+typing|web|写入失败|N
+typing|web|打字真费劲|N
+typing|web|输入不了|N
+typing|web|写上这个有什么用吗|N
+typing|note|写上速度与激情|type:速度与激情$
+typing|note|输入去年的总结|type:去年的总结$
+typing|note|写上今天有点累|type:今天有点累$ / N
+typing|note|嗯写上我很好|type:我很好$
+# ---- 助手音量
+voice|none|声音好听|N
+voice|none|你的声音真好听|N
+voice|none|这个歌手声音很大气|N
+voice|none|隔壁声音太大了吵得我睡不着|N / vol:volume_down
+voice|none|声音大一点|vol:volume_up
+voice|none|声音再小一点|vol:volume_down
+voice|none|声音太大了|vol:volume_down
+voice|none|声音太小了|vol:volume_up
+voice|none|声音有点大|vol:volume_down
+voice|none|声音有点小|vol:volume_up
+voice|none|声音不够大|vol:volume_up
+voice|none|你声音小了点|vol:volume_up / vol:volume_down
+voice|none|声音调大点有点听不清|vol:volume_up
+voice|none|小点声|vol:volume_down
+voice|none|小点心很好吃|N
+voice|none|老师小点声说话|N
+voice|none|声音调到百分之三十|vol:volume 0.3
+voice|none|音量百分之五十|vol:volume 0.5
+voice|none|视频声音太大了|N / M / pc: / media:
+voice|none|浏览器声音有点小|N / M
+# ---- 开头的口头语、客气话
+filler|none|哎呀累死我了|N
+filler|none|哎哟疼|N
+filler|none|额头有点烫|N
+filler|none|额外的费用是多少|N
+filler|none|嗯嗯|N
+filler|none|嗯我知道了|N
+filler|none|嗯那个人我认识|N
+filler|none|你帮我想想晚上吃什么|N
+filler|none|麻烦你了|N
+filler|none|快点吧|N
+filler|none|你给我们讲个故事|N
+filler|none|赶紧睡觉了|N
+filler|none|我想让你帮我分析一下这个事|N
+filler|none|哈哈哈哈哈哈哈哈|N
+filler|none|一二三四一二三四|N
+filler|none|下一首下一首|M / media:next
+# ---- 打开
+open|none|打开下载|open:下载 / pc: / file:
+open|none|打开下一个|N / key: / M
+open|none|打开下面那个|N
+open|none|打开它|N
+open|none|打开这个|N
+open|none|回到原来的话题|N
+open|none|回到上一首歌|media:prev / M
+open|none|回到刚才说的|N
+open|none|再打开一次微信|open:微信 / M
+open|none|开会要多久|N
+open|none|开车和坐车哪个快|N
+open|none|我想看看窗外|N
+open|none|我想用心写完|N
+open|none|我要上课了|N
+open|none|我要上厕所了|N
+open|none|我想上班了|N
+open|none|开个会|N
+open|none|开玩笑的|N
+open|none|门打开看看|N
+open|none|我想看书|N
+open|none|打开微信和朋友聊天|N / open:微信$
+open|none|打开天窗说亮话|N / open:
+open|none|浏览器打开好慢|N
+open|none|浏览器是什么|N
+open|web|浏览器怎么这么卡|N
+open|web|切回刚才那个网页|N / key: / M / tab:
+open|none|为什么打开微信这么慢|N
+# ---- 窗口
+window|word|它怎么关了|N
+window|word|把它放大|M
+window|word|把它关了|M
+window|word|关掉它|M
+window|word|关掉刚才那个|M
+window|word|关掉那个窗口|M
+window|word|关掉那个|M
+window|word|把灯关一下|N
+window|word|把门关一下|N
+window|word|空调关一下|N
+window|word|把刚才那段删了|M
+window|word|刚才那个人是谁|N
+window|word|图片大一点|M
+window|word|字体大一点|key: / office:
+window|word|字小一点|key: / office:
+window|word|房子大一点就好了|N
+window|word|胆子大一点|N
+window|word|声音大一点|vol:volume_up
+window|word|分个组|N
+window|word|分屏软件哪个好|N
+window|word|那个微信群好吵|N
+# ---- 播放
+media|bili|别停|N
+media|bili|不要停下来|N
+media|bili|谁让你暂停的|N
+media|bili|你别给我暂停|N
+media|bili|别放了|media:pause
+media|bili|不要放了|media:pause
+media|bili|停一下吧|media:pause
+media|bili|暂停一会儿|media:pause
+media|bili|别看了停一下|media:pause
+media|bili|雨停了|N
+media|bili|往前面坐|N
+media|bili|往后三天有雨|N
+media|bili|快进公司了|N
+media|bili|取消全屏|key:esc / win:unfull
+media|music|再听一首就睡|N / M
+media|music|再下一首|media:next
+# ---- 发消息：正经的话照发，拿不准的不发
+msg|wechat|跟小雨说今晚吃火锅好吗|msg:微信.小雨.今晚吃火锅好吗$
+msg|wechat|跟老板说明天可以吗|msg:微信.老板.明天可以吗$
+msg|wechat|给小雨发消息说我不敢开车|msg:微信.小雨.我不敢开车$
+msg|wechat|给小雨发消息说我害怕|msg:微信.小雨.我害怕$
+msg|wechat|给小雨发消息说但是我怕来不及|M / msg:微信.小雨
+msg|wechat|跟小陈说文件我看完了|msg:微信.小陈.文件我看完了$
+msg|wechat|跟小陈说照片都收到了|msg:微信.小陈.照片都收到了$
+msg|wechat|给小陈发文件夹里的合同|N
+msg|wechat|给小陈发图片|N
+msg|wechat|给小陈发张照片过去|N
+msg|wechat|跟妈妈说这件衣服合适吗|M / msg:微信.妈妈
+msg|wechat|跟那个群说一声|N / M / msg / say:
+msg|wechat|那个王总很难说话|N
+# ---- 写代码
+code|none|写个程序算一下利息|code:
+code|none|帮我做一个倒计时网页|code:
+code|none|做网页很累|N
+code|none|写代码要多久能学会|N
+code|none|写个爬虫难不难啊|N
+code|none|用Python写的程序都很慢|N
+code|none|用Java写个计算器|code:
+code|none|做个简单的网页|code:
+code|none|写个有意思的小游戏|code:
+code|none|我想帮我妈做个网站|code: / N
+# ---- 提醒
+remind|none|老师叫我三点去办公室|N
+remind|none|我妈让我八点前回家|N
+remind|none|他提醒我十点开会|N
+remind|none|朋友叫我七点吃饭|N
+remind|none|三点叫我|remind:好
+remind|none|明天早上叫我七点起床|remind:好
+remind|none|提醒我三点给老板打电话|remind:好
+remind|none|下午三点提醒我找老师|remind:好
+remind|none|一会儿提醒我关火|remind:什么时候
+remind|none|计时比赛什么时候开始|N
+remind|none|帮我计时一分钟|remind:好，1 分钟后 / remind:好，60 秒后
+remind|none|怎么取消闹钟|N
+remind|none|别叫我起床|N / remind:
+remind|none|别叫我老师|N
+remind|none|取消吧|N
+remind|none|不对，是吃药|N
+remind|none|八点吧|N
+remind|none|闹钟好吵|N
+# ---- 电脑声音、亮度、别的设置
+system|none|屏幕碎了|N
+system|none|屏幕有点脏|N
+system|none|屏幕有点小|N
+system|none|屏幕太小了|N
+system|none|电脑声音有点奇怪|N
+system|none|亮度有点怪|N
+system|none|天有点暗|N
+system|none|天太亮了|N
+system|none|灯太亮了|N
+system|none|前途有点暗|N
+system|none|我要关机器了|N
+system|none|关一下机器|N
+system|none|关机快捷键是什么|N
+system|none|锁个门|N
+system|none|让我休眠一会儿|N
+system|none|让电脑关机|say:要关机
+system|none|让他重启|N
+system|none|过一个小时帮我关灯|N
+system|none|这什么配置|N / pc:specs
+system|none|这是什么|N
+system|none|几点了|pc:time
+system|none|几点开会|N
+system|none|是几点来着|pc:time / N
+system|none|占了多少便宜|N
+system|none|黑了|N
+system|none|别黑我|N
+system|none|U盘怎么弹出来|N
+system|none|打开一点窗户|N
+system|none|打开蓝牙|pc:bluetooth True
+system|none|强制把他拉走|N
+# ---- 文件
+files|files|放回去|N
+files|files|把书放回去|N
+files|files|恢复|N / key:
+files|none|桌面太乱了|N
+files|none|桌子太乱了帮我整理一下|N
+files|none|整理一下思路|N
+files|none|收拾收拾出门|N
+files|none|找找最大的问题|N
+files|files|这个改个名字吧|key:f2 / M
+files|files|给这个孩子取个名字|N
+files|files|这里有多少人|N
+files|files|这个打包带走|N
+files|files|把它们都删掉|M
+files|files|这几个都删了吧|pc:trash
+files|files|选中的都给我删了|pc:trash
+files|files|都删了|M
+# ---- 上网搜
+search|none|怎么搜罗翔|N
+search|none|他搜了半天|N
+search|none|帮我搜一下手机搜索排名|open:https / M
+search|web|帮我搜一下手机搜索排名|open:https.*%E6%89%8B%E6%9C%BA%E6%90%9C%E7%B4%A2%E6%8E%92%E5%90%8D
+search|web|搜一下淘宝搜索技巧|open:https.*%E6%B7%98%E5%AE%9D%E6%90%9C%E7%B4%A2%E6%8A%80%E5%B7%A7
+search|none|微信搜一下小雨|N / M
+search|none|警察搜身|N
+search|none|京东搜耳机|open:https://search\.jd
+# ---- 滚动
+scroll|web|再往下说|N
+scroll|web|往下说|N
+scroll|web|再往上一点|key:scroll up
+scroll|web|再翻翻旧账|N
+scroll|web|换行吗|N / key:
+scroll|note|换个行业|N
+scroll|note|换一行|key:

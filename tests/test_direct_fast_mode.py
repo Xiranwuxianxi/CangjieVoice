@@ -504,9 +504,9 @@ class DirectBrainDesktopTests(unittest.TestCase):
         self.assertEqual(msg, "模型名不存在，请在设置页检查模型名称。")
         self.assertNotIn("刚才网络卡了一下", msg)
         self.assertEqual(fast_chat._friendly_error(RuntimeError("HTTP 401 Unauthorized")),
-                         "接口密钥无效或权限不足，请在设置页检查。")
+                         "模型的密钥不对，或者过期了，去设置里重新填一下。")
         self.assertEqual(fast_chat._friendly_error(RuntimeError("HTTP 429 rate limit")),
-                         "模型请求太频繁或额度满了，稍后再试。")
+                         "模型那边太忙了，等一分钟再说。")
         self.assertEqual(fast_chat._friendly_error(TimeoutError("timed out")), "刚才网络卡了一下，你再说一遍。")
         self.assertEqual(fast_chat._friendly_error(ValueError("boom")), "刚才处理出了点小问题，详情已记在日志里。")
 

@@ -5,7 +5,7 @@
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -27,6 +27,7 @@ const PORT: u16 = 8765;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static SPAWNED_PID: AtomicU32 = AtomicU32::new(0);
+static LEAVING: AtomicBool = AtomicBool::new(false);
 
 fn addr() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], PORT))
@@ -135,11 +136,27 @@ fn log_stdio(root: &Path) -> (Stdio, Stdio) {
     }
 }
 
-fn spawn_server() {
-    if server_up() {
-        return;
+/// 语音服务没了就补开；刚开就退的，越等越久（最多一分钟）
+fn keep_server() {
+    let mut quick = 0u32;
+    while !LEAVING.load(Ordering::SeqCst) {
+        let began = std::time::Instant::now();
+        if let Some(mut child) = spawn_server() {
+            let _ = child.wait();
+            SPAWNED_PID.store(0, Ordering::SeqCst);
+            quick = if began.elapsed() > Duration::from_secs(60) { 0 } else { (quick + 1).min(6) };
+        } else {
+            quick = 3; // 别人开着的：隔几秒看一眼就行
+        }
+        std::thread::sleep(Duration::from_secs(2u64.pow(quick).min(60)));
     }
-    let Some(root) = find_root() else { return };
+}
+
+fn spawn_server() -> Option<std::process::Child> {
+    if server_up() {
+        return None;
+    }
+    let root = find_root()?;
     let data = data_dir();
     let (out, err) = log_stdio(data.as_deref().unwrap_or(&root));
     let mut cmd = Command::new(find_python(&root));
@@ -159,9 +176,9 @@ fn spawn_server() {
     // 独立进程组：退出时可以按组结束服务及其子进程，终端的 Ctrl+C 也不会直接打到它
     #[cfg(unix)]
     cmd.process_group(0);
-    if let Ok(child) = cmd.spawn() {
-        SPAWNED_PID.store(child.id(), Ordering::SeqCst);
-    }
+    let child = cmd.spawn().ok()?;
+    SPAWNED_PID.store(child.id(), Ordering::SeqCst);
+    Some(child)
 }
 
 #[cfg(windows)]
@@ -251,6 +268,7 @@ fn kill_server(pid: u32) {
 }
 
 fn stop_spawned_server() {
+    LEAVING.store(true, Ordering::SeqCst);
     let pid = SPAWNED_PID.swap(0, Ordering::SeqCst);
     if pid != 0 {
         kill_server(pid);
@@ -349,7 +367,7 @@ fn main() {
         .setup(|_app| {
             #[cfg(target_os = "macos")]
             mac::setup(_app)?;
-            std::thread::spawn(spawn_server);
+            std::thread::spawn(keep_server);
             Ok(())
         })
         .build(tauri::generate_context!())

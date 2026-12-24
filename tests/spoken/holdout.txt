@@ -1,0 +1,72 @@
+# 改完之后才写的新句子，没拿它们调过
+app|none|呃帮我把钉钉打开|open:钉钉
+app|none|麻烦你给我开一下腾讯会议|open:腾讯会议
+app|none|再打开一下Excel吧|open:Excel
+app|none|打开微信和钉钉|open:微信.*open:钉钉
+app|none|打开剪映难不难|N
+app|none|启动下网易云|open:网易云
+app|web|嗯切回微信|open:微信 / win:go 微信
+app|web|关一下微信|win:(?:close|quit) 微信
+app|web|把那个微信最小化|win:minimize 微信
+window|word|窗口小一点点|win:smaller 论文 / M
+window|word|分一下屏|win:right.*win:left
+window|word|诶把窗口放到左边|win:left 论文
+window|word|关掉那个软件|M
+window|web|关闭当前的网页|key:ctrl\+w / tab:close
+window|web|再往上拉一点|key:scroll up
+level|none|电脑声音提高一点|pc:volume-by 12
+level|none|电脑声音有点小|pc:volume-by 12
+level|none|电脑音量调到满|pc:volume 100
+level|none|亮度减一点|pc:brightness-by -20
+level|none|屏幕有点刺眼|pc:brightness-by -20
+level|none|你声音有点大|vol:volume_down
+level|none|别那么大声|vol:volume_down
+level|none|你声音太轻了|vol:volume_up
+level|none|声音怎么这么小|vol:volume_up
+system|none|锁一下屏吧|power:lock
+system|none|我要重启电脑|say:要重启 / M
+system|none|两个小时后帮我关机|ask:later
+system|none|把移动硬盘弹出来|pc:eject
+system|none|生成一个二十位的密码|pc:password 20
+system|none|现在几点啦|pc:time
+files|files|这几个文件都删掉吧|pc:trash
+files|files|给这个文件改名叫发票|pc:rename \('this', '发票'\)
+files|none|把刚才截的图打开看看|pc:open \('shot',\) / M
+files|none|下载太乱了整理一下|ask:tidy
+edit|web|输入法好难用|N
+edit|web|输入框怎么没了|N
+edit|web|打字卡死了|N
+edit|web|写入权限不够|N
+edit|web|输入这么慢吗|N
+edit|web|输入我马上到公司|type:我马上到公司$
+edit|web|写上你好|type:你好$
+edit|web|写上去吧|N
+edit|web|输入进去了吗|N
+edit|web|改成功了吗|N
+search|none|知乎搜一下考研|open:https://www\.zhihu
+search|none|小红书上搜穿搭|open:https://www\.xiaohongshu
+search|none|网上搜搜感冒怎么办|open:https
+media|bili|谁暂停了|N
+media|bili|千万别暂停啊|N
+media|bili|往前快退十秒|media:seek 50
+media|music|再来下一首|media:next / M
+remind|none|待会儿提醒我倒垃圾|remind:什么时候
+remind|none|明天八点叫醒我|remind:好
+remind|none|领导让我提醒他三点开会|N
+remind|none|女朋友叫我六点接她|N
+remind|none|怎么定闹钟|N
+msg|wechat|跟那个小陈说一声我到了|msg:微信.小陈.我到了$
+msg|wechat|我想跟她说分手又怕她难过|N
+msg|wechat|跟老师说请假合适不|N
+msg|wechat|跟小陈说视频看完了|msg:微信.小陈.视频看完了$
+code|none|写网页好麻烦啊|N
+code|none|用JavaScript写个小游戏|code:
+code|none|你给我做个番茄钟网页|code:
+code|none|做个网站得多少钱|N
+talk|none|嗯这个想法不错|N
+talk|none|哎今天真倒霉|N
+talk|none|你给我记住了|N
+talk|none|快点打完这局|N
+talk|none|这网真慢|N
+talk|none|门关一下好吗|N
+talk|word|它太大了|N / M

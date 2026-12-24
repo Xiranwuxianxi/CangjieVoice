@@ -32,7 +32,10 @@ LangString Kept ${LANG_SIMPCHINESE} "程序已卸载。设置在 %APPDATA%\Agent
 LangString Kept ${LANG_ENGLISH} "The program was removed. Settings in %APPDATA%\AgentVoice, and speech models and history in %LOCALAPPDATA%\AgentVoice, were kept. Delete them yourself if you no longer need them."
 
 !macro Close
-  nsExec::Exec 'taskkill /F /T /IM CangjieVoice.exe'
+  ; 只关自己：不能带 /T，用语音打开的窗口也算它的子进程，会跟着没掉
+  nsExec::Exec 'taskkill /F /IM CangjieVoice.exe'
+  Pop $0
+  nsExec::Exec `powershell -NoProfile -NonInteractive -Command "Get-Process python -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith('$INSTDIR\') } | Stop-Process -Force"`
   Pop $0
   Sleep 800
 !macroend

@@ -96,6 +96,8 @@ _HALT = re.compile(r"(?:(?:停|停下来?|停一下|别动|别弄|别点|别搞|
 _CHANGE = re.compile(r"^(?:啊|哦|诶|哎|嗯|，|,|\s)*(?:不对|不是|错了|搞错|弄错|点错|换成|改成|我说的是|我是说|我要的是|应该是|不要|别(?!人|的)|先别|停)")
 _NOT_THERE = re.compile(r"没(?:有)?(?:给我)?(?:打开|开|看[到见]|出来|反应|动静|弹出来)|哪儿?呢|在哪[里儿]?[啊呀]?$|看不[到见]")
 _YES_DO = re.compile(r"^(?:对|是|是的|嗯+|好|好的|确定|确认|可以|行|没错|关|关吧|关机|重启吧?|清空?|结束|要|要的|保存(?:好)?了)[吧啊呀的了，,。.!！\s]*(?:关吧?|关机|重启)?[吧。.!！\s]*$")
+_YES_MORE = re.compile(r"^(?!没事|没关系)(?:(?:对|是的?|嗯+|好的?|可以|行|确定|确认|没错|要)[吧啊呀的，,\s]*)*(?:(?:清空?|删掉?|删了|删除|整理|关机?|关掉?|重启|结束)(?:吧|了|啊|一下)*)?[，,\s]*(?:没事|没关系)?[。.!！\s]*$")
+_NOT_THAT = re.compile(r"^(?:不是|不对)[，,\s]*(?:我(?:是)?(?:说|要)的?是?|是(?:要)?)[，,\s]*(?=\S{2})")      # “不是，我是说重启”：不要刚才那个，要这个
 # 我刚问了“要点它吗”“是想打开它吧”，他这样答就是让我去做（“分点呀”是“快点呀”听错了）
 _AGREE = re.compile(r"^(?:(?:对|是|嗯+|好|行|可以|要|没错|当然|确定|来|就是|就这个|就是它|就是这个|一样|都一样|随便|都行|弄|做|开|打开|点开?|点它|播放?|放|.?点|去|那你?|你|快|赶紧|直接|给我|帮我)"
                     r"[吧呀啊的了嘛哦嘞啦呗么它这个，,。.!！\s]*)+$")
@@ -152,9 +154,32 @@ def _warm(text: str, recent: Sequence[str] = ()) -> str:
 NO_MODEL = "这个要用模型，还没接。" + ("点菜单栏的图标，选“权限和模型”。" if sys.platform == "darwin" else "去设置里填一下密钥。")
 
 
+_CAUSES = (      # 模型那边出的错 → 他能照着办的一句话
+    (r"insufficient.?(?:balance|quota)|arrearage|good standing|free.?tier|欠费|余额不足|HTTP (?:Error )?402", "模型那边没额度了，充了值就能接着用。"),
+    (r"HTTP (?:Error )?401|unauthorized|invalid.?api|incorrect api", "模型的密钥不对，或者过期了，去设置里重新填一下。"),
+    (r"HTTP (?:Error )?403", "模型那边不让用，去设置里看看密钥和型号。"),
+    (r"HTTP (?:Error )?404|model.?not.?(?:exist|found)", "模型名不存在，请在设置页检查模型名称。"),
+    (r"HTTP (?:Error )?429|rate.?limit", "模型那边太忙了，等一分钟再说。"),
+    (r"HTTP (?:Error )?5\d\d", "模型那边出故障了，过一会儿再试。"),
+    (r"HTTP (?:Error )?30\d|回来的是网页", "这个网络要先登录：打开浏览器登录一下，再跟我说。"),
+    (r"网断在一半", "网断了，这件还没办，你再说一遍。"),
+    (r"断在半路", "话没说完，网断了。要听就说“继续”。"),
+    (r"getaddrinfo|nodename nor|name resolution|Name or service|unreachable|No route to host", "电脑好像没连上网，连上了再跟我说。"),
+)
+
+
+def _cause(detail: str) -> str:
+    return next((say for pat, say in _CAUSES if re.search(pat, detail, re.I)), "")
+
+
 def _trouble(detail: str) -> str:
     """没做成时怎么说：说人话，不念内部报错（完整原因在执行轨迹里）。"""
     d = str(detail or "")
+    if _cause(d):
+        return _cause(d)
+    need = re.search(r"找不到命令 (\S+?)(?:[；，。]|$)", d)
+    if need and "截屏" not in d:
+        return f"这台电脑还差一个小工具，装上 {need[1]} 我就能动手了。"
     for pat, say in (
         (r"窗口标题没变|没切", "点了，但好像没切过去。"),
         (r"截屏失败", "我这会儿看不到屏幕。"),
@@ -262,7 +287,10 @@ LONG_RUN_S = 6.0         # 一件事做了这么久还没完，他又说了件�
 _EN_PLAIN = re.compile(r"\b(?:open|close|play|pause|resume|next|previous|search|find|show|go|click|type|scroll|please|what|why|how|who|where|when|which|can|could|would|is|are|do|does|hello|hi|hey|thanks?|thank|volume|mute|louder|help|tell|write|read|translate|start)\b", re.I)
 _MURMUR = re.compile(r"(?:(?:so|okay|ok|well|yeah|yep|um+|uh+|oh|ah|hmm+|mm+|right|and|but|the|you|i|it|let me see|let's see|i see|thank you(?: very much| so much)?|thanks|bye(?: bye)?|"
                      r"one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty)[\s,.!?]*)+", re.I)      # 旁边视频里漏进来的，或把咳嗽、翻书听成了英文
-_FILLER = re.compile(r"^(?:(?:嗯+|呃+|额+|啊+|哦+|那个|就是)[，,。、\s]+)+(?=\S{2})")
+_FILLER = re.compile(r"^(?:(?:嗯+|呃+|额+|啊+|哦+|哎|诶|欸|那个|就是)[，,。、\s]+|(?:嗯+|呃+|额(?!头|度|外)|哎(?![呀哟])|诶|欸)(?:那个|就是)*(?=[\u4e00-\u9fffA-Za-z]{2}))+(?=\S{2})")
+# “麻烦你帮我开一下”“我想让你帮我写个……”“快点打开微信”：客气话叠了两层，只留里面那层
+_POLITE = re.compile(r"^(?:就是)?(?:那个)?(?:麻烦你?|请你|劳烦你?|辛苦你|我想(?:让|请)你|我要你|你能不能|快点?|赶紧|你)(?=(?:帮我|给我|替我|帮忙)(?!们)|(?:打开|关掉|关闭|切到|开一下|搜一下))")
+_THRICE = re.compile(r"^(.{4,12}?)\1$")
 _VERB_ONLY = re.compile(r"^(?:你|请|帮我|把)*((?:最[小大]化|关闭|关掉|打开|切换?到|点击?|搜索?|播放|删除|还原|恢复)(?:一下)?)")
 _WHICH = re.compile(r"哪一?[个扇张条首部集篇页]|什么|哪里|哪儿|谁")
 _HINT = re.compile(r"(?:这|那)(?:里|儿)?是|是(?:一)?个|下拉|要先|得先|应该|你(?:得|要|先)|点开|往[上下]|滚")
@@ -289,7 +317,9 @@ def _place(name: str) -> str:
 
 def _neat(text: str) -> str:
     """去掉开头的“嗯，”；同一句连着说了两遍的只留一遍（“下一个、下一个”那种本来就要做两次的不动）。"""
-    s = _FILLER.sub("", text.strip())
+    s = _POLITE.sub("", _FILLER.sub("", text.strip()))
+    if (m := _THRICE.match(s)) and not _AGAIN_OK.search(s):      # “打开微信打开微信”
+        s = m[1]
     parts = [p.strip() for p in re.split(r"(?<=[。.！!？?])\s*", s) if p.strip()]
     if len(parts) == 2 and len(parts[0]) >= 5 and _gist(parts[0]) == _gist(parts[1]) and not _AGAIN_OK.search(parts[0]):
         s = parts[0]
@@ -413,14 +443,13 @@ def _whole(text: str, limit: int = ANSWER_MAX) -> str:
 def _friendly_error(exc: BaseException) -> str:
     """按异常类型给出真实口语提示，避免把模型/鉴权错误一律说成网络卡顿。"""
     raw = f"{type(exc).__name__}: {exc}"
-    low = raw.lower()
-    if "404" in raw or "model not exist" in low or "model_not_found" in low:
-        return "模型名不存在，请在设置页检查模型名称。"
-    if ("401" in raw or "403" in raw or "unauthorized" in low
-            or "invalid api" in low or "invalid_api" in low or "permission" in low):
-        return "接口密钥无效或权限不足，请在设置页检查。"
-    if "429" in raw or "rate limit" in low or "ratelimit" in low or "quota" in low:
-        return "模型请求太频繁或额度满了，稍后再试。"
+    if isinstance(exc, urllib.error.HTTPError):      # 没钱了、免费额度用完了，都只写在正文里
+        with contextlib.suppress(Exception):
+            raw += exc.read(2000).decode("utf-8", "replace")
+    if _cause(raw):
+        return _cause(raw)
+    if isinstance(exc, OSError) and (exc.filename or exc.errno == 28) and not isinstance(exc, urllib.error.URLError):
+        return "没存上，看看磁盘是不是满了。"
     if isinstance(exc, (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException)):
         return "刚才网络卡了一下，你再说一遍。"
     return "刚才处理出了点小问题，详情已记在日志里。"
@@ -739,6 +768,7 @@ class FastVoiceBrain:
         self.reminders = None                           # 定时提醒；同上
         self.coder = None                               # 后台写代码（coder.py）；同上
         self.steward = None                             # 给别的 agent 派活（steward.py）；同上
+        self._dial: tuple = ("", -1e9)                  # 刚调的是什么（音量 / 亮度 / 窗口 / 页面）：接着说“再大一点”还是调它
         self._sure_pc: Optional[tuple] = None           # (时刻, 要做的事)：清空回收站这类，等他点头
         self._asked: Optional[tuple] = None             # (时刻, 我问的, 他原来的要求)
         self._dropped: Tuple[float, str] = (-1e9, "")   # 卡在网络上、被下一句顶掉的那句
@@ -1162,8 +1192,10 @@ class FastVoiceBrain:
         tell = lambda reply: self._answered(text, reply, say_fn, record_fn, t0)
         do = None
         if sure is not None and self.clock() - sure[0] < 20:
-            if _YES_DO.match(text.strip()):
+            if (_YES_DO.match(text.strip()) or _YES_MORE.match(text.strip())) and (power.parse(text) not in power.NAMES or sure[1].name == "later"):      # 问“要清空吗”，他说“重启”：不是答应
                 do = sure[1]
+            elif _NOT_THAT.match(text.strip()):
+                text = _NOT_THAT.sub("", text.strip())
             elif re.match(r"^(?:不|别|算了|取消|先不)", text.strip()) and len(text) <= 8:
                 return tell("好，不动它。")
         if do is None:
@@ -1188,13 +1220,17 @@ class FastVoiceBrain:
                 if ask:
                     self._sure_pc = (self.clock(), do)
                     return tell(ask)
-            return tell(self.pc.run(do, kill=self._force_quit))
+            said = tell(self.pc.run(do, kill=self._force_quit))
+            self._dial = ({"volume": "音量", "volume-by": "音量", "brightness": "亮度", "brightness-by": "亮度"}.get(do.name, ""), self.clock())
+            return said
         except filejobs.NotMine as e:      # 没选中文件、说的不是这台电脑上的地方：看着屏幕办
             print(f"看着屏幕办：{e}", flush=True)
             return None
         except Exception as e:  # noqa: BLE001
             print(f"电脑设置没弄成：{do.name} {type(e).__name__}: {str(e)[:120]}", flush=True)
             why = "这台电脑现在没有能出声的设备" if "-2147023728" in str(e) else str(e).strip("。") if isinstance(e, OSError) and re.match(r"[\u4e00-\u9fff]", str(e)) and len(str(e)) <= 30 else ""
+            if isinstance(e, FileNotFoundError):
+                why = "这台电脑上没装能办这件事的工具"
             return tell(f"没弄成：{why}。" if why else "这个没弄成，系统没让改。")
 
     def _front_mutes(self) -> bool:
@@ -1206,7 +1242,10 @@ class FastVoiceBrain:
         return bool(re.search(r"meeting|会议|zoom|teams|voov", f"{proc} {title}", re.I) or re.search(r"哔哩|bilibili|youtube|视频|直播", title or "", re.I))
 
     def _force_quit(self, name: str) -> str:
-        done = self._get_desktop_runner().force_quit(name)
+        runner = self._get_desktop_runner()
+        if not hasattr(runner.backend, "force_quit"):
+            return "这个系统上我还不会强制结束程序，你在系统监视器里关一下。"
+        done = runner.force_quit(name)
         return f"{done}结束了。" if done else f"没看到开着的{name}。" if name else "没找到要结束哪个。"
 
     def _agreed(self, text: str) -> str:
@@ -1233,8 +1272,11 @@ class FastVoiceBrain:
             return None
         ask, self._ask = self._ask, None
         sure, self._sure = self._sure, None
+        text = _NOT_THAT.sub("", text.strip()) if sure is not None else text
         what = power.parse(text)
-        if sure is not None and self.clock() - sure[0] < 20 and (_YES_DO.match(text.strip()) or what == sure[1]):
+        if sure is not None and what in power.NAMES and what != sure[1]:
+            sure = None
+        if sure is not None and self.clock() - sure[0] < 20 and (_YES_DO.match(text.strip()) or _YES_MORE.match(text.strip()) or what == sure[1]):
             what = sure[1]
         elif what in power.NAMES:   # 没保存的会丢，听错了也麻烦：先问
             self._sure = (self.clock(), what)
@@ -1372,18 +1414,23 @@ class FastVoiceBrain:
             stream = urllib.request.urlopen(urllib.request.Request(c.endpoint, data=body, headers=headers), timeout=c.timeout)
         else:
             stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
-        finished, think_filter = False, ThinkTagFilter()
+        finished, think_filter, seen, ended = False, ThinkTagFilter(), False, False
         try:
             for data in iter_sse(stream):
                 if stop is not None and stop.is_set():
                     return
                 if data.strip() == "[DONE]":
-                    finished = True
+                    finished = seen = True
                     break
                 try:
-                    choices = json.loads(data).get("choices") or []
+                    ev = json.loads(data)
+                    choices = ev.get("choices") or []
                 except (ValueError, AttributeError):
                     continue
+                if ev.get("error"):
+                    raise RuntimeError(f"模型报错：{json.dumps(ev['error'], ensure_ascii=False)[:300]}")
+                seen = True
+                ended = ended or bool(choices and choices[0].get("finish_reason"))
                 piece = ((choices[0].get("delta") or {}).get("content") or "") if choices else ""
                 clean = think_filter.feed(piece) if piece else ""
                 if clean:
@@ -1391,6 +1438,12 @@ class FastVoiceBrain:
             tail = think_filter.flush()
             if tail:
                 yield tail
+            if not seen:
+                raise ConnectionError("回来的是网页，不是模型的回答")
+            if finished or ended:
+                self._says_end = c.endpoint
+            elif getattr(self, "_says_end", "") == c.endpoint:      # 这家平时说完会打招呼，这回没有：断了
+                raise ConnectionError("回答断在半路")
         finally:
             if hasattr(stream, "finish"):
                 stream.finish(drain=finished)
@@ -1696,6 +1749,27 @@ class FastVoiceBrain:
                 if q:
                     return f"{m[1]}搜索{q[1].strip()}"
         return text
+
+    def _dialed(self, text: str) -> str:
+        """刚调过电脑音量、亮度、窗口、网页，接着说“再大一点”“太亮了”“还是三十吧”：补成一整句，还是调那样东西。"""
+        what, at = self._dial
+        s = re.sub(r"[。.！!，,\s]+$", "", text.strip())
+        if not what or self.clock() - at > 45 or len(s) > 10:
+            return text
+        m = re.fullmatch(r"(?:还是|还要|再|稍微|那|就|\s)*(大|高|响|亮|小|低|轻|暗)(?:一?点儿?|一?些)(?:吧|啊|呀)?", s)
+        over = re.fullmatch(r"(?:有点|太)(?:过)?(大|高|响|吵|亮|刺眼|小|低|轻|暗)(?:了|啦)?", s)
+        if what == "窗口" and re.fullmatch(r"(?:还原|恢复)(?:一下|原样|原来的?大小)?", s):
+            return "还原窗口"
+        if what == "窗口" and (side := re.fullmatch(r"(?:还是|不对[，,]?)?放(左|右|中)[边间](?:吧)?", s)):
+            return f"窗口放{side[1]}{'间' if side[1] == '中' else '边'}"
+        up = (m[1] in "大高响亮") if m else over[1] in ("小", "低", "轻", "暗") if over else None
+        n = re.fullmatch(r"(?:不对|不是)?[，,\s]*(?:还是|是|改成?|换成|调到|到|就|那)*((?:百分之)?(?:\d{1,3}|[一二三四五六七八九十百]+))(?:吧)?", s)
+        if up is not None or n:
+            self._dial = (what, self.clock())
+        if up is not None:
+            return {"音量": f"电脑声音{'大' if up else '小'}一点", "亮度": f"屏幕{'亮' if up else '暗'}一点", "窗口": f"窗口{'大' if up else '小'}一点",
+                    "页面": f"页面{'放大' if up else '缩小'}一点"}[what]
+        return f"{'电脑音量' if what == '音量' else '屏幕亮度'}调到{n[1]}" if n and what in ("音量", "亮度") else text
 
     def _messaging(self, text: str) -> bool:
         """这句是要发消息，或者在补全 / 追问刚才那条消息：直接去办，不聊、不猜。"""
@@ -2036,6 +2110,10 @@ class FastVoiceBrain:
             self._settle(user_text if isinstance(text, dict) else self._full or text, res)
         except Exception as e:  # noqa: BLE001 —— 只是展示和记账，不能让办好的事变成“出错了”
             print(f"收尾没记上：{type(e).__name__}: {e}", flush=True)
+        if self._dial[1] < t0:
+            from desktop import window_words
+            w = window_words.parse(user_text)
+            self._dial = ("窗口" if w and w[0] in ("bigger", "smaller", "maximize", "left", "right", "center") else "页面" if re.search(r"(?:网页|页面)(?:放大|缩小)", user_text) else "", self.clock())
         return res
 
     def _turn(
@@ -2069,7 +2147,7 @@ class FastVoiceBrain:
             user_text = text_in = noted[1]
         user_text = finder.join_letters(user_text) if not _DICTATE.search(user_text) else user_text
         self._hearing = self._full = text_in
-        user_text = self._filled_in(_neat(user_text)) if not _DICTATE.search(user_text) else user_text
+        user_text = self._dialed(self._filled_in(_neat(user_text))) if not _DICTATE.search(user_text) else _POLITE.sub("", _FILLER.sub("", user_text))
         if self.clock() - self._halted < 8 and _HALT.fullmatch(user_text.strip()):
             self._halted = -1e9
             kept, self._kept = self._kept, ""
@@ -2549,7 +2627,12 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     def keep_time() -> None:
         own = LocalAVClient(av_url)      # 主循环正占着自己那条连接等用户说话
         while not done.wait(1.0):
-            for line in brain.reminders.due() + brain.coding_news():
+            try:
+                lines = brain.reminders.due() + brain.coding_news()
+            except Exception as e:  # noqa: BLE001 这一轮出了岔子，后面的提醒还得响
+                print(f"看提醒出错：{e!r}", flush=True)
+                continue
+            for line in lines:
                 try:
                     own.call("/say", {"agent": agent, "text": line, "wait": False, "record": True}, timeout=10.0)
                 except Exception as e:  # noqa: BLE001

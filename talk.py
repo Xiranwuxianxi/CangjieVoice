@@ -119,15 +119,23 @@ class Player:
         self.volume = self._clamp_volume(volume)
         self.last_audio = 0.0
         self.out_path, self.rec = out_path, []
-        if out_path:
-            return
+        if not out_path:
+            self.reopen()
+
+    def reopen(self) -> None:
+        self.stream, self.mute_only, self.beat = None, False, time.perf_counter()
         try:
-            self.stream = sd.OutputStream(samplerate=sr, channels=1, dtype="float32", callback=self._cb,
+            self.stream = sd.OutputStream(samplerate=self.sr, channels=1, dtype="float32", callback=self._cb,
                                           blocksize=OUT_BLOCK, latency=OUT_LATENCY)
             self.stream.start()
         except sd.PortAudioError as e:      # 没接音箱、耳机：照样能用，回话只显示字
             self.mute_only = True
+            self.stop()
             print(f"没找到能出声的设备，回话只显示字；接上音箱或耳机后重开我就有声音了：{e}", flush=True)
+
+    def stuck(self) -> bool:
+        """有话要放，声卡却两秒没来取：设备被拔了。"""
+        return len(self.buf) > 0 and time.perf_counter() - self.beat > 2.0
 
     @staticmethod
     def _clamp_volume(v: float) -> float:
@@ -144,6 +152,7 @@ class Player:
         return vol
 
     def _cb(self, out, frames, *_):
+        self.beat = time.perf_counter()
         with self.lock:
             if self.paused:
                 self.paused_n += frames

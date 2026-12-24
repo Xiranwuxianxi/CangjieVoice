@@ -481,7 +481,13 @@ class SettingsStore:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as e:
                 self.load_error = f"配置文件读取失败，已使用默认值：{type(e).__name__}"
-                return
+                try:      # 坏的那份留着，下次保存别把它盖没了；上次存好的还有一份
+                    if isinstance(e, ValueError):
+                        os.replace(self.path, self.path.with_name(self.path.name + ".bad"))
+                    raw = json.loads(self.path.with_name(self.path.name + ".bak").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    return
+                self.load_error = ""
             self._data = _normalize(raw)
 
     def snapshot(self) -> Dict[str, Any]:
@@ -629,19 +635,25 @@ class SettingsStore:
         """原子保存：同目录临时文件写完 fsync 再 os.replace；POSIX 下文件权限 0600。"""
         assert self.path is not None
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+        self._put(self.path, payload)
+        try:      # 一模一样再存一份：正本坏了还有它（删掉的密钥，两份里都没有）
+            self._put(self.path.with_name(self.path.name + ".bak"), payload)
+        except SettingsError:
+            pass
+
+    @staticmethod
+    def _put(path: Path, payload: bytes) -> None:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
         try:
-            fd = os.open(str(tmp), flags, 0o600)
-            try:
-                os.write(fd, payload)
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            with os.fdopen(os.open(str(tmp), flags, 0o600), "wb") as f:      # 磁盘满时 os.write 只写一半也不报错
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
             if os.name == "posix":
                 os.chmod(str(tmp), 0o600)
-            os.replace(str(tmp), str(self.path))
+            os.replace(str(tmp), str(path))
         except OSError as e:
             try:
                 tmp.unlink()

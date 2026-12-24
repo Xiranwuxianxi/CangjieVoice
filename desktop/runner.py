@@ -86,8 +86,8 @@ def tab_query(text: str) -> Optional[str]:
         t = t.rsplit("当前用户要求：", 1)[1]
     if re.search(r"(?:上|下|前|后|左边?的?|右边?的?)一?个(?:标签|网页|页面)|(?:新建|新开|再开|多开|开)(?:一?个)?(?:新的?)?(?:空白的?)?(?:标签|网页|页面)", t):
         return None          # 说的是挨着的那一页，不是名字
-    name = re.sub(r"^(?:帮我|给我|请|麻烦|你|\s)*(?:打开|启动|切到|切换到)(?:一下)?|[\s。.!！?？吧呀啊]+$", "", t).strip()
-    if apps.norm_key(name) in apps.APP_ALIAS_TABLE or sites.split(name)[1] == "web":
+    name = re.sub(r"^(?:帮我|帮忙|给我|请|麻烦|你|(?:用|在)浏览器里?|\s)*(?:打开|启动|开个?|切到|切换到|切回到?|回到)(?:一下)?|(?:这边|那边)?[\s。.!！?？吧呀啊呗]*$", "", t).strip()
+    if apps.norm_key(name) in apps.APP_ALIAS_TABLE or sites.split(name)[1] == "web" or re.search(r"[用在]浏览器", t) and sites.find(name) is not None:
         return None          # “打开谷歌浏览器”“打开微信网页版”
     strong = re.search(r"浏览器|标签", t)  # “在浏览器，我的队伍成绩这一面”：没有动词，但目标很明确
     if not (_TAB_CUE.search(t) and (_TAB_VERB.search(t) or strong)) or _TAB_EXCLUDE.search(t):
@@ -1509,7 +1509,11 @@ class DesktopRunner:
             res = rep.results[-1]
             rep.done = f"{name[:14]}在最前面了。" if res.status == "executed" and "没能放到最前面" not in (res.detail or "") else f"{name[:14]}没切过来，系统没让它到前面。"
             return rep
-        if name == window_words.HERE:
+        if name == window_words.LAST:      # “把它关了”：一分钟内刚打开、还在最前面、不是浏览器的那个；别的情况看着屏幕定
+            at, opened = self.last_opened
+            hits = [w for w in sc.windows if w.foreground and opened and time.monotonic() - at < 60 and _is_app(opened, w)
+                    and not any(t.hwnd == w.hwnd for t in sc.tabs)]
+        elif name == window_words.HERE:
             hits = [w for w in sc.windows if w.foreground]
             if op == "restore":  # “恢复窗口”：刚收起来的那个优先
                 hits = [w for w in sc.windows if w.hwnd == self._minimized and w.minimized] or hits
@@ -2576,6 +2580,8 @@ class DesktopRunner:
                     rep.truncated = rep.truncated or timing.truncated
                     for cmd in parser.finish(truncated=timing.truncated or timing.incomplete):
                         ctx.handle(cmd)
+                if timing.incomplete and not rep.results and not ctx.finished and not self.cancel.is_set():
+                    rep.errors.append("回来的是网页，不是模型的回答" if timing.ttft_ms is None else "网断在一半")
                 if parser.dropped:
                     rep.dropped.append(parser.dropped)
                 rep.timing.setdefault("rounds", []).append(timing.to_dict())

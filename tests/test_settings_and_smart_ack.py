@@ -180,7 +180,7 @@ class TestSettingsStore(unittest.TestCase):
                                       "api_key": FAKE_KEY, "model": "deepseek-chat"},
                              "smart_ack": {"delay_s": 99, "style_hint": "活泼"}})
             self.assertTrue(path.is_file())
-            self.assertEqual([p.name for p in path.parent.iterdir()], ["config.json"])  # 没有遗留临时文件
+            self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["config.json", "config.json.bak"])  # 只多一份备份，没有遗留临时文件
             raw = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(raw["chat"]["api_key"], FAKE_KEY)
             self.assertEqual(raw["chat"]["base_url"], "https://api.deepseek.com/v1")

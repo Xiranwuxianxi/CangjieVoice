@@ -663,9 +663,11 @@ async function post(action, value) {
   catch (e) { caption("err", `没生效：${e.message}`); if (MAC) peek(LINGER); expand(); render(); return null; }
 }
 
+let lostAt = 0;      // 从什么时候起连不上；-1 = 已经说过了
 function connect() {
   const es = new EventSource(API + "/events");
   es.onmessage = (m) => {
+    lostAt = 0;
     const e = JSON.parse(m.data);
     switch (e.type) {
       case "state": st = e; if ((e.crew || []).length && !coach) renderSteps(); guide(); if (e.speaking) thinkingAgent = ""; break;
@@ -679,7 +681,7 @@ function connect() {
       case "hold": holding(e.text, Number(e.s) || 0); break;      // 收不回来的操作：倒数，能停
       case "ignored": if (e.why === "unsure") { thinkingAgent = ""; working = false; } break;
       case "update": if (MAC) shell("open_page", { name: "update" }); break;      // 新版本下好了：开个小窗口问一声
-      case "mic_error": caption("agent", e.text); if (MAC) { peek(12000); expand(); } break;
+      case "mic_error": caption("agent", e.text); if (MAC) peek(12000); expand(); break;
       case "ptt": if (MAC && e.down) peek(LINGER); break;
       case "delivered": thinkingAgent = e.agent; lastAgent = e.agent; break;
       case "agent": thinkingAgent = ""; if (steps.length && steps[steps.length - 1].live) steps.pop(); lastAgent = e.agent; caption("agent", e.text, e.agent); working = false; if (coach) coachOn("agent"); if (MAC) peek(LINGER); break;
@@ -701,7 +703,9 @@ function connect() {
     }
     render();
   };
-  es.onerror = () => { es.close(); st = { ...st, state: "offline", listening: [], speaking: "", pending: 0 }; thinkingAgent = ""; render(); setTimeout(connect, 1500); };
+  es.onerror = () => { es.close(); st = { ...st, state: "offline", listening: [], speaking: "", pending: 0 }; thinkingAgent = ""; render(); setTimeout(connect, 1500);
+    if (!lostAt) lostAt = performance.now();
+    else if (lostAt > 0 && performance.now() - lostAt > 45000) { lostAt = -1; caption("err", "语音服务没起来，我还在重试。一直这样就重启一下电脑。"); if (MAC) peek(12000); expand(); } };
 }
 
 // 点圆环：静音 / 取消静音（默认一直在听）；按住拖：挪位置

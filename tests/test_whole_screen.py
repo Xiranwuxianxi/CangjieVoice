@@ -594,10 +594,19 @@ class WindowWordTests(unittest.TestCase):
             self.assertEqual(window_words.parse(said), want, said)
 
     def test_left_alone(self):
-        for said in ("不要把浏览器关掉", "别关掉", "关掉", "把它关掉", "关闭这个标签页", "关掉这个网页", "把声音关掉", "把字幕关掉", "没关掉你。",
+        for said in ("不要把浏览器关掉", "别关掉", "关掉", "关闭这个标签页", "关掉这个网页", "把声音关掉", "把字幕关掉", "没关掉你。",
                      "把悬浮窗关掉", "关掉所有窗口", "你把浏览器关掉了吗", "可以把浏览器关掉吗？", "把微信和语雀关掉", "把窗口最小化，然后打开微信", "打开语雀",
-                     "放到左边", "把它放到右边", "把记事本和计算器左右并排", "把这个文件移到左边"):
+                     "放到左边", "把记事本和计算器左右并排", "把这个文件移到左边"):
             self.assertIsNone(window_words.parse(said), said)
+
+    def test_it_means_the_one_just_opened(self):
+        """“把它关掉”：刚打开的、还在最前面的那个。打开了有一会儿就不猜，看着屏幕定。"""
+        self.assertEqual(window_words.parse("把它关掉"), ("close", window_words.LAST))
+        self.assertEqual(window_words.parse("把它放到右边"), ("right", window_words.LAST))
+        b = DeskFake()
+        rep, planner = run(b, "把它关掉")
+        self.assertEqual(b.ops, [])
+        self.assertNotEqual(rep.route, "window")
 
     def test_done_without_model(self):
         for said, op in (("把当前窗口最小化。", ("minimize", "作业.docx - Word")), ("把语雀关掉", ("close", "小记 · 语雀")),

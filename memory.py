@@ -109,7 +109,13 @@ class Memory:
 
     def _load(self) -> None:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+            except ValueError:      # 坏了：用上一份，坏的挪开，别拿它盖掉好的
+                os.replace(self.path, self.path.with_name(self.path.name + ".bad"))
+                good = self.path.with_name(self.path.name + ".bak").read_text(encoding="utf-8")
+                data = json.loads(good)
+                self.path.write_text(good, encoding="utf-8")
             rows = data.get("facts") if isinstance(data, dict) else None
             self.facts = [{"id": int(f["id"]), "text": str(f["text"]), "at": float(f.get("at") or 0), "kind": f["kind"] if f.get("kind") in KINDS else "fact"}
                           for f in rows or [] if isinstance(f, dict) and f.get("text") and str(f.get("id", "")).isdigit()]
