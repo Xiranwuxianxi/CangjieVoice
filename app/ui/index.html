@@ -465,6 +465,7 @@ async function place(open) {
     return;
   }
   const [pos, size, k] = await Promise.all([tw.win.outerPosition(), tw.win.innerSize(), tw.win.scaleFactor()]);
+  if (LINUX && !orbAt && !pos.x && !pos.y) pos.x = pos.y = 60;      // 刚开时有的桌面还没报出真位置，别把窗口挪到屏幕角上
   const o = Math.round(BALL * k), W = Math.round(w * k), H = Math.round(h * k);
   const fx = card.classList.contains("flip-x"), fy = card.classList.contains("flip-y");
   orbAt = { x: pos.x + (fx ? size.width - o : 0), y: pos.y + (fy ? size.height - o : 0) };
