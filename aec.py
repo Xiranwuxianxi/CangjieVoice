@@ -38,14 +38,20 @@ class Resampler:
     def __call__(self, x: np.ndarray) -> np.ndarray:
         buf = np.concatenate([self.rest, np.asarray(x, np.float32)])
         n = max(0, int(np.ceil((len(buf) - self.TAPS // 2 - self.at) / self.step)))
+        if not buf.any():      # 没在播：一天里绝大多数时候都是。全是 0，算出来也是 0
+            return self._keep(buf, n, np.zeros(n, np.float32))
         pos = self.at + np.arange(n) * self.step
         whole = pos.astype(np.int64)
         phase = np.rint((pos - whole) * self.PHASES).astype(np.int64)
         idx = whole[:, None] + np.arange(self.TAPS)[None, :] - self.TAPS // 2 + 1
         out = np.einsum("ij,ij->i", buf[idx], self.table[phase]) if n else np.zeros(0, np.float32)
+        return self._keep(buf, n, out.astype(np.float32))
+
+    def _keep(self, buf: np.ndarray, n: int, out: np.ndarray) -> np.ndarray:
+        """留下下一块还要用的尾巴，记住下一个点落在哪。"""
         drop = max(0, int(self.at + n * self.step) - self.TAPS // 2)
         self.rest, self.at = buf[drop:], self.at + n * self.step - drop
-        return out.astype(np.float32)
+        return out
 
 
 class EchoCanceller:
