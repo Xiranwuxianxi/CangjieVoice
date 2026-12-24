@@ -1266,7 +1266,7 @@ class DesktopRunner:
         if name is None:
             return None
         sc = self._scene()
-        app = apps.default_index().resolve(_site_word(name))
+        app = apps.default_index().resolve(_site_word(name), wait=False)
         known = app.known and (app.kind in ("url", "path") or _called_that(name, app))      # 只有几个字像，不算
         own = known and app.kind not in ("url", "path")
         if not own and sc is not None:
@@ -1293,7 +1293,7 @@ class DesktopRunner:
         """他念的是装着的软件、认识的网站或文件夹：打开它。不是就返回 None。"""
         name = spot.bare_label(text)
         name = _site_word(name) if name is not None else None
-        app = apps.default_index().resolve(name) if name is not None else None
+        app = apps.default_index().resolve(name, wait=False) if name is not None else None
         if app is None or not app.known or app.kind not in ("url", "path") and not _called_that(name, app):
             return None
         router, self.router = self.router, self._router
@@ -2028,7 +2028,7 @@ class DesktopRunner:
             if not _names_it(plain, tab.name):
                 return False, None
             from . import apps
-            app = apps.default_index().resolve(plain)
+            app = apps.default_index().resolve(plain, wait=False)
             if app.known and app.kind != "url":
                 return False, None
         if self.retry and not _names_it(rest or said, tab.name):
@@ -2301,7 +2301,7 @@ class DesktopRunner:
         fg = self._foreground_fast() or ("", "")
         here = notepads.pad(fg[1]) if re.fullmatch(notepads.PAD, what or "", re.I) else notepads.writes(fg[1])
         opened = False
-        if what and not (here and apps.default_index().resolve(what).target.lower().startswith(fg[1].lower()[:6])):
+        if what and not (here and apps.default_index().resolve(what, wait=False).target.lower().startswith(fg[1].lower()[:6])):
             if not self._press_now("open", text=re.sub(r"(?<=.)文[档稿]$", "", what)):
                 return False, "", False, f"{what}没打开。"
             if not self._until(lambda: notepads.writes((self._foreground_fast() or ("", ""))[1]), 6.0):
@@ -2675,7 +2675,7 @@ class DesktopRunner:
         page = self.read_page(ctx.frame) if bare is None else self.page_soon(ctx.frame)
         files = _is_file_manager(ctx.frame.process_name or "", ctx.frame.window_title or "")
         if bare is not None:
-            app = apps.default_index().resolve(bare)
+            app = apps.default_index().resolve(bare, wait=False)
             if app.known and app.kind not in ("url", "path") and not _is_browser(ctx.frame.process_name, ctx.frame.window_title or ""):
                 return False      # “微信”是装着的软件：去开它。网页上写着的“微信”（登录方式）才是点那几个字
             elsewhere = sites.find(_site_word(bare)) is not None or app.known and (app.kind in ("url", "path") or _called_that(bare, app))

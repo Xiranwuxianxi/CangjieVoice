@@ -312,7 +312,7 @@ _CONTRAST = ("左右", "上下", "大小", "开关", "前后", "一二两三四�
 def _place(name: str) -> str:
     """这个名字是装着的软件（app）、有网页（url）还是都没有（空）。"""
     from desktop import apps
-    got = apps.default_index().resolve(name)
+    got = apps.default_index().resolve(name, wait=False)
     return ("url" if got.kind == "url" else "app") if got.known else ""
 
 
@@ -1117,7 +1117,7 @@ class FastVoiceBrain:
             from desktop import apps, sites
             if sites.find(name) is not None:
                 return True
-            app, key = apps.default_index().resolve(name), apps.norm_key(name)
+            app, key = apps.default_index().resolve(name, wait=False), apps.norm_key(name)
             if app.known and (key in apps.APP_ALIAS_TABLE or key in apps.SITE_ALIASES or app.kind == "url"
                                                         or finder.likeness(name, app.label) >= 0.9):
                 return True
@@ -2632,7 +2632,7 @@ class HeadStart:
             self.brain._get_desktop_runner()
             self.brain.rehearse()
             from desktop import apps
-            apps.default_index().warm()      # 先把装了哪些软件认一遍（约 1.6 秒），第一次说“打开……”就不用等
+            apps.default_index().warm()      # 先把装了哪些软件认一遍，第一次说“打开……”就不用等；商店应用那份慢，它自己在后台读
         self.brain.warm()
 
     def on(self, stage: str, text: str = "") -> None:

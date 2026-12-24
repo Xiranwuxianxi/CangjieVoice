@@ -61,7 +61,7 @@ def order(text: str) -> bool:
     if kind == "open":
         from desktop import apps
         m = re.search(r"(?:打开|启动|运行|开启|切到|切换到|回到)(?:一下)?\s*(.+)$", s)
-        return m is None or len(s) <= 6 or apps.default_index().resolve(m[1]).known
+        return m is None or len(s) <= 6 or apps.default_index().resolve(m[1], wait=False).known
     if kind == "remind":
         return re.match(rf"^{_LEAD}(?:.{{0,14}}提醒我|(?:定|设).{{0,12}}(?:闹钟|提醒))", s) is not None
     return bool(kind) or (len(s) <= 40 and _ASKS.match(s) is not None)

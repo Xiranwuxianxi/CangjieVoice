@@ -25,6 +25,8 @@ from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.protocol import Platform  # noqa: E402
 from desktop.runner import DesktopRunner  # noqa: E402
+from desktop import apps  # noqa: E402
+from tests.offline import NoModel  # noqa: E402
 
 PHRASES = Path(__file__).with_name("daily_phrases.txt")
 FRONT = {
@@ -66,7 +68,7 @@ def outcome(front: str, said: str, tmp: Path):
     runner = DesktopRunner(screen, planner=model, mode="drive", input_guard_ms=0, max_rounds=1, confirm=lambda *_: True)
     config = fast_chat.FastChatConfig(base_url="http://127.0.0.1:9/v1", api_key="k", model="m")
     config.desktop_mode = "drive"
-    brain = fast_chat.FastVoiceBrain(config, desktop_runner=runner, control_fn=lambda a, v: (log.append(f"vol:{a} {v}"), {})[1])
+    brain = fast_chat.FastVoiceBrain(config, transport=NoModel(), desktop_runner=runner, control_fn=lambda a, v: (log.append(f"vol:{a} {v}"), {})[1])
     try:
         brain._talk = lambda *a, **k: (log.append("talk:"), dict(reply="", instant=False))[1]
         brain.pc = mock.Mock(parse=pc.parse, question=lambda d: (log.append(f"ask:{d.name}"), "要吗")[1], run=lambda d, kill=None: (log.append(f"pc:{d}"), "好")[1])
@@ -123,6 +125,18 @@ class DailyPhraseTests(unittest.TestCase):
                 log = " ".join(outcome(front, said, Path(d))[0])
                 self.assertNotIn("open:", log, said)
                 self.assertIn("model:", log, said)
+
+    def test_no_phrase_waits_for_the_store_list(self):
+        """Windows 上读一遍商店应用要好几秒：只是在琢磨他说的是不是个软件，绝不能停下来等。"""
+        asked, real = [], apps.AppIndex._store
+        index = apps.AppIndex("win32", roots=[], which_fn=lambda c: None, reg_reader=lambda: [("微信", "C:/微信.exe")], uwp_reader=lambda: [])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(apps, "_DEFAULT_INDEX", index), \
+                mock.patch.object(apps.AppIndex, "_store", lambda ix, wait=False: (asked.append(wait), real(ix, wait))[1]):
+            for front, said in (("none", "照片"), ("web", "作业本那个"), ("none", "微信"), ("wechat", "打开李老师"), ("word", "打开照片"), ("none", "打开照片和微信"),
+                                ("none", "打开雅思资料"), ("none", "切到照片"), ("none", "打开B站")):
+                outcome(front, said, Path(d))
+        self.assertTrue(asked)
+        self.assertNotIn(True, asked)
 
 
 if __name__ == "__main__":

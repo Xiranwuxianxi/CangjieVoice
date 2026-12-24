@@ -2,7 +2,7 @@
 
 解决只硬编码 8 个系统别名导致“打开 VS Code / 微信 / 浏览器 / 指尖时光 / 滴答清单”等打不开的问题：
 - 统一规范化查询词（去空白、大小写、常见中英文别名与常用网站直达）
-- Windows：开始菜单 / 桌面 `.lnk` + 注册表 `App Paths` + `PATH`（`shutil.which`）+ 按需懒加载 UWP（`Get-StartApps`）
+- Windows：开始菜单 / 桌面 `.lnk` + 注册表 `App Paths` + `PATH`（`shutil.which`）+ 后台读好的 UWP（`Get-StartApps`）
 - macOS：`/Applications`、`~/Applications`、`/System/Applications` 的 `.app` 扫描 + 别名
 - Linux：`/usr/share/applications` 与 `~/.local/share/applications` 的 `.desktop` 解析 + `shutil.which` + 别名
 
@@ -16,14 +16,17 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import sites
 
 CACHE_TTL_S = 300.0
+STORE_READ_S = 40.0      # 在后台问系统装了哪些商店应用，最多等这么久（刚开机、慢电脑上要六秒以上）
+STORE_WAIT_S = 10.0      # 他明说要打开、别处又都找不到：最多等名单这么久
 
 _URL_RE = re.compile(r"^(?:https?://|ms-settings:|ms-windows-store:|shell:|trash:)", re.I)
 _DOMAIN_RE = re.compile(r"^(?:[\w-]+\.)+(?:com|cn|org|net|io|ai|dev|app|edu|gov|co|me|tv|cc|gg|xyz|top)(?:/\S*)?$", re.I)
@@ -267,9 +270,42 @@ class AppIndex:
         self._reg_reader = reg_reader
         self._uwp_reader = uwp_reader
         self._entries: List[Tuple[str, ResolvedApp]] = []
+        self._scanned: List[Tuple[str, ResolvedApp]] = []      # 其中除了商店应用的那些
         self._built_at = 0.0
         self._uwp_loaded = False
         self._uwp_pairs: List[Tuple[str, str]] = []
+        self._uwp_began = 0.0
+        self._uwp_retry = 0.0           # 没读成的话，过了这个时刻再试
+        self._lock = threading.RLock()
+        self._jobs: Dict[str, threading.Thread] = {}
+
+    def _later(self, name: str, job: Callable[[], None]) -> threading.Thread:
+        """放到后台做；同一件事正做着就不再起一份。"""
+        with self._lock:
+            t = self._jobs.get(name)
+            if t is None or not t.is_alive():
+                if name == "apps-store":
+                    self._uwp_began = time.monotonic()
+                t = self._jobs[name] = threading.Thread(target=job, name=name, daemon=True)
+                t.start()
+            return t
+
+    def _ready(self) -> Optional[threading.Thread]:
+        """有名单就先用着，旧了在后台重扫（返回那个线程）；一次都没扫过才当场扫。"""
+        if not self._built_at:
+            with self._lock:
+                if not self._built_at:      # 启动时那一遍正扫着：等它扫完，不扫两遍
+                    self.refresh()
+            return None
+        return self._later("apps-refresh", self.refresh) if self._stale() else None
+
+    def _store(self, wait: bool = False) -> None:
+        """商店应用的名单还没有：在后台读。wait 才等它。"""
+        if self._uwp_loaded or self.platform != "win32" or time.monotonic() < self._uwp_retry:
+            return
+        job = self._later("apps-store", self._load_windows_uwp)
+        if wait:      # 从开始读算起：读得特别慢时，不让他每句都等这么久
+            job.join(max(0.0, self._uwp_began + STORE_WAIT_S - time.monotonic()))
 
     def _stale(self) -> bool:
         return not self._entries or (time.monotonic() - self._built_at) > self.ttl
@@ -282,9 +318,10 @@ class AppIndex:
             entries.extend(self._scan_macos())
         else:
             entries.extend(self._scan_linux())
-        entries.extend(self._uwp_entries())     # 商店应用读一次要一两秒：重扫开始菜单时别把它们丢了
-        self._entries = entries
-        self._built_at = time.monotonic()
+        with self._lock:
+            self._scanned = entries
+            self._entries = entries + self._uwp_entries()     # 商店应用读一次要好几秒：重扫开始菜单时别把它们丢了
+            self._built_at = time.monotonic()
 
     # -- Windows 扫描：开始菜单/桌面 .lnk + 注册表 App Paths
     def _win_roots(self) -> List[Path]:
@@ -359,7 +396,6 @@ class AppIndex:
     def _load_windows_uwp(self) -> None:
         if self._uwp_loaded or self.platform != "win32":
             return
-        self._uwp_loaded = True
         pairs: Iterable[Tuple[str, str]] = ()
         if self._uwp_reader is not None:
             pairs = self._uwp_reader()
@@ -369,7 +405,7 @@ class AppIndex:
                     ["powershell", "-NoProfile", "-Command",
                      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "   # 中文系统默认按 GBK 输出，“照片”“时钟”会变成乱码
                      "Get-StartApps | ForEach-Object { \"$($_.Name)`t$($_.AppID)\" }"],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6.0,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STORE_READ_S,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 tmp = []
@@ -381,19 +417,22 @@ class AppIndex:
                 pairs = tmp
             except (OSError, subprocess.SubprocessError):
                 pairs = ()
-        self._uwp_pairs = list(pairs)
-        self._entries.extend(self._uwp_entries())
+            if not pairs:      # 没读成：不能当成一个都没装
+                self._uwp_retry = time.monotonic() + self.ttl
+                return
+        with self._lock:
+            self._uwp_pairs = list(pairs)
+            self._entries = self._scanned + self._uwp_entries()
+            self._uwp_loaded = True
 
     def _uwp_entries(self) -> List[Tuple[str, ResolvedApp]]:
         return [(norm_key(name), ResolvedApp("uwp", f"shell:AppsFolder\\{aid}", name)) for name, aid in self._uwp_pairs
                 if norm_key(name) and not re.match(r"(?:uninstall|卸载)", name.strip(), re.I)]
 
     def warm(self) -> None:
-        """启动时先把装了哪些软件读好，第一次说“打开 XX”就不用等。"""
-        if self._stale():
-            self.refresh()
-        if self.platform == "win32":
-            self._load_windows_uwp()
+        """启动时先把装了哪些软件读好，第一次说“打开 XX”就不用等。商店应用那份慢，在后台接着读。"""
+        self._ready()
+        self._store()
 
     def installed(self, names: Sequence[str]) -> Optional[ResolvedApp]:
         """这几个叫法里，电脑上真装了的那个软件；名字得对得上（“哔哩哔哩直播姬”不算“哔哩哔哩”）。"""
@@ -493,8 +532,10 @@ class AppIndex:
                 return hits[0][1]
         return None
 
-    def resolve(self, query: str) -> ResolvedApp:
-        """把口语目标（网址 / 路径 / 应用中英文名）解析为可直接启动的 ResolvedApp。"""
+    def resolve(self, query: str, wait: bool = True) -> ResolvedApp:
+        """把口语目标（网址 / 路径 / 应用中英文名）解析为可直接启动的 ResolvedApp。
+
+        真要去打开时用 wait=True：哪儿都找不到，才等一等还没读完的名单。只是想知道“这是不是个软件”的一律 wait=False，用手头有的马上答。"""
         raw = (query or "").strip().strip("“”\"'「」")
         if not raw:
             return ResolvedApp("raw", "")
@@ -512,7 +553,11 @@ class AppIndex:
         name, kind = sites.split(raw)
         site = sites.find(name)
         if site is not None:       # 先软件后网页；点名要网页就直接开网页
-            app = None if kind == "web" else self.installed([c for n in (name, *site.names) for c in candidate_names(n, self.platform)])
+            names = [c for n in (name, *site.names) for c in candidate_names(n, self.platform)]
+            app = None if kind == "web" else self.installed(names)
+            if app is None and kind == "app" and wait:      # 点名要软件，手头没有：等商店应用那份名单
+                self._store(True)
+                app = self.installed(names)
             if app is not None:
                 return app
             if kind != "app":
@@ -537,12 +582,11 @@ class AppIndex:
             if _URL_RE.match(c):
                 return ResolvedApp("url", c, raw)
 
-        if self._stale():
-            self.refresh()
+        scan = self._ready()
 
         # 1. 本地索引精确匹配优先
         hit = self._match_exact(cands)
-        if hit is not None:
+        if hit is not None and not (wait and scan is not None and hit.kind == "path" and not os.path.exists(hit.target)):      # 旧名单上的，可能已经卸了、搬了
             return hit
 
         # 2. PATH 精确命中可执行文件（code / wt / notepad / chrome / firefox / ...）
@@ -553,12 +597,13 @@ class AppIndex:
             if found:
                 return ResolvedApp("command", found, c)
 
-        # 3. Windows 懒加载 UWP / 商店应用并再试精确匹配（避免“微信”被前缀误匹配到“微信开发者工具”）
-        if self.platform == "win32" and not self._uwp_loaded:
-            self._load_windows_uwp()
-            hit = self._match_exact(cands)
-            if hit is not None:
-                return hit
+        # 3. 把 Windows 商店应用也算上，再试精确匹配（避免“微信”被前缀误匹配到“微信开发者工具”）
+        self._store(wait)
+        if wait and scan is not None:      # 刚装的软件，旧名单上没有
+            scan.join(STORE_WAIT_S)
+        hit = self._match_exact(cands)
+        if hit is not None:
+            return hit
 
         # 4. 前缀 / 包含模糊匹配兜底
         hit = self._match_fuzzy(cands)

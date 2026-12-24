@@ -311,7 +311,7 @@ class InstantRouter:
     def _openable(target: str) -> bool:
         """电脑上真有这个软件 / 文件夹，或者是认识的网站。"""
         try:
-            return apps.default_index().resolve(target).known
+            return apps.default_index().resolve(target, wait=False).known
         except Exception:
             return True
 

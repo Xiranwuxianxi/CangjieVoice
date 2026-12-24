@@ -16,6 +16,7 @@ from desktop.backends.fake import FakeBackend
 from desktop.deepseek import FakePlanner
 from desktop.dsl import LineParser
 from desktop.runner import DesktopRunner
+from tests.offline import NoModel
 
 
 def tree(root, *paths):
@@ -123,7 +124,7 @@ class FakeConfigBrain(unittest.TestCase):
         cfg = fast_chat.FastChatConfig(api_key="k", base_url="http://127.0.0.1:9", model="m", desktop_enabled=True, desktop_always=True, desktop_mode="drive")
         runner = DesktopRunner(backend or FakeBackend(elements=[]), planner=FakePlanner(list(rounds)), mode="drive", input_guard_ms=0, max_rounds=5, text_first="off",
                                confirm=lambda *_: True)
-        b = fast_chat.FastVoiceBrain(cfg, desktop_runner=runner)
+        b = fast_chat.FastVoiceBrain(cfg, transport=NoModel(), desktop_runner=runner)
         self.addCleanup(b.close)
         b.finder = lambda want, near="", inside="", depth=7: finder.search(want, roots=[self.root], near=near, inside=inside, depth=depth)
         b.opener = lambda hit: self.opened.append(hit.path) or True
