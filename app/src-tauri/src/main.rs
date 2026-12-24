@@ -226,7 +226,7 @@ fn place(window: WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), St
         window.set_size(tauri::PhysicalSize::new(w, h)).map_err(|e| e.to_string())?;
         window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
         #[cfg(target_os = "linux")]
-        glass_linux::settle(&window, x, y);
+        glass_linux::move_to(&window, x, y);
         Ok(())
     }
 }
@@ -242,6 +242,13 @@ fn glass(window: WebviewWindow, on: bool) -> &'static str {
     return glass_linux::set(&window, on);
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     return "";
+}
+
+/// 画面停住了，叫醒它
+#[cfg(target_os = "linux")]
+#[tauri::command]
+fn nudge(window: WebviewWindow) {
+    glass_linux::nudge(&window);
 }
 
 /// 鼠标是不是还在窗口上；按着左键（正在拖动、缩放）也算在
@@ -273,6 +280,8 @@ fn main() {
             place,
             pointer_inside,
             glass,
+            #[cfg(target_os = "linux")]
+            nudge,
             #[cfg(target_os = "macos")]
             mac::appear,
             #[cfg(target_os = "macos")]

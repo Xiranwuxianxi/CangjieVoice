@@ -25,27 +25,20 @@ fn rounded(w: i32, h: i32, r: f64) -> Vec<(i32, i32, i32, i32)> {
     out
 }
 
-/// 改完大小后核对几次。GTK 发出改大小的请求后会先停下不画，等桌面回信；刚启动时 KDE 的回信有时对不上，
-/// 窗口外框变大了、里面还是原来那么小，就一直空着。里外对不上时，绕过 GTK 直接改一次大小再改回来，它就接着画了。
-/// 位置也直接说一遍：GTK 以为已经在那儿了，就不会再去跟桌面说。
-pub fn settle(window: &WebviewWindow, x: i32, y: i32) {
-    let Ok(win) = window.gtk_window() else { return };
-    if let Some(surface) = win.window().filter(on_x11) {
+/// 位置直接跟桌面说一遍：GTK 以为已经在那儿了，就不会再去说。刚启动时 KDE 会把窗口放到屏幕角上，GTK 却不知道
+pub fn move_to(window: &WebviewWindow, x: i32, y: i32) {
+    if let Some(surface) = window.gtk_window().ok().and_then(|w| w.window()).filter(on_x11) {
         let k = surface.scale_factor();
         surface.move_(x / k, y / k);
     }
-    for ms in [250, 700, 1500, 3000] {
-        let win = win.clone();
-        gtk::glib::timeout_add_local_once(Duration::from_millis(ms), move || {
-            let Some(surface) = win.window().filter(on_x11) else { return };
-            let (w, h) = (surface.width(), surface.height());
-            if (win.allocated_width(), win.allocated_height()) == (w, h) {
-                return;
-            }
-            surface.resize(w + 1, h + 1);
-            gtk::glib::timeout_add_local_once(Duration::from_millis(60), move || surface.resize(w, h));
-        });
-    }
+}
+
+/// 画面停住了，叫醒它：绕过 GTK 把窗口改大一个像素，再改回来
+pub fn nudge(window: &WebviewWindow) {
+    let Some(surface) = window.gtk_window().ok().and_then(|w| w.window()).filter(on_x11) else { return };
+    let (w, h) = (surface.width(), surface.height());
+    surface.resize(w + 1, h + 1);
+    gtk::glib::timeout_add_local_once(Duration::from_millis(60), move || surface.resize(w, h));
 }
 
 fn on_x11(surface: &gdk::Window) -> bool {
