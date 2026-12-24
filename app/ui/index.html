@@ -10,7 +10,7 @@
     --bg: linear-gradient(165deg, #fdfffff2, #e9f5f8ee); --line: #04222b1f; --edge: #04222b33; --fill: #ffffff85; --field: #ffffffa6;
     --text: #04222b; --soft: #17404c; --dim: #3b5864;
     --cyan: #00a3bf; --ink: #00606f; --amber: #ffb020; --amber-ink: #7a4b00; --red: #b3221a;
-    --hi: #ffffff; --lo: #ffffff66; --sheen: #ffffff73;
+    --rim: rgb(4 34 43 / .28); --hi: #ffffff; --lo: #ffffff66; --sheen: #ffffff73;
     --ease: cubic-bezier(.16, 1, .3, 1);
   }
   @media (prefers-color-scheme: dark) {
@@ -18,7 +18,7 @@
       --bg: linear-gradient(165deg, #1b2b32f2, #0c171cf0); --line: #ffffff24; --edge: #ffffff3d; --fill: #ffffff26; --field: #ffffff1f;
       --text: #f3fbfd; --soft: #d5e8ee; --dim: #b3c8d0;
       --cyan: #35d3ec; --ink: #8be9f8; --amber: #ffc04d; --amber-ink: #ffd388; --red: #ff9b92;
-      --hi: #ffffffd9; --lo: #ffffff2e; --sheen: #ffffff24;
+      --rim: rgb(255 255 255 / .16); --hi: #ffffffd9; --lo: #ffffff2e; --sheen: #ffffff24;
     }
   }
   @property --a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
@@ -34,6 +34,7 @@
   /* 平时窗口只有圆环那么大；鼠标停上去，面板从它那里展开，圆环跟着变大 */
   .card { --mx: 24%; --my: -10%; position: absolute; inset: 0; border-radius: 26px; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
   .glass .card { background: none; }      /* 系统自己有玻璃（macOS 26 起、Windows、KDE）：底下那层交给系统，这里只画光 */
+  .mac .card:not(.rest) { box-shadow: inset 0 0 0 .5px var(--rim); }      /* 白底上也看得出边 */
   .win10 .card:not(.rest) { border-radius: 0; }      /* Windows 10 的毛玻璃切不了圆角，那代的窗口本来就是直角 */
   .win .card:not(.rest) { border-radius: 8px; }      /* Windows 的毛玻璃跟着系统的圆角走 */
   .solid { --bg: linear-gradient(165deg, #fdffff, #e9f5f8); }      /* 桌面透明不了：画实的，窗口已经裁成圆角 */

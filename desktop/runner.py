@@ -1996,7 +1996,7 @@ class DesktopRunner:
                 return False, "", False, f"{what}还没出来，等它一下。"
             opened = True
         if new:
-            if not (opened and self._blank_note()) and not self._new_note():      # 刚打开就给了一份空白的，别再多开一份
+            if not (opened and self._until(self._blank_note, 0.8)) and not self._new_note():      # 刚打开就给了一份空白的，别再多开一份
                 return False, "", False, "没新建成。"
         return True, (self._foreground_fast() or ("", ""))[1], new, ""
 

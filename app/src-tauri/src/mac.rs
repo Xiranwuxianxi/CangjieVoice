@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject};
+use objc2::runtime::{AnyClass, AnyObject, MessageReceiver, Sel};
 use objc2::msg_send;
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use tauri::image::Image;
@@ -85,6 +85,8 @@ pub fn vanish(window: WebviewWindow) {
 
 /// 小窗底下那层系统玻璃。只有 macOS 26 起才有；更老的系统是空的，界面自己画底色
 static GLASS: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
+/// 玻璃外面套的一层，照着玻璃的形状裁：玻璃自带的影子会被窗口的边切断，在四个角外留下淡淡的方块
+static HOLD: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
 const BALL: f64 = 64.0; // 收起时窗口多大；里面的圆四周各空 4 点，和 index.html 里的 .rest .orb 对着
 const RADIUS: f64 = 26.0;
 
@@ -98,12 +100,23 @@ pub fn glass(window: &WebviewWindow, on: bool) -> bool {
         if GLASS.load(Ordering::Acquire).is_null() {
             let Some(cls) = AnyClass::get(c"NSGlassEffectView") else { return false };
             let Some(view): Option<Retained<AnyObject>> = msg_send![cls, new] else { return false };
-            const FILL: usize = 2 | 16; // 宽高都跟着窗口变
+            let Some(hold): Option<Retained<AnyObject>> = AnyClass::get(c"NSView").and_then(|c| msg_send![c, new]) else { return false };
+            const FILL: usize = 2 | 16; // 宽高都跟着外面变
             const BELOW: isize = -1;
             let none: Option<&AnyObject> = None;
             let _: () = msg_send![&*root, setWantsLayer: true];
+            let _: () = msg_send![&*hold, setWantsLayer: true];
+            let _: () = msg_send![&*hold, setClipsToBounds: true];
+            let layer: Option<Retained<AnyObject>> = msg_send![&*hold, layer];
+            if let Some(l) = layer {
+                let _: () = msg_send![&*l, setMasksToBounds: true];
+            }
+            let _: () = msg_send![&*hold, setAutoresizingMask: FILL];
             let _: () = msg_send![&*view, setAutoresizingMask: FILL];
-            let _: () = msg_send![&*root, addSubview: &*view, positioned: BELOW, relativeTo: none];
+            let _: () = msg_send![&*hold, addSubview: &*view];
+            let _: () = msg_send![&*root, addSubview: &*hold, positioned: BELOW, relativeTo: none];
+            HOLD.store(Retained::into_raw(hold), Ordering::Release);
+            let _: () = msg_send![win, setHasShadow: true]; // 影子交给窗口：照着看得见的形状落在外面，不会被边切断
             GLASS.store(Retained::into_raw(view), Ordering::Release);
             shape(b.size, None, false);
             return true;
@@ -117,6 +130,9 @@ pub fn glass(window: &WebviewWindow, on: bool) -> bool {
             }
             shape(b.size, (!on).then_some(at), true);
         }
+        let _: () = msg_send![win, invalidateShadow];
+        let none: Option<&AnyObject> = None;
+        let _: () = msg_send![win, performSelector: Sel::register(c"invalidateShadow"), withObject: none, afterDelay: 0.26_f64]; // 长开了，照新的样子再算一次
     }
     true
 }
@@ -128,13 +144,15 @@ static SMALL: Mutex<Option<NSPoint>> = Mutex::new(None);
 fn shape(size: NSSize, small: Option<NSPoint>, slowly: bool) {
     // SAFETY: 只在主线程调；指针由 glass() 存进来，永不释放
     unsafe {
-        let Some(view) = GLASS.load(Ordering::Acquire).as_ref() else { return };
+        let (Some(view), Some(hold)) = (GLASS.load(Ordering::Acquire).as_ref(), HOLD.load(Ordering::Acquire).as_ref()) else { return };
+        let layer: Option<Retained<AnyObject>> = msg_send![hold, layer];
         let rest = size.width <= BALL + 1.0;
         let at = if rest { Some(NSPoint::new(0.0, 0.0)) } else { small };
         let (frame, radius) = match at {
             Some(p) => (NSRect::new(NSPoint::new(p.x + 4.0, p.y + 4.0), NSSize::new(BALL - 8.0, BALL - 8.0)), (BALL - 8.0) / 2.0),
             None => (NSRect::new(NSPoint::new(0.0, 0.0), size), RADIUS),
         };
+        let fill = NSRect::new(NSPoint::new(0.0, 0.0), frame.size);
         let ctx = AnyClass::get(c"NSAnimationContext");
         if let (true, Some(ctx)) = (slowly, ctx) {
             let _: () = msg_send![ctx, beginGrouping];
@@ -142,16 +160,30 @@ fn shape(size: NSSize, small: Option<NSPoint>, slowly: bool) {
             if let Some(now) = now {
                 let _: () = msg_send![&*now, setDuration: if at.is_none() { 0.22_f64 } else { 0.18_f64 }];
                 let _: () = msg_send![&*now, setAllowsImplicitAnimation: true];
+                // 和 index.html 里 unfold() 同一条曲线，不然字先长开、玻璃在后面追
+                let curve = AnyClass::get(c"CAMediaTimingFunction").and_then(|c| {
+                    let made: *mut AnyObject = c.send_message(Sel::register(c"functionWithControlPoints::::"), (0.16_f32, 1.0_f32, 0.3_f32, 1.0_f32));
+                    Retained::retain(made)
+                });
+                let _: () = msg_send![&*now, setTimingFunction: curve.as_deref()];
             }
-            let moving: Option<Retained<AnyObject>> = msg_send![view, animator];
-            if let Some(m) = moving {
-                let _: () = msg_send![&*m, setFrame: frame];
-                let _: () = msg_send![&*m, setCornerRadius: radius];
+            let (outer, inner): (Option<Retained<AnyObject>>, Option<Retained<AnyObject>>) = (msg_send![hold, animator], msg_send![view, animator]);
+            if let (Some(o), Some(i)) = (outer, inner) {
+                let _: () = msg_send![&*o, setFrame: frame];
+                let _: () = msg_send![&*i, setFrame: fill];
+                let _: () = msg_send![&*i, setCornerRadius: radius];
+            }
+            if let Some(l) = &layer {
+                let _: () = msg_send![&**l, setCornerRadius: radius];
             }
             let _: () = msg_send![ctx, endGrouping];
         } else {
-            let _: () = msg_send![view, setFrame: frame];
+            let _: () = msg_send![hold, setFrame: frame];
+            let _: () = msg_send![view, setFrame: fill];
             let _: () = msg_send![view, setCornerRadius: radius];
+            if let Some(l) = &layer {
+                let _: () = msg_send![&**l, setCornerRadius: radius];
+            }
         }
         let (Some(color), Some(ap)): (Option<&AnyClass>, Option<Retained<AnyObject>>) = (AnyClass::get(c"NSColor"), msg_send![view, effectiveAppearance]) else { return };
         let name: Option<Retained<NSString>> = msg_send![&*ap, name];
@@ -182,6 +214,7 @@ pub fn place(window: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(
     } else {
         shape(frame.size, None, false);
     }
+    let _: () = unsafe { msg_send![win, invalidateShadow] };
     Ok(())
 }
 
