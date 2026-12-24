@@ -155,3 +155,9 @@ class Notes:
             return "said", why
         self.fresh, self.last, self.at = True, words, self.brain.clock()
         return ("next", then) if then else ("said", "")
+
+
+def warm() -> None:
+    """启动时趁着载入模型，在后台把判断一句话要用的先读进来：第一句话就不用等。"""
+    import calc, pc, power, reminders  # noqa: E401,F401
+    from desktop import apps, backends, deepseek, desks, everyday, instant, sites, spot, tab_words, window_words  # noqa: F401

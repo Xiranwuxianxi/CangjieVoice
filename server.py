@@ -438,6 +438,7 @@ class VoiceService:
     def __init__(self, a):
         self.init_state(a, realtime=not a.out)
         t = time.perf_counter()
+        threading.Thread(target=dictation.warm, name="warm", daemon=True).start()
         with ThreadPoolExecutor(2) as pool:  # 听和说的模型同时载入：实测 8~10 秒 → 4.5 秒
             rec, voice = pool.submit(self._load_asr, a.threads), pool.submit(Voice, a.tts, a.threads, None)
             self.vad = engine.make_vad()

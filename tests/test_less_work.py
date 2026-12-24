@@ -1,4 +1,5 @@
 """没人用的时候少干活：结果得和原来一模一样。"""
+import subprocess
 import sys
 import time
 import unittest
@@ -95,6 +96,15 @@ class SilenceTests(unittest.TestCase):
                 self.assertEqual(p.dtype, q.dtype)
                 np.testing.assert_array_equal(p, q)
                 self.assertEqual(a.at, b.at)
+
+
+class LoadLessTests(unittest.TestCase):
+    def test_package_brings_in_only_what_is_asked(self):
+        code = ("import sys, desktop, desktop.notepads; heavy = [m for m in sys.modules if m.startswith('desktop.') and m != 'desktop.notepads'];"
+                "assert not heavy, heavy; [getattr(desktop, n) for n in desktop.__all__]; from desktop import *; from desktop import deepseek;"
+                "assert desktop.create_backend is desktop.backends.create_backend")
+        done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":
