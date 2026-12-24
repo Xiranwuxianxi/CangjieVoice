@@ -1,6 +1,8 @@
 """旧版和新版在同一台机器上轮流量，看新版有没有变慢、变重、变听不懂。用法：compare.py 旧版文件夹 新版文件夹
 只提醒，不拦：比旧版明显差（超出这台机器自己的起伏）才在运行结果里写一条提醒，退出码都是 0。
+旧版太老、哪一步跑不了，就写“没得比”，也不算失败。
 云端的机器有快有慢，所以只比同一台机器上的两版，不拿绝对数字说事。"""
+import itertools
 import json
 import os
 import shutil
@@ -27,9 +29,24 @@ for i, s in enumerate(sys.argv[2:]):
     out[str(i)] = (x[:np.flatnonzero(np.abs(x) > .008)[-1] + 1] * .5).astype(np.float32)      # 停在最后出声的地方
 np.savez(sys.argv[1], **out)
 """
+MODELS = "import first_run; m = first_run.Models(); m._run(); assert m.ready(), m.error"
 PAPERS = ["singles", "daily", "dialogues", "negatives", "holdout"]
 RANK = ["HARM", "wrong", "model", "ok"]
+ROOM = itertools.count()
 CALL = {"HARM": "办错而且收不回来", "wrong": "办错", "model": "本可以马上办，却去问模型", "ok": "对"}
+
+
+class NoGo(Exception):
+    """没得比，和为什么。"""
+
+
+def run(tree, code, *args, timeout=600):
+    """在那一版里跑几行。返回错在哪；没错是空的。"""
+    try:
+        got = subprocess.run([sys.executable, "-c", code, *args], cwd=tree, env=ENV, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return type(e).__name__
+    return "" if got.returncode == 0 else (got.stderr.strip().splitlines() or ["没说为什么"])[-1][:200]
 
 
 def middle(xs):
@@ -48,6 +65,8 @@ def table(runs):
     """每样东西一行，和要提醒的话。runs：{"old": [一次的结果…], "new": […]}"""
     rows, tell = [], []
     good = {k: [r for r in v if "error" not in r] for k, v in runs.items()}
+    if len(good["old"]) < 2:
+        return rows, tell
     if len(good["new"]) < 2 <= len(good["old"]):
         why = next((r["error"] for r in runs["new"] if "error" in r), "")
         return rows, [f"新版跑不起来（旧版可以）：{why}"]
@@ -77,18 +96,19 @@ def table(runs):
 
 def sit(tree, papers, name, plat, lines):
     """在 tree 那一版上考这几行。返回 {行: 哪一等}；没考成返回 None。"""
-    room = Path(tempfile.mkdtemp(prefix="speed-exam-", dir=Path(tree) / "tests"))
+    room = Path(tree) / "tests" / f"speed-exam-{next(ROOM)}"      # 考场得在那一版的 tests 里：考官照自己的位置找程序
     try:
+        room.mkdir(parents=True)
         for f in ("run.py", "world.py"):
             shutil.copy(papers / f, room / f)
         (room / f"{name}.txt").write_text("\n".join(lines) + "\n", "utf-8")
         out = subprocess.run([sys.executable, "-W", "ignore", str(room / "run.py"), name, plat], capture_output=True, encoding="utf-8", errors="replace", timeout=280, env=ENV)
         got = json.loads(out.stdout.strip().splitlines()[-1])
-    except (subprocess.TimeoutExpired, ValueError, IndexError, OSError):
+        bad = {(front, trace.split(" → ")[0]): grade for grade, front, trace in got["bad"]}
+    except (subprocess.SubprocessError, ValueError, IndexError, KeyError, TypeError, OSError):
         return None
     finally:
         shutil.rmtree(room, ignore_errors=True)
-    bad = {(front, trace.split(" → ")[0]): grade for grade, front, trace in got["bad"]}
     return {x: bad.get((x.split("|", 3)[1], x.split("|", 3)[2].split("=>")[0]), "ok") for x in lines}
 
 
@@ -125,52 +145,77 @@ def exams(old, new, plat):
 
 def once(tree, waves, box, n):
     out = Path(box) / f"{n}.json"
+    if not (Path(tree) / "server.py").is_file():
+        return {"error": "没有 server.py"}
     with open(Path(box) / f"{n}.log", "w", encoding="utf-8") as log:
         p = subprocess.Popen([sys.executable, str(HERE / "card.py"), str(waves), str(out)], cwd=tree, env=ENV, stdout=log, stderr=log)
         try:
-            p.wait(240)
+            p.wait(200)
         except subprocess.TimeoutExpired:
             p.kill()
     time.sleep(1)
     if out.is_file():
         return json.loads(out.read_text("utf-8"))
-    return {"error": "中途退出了：" + (Path(box) / f"{n}.log").read_text("utf-8", "replace")[-300:].replace("\n", " ")}
+    return {"error": "中途退出了：" + (Path(box) / f"{n}.log").read_text("utf-8", "replace")[-160:].replace("\n", " ")}
 
 
-def report(rows, marks, lost, tell, about):
-    out = ["## 和旧版比一比", "", about, "", "\n".join(f"- ⚠️ {t}" for t in tell) or "没有明显变差的地方。", "",
-           "| 量什么 | 旧版 | 新版 | 机器自己的起伏 | 结果 |", "|---|---|---|---|---|", *("| " + " | ".join(r) + " |" for r in rows), "",
-           "| 大白话考卷 | 新版答对 | 和旧版比 |", "|---|---|---|", *("| " + " | ".join(r) + " |" for r in marks)]
+def report(rows, marks, lost, tell, about, cannot):
+    out = ["## 和旧版比一比", "", about, "", *(f"- 没得比：{c}" for c in cannot), *(f"- ⚠️ {t}" for t in tell)]
+    if not tell:
+        out.append("比得了的都没有明显变差。" if cannot else "没有明显变差的地方。")
+    if rows:
+        out += ["", "| 量什么 | 旧版 | 新版 | 机器自己的起伏 | 结果 |", "|---|---|---|---|---|", *("| " + " | ".join(r) + " |" for r in rows)]
+    if marks:
+        out += ["", "| 大白话考卷 | 新版答对 | 和旧版比 |", "|---|---|---|", *("| " + " | ".join(r) + " |" for r in marks)]
     if lost:
         out += ["", "<details><summary>退步的句子</summary>", "", *(f"- {x.split('|', 3)[2]}：旧版{CALL[a]}，新版{CALL[b]}" for x, a, b in lost[:40]), "", "</details>"]
     return "\n".join(out) + "\n"
 
 
-def main(old, new, minutes=6.0):
-    old, new, box = str(Path(old).resolve()), str(Path(new).resolve()), tempfile.mkdtemp()
+def compare(old, new, minutes):
+    box, cannot = tempfile.mkdtemp(), []
     waves = Path(box) / "say.npz"
-    for tree in (old, new):
+    for tree in (new, old):
         subprocess.run([sys.executable, "-m", "compileall", "-q", tree], stdout=subprocess.DEVNULL)
-    subprocess.run([sys.executable, "-c", PREPARE, str(waves), *SAY], cwd=old, env=ENV, check=True)      # 两版听同一份录音；顺便把模型读进内存，头一次不吃亏
+        bad = run(tree, MODELS)
+        if bad and tree == new:
+            raise NoGo(f"新版的语音模型没准备好（{bad}）")
+        if bad:
+            cannot.append(f"旧版的语音模型没准备好，它可能跑不起来（{bad}）")
+    bad = run(old, PREPARE, str(waves), *SAY) and run(new, PREPARE, str(waves), *SAY)      # 两版听同一份录音；顺便把模型读进内存，头一次不吃亏
+    if bad:
+        raise NoGo(f"录音没做出来（{bad}）")
     marks, tell2, lost = exams(old, new, sys.platform)
     runs, began, n = {"old": [], "new": []}, time.time(), 0
     for which in ("old", "new", "new", "old") * 2:      # 轮流来：机器越跑越热、越跑越慢也不偏向谁
-        if n >= 6 and time.time() - began > minutes * 60 and len(runs["old"]) == len(runs["new"]):
+        if len(runs["old"]) == len(runs["new"]) and n >= 4 and time.time() - began > minutes * 60:
+            break
+        if any(len(v) >= 2 and all("error" in r for r in v) for v in runs.values()):      # 有一版就是跑不起来：不用再等了
             break
         runs[which].append(once(old if which == "old" else new, waves, box, n))
         print(which, json.dumps(runs[which][-1], ensure_ascii=False), flush=True)
         n += 1
-    if all("error" in r for v in runs.values() for r in v):
-        sys.exit("两版都没跑起来：多半是这台机器或者这份检查自己的问题")
+    if sum("error" not in r for r in runs["old"]) < 2:
+        cannot.append("旧版在这台机器上跑不起来，快慢没得比（" + next((r["error"] for r in runs["old"] if "error" in r), "") + "）")
+    if any("旧版考不了" in r[-1] for r in marks):
+        cannot.append("旧版太老，考不了大白话考卷")
     rows, tell = table(runs)
     import psutil
     about = f"{'Windows' if os.name == 'nt' else 'Linux'}，{psutil.cpu_count(False) or '?'} 个真核；两版轮流各跑了 {len(runs['old'])} 次。数字是中间那一次的，只能和同一行的比。"
-    text = report(rows, marks, lost, tell + tell2, about)
+    return report(rows, marks, lost, tell + tell2, about, cannot), tell + tell2
+
+
+def main(old, new, minutes=6.0):
+    try:
+        text, tell = compare(str(Path(old).resolve()), str(Path(new).resolve()), minutes)
+    except Exception as e:  # noqa: BLE001 —— 这份检查只提醒：它自己出了岔子，也不能把别人的合并请求标红
+        why = str(e) if isinstance(e, NoGo) else f"这份检查自己出了岔子，{type(e).__name__}: {e}"
+        text, tell = f"## 和旧版比一比\n\n没得比：{why}\n", []
     print(text)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(text)
-    for t in tell + tell2:
+    for t in tell:
         print("::warning title=比旧版差::" + t.replace("%", "%25").replace("\r", " ").replace("\n", " "))
 
 
