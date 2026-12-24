@@ -699,6 +699,7 @@ python bench/arch.py --archs old,new,shots,video --repeat 2
 | `osjobs.py` | 静音、别睡、定时关机、勿扰、换音箱、连耳机、各个设置页、剪贴板 |
 | `filejobs.py` | 建、移、改名、删到回收站、压缩、整理、撤销；从不覆盖 |
 | `calc.py` | 算数、换算、节日、农历、秒表 |
+| `usage.py` | 花了多少 token：每问一次模型记几个数，按天存在本机；设置页和“今天花了多少 token”都读它 |
 | `macaudio.py`、`linuxsys.py` | Mac 的声音设备；Linux 的系统命令 |
 | `manners.py` | 说话做事的分寸：做之前说一声、连着没成就停、出错说人话 |
 | `reminders.py` | 定时提醒 |

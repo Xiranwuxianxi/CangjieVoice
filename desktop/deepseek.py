@@ -133,6 +133,7 @@ class PlanTiming:
     reasoning_chars: int = 0            # thinking 没关掉时的思考内容长度（不交给解析器）
     bad_events: int = 0
     usage: Dict[str, object] = field(default_factory=dict)
+    kind: str = ""                      # 这次问的是什么：screen 看截图 / words 只看字 / aim 找图标 / guard 动手前核对（记用量用）
 
     def to_dict(self) -> dict:
         d = dict(self.__dict__)
@@ -574,12 +575,11 @@ class KeepAliveTransport:
 
     def _bodies(self, body: bytes) -> Tuple[bytes, bytes, str]:
         """(先问的, 补问的, 原来的型号)。"""
-        m = re.match(rb'\{"model": "([^"\\]+)"', body)
-        main = m[1].decode("utf-8", "replace") if m else ""
+        main = _model_in(body)
         other = self.spare.get(main, "")
         if not other or other == main:
             return body, body, ""
-        swapped = b'{"model": ' + json.dumps(other, ensure_ascii=False).encode("utf-8") + body[m.end():]
+        swapped = b'{"model": ' + json.dumps(other, ensure_ascii=False).encode("utf-8") + body[body.index(b'"', 11) + 1:]
         return (swapped, body, main) if time.monotonic() - self._jammed.get(main, -1e9) < JAMMED_S else (body, swapped, main)
 
     def _waits(self, key, timeout: float) -> Tuple[float, ...]:
@@ -739,13 +739,15 @@ class KeepAliveTransport:
         waits = self._waits(key, timeout)
         race = _Race(time.monotonic(), self._aborts, sum(waits))
         lead, other, main = self._bodies(body)
+        sent: List[bytes] = []
         try:
             for n, wait in enumerate(waits):
                 if n:
                     self.stalls += 1
                     self._drop_idle(key)      # 换过网络时，池里别的旧连接多半也坏了
                 race.left += 1
-                threading.Thread(target=self._try, args=(race, key, path, other if n % 2 else lead, hdrs), name="model-ask", daemon=True).start()
+                sent.append(other if n % 2 else lead)
+                threading.Thread(target=self._try, args=(race, key, path, sent[-1], hdrs), name="model-ask", daemon=True).start()
                 end = time.monotonic() + wait
                 while True:
                     try:
@@ -755,7 +757,11 @@ class KeepAliveTransport:
                     if won:
                         if main and n and what[3] is other and lead is body:
                             self._jammed[main] = time.monotonic()
-                        return self._won(url, key, what, timeout, len(waits) > 2)
+                        resp = self._won(url, key, what, timeout, len(waits) > 2)
+                        resp.model = _model_in(what[3])
+                        sent.remove(what[3])
+                        resp.again = [_model_in(b) for b in sent]
+                        return resp
                     race.left -= 1
                     if self._aborts != race.aborts or race.left <= 0:      # 说了别等，或者没有别的还在问
                         raise what
@@ -837,8 +843,16 @@ class _Race:
         self.left, self.done = 0, False
 
 
+def _model_in(body: bytes) -> str:
+    m = re.match(rb'\{"model": "([^"\\]+)"', body)
+    return m[1].decode("utf-8", "replace") if m else ""
+
+
 class _PooledResponse:
     """包一层 HTTPResponse：可按行迭代；finish(drain=True) 读完剩余字节后把连接放回池子。"""
+
+    model = ""                    # 真正答话的型号（卡住时可能是备用的）
+    again: Sequence[str] = ()     # 等不及又多问的、最后没用上的那几份，各是问谁的
 
     def __init__(self, transport: KeepAliveTransport, key, conn, resp):
         self._t, self._key, self._conn, self._resp = transport, key, conn, resp
@@ -886,6 +900,7 @@ class DeepSeekFlashPlanner:
         self._log = log
         self.clock = clock
         self.last_payload: Optional[dict] = None
+        self.meter: Optional[Callable] = None      # 记用量：(哪一种, 发的内容, 服务商报的数, 收到几个字, 多问的几份, 没成, 型号)
         self.clips = self.config.vision and takes_video(self.config.base_url, self.config.model)
 
     def close(self) -> None:
@@ -939,8 +954,8 @@ class DeepSeekFlashPlanner:
     def stream(self, req: PlanRequest) -> PlanStream:
         if not self.config.api_key:
             raise PlannerError("未设置 DEEPSEEK_API_KEY")
-        timing = PlanTiming(model=self.config.model)
         payload = self.build_payload(req)
+        timing = PlanTiming(model=self.config.model, kind="screen" if self.config.vision and req.vision is not False else "words")
         self.last_payload = payload
         return PlanStream(self._run(payload, timing), timing)
 
@@ -953,13 +968,13 @@ class DeepSeekFlashPlanner:
         k = 2 if max(pixels.shape[:2]) <= 1300 else 1
         big = np.ascontiguousarray(pixels[:, :, :3].repeat(k, 0).repeat(k, 1))
         url = "data:image/jpeg;base64," + base64.b64encode(encode_jpeg_rgb(big, 80)).decode("ascii")
-        payload = {"model": c.model, "stream": True, "max_tokens": 20, "temperature": 0, "messages": [{"role": "user", "content": [
+        payload = {"model": c.model, "stream": True, "stream_options": {"include_usage": True}, "max_tokens": 20, "temperature": 0, "messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": url}},
             {"type": "text", "text": f"这是一个软件窗口。要点「{name}」（可能是没写字的图标）。只回它中心的坐标 x y（0-1000，左上角是 0 0）；没有就只回 无"}]}]}
         if c.thinking:
             payload["thinking"] = {"type": c.thinking}
         try:
-            text = "".join(t for _, t in self._run(payload, PlanTiming(model=c.model)))
+            text = "".join(t for _, t in self._run(payload, PlanTiming(model=c.model, kind="aim")))
         except PlannerError:
             return None
         m = re.fullmatch(r"\D{0,6}(\d{1,4})\D{1,6}(\d{1,4})\D{0,6}", text.strip())
@@ -975,12 +990,16 @@ class DeepSeekFlashPlanner:
         if pixels is not None and c.vision:
             url = "data:image/jpeg;base64," + base64.b64encode(encode_jpeg_rgb(_downscale(np.asarray(pixels), 1440), 60)).decode("ascii")
             content.insert(0, {"type": "image_url", "image_url": {"url": url}})
-        payload = {"model": c.model, "stream": True, "max_tokens": max_tokens, "temperature": 0, "messages": [{"role": "user", "content": content if len(content) > 1 else prompt}]}
+        payload = {"model": c.model, "stream": True, "stream_options": {"include_usage": True}, "max_tokens": max_tokens, "temperature": 0, "messages": [{"role": "user", "content": content if len(content) > 1 else prompt}]}
         if c.thinking:
             payload["thinking"] = {"type": c.thinking}
-        return "".join(t for _, t in self._run(payload, PlanTiming(model=c.model))).strip()
+        return "".join(t for _, t in self._run(payload, PlanTiming(model=c.model, kind="guard"))).strip()
 
-    def _open(self, payload: dict):
+    def _count(self, payload: dict, timing: PlanTiming, resp=None, error: Optional[BaseException] = None) -> None:
+        if self.meter is not None:
+            self.meter(timing.kind, payload, timing.usage, timing.chars + timing.reasoning_chars, getattr(resp, "again", ()), error, getattr(resp, "model", ""))
+
+    def _open(self, payload: dict, timing: Optional[PlanTiming] = None):
         c = self.config
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream",
@@ -997,21 +1016,23 @@ class DeepSeekFlashPlanner:
                 detail = ""
             msg = redact(f"HTTP {e.code} {e.reason}: {detail}".strip(), [c.api_key])
             self.log("deepseek 请求失败：" + msg)
+            self._count(payload, timing or PlanTiming(), None, e)
             raise PlannerError(msg) from None
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             msg = redact(f"连接 {c.endpoint} 失败：{getattr(e, 'reason', e)}", [c.api_key])
             self.log("deepseek " + msg)
+            self._count(payload, timing or PlanTiming(), None, getattr(e, "reason", None) if isinstance(getattr(e, "reason", None), BaseException) else e)
             raise PlannerError(msg) from None
 
     def _run(self, payload: dict, timing: PlanTiming) -> Iterator[Tuple[int, str]]:
         t0 = self.clock()
         try:
-            resp = self._open(payload)
+            resp = self._open(payload, timing)
         except PlannerError as e:
             if not (self.clips and "HTTP 4" in str(e) and _drop_clip(payload)):
                 raise
             self.clips = False          # 这个型号不收视频：去掉再发，以后也不发了
-            resp = self._open(payload)
+            resp = self._open(payload, timing)
         offset, done = 0, False
         try:
             for data in iter_sse(resp):
@@ -1056,6 +1077,7 @@ class DeepSeekFlashPlanner:
             timing.total_ms = (self.clock() - t0) * 1000
             if not done and timing.finish_reason is None:
                 timing.incomplete = True
+            self._count(payload, timing, resp)
             finish = getattr(resp, "finish", None)
             if finish is not None:  # Keep-Alive：完整收到 [DONE] 才把连接放回池子，提前中止就关掉
                 finish(drain=done)

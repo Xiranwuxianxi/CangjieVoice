@@ -198,7 +198,7 @@ class SmartAckEngine:
         style = str(self.config().get("style_hint") or "")
         transport = self.transport if self.transport is not None else ss.shared_transport()
         raw = ss.chat_once(ep, SYSTEM_PROMPT, self._user_prompt(text, style), max_tokens=MAX_TOKENS,
-                           timeout=max(0.3, float(timeout_s)), temperature=0.7, transport=transport)
+                           timeout=max(0.3, float(timeout_s)), temperature=0.7, transport=transport, kind="ack")
         return clean_phrase(raw)
 
     def generate(self, text: str, timeout_s: Optional[float] = None) -> Tuple[str, str]:

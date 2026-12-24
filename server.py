@@ -78,6 +78,7 @@ from housekeeper import Housekeeper
 import first_run
 import heard as names
 import settings_store
+import usage
 import agents
 import smart_ack
 import memory as longterm
@@ -2215,6 +2216,8 @@ def make_handler(svc: VoiceService):
                 return self._json({"error": "forbidden"}, 403)
             if path == "/api/settings":
                 return self._json(svc.settings_payload())
+            if path == "/api/settings/usage":
+                return self._json(usage.view(prices=svc.settings.get("preferences").get("token_prices")))
             return self._json({"error": "not found"}, 404)
 
         def _settings_post(self, path: str, body: dict):
@@ -2224,6 +2227,11 @@ def make_handler(svc: VoiceService):
                 if path == "/api/settings":
                     patch = body.get("settings") if isinstance(body.get("settings"), dict) else body
                     return self._json({"ok": True, **svc.apply_settings(patch)})
+                if path == "/api/settings/usage":
+                    if body.get("action") != "clear":
+                        return self._json({"ok": False, "error": "unknown action"}, 400)
+                    usage.clear()
+                    return self._json({"ok": True, **usage.view(prices=svc.settings.get("preferences").get("token_prices"))})
                 if path == "/api/settings/test":
                     return self._json(svc.test_settings_connection(body))
                 if path == "/api/settings/models":
@@ -2485,9 +2493,11 @@ def main():
         sys.stdout = sys.stderr = f
         faulthandler.enable(f)
     if not (a.wav or a.out):
+        usage.start()
         if first_run.wait_for_models(a.port, VoiceService._make_settings(a, True),
                                      lambda store, models: make_handler(Starting(a.port, store, models)), LocalServer):
             if os.name == "posix":      # 有些东西启动时就按“有哪些模型”定下来了：下好以后从头来一遍（还是这个进程号）
+                usage.stop()
                 os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
             elif not any(x.startswith("--tts") for x in sys.argv):
                 a.tts = engine.default_tts()

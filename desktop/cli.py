@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import importlib
 import json
 import os
 import platform as _platform
@@ -103,6 +104,20 @@ def make_planner(args=False):
     return None
 
 
+def _metered(planner):
+    """命令行、MCP 里自己规划的那几次也记进用量（usage.py 在仓库根目录；单独用这个包时没有它，就不记）。"""
+    each = [p for p in (planner, getattr(planner, "fast", None), getattr(planner, "strong", None)) if hasattr(p, "meter")]
+    if each and not prefs.settings_disabled():
+        try:
+            usage = importlib.import_module("usage")
+        except ImportError:
+            return planner
+        usage.start()
+        for p in each:
+            p.meter = usage.watch
+    return planner
+
+
 def _runner_opts(args) -> dict:
     return {"text_first": getattr(args, "text_first", None) or "auto"}
 
@@ -112,7 +127,7 @@ def make_runner(args, confirm=None) -> DesktopRunner:
     if not args.fake and not backend.available():
         raise SystemExit(f"{backend.name} 后端在本机不可用（缺少系统接口或命令），可先用 --fake 离线试运行；"
                          "详见 python -m desktop doctor")
-    return DesktopRunner(backend, make_planner(args), mode=args.mode, confirm=confirm, log=None, **_runner_opts(args))
+    return DesktopRunner(backend, _metered(make_planner(args)), mode=args.mode, confirm=confirm, log=None, **_runner_opts(args))
 
 
 def observe_payload(runner: DesktopRunner, include_image: bool = False, annotate: bool = True):
@@ -654,7 +669,7 @@ def cmd_observe(args) -> int:
 
 def cmd_doctor(args) -> int:
     backend = create_backend(fake=args.fake)
-    runner = DesktopRunner(backend, make_planner(args), mode=args.mode, **_runner_opts(args))
+    runner = DesktopRunner(backend, _metered(make_planner(args)), mode=args.mode, **_runner_opts(args))
     print(json.dumps(status_payload(runner), ensure_ascii=False, indent=1))
     return 0
 
@@ -700,7 +715,7 @@ def cmd_explorer(args) -> int:
 
 def cmd_mcp(args) -> int:
     backend = create_backend(fake=args.fake)
-    runner = DesktopRunner(backend, make_planner(args), mode=args.mode, confirm=None, **_runner_opts(args))
+    runner = DesktopRunner(backend, _metered(make_planner(args)), mode=args.mode, confirm=None, **_runner_opts(args))
     mcp_serve(runner)
     return 0
 

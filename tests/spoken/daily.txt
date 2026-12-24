@@ -379,3 +379,9 @@ more|files|关闭这个程序|win:close 下载
 more|music|下一个|media:next
 more|music|你的声音大一点|vol:volume_up
 more|music|声音调到最小|pc:volume 10
+ask|none|今天花了多少 token|pc:tokens \('today', False\)
+ask|web|这个月用了多少token|pc:tokens \('month', False\)
+ask|word|你今天一共用了多少个 token 啊=>这个月呢|pc:tokens \('today', False\);pc:tokens \('month', False\)
+ask|none|token 花了多少钱|pc:tokens \('today', True\)
+ask|none|token 是什么|M
+ask|none|一个 token 多少钱|M

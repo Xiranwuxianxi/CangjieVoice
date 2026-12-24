@@ -513,7 +513,7 @@ class Brain(fast_chat.FastVoiceBrain):
         self._front_window = lambda: {}
         self.pc = mock.Mock(parse=pc.parse, run=mock.Mock(side_effect=AssertionError("不该动真电脑")))
 
-    def _model(self, payload, stop=None):
+    def _model(self, payload, stop=None, kind=""):
         self.sent.append(payload)
         a = self.answers.pop(0)
         if isinstance(a, Exception):

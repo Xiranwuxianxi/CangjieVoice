@@ -295,7 +295,7 @@ class Brain(Case):
     def brain(self, *said):
         b = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(base_url="http://x", api_key="k", model="m", desktop_enabled=False))
         b.steward = self.s
-        b._model = lambda payload, stop=None: iter(said)
+        b._model = lambda payload, stop=None, kind="": iter(said)
         return b
 
     def ask(self, b, text):

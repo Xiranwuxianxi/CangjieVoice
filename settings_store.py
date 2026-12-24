@@ -81,6 +81,7 @@ _SMART_ACK_DEFAULT: Dict[str, Any] = {
 _PREFS_DEFAULT: Dict[str, Any] = {
     "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
     "cursor_preset": None, "cursor_theme": None, "update_mode": None, "hold_s": None, "learn_me": None,
+    "token_prices": None,      # {型号: [发出去, 收回来, 命中缓存的]}，每一百万 token 多少钱；他自己填的，没填就不算钱
 }
 
 
@@ -351,6 +352,21 @@ def _merge_smart_ack(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, An
     return out
 
 
+def _token_prices(v: Any) -> Optional[Dict[str, list]]:
+    name, out = "preferences.token_prices", {}
+    for model, p in _as_dict(v, name).items():
+        if not isinstance(p, (list, tuple)) or not 2 <= len(p) <= 3:
+            raise SettingsError(f"{name} 每个型号要填两到三个数")
+        if all(x is None for x in p):
+            continue
+        if p[0] is None or p[1] is None:
+            raise SettingsError(f"{str(model)[:40]}：发出去的和收回来的单价都要填")
+        if len(out) >= 50:
+            raise SettingsError("最多给 50 个型号填单价")
+        out[str(model).strip()[:200]] = [_as_float(x, name, 0.0, 100000.0) if x is not None else None for x in (list(p) + [None])[:3]]
+    return out or None
+
+
 def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
     out = copy.deepcopy(cur)
     unknown = sorted(set(patch) - set(_PREFS_DEFAULT))
@@ -383,6 +399,8 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             out[k] = v
         elif k == "hold_s":
             out[k] = _as_float(v, "preferences.hold_s", 0, 10)
+        elif k == "token_prices":
+            out[k] = _token_prices(v)
         elif k == "learn_me":
             if not isinstance(v, bool):
                 raise SettingsError("preferences.learn_me 只能是 true / false")
@@ -876,8 +894,26 @@ def shared_transport() -> Any:
         return _SHARED_TRANSPORT or None
 
 
-def post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, transport: Any = None) -> Any:
-    """POST 并解析 JSON。transport 需有 post(url, body, headers, timeout) → 带 read() 的响应（可注入 mock）。"""
+METER: Optional[Callable] = None      # 记用量的，usage.start() 会接上：(哪一种, 发的内容, 服务商报的数, 收到几个字, 多问的几份, 没成, 型号)
+
+
+def post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, transport: Any = None, kind: str = "test") -> Any:
+    """POST 并解析 JSON。transport 需有 post(url, body, headers, timeout) → 带 read() 的响应（可注入 mock）。kind：用在哪，只用来记用量。"""
+    if METER is None:
+        return _post_json(url, body, headers, timeout, transport)[0]
+    sent = json.loads(body)
+    named = str(sent.get("model") or "") or urllib.parse.unquote((re.findall(r"/models/([^/:?]+):", url) or [""])[0])      # Gemini 的型号写在地址里
+    try:
+        data, resp = _post_json(url, body, headers, timeout, transport)
+    except Exception as e:
+        METER(kind, sent, None, 0, (), e, named)
+        raise
+    told = data if isinstance(data, dict) else {}
+    METER(kind, sent, told.get("usage") or told.get("usageMetadata"), 8, getattr(resp, "again", ()), None, getattr(resp, "model", "") or named)
+    return data
+
+
+def _post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, transport: Any) -> Tuple[Any, Any]:
     t = transport if transport is not None else shared_transport()
     proxied = bool(t is not None and callable(getattr(t, "proxied", None)) and t.proxied(url))
     if t is not None and not proxied:
@@ -889,12 +925,13 @@ def post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, tr
             if callable(fin):
                 fin(drain=True)
     else:
+        resp = None
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
             raw = r.read()
     if isinstance(raw, str):
         raw = raw.encode("utf-8")
-    return json.loads(raw.decode("utf-8") or "{}")
+    return json.loads(raw.decode("utf-8") or "{}"), resp
 
 
 def describe_error(e: BaseException, secrets: Tuple[str, ...] = ()) -> str:
@@ -916,9 +953,9 @@ def describe_error(e: BaseException, secrets: Tuple[str, ...] = ()) -> str:
 
 
 def chat_once(cfg: Mapping[str, Any], system: str, user: str, max_tokens: int = 24, timeout: float = 5.0,
-              temperature: float = 0.6, transport: Any = None) -> str:
+              temperature: float = 0.6, transport: Any = None, kind: str = "test") -> str:
     url, body, headers = build_request(cfg, system, user, max_tokens, temperature)
-    data = post_json(url, body, headers, timeout, transport)
+    data = post_json(url, body, headers, timeout, transport, kind)
     return parse_reply(str(cfg.get("wire_format") or "openai_chat"), data)
 
 

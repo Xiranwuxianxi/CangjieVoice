@@ -86,7 +86,7 @@ class Brain(fast_chat.FastVoiceBrain):
         self.answers, self.sent, self.said = list(answers), [], []
         self._front_window = lambda: {}
 
-    def _model(self, payload, stop=None):
+    def _model(self, payload, stop=None, kind=""):
         self.sent.append(payload)
         a = self.answers.pop(0)
         for ch in (a if isinstance(a, (list, tuple)) else [a[i:i + 5] for i in range(0, len(a), 5)]):

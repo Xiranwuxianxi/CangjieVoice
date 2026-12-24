@@ -54,6 +54,7 @@ import power  # noqa: E402
 import reminders  # noqa: E402
 import reword  # noqa: E402
 import steward  # noqa: E402
+import usage  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
 from desktop import everyday  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
@@ -784,6 +785,7 @@ class FastVoiceBrain:
         self.reminders = None                           # 定时提醒；同上
         self.coder = None                               # 后台写代码（coder.py）；同上
         self.steward = None                             # 给别的 agent 派活（steward.py）；同上
+        self._tokens_at = -1e9                          # 刚问过花了多少 token：接着说“这个月呢”还是问它
         self._dial: tuple = ("", -1e9)                  # 刚调的是什么（音量 / 亮度 / 窗口 / 页面）：接着说“再大一点”还是调它
         self._sure_pc: Optional[tuple] = None           # (时刻, 要做的事)：清空回收站这类，等他点头
         self._asked: Optional[tuple] = None             # (时刻, 我问的, 他原来的要求)
@@ -848,7 +850,9 @@ class FastVoiceBrain:
             image_format="auto", max_image_side=1800, jpeg_quality=60,      # 60 比 80 小三分之一，字照样清楚，开口快约 0.4 秒
            
         )
-        return DeepSeekFlashPlanner(dcfg, transport=self.transport)
+        planner = DeepSeekFlashPlanner(dcfg, transport=self.transport)
+        planner.meter = usage.watch
+        return planner
 
     def warm(self) -> bool:
         """提前连好模型服务（不发内容）。"""
@@ -1057,7 +1061,8 @@ class FastVoiceBrain:
         if not (c.base_url and c.api_key):
             raise RuntimeError("未配置模型 API（请在 http://127.0.0.1:8765/settings 配置，"
                                "或设置 AV_CHAT_API_KEY/BASE_URL，或在 opencode.json 配置提供商）")
-        body = json.dumps(self.build_payload(user_text), ensure_ascii=False).encode("utf-8")
+        payload = {**self.build_payload(user_text), "stream_options": {"include_usage": True}}
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {c.api_key}",
@@ -1065,14 +1070,18 @@ class FastVoiceBrain:
         }
         if c.extra_headers:
             headers.update({str(k): str(v) for k, v in c.extra_headers.items()})
-        if KeepAliveTransport.proxied(c.endpoint):
-            req = urllib.request.Request(c.endpoint, data=body, headers=headers)
-            stream = urllib.request.urlopen(req, timeout=c.timeout)
-            pooled = False
-        else:
-            stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
-            pooled = True
-        finished = False
+        try:
+            if KeepAliveTransport.proxied(c.endpoint):
+                req = urllib.request.Request(c.endpoint, data=body, headers=headers)
+                stream = urllib.request.urlopen(req, timeout=c.timeout)
+                pooled = False
+            else:
+                stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
+                pooled = True
+        except Exception as e:
+            usage.watch("chat", payload, error=e)
+            raise
+        finished, told, got = False, None, 0
         think_filter = ThinkTagFilter()
         try:
             for data in iter_sse(stream):
@@ -1083,11 +1092,13 @@ class FastVoiceBrain:
                     ev = json.loads(data)
                 except ValueError:
                     continue
+                told = ev.get("usage") or told
                 choices = ev.get("choices") or []
                 if not choices:
                     continue
                 delta = choices[0].get("delta") or {}
                 piece = delta.get("content") or ""
+                got += len(piece)
                 if piece:
                     clean = think_filter.feed(piece)
                     if clean:
@@ -1096,6 +1107,7 @@ class FastVoiceBrain:
             if tail:
                 yield tail
         finally:
+            usage.watch("chat", payload, told, got, getattr(stream, "again", ()), None, getattr(stream, "model", ""))
             if pooled:
                 stream.finish(drain=finished)
             else:
@@ -1211,7 +1223,7 @@ class FastVoiceBrain:
         """不对着用户说的一次思考：分活用。"""
         payload = {"model": self.config.model, "stream": True, "max_tokens": 1500, "temperature": 0.2,
                    "messages": [{"role": "user", "content": prompt}], **self._thinking(False), **(self.config.extra_body or {})}
-        return "".join(self._model(payload))
+        return "".join(self._model(payload, kind="split"))
 
     def _here(self) -> str:
         """最前面的文件夹窗口是哪个。"""
@@ -1270,6 +1282,9 @@ class FastVoiceBrain:
                 self._sum = (got, self.clock())
                 return tell(got)
             do = self.pc.parse(text) or self._page_named(text)
+            if do is None and self.clock() - self._tokens_at < 60 and (asked := usage.parse(text, True)) is not None:      # 刚问过 token，接着说“这个月呢”
+                do = pc.Do("tokens", asked)
+            self._tokens_at = self.clock() if do is not None and do.name == "tokens" else self._tokens_at
             if do is not None and (do.name == "mute" or do.name == "tool") and not re.search(r"电脑|系统", text) and self._front_mutes():
                 return None      # 开会、看视频时说“静音”“打开摄像头”，指的是眼前这个
             if do is None:
@@ -1468,19 +1483,25 @@ class FastVoiceBrain:
         self._attempts = [{"at": self.clock(), "user": self._own(text), "reply": reply, "steps": steps}]
         self._did_now = True
 
-    def _model(self, payload: dict, stop: Optional[threading.Event] = None) -> Iterator[str]:
-        """按给定内容问一次模型，流式给出正文；stop 置位就立刻断开。"""
+    def _model(self, payload: dict, stop: Optional[threading.Event] = None, kind: str = "chat") -> Iterator[str]:
+        """按给定内容问一次模型，流式给出正文；stop 置位就立刻断开。kind：用在哪，只用来记用量。"""
         c = self.config
+        payload = {**payload, "stream_options": {"include_usage": True}}      # 让它在最后报一下花了多少 token
         if not (c.base_url and c.api_key):
             raise RuntimeError("未配置模型 API（请在 http://127.0.0.1:8765/settings 配置）")
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {c.api_key}",
                    **{str(k): str(v) for k, v in (c.extra_headers or {}).items()}}
-        if KeepAliveTransport.proxied(c.endpoint):
-            stream = urllib.request.urlopen(urllib.request.Request(c.endpoint, data=body, headers=headers), timeout=c.timeout)
-        else:
-            stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
+        try:
+            if KeepAliveTransport.proxied(c.endpoint):
+                stream = urllib.request.urlopen(urllib.request.Request(c.endpoint, data=body, headers=headers), timeout=c.timeout)
+            else:
+                stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
+        except Exception as e:
+            usage.watch(kind, payload, error=e)
+            raise
         finished, think_filter, seen, ended = False, ThinkTagFilter(), False, False
+        told, got = None, 0
         try:
             for data in iter_sse(stream):
                 if stop is not None and stop.is_set():
@@ -1495,9 +1516,11 @@ class FastVoiceBrain:
                     continue
                 if ev.get("error"):
                     raise RuntimeError(f"模型报错：{json.dumps(ev['error'], ensure_ascii=False)[:300]}")
+                told = ev.get("usage") or told
                 seen = True
                 ended = ended or bool(choices and choices[0].get("finish_reason"))
                 piece = ((choices[0].get("delta") or {}).get("content") or "") if choices else ""
+                got += len(piece) + len((choices[0].get("delta") or {}).get("reasoning_content") or "") if choices else 0
                 clean = think_filter.feed(piece) if piece else ""
                 if clean:
                     yield clean
@@ -1511,10 +1534,29 @@ class FastVoiceBrain:
             elif getattr(self, "_says_end", "") == c.endpoint:      # 这家平时说完会打招呼，这回没有：断了
                 raise ConnectionError("回答断在半路")
         finally:
-            if hasattr(stream, "finish"):
-                stream.finish(drain=finished)
+            if not finished and told is None and int(payload.get("max_tokens") or 0) <= 64 and hasattr(stream, "finish"):
+                # 短答听到一半就够用了：剩下那几个字由后台收完，才知道花了多少，连接也不用重建。长的不收，叫停了还让它写就是白花钱
+                threading.Thread(target=self._hear_rest, args=(stream, kind, payload, got), name="hear-rest", daemon=True).start()
             else:
-                stream.close()
+                usage.watch(kind, payload, told, got, getattr(stream, "again", ()), None, getattr(stream, "model", ""))
+                if hasattr(stream, "finish"):
+                    stream.finish(drain=finished)
+                else:
+                    stream.close()
+
+    @staticmethod
+    def _hear_rest(stream, kind: str, payload: dict, got: int) -> None:
+        told, finished = None, False
+        try:
+            for data in iter_sse(stream):
+                if data.strip() == "[DONE]":
+                    finished = True
+                    break
+                told = (json.loads(data) or {}).get("usage") or told
+        except Exception:  # noqa: BLE001 —— 收不完就按估的记
+            pass
+        usage.watch(kind, payload, told, got, getattr(stream, "again", ()), None, getattr(stream, "model", ""))
+        stream.finish(drain=finished)
 
     def show_names(self) -> None:
         """眼前写着哪些字报给语音服务（只在本机、只留在内存里）：他光念一个名字时，它才知道那是在叫眼前的东西。"""
@@ -1541,7 +1583,7 @@ class FastVoiceBrain:
         msgs = [{"role": "system", "content": reword.SYSTEM},
                 {"role": "user", "content": reword.prompt(said, f"{fg[1]}｜{fg[0]}", [n for n in self.on_screen if len(n) <= 40], self._recent_dialogue())}]
         ask = lambda m, stop: self._model({"model": self.config.model, "stream": True, "max_tokens": 48, "temperature": 0,      # noqa: E731
-                                           "messages": m, **self._thinking(False), **(self.config.extra_body or {})}, stop)
+                                           "messages": m, **self._thinking(False), **(self.config.extra_body or {})}, stop, "reword")
         return reword.start(ask, msgs, said, tell=self._reword_came)
 
     def _reword_came(self, came: bool) -> None:
@@ -1663,7 +1705,7 @@ class FastVoiceBrain:
         payload = {"model": self.config.model, "stream": True, "max_tokens": 400, "temperature": 0.1,
                    "messages": [{"role": "system", "content": converse.LEARN_SYSTEM},
                                 {"role": "user", "content": converse.learn_prompt(store, turns, forget)}], **self._thinking(False)}
-        got = converse.parse_learned("".join(self._model(payload)))
+        got = converse.parse_learned("".join(self._model(payload, kind="learn")))
         gone = store.remove(got["remove"])
         if not forget:
             store.add(got["add"])
@@ -2802,6 +2844,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         confirm_fn=confirm_fn if cfg.require_confirm else lambda cmd, reason: True,
     )
     brain.trace = True
+    usage.start()
     brain.finder = finder.search
     brain.memory = mem.Memory()
     brain.pc = pc

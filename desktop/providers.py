@@ -1210,6 +1210,7 @@ class ProviderPlanner:
         self.adapter = ADAPTERS[self.spec.wire_format]
         self._urlopen = urlopen or urllib.request.urlopen
         self._custom_urlopen = urlopen is not None
+        self.meter: Optional[Callable] = None      # 记用量，见 DeepSeekFlashPlanner.meter
         self.transport = transport or KeepAliveTransport()
         self._log = log
         self.clock = clock
@@ -1300,10 +1301,10 @@ class ProviderPlanner:
     def stream(self, req: PlanRequest) -> PlanStream:
         if not self.available():
             raise PlannerError(f"模型 {self.spec.name} 未设置 API Key（{self.spec.api_key_env or 'api_key'}）")
-        prep, mapper, _ = self.prepare(req)
+        prep, mapper, looks = self.prepare(req)
         self.last_payload = prep.body
         self.last_url = redact(prep.url, [self.key()])
-        timing = PlanTiming(model=self.model)
+        timing = PlanTiming(model=self.model, kind="screen" if looks else "words")
         return PlanStream(self._run(prep, timing, mapper), timing, coordinate_space=mapper.space,
                           image_size=(mapper.image_w, mapper.image_h), planner_name=self.spec.name)
 
@@ -1316,7 +1317,7 @@ class ProviderPlanner:
         if spec.extra_body:
             body = _deep_merge(body, spec.extra_body)
         prep = self._request(spec, body)
-        timing = PlanTiming(model=self.model)
+        timing = PlanTiming(model=self.model, kind="guard")
         text = "".join(t for _, t in self._run(prep, timing, CoordMapper(spec.coord_space, 1, 1, (1, 1)), spec)).strip()
         if not text or timing.incomplete:
             raise PlannerError("没答上来")
@@ -1408,7 +1409,12 @@ class ProviderPlanner:
                 timing.truncated = r.finish in spec.truncated_values
             return "".join(pieces)
 
-        resp = self._open(prep)
+        try:
+            resp = self._open(prep)
+        except PlannerError as e:
+            if self.meter is not None:
+                self.meter(timing.kind, prep.body, None, 0, (), e, self.model)
+            raise
         try:
             if spec.stream:
                 source = iter_sse(resp) if (spec.wire_format != "custom_http" or spec.stream_format == "sse") \
@@ -1455,6 +1461,8 @@ class ProviderPlanner:
         finally:
             timing.total_ms = (self.clock() - t0) * 1000
             timing.bad_events += emitter.bad
+            if self.meter is not None:
+                self.meter(timing.kind, prep.body, timing.usage, timing.chars, getattr(resp, "again", ()), None, self.model)
             if not done and timing.finish_reason is None:
                 timing.incomplete = True
             finish = getattr(resp, "finish", None)

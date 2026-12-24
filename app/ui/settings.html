@@ -145,6 +145,11 @@
   [data-brain=direct] :is(#secAck, #pAck, #noKeyNote, [data-target=secAck]) { display: none; }
   body:not(.dirty) .sticky { display: none; }
   .crew { list-style: none; display: grid; gap: 8px; } .crew li { display: flex; gap: 12px; align-items: baseline; font-size: 13.5px; } .crew b { flex: none; min-width: 60px; font-weight: 600; } .crew span { color: var(--dim); font-size: 13px; } .crew .no { color: var(--dim2); }
+  .t-sum { margin-top: 12px; font-size: 24px; font-weight: 650; line-height: 1.35; font-variant-numeric: tabular-nums; } .t-sum small { font-size: 13px; font-weight: 400; color: var(--dim); margin-left: 6px; }
+  .t-bars { display: flex; align-items: flex-end; gap: 4px; height: 92px; margin: 16px 0; } .t-bars div { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }
+  .t-bars i { width: 100%; max-width: 22px; min-height: 2px; border-radius: 4px 4px 0 0; background: var(--acc); } .t-bars .zero i { background: var(--line2); } .t-bars span { font-size: 11px; line-height: 1; color: var(--dim2); white-space: nowrap; height: 11px; }
+  .t-list { list-style: none; font-size: 13px; margin-bottom: 12px; } .t-list li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; } .t-list span { min-width: 0; overflow-wrap: anywhere; } .t-list b { flex: none; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .t-price { margin-bottom: 12px; } .t-price .row { margin-top: 4px; }
   @media (max-width: 620px) { .wrap { padding: 20px 16px 60px; } .pills { margin-left: 0; } .card { padding: 16px; } }
   @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { transition-duration: .001ms !important; } }
   .desc a { color: var(--main); }
@@ -176,6 +181,7 @@
     <button type="button" data-target="secBrain" class="on">怎么听、怎么做</button>
     <button type="button" data-target="secMe">它记住的你</button>
     <button type="button" data-target="secChat">模型</button>
+    <button type="button" data-target="secUse">花了多少</button>
     <button type="button" data-target="secAck">先应一声</button>
     <button type="button" data-target="secCrew">派活</button>
     <button type="button" data-target="secPref">声音和鼠标</button>
@@ -383,6 +389,32 @@
           <button class="btn primary" id="cSave" type="button">保存</button>
         </div>
         <div class="result" id="cResult"></div>
+      </section>
+
+      <!-- ================= 花了多少 token ================= -->
+      <section class="card" id="secUse">
+        <h2><span class="dot"></span>花了多少 token</h2>
+        <div class="desc">它每问一次模型就花一点 token，模型那一家按这个收钱。打开软件、翻页、调音量这类它在本机直接办，不花。也可以直接问它：“今天花了多少 token”。</div>
+        <div class="seg" id="tWhen">
+          <button type="button" data-v="today">今天</button>
+          <button type="button" data-v="week">最近 7 天</button>
+          <button type="button" data-v="month">这个月</button>
+        </div>
+        <div class="t-sum" id="tSum" role="status">正在读取…</div>
+        <div class="hint" id="tMore"></div>
+        <div class="t-bars" id="tBars" role="img"></div>
+        <div class="two" style="column-gap:28px">
+          <div><span class="lbl">用在哪</span><ul class="t-list" id="tKinds"></ul></div>
+          <div><span class="lbl">哪个型号</span><ul class="t-list" id="tModels"></ul></div>
+        </div>
+        <details>
+          <summary>填上单价，估一估花了多少钱</summary>
+          <div class="hint" style="margin:0 0 8px">到模型那一家的价格页上看，填每一百万 token 多少元。算出来的是估的，以那一家的账单为准。包月套餐不按 token 收，不用填。</div>
+          <div id="tPrices"></div>
+        </details>
+        <div class="hint">派给 Claude Code、Codex 这些 agent 的活不算在里面：它们花的是自己的额度，要到它们那边看。</div>
+        <div class="hint">只记每天的数，留一百天，存在这台电脑里；说过的话不在里面。</div>
+        <button class="btn danger sm" id="tWipe" type="button" style="margin-top:10px">清掉这些数</button>
       </section>
 
       <!-- ================= 能派活的 agent ================= -->
@@ -911,8 +943,78 @@ $("mWipe").addEventListener("click", () => {
   setTimeout(() => { $("mWipe").textContent = "全部清掉"; }, 4000);
 });
 
+// 花了多少 token：数来自服务商；它没给的，单独标成估的
+let spent = null, spentWhen = "today", spentArmed = 0;
+const many = (n) => n < 9950 ? String(n < 1000 ? n : Math.round(n / 100) * 100) : n >= 99950000 ? (n / 1e8).toFixed(1).replace(".0", "") + " 亿" : n >= 1e6 ? Math.round(n / 1e4) + " 万" : (n / 1e4).toFixed(1).replace(".0", "") + " 万";
+const manyOf = (r) => (r.guess ? "约 " : "") + many(r.total + r.guess);
+function drawSpent() {
+  if (!spent) return;
+  const p = spent.periods[spentWhen], sum = $("tSum"), all = p.total + p.guess;
+  press("#tWhen", spentWhen);
+  sum.textContent = all ? manyOf(p) + " token" : p.blank ? "不知道" : "还没花";
+  if (p.cost) { const m = document.createElement("small"); m.textContent = `估计 ${p.cost.money.toFixed(2)} 元${p.cost.missing.length ? "，没填单价的型号没算" : ""}`; sum.append(m); }
+  const more = [];
+  if (p.total) more.push(`发出去 ${many(p.in)}（其中 ${many(p.cached)} 命中缓存，一般更便宜），收回来 ${many(p.out)}。`);
+  if (p.calls) more.push(`一共问了 ${p.calls} 次${p.failed ? `，其中 ${p.failed} 次没问成，没花` : ""}。`);
+  if (p.guess) more.push(`有约 ${many(p.guess)} 是照长短估的：说到一半被打断的、那一家没报数的。`);
+  if (p.blank) more.push(`另有 ${p.blank} 次那一家没报数，也估不出来，没算进去。`);
+  $("tMore").textContent = more.join("");
+  const bars = $("tBars"), top = Math.max(1, ...spent.days.map((d) => d.total + d.guess));
+  bars.textContent = "";
+  spent.days.forEach((d, i) => {
+    const one = document.createElement("div"), bar = document.createElement("i"), day = document.createElement("span"), n = d.total + d.guess, [, m, dd] = d.day.split("-").map(Number);
+    one.className = n ? "" : "zero"; one.title = `${m} 月 ${dd} 日：${n ? manyOf(d) + " token" : "没花"}`;
+    bar.style.height = Math.round(n / top * 74) + "px"; day.textContent = i === spent.days.length - 1 ? "今天" : (spent.days.length - 1 - i) % 3 ? "" : `${m}/${dd}`;
+    one.append(bar, day); bars.append(one);
+  });
+  bars.setAttribute("aria-label", "最近十四天，每天：" + spent.days.map((d) => `${d.day.slice(5)} ${manyOf(d)}`).join("，"));
+  for (const [id, rows] of [["tKinds", p.kinds], ["tModels", p.models]]) {
+    const box = $(id); box.textContent = "";
+    for (const r of rows.length ? rows : [null]) {
+      const li = document.createElement("li"), name = document.createElement("span"), n = document.createElement("b");
+      name.textContent = r ? r.name : "还没有"; n.textContent = !r ? "" : r.total + r.guess ? manyOf(r) : r.blank ? "不知道" : "0";
+      li.append(name, n); box.append(li);
+    }
+  }
+}
+function drawPrices() {
+  const box = $("tPrices"); box.textContent = "";
+  if (!spent.models.length) { const e = document.createElement("div"); e.className = "empty"; e.textContent = "用过模型以后，这里会列出型号。"; box.append(e); return; }
+  for (const model of spent.models) {
+    const one = document.createElement("div"), name = document.createElement("div"), row = document.createElement("div"), had = spent.prices[model] || [];
+    one.className = "t-price"; name.className = "hint"; name.textContent = model; row.className = "row";
+    ["发出去", "收回来", "命中缓存（可空）"].forEach((what, i) => {
+      const x = document.createElement("input"); x.type = "number"; x.min = "0"; x.step = "any"; x.placeholder = what; x.value = had[i] ?? ""; x.setAttribute("aria-label", `${model} ${what}，每一百万 token 多少元`);
+      x.addEventListener("change", () => savePrice(model, [...row.children].map((e) => e.value.trim() === "" ? null : Number(e.value))));
+      row.append(x);
+    });
+    one.append(name, row); box.append(one);
+  }
+}
+async function savePrice(model, p) {
+  if ((p[0] === null) !== (p[1] === null) || p[0] === null && p[2] !== null) return;      // 还没填完
+  const all = { ...spent.prices }; if (p[0] === null) delete all[model]; else all[model] = p;
+  try {
+    const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ preferences: { token_prices: all } }) });
+    if (j.error || j.ok === false) throw new Error(j.error || "未知错误");
+    spent = await api("/api/settings/usage"); drawSpent(); toast("单价记下了 ✓", "ok");
+  } catch (e) { toast("没存上：" + e.message, "bad"); }
+}
+async function loadSpent() {
+  try { const j = await api("/api/settings/usage"); if (!j.periods) return; const first = !spent || j.models.join() !== spent.models.join(); spent = j; drawSpent(); if (first) drawPrices(); } catch (_) { /* 服务没起来时上面已经提示过 */ }
+}
+document.querySelectorAll("#tWhen button").forEach((b) => b.addEventListener("click", () => { spentWhen = b.dataset.v; drawSpent(); }));
+$("tWipe").addEventListener("click", async () => {
+  const b = $("tWipe");
+  if (Date.now() - spentArmed > 4000) { spentArmed = Date.now(); b.textContent = "再点一次，全部清掉"; setTimeout(() => { b.textContent = "清掉这些数"; }, 4000); return; }
+  spentArmed = 0; b.textContent = "清掉这些数";
+  try { const j = await api("/api/settings/usage", { method: "POST", body: JSON.stringify({ action: "clear" }) }); if (!j.periods) throw new Error(j.error || "未知错误"); spent = j; drawSpent(); drawPrices(); toast("清掉了 ✓", "ok"); }
+  catch (e) { toast("没清成：" + e.message, "bad"); }
+});
+setInterval(() => { if (!document.hidden && spent) loadSpent(); }, 15000);
+
 // 有改动才把保存条摆出来；自己会马上存的、只是试一试的不算
-const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secUp, #aTry, #profName, .mp-search")) document.body.classList.add("dirty"); };
+const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secUp, #secUse, #aTry, #profName, .mp-search")) document.body.classList.add("dirty"); };
 document.addEventListener("input", touched);
 document.addEventListener("click", (e) => { if (e.target.closest(".seg button, .preset, .model-chip, .mp-status button, #cKeyClear, #dKeyClear")) touched(e); });
 $("pDuckMac").classList.toggle("hidden", !/Mac/.test(navigator.platform));
@@ -930,6 +1032,7 @@ async function load() {
     data = j;
     render();
     loadMemory();
+    loadSpent();
   } catch (e) {
     $("pSvc").textContent = "服务未连接"; $("pSvc").className = "pill bad";
     toast("连不上 CangjieVoice 服务：" + e.message, "bad");

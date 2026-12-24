@@ -180,3 +180,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 42. 眼前是什么，才能做什么
 “清空”“全部删除”只在输入框里做；邮件、相册、整篇文档里说，删掉的是真东西，本机规则不碰。“保存”“下一个”“暂停”也先看眼前是不是能存、能换、在放的东西；没做就不说做了，Linux 上打不开的软件不说打开了。
 测试：`test_ordinary.Destroys.test_clear_all_only_in_an_input_box` `test_ordinary.Destroys.test_clearing_a_page_is_not_clearing_a_box` `test_ordinary.Destroys.test_deleting_a_line_is_for_text` `test_ordinary.Claims.test_saved_only_where_something_is_saved` `test_ordinary.Claims.test_linux_does_not_say_opened_for_a_missing_app` `test_ordinary.WrongThing.test_next_is_not_tab_everywhere` `test_ordinary.WrongThing.test_video_keys_only_on_a_video`
+
+### 43. 花了多少 token，照实说
+数从服务商的回话里来；没给的单独估、标明是估的，估不出就说不知道，绝不混在一起。只记数，不记话。没填单价就不谈钱；派给别的 agent 的活没算进去，要说明白。只有问的是它自己花了多少才答，问“一个 token 多少钱”这类照常去聊。
+测试：`test_usage.Counting.test_an_estimate_is_never_mixed_into_the_real_numbers` `test_usage.Counting.test_a_picture_nobody_counted_is_unknown_not_guessed` `test_usage.Counting.test_money_only_with_his_own_price` `test_usage.Keeping.test_no_words_and_no_key_on_disk` `test_usage.Asking.test_ordinary_questions_are_left_alone` `test_usage.Page.test_the_page_says_what_is_not_included`

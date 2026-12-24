@@ -114,6 +114,8 @@ Mute, dark and light mode, keeping awake and settings pages were done on a Cloud
 
 “现在几点了” (what time is it), “今天星期几” (what day is it today), “还有多少电” (how much battery is left), “D盘还剩多少空间” (how much space is left on drive D), “内存用了多少” (how much memory is in use), “电脑怎么这么卡” (why is the computer so slow), “连的是哪个 WiFi” (which WiFi am I on), “网络正常吗” (is the network working), “电脑开机多久了” (how long has the computer been on), “电脑音量是多少” (what is the computer volume). All of these read real data from the computer and do not ask a model. Verified: Real machine.
 
+“今天花了多少 token” (how many tokens today), “这个月用了多少 token” (how many this month), “最近七天花了多少 token” (how many in the last seven days), and then just “昨天呢” (and yesterday?). This is what its own questions to the model used; “大约” (about) means the provider gave no number for some calls and those were estimated from their length. Once you have entered a price you can also ask “token 花了多少钱” (what did the tokens cost). Work handed to other agents is not included. Verified: Offline.
+
 Also “我的IP地址是多少” (my IP address), “这台电脑什么配置” (this computer's specs), “系统版本” (system version), “电池健康” (battery health), “哪些软件在运行” (what is running) and “浏览器占多少内存” (how much memory the browser uses): Real machine (Mac) and Cloud machine. “念一下剪贴板” (read the clipboard), “把剪贴板清空” (clear the clipboard) and “生成一个密码” (make a password): Offline. The password only goes to the clipboard; it is not read out or stored.
 
 ## Sums, units and dates

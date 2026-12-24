@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 import macsys
+import settings_store
+import usage
 import filejobs
 import osjobs
 from desktop import spoken
@@ -63,6 +65,8 @@ def parse(text: str) -> Optional[Do]:
     s = re.sub(r"[\s。.!！?？~～]+$", "", text).lower()
     if not s or len(s) > 30:
         return None
+    if (asked := usage.parse(s)) is not None:      # “今天花了多少 token”
+        return Do("tokens", asked)
     full = lambda pat: re.fullmatch(_LEAD + rf"(?:{pat})" + _TAIL, s, re.I)
     # 电脑音量（不说“电脑”的是调助手自己的声音，不归这里）
     m = full(rf"{_PC}(?:声音|音量)(?:给我)?(?:调整?|开|设置?|弄|放|变)?(?:到|成|为|至)?\s*{_PCT}")
@@ -348,6 +352,8 @@ def run(do: Do, kill: Optional[Callable[[str], str]] = None) -> str:
         t = time.localtime()
         half = "凌晨" if t.tm_hour < 6 else "上午" if t.tm_hour < 12 else "中午" if t.tm_hour < 13 else "下午" if t.tm_hour < 18 else "晚上"
         return f"{half} {t.tm_hour if t.tm_hour <= 12 else t.tm_hour - 12} 点" + (f" {t.tm_min} 分。" if t.tm_min else "整。")
+    if name == "tokens":
+        return usage.say(*v, prices=settings_store.SettingsStore(settings_store.default_config_path(), persist=False).get("preferences").get("token_prices"))
     if name == "date":
         t = time.localtime()
         return f"今天 {t.tm_mon} 月 {t.tm_mday} 号，星期{_WEEK[t.tm_wday]}。"
