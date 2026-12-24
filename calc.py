@@ -417,7 +417,20 @@ def answer(text: str, now: Optional[float] = None, rnd: Optional[random.Random] 
         return None
     now = time.time() if now is None else now
     bare = re.sub(r"\s+", "", s)
-    for got in (STOPWATCH.handle(bare), _chance(bare, rnd or random.SystemRandom()), _unit(bare), _date(bare, dt.date.fromtimestamp(now)), _clock(bare, now)):
+    if got := STOPWATCH.handle(bare):
+        return got.strip()
+    return _plain(s, bare, now, rnd or random.SystemRandom(), counting=re.search(r"算|=", str(text)) is not None)
+
+
+def _plain(s: str, bare: str, now: float, rnd: random.Random, counting: bool) -> Optional[str]:
+    for got in (_chance(bare, rnd), _unit(bare), _date(bare, dt.date.fromtimestamp(now)), _clock(bare, now)):
         if got:
             return got.strip()
-    return _math(s, counting=re.search(r"算|=", str(text)) is not None)
+    return _math(s, counting=counting)
+
+
+def knows(text: str) -> bool:
+    """是不是答得上来的一问。只看，不掐秒表。"""
+    s = re.sub(_TAIL, "", str(text or "").strip())
+    s = re.sub(_LEAD, "", s) or s
+    return bool(s) and len(s) <= 60 and "\n" not in s and _plain(s, re.sub(r"\s+", "", s), time.time(), random.Random(0), counting="算" in str(text)) is not None

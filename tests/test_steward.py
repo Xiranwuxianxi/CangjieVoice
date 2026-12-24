@@ -176,10 +176,10 @@ class Split(Case):
         self.plan = self.PLAN
         self.say = lambda p: "!usage limit" if "营地" in p.asked.split("\n")[0] else "好了。"
         self.s.handle("安排几个 agent，帮我做一份露营攻略")
-        self.told()
+        said = self.told()
         self.until(lambda: not self.s.busy)
         self.assertEqual(len(self.procs), 2)
-        self.assertIn("额度用完了", self.told())
+        self.assertIn("额度用完了", said if "额度用完了" in said else said + self.told())      # 慢的电脑上两句会一起到
 
     def test_called_off_while_splitting(self):
         gate = threading.Event()

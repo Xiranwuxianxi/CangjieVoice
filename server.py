@@ -487,7 +487,7 @@ class VoiceService:
         self.used_at = time.monotonic()      # 上次有人用它：说话、打字、办事、回话
         self.muted = self.quiet_turn = False
         self.mic_lock = threading.Lock()
-        self.gate = attention.Gate(in_chat=attention.chat_in_front)      # 听到的话是不是对电脑说的
+        self.gate = attention.Gate(in_chat=attention.chat_in_front, own=parse_voice_volume_cmd)      # 听到的话是不是对电脑说的
         self.mode = "vad"  # vad=自动断句；ptt=按住说话
         self.ptt_buf: list[np.ndarray] | None = None
         self.interrupt = threading.Event()

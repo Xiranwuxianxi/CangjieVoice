@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, Optional, Set
 
+NEXT_S = 30.0          # 刚打过交道：接着来的整句口令不再挑说法
 FOLLOW_S = 15.0        # 办完一件事之后这么久内，短的接话算数
 ANSWER_S = 25.0        # 它问了一句之后，等回答的时间
 HELLO_S = 60.0         # 刚打开收音这么久内，“你好”“听得到吗”是在试它
@@ -233,6 +234,39 @@ def _parsed(s: str) -> str:
     return ""
 
 
+# 刚用过它，接着来的一句：外面裹着的客气话、“我想”先剥掉，剩下的整句就是一条办得了的事，就接。
+# 这些话单独听见时多半是问旁边的人（“几点了”“三公里是多少米”），所以只在刚打过交道时才算数。
+_WRAP = re.compile(r"^(?:(?:嗯+|呃+|诶|哎|那个|就是|现在|麻烦你?|请你?|劳驾|你(?=给|帮|让|叫|声音|说话声|小点声|小声)|我(?:想|要)(?=改|关机|重启|锁屏|关电脑)|我想(?:让|请)你|我想知道|帮我|给我)[，,\s]*)+(?=\S{2})")
+_AGENT = r"(?:claude|code?x|gemini|opencode|openclaw|cursor|agent|克劳德)"
+_HAND_OVER = re.compile(rf"^(?:让|叫|派|请)\s*(?:一个|几个|两个|它们)?\s*{_AGENT}\s*(?:们)?(?:去|来|帮|写|做|查|搜|整理|看|改|停)|(?:交给|派给)\s*{_AGENT}|{_AGENT}.{{0,4}}(?:有哪些|有几个|在干|干得|进度|弄好)", re.I)
+_OF_PC = re.compile(r"^(?:这台)?(?:电脑|电池|剪贴板|回收站|内存|硬盘|磁盘|蓝牙|wi-?fi|网(?=是不是|断|还|好像|怎么|速|络)|窗口).{0,10}(?:吗|什么|多少|怎么.{1,6}|够|是不是.{1,4}|几个)$", re.I)
+_REMIND_ME = re.compile(r"(?:提醒|叫|喊)(?:我|一下我)|叫醒我|(?<!怎么)(?:定|设)个?闹钟|(?:闹钟|提醒)(?:不要了|取消|有哪些|吗$)|有(?:没有|什么)(?:定)?(?:闹钟|提醒)")
+
+
+_OF_IT = re.compile(r"^(?:你(?!.{0,4}(?:关掉|关了))|声音|说话|别|小点?声|大点?声|小声|大声)")
+
+
+def _exact(s: str) -> str:
+    """整句就是一条办得了的事。返回是哪一类，不是返回空串。"""
+    import calc
+    import pc
+    import reminders
+    t = _WRAP.sub("", s)
+    if re.match(r"^(?:他|她|你们|我们|老[师板]|领导|同事|朋友)", t):
+        return ""
+    if len(t) > 3 and calc.knows(t):
+        return "ask"
+    if pc.parse(t) is not None:
+        return "pc"
+    if _HAND_OVER.search(t):
+        return "crew"
+    if _REMIND_ME.search(t) and not re.search(r"(?:他|她|你|人家|朋友|老师|老板|领导|妈|爸|同事)(?:让|叫|喊|提醒)", t) and (reminders.parse(t) is not None or "闹钟" in t and len(t) <= 9 or re.fullmatch(r"有(?:什么|没有)提醒吗?", t)):
+        return "remind"
+    if _OF_PC.match(t):
+        return "lookup"
+    return _parsed(t) if len(t) <= 14 and not re.search(r"怎么|为什么|错误|就是|让它|一点[^儿]", t) else ""
+
+
 def _alike(a: str, b: str) -> bool:
     from difflib import SequenceMatcher
     a, b = re.sub(r"\W", "", a), re.sub(r"\W", "", b)
@@ -242,7 +276,8 @@ def _alike(a: str, b: str) -> bool:
 class Gate:
     """一句话进来，判断要不要理。clock 可注入，方便离线测试。"""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic, in_chat: Callable[[], bool] = lambda: False):
+    def __init__(self, clock: Callable[[], float] = time.monotonic, in_chat: Callable[[], bool] = lambda: False, own: Callable[[str], object] = lambda s: None):
+        self.own = own                # 说的是不是它自己（“你声音小一点”）
         self.clock, self.in_chat = clock, in_chat      # in_chat：最前面是不是聊天软件（“跟他说……”要看这个）
         self.acted_at = -1e9          # 最近一次放行
         self.replied_at = -1e9        # 它最近一次说完话
@@ -329,7 +364,13 @@ class Gate:
             return Verdict(True, "follow", raw)
         if (v := self.plain(s, raw)).why == "quiet":
             return v
-        return self.weigh(s, raw, v)
+        got = self.weigh(s, raw, v)
+        if not got.ok and self.engaged(NEXT_S) and not noise and not _VIEWERS.search(s):
+            if len(s) <= 12 and _OF_IT.match(s) and self.own(s) is not None:
+                return Verdict(True, "own", raw)
+            if kind := _exact(s):
+                return Verdict(True, kind, raw, sure=False)
+        return got
 
     def weigh(self, s: str, raw: str, v: Verdict) -> Verdict:
         """规则和小分类器一起定。"""

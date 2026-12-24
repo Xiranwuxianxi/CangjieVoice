@@ -424,9 +424,10 @@ class Coder:
         if p.poll() is not None:
             return
         if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=NOISE)
-        else:
-            p.kill()
+            done = subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=NOISE)
+            if done.returncode == 0:
+                return
+        p.kill()
 
     # ---------------------------------------------------------------- 问、停、看
 
