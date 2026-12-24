@@ -118,6 +118,7 @@ const PERMS = {
   ax: ["辅助功能", "替你点击、打字", "在系统设置里找到 CangjieVoice，把它的开关打开。", "先弹出小窗的话，点“打开系统设置”。" + TOUCH, REDO],
   screen: ["屏幕录制", "看懂屏幕上有什么。画面只在你让它做事时发给你选的模型", "在系统设置里找到 CangjieVoice，把它的开关打开。", "问你要不要退出，点哪个都行。" + TOUCH, REDO],
 };
+const NO_MIC = ["麦克风", "", "这台电脑没接麦克风。插一个，或连上带麦克风的耳机。", "接好了，点下面的按钮。", "接好了，再试一次"];
 const SLOW = 25;      // 一步等了这么多秒，就把出路摆出来
 let picked = "", drawn = false, busy = false, changing = false, seen = false, muted = false, phase = "offer", last = {};
 const call = async (body) => (await fetch("/api/setup", body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {})).json();
@@ -165,10 +166,10 @@ async function reopen() {
   try { if ((await call({ action: "restart" })).ok === false) put("permMsg", "没能自己重开。把 CangjieVoice 退出，再打开一次就好。"); } catch (_) { /* 已经在退了 */ }
   setTimeout(() => { leaving = false; }, 15000);
 }
-function drawPerms(p, late, f) {
+function drawPerms(p, late, f, noMic) {
   const names = Object.keys(PERMS).filter((k) => k in p), good = (k) => p[k] || late.includes(k);
   const left = names.filter((k) => !good(k)), on = f.on || f.step === "restart";
-  const step = !good(f.step) && PERMS[f.step], next = PERMS[left[0]];      // 刚打上勾、下一个还没来的那一两秒，step 是空的
+  const step = !good(f.step) && (f.step === "mic" && noMic ? NO_MIC : PERMS[f.step]), next = PERMS[left[0]];      // 刚打上勾、下一个还没来的那一两秒，step 是空的
   put("permState", left.length ? `还差 ${left.length} 个` : late.length ? "重开一次就好" : "都有了"); $("permState").className = "state" + (left.length ? "" : " ok");
   const sig = JSON.stringify([names.map(good), on, f.step]);
   if ($("perms").dataset.sig !== sig) {
@@ -187,7 +188,7 @@ function drawPerms(p, late, f) {
   put("stepDo", step ? step[2] : f.step === "restart" ? "几秒后它自己回来，还是这一页。" : "等一两秒。"); put("stepMore", step ? step[3] : f.step === "restart" ? "不用点什么。" : "");
   $("like").hidden = !step || f.step === "mic";
   const waited = Math.min(Number(f.since) || 0, (Date.now() - redoAt) / 1000);      // 刚点过重来的，再等一轮
-  $("redo").hidden = waited < SLOW || !step && f.step !== "restart"; put("redo", step ? step[4] : "没重开？点这里再来一次"); $("redo").disabled = leaving;
+  $("redo").hidden = waited < SLOW && step !== NO_MIC || !step && f.step !== "restart"; put("redo", step ? step[4] : "没重开？点这里再来一次"); $("redo").disabled = leaving;
 }
 // 一格：打了勾的、正在做的、还没轮到的
 function mark(i, name, how, more) {
@@ -219,7 +220,7 @@ async function tick() {
   try {
     const r = await call();
     last = r; const f = flowOf(r);
-    drawPerms(r.permissions || {}, r.restart || [], f); drawWho(r.presets); drawModels(r.models);
+    drawPerms(r.permissions || {}, r.restart || [], f, r.no_mic); drawWho(r.presets); drawModels(r.models);
     put("keyState", r.key.ok ? `已接上 ${r.key.model}` : ""); $("keyState").className = "state ok";
     if (r.models.ready) muted = !!(await (await fetch("/state")).json()).muted;
     const ready = drawTop(r, f);

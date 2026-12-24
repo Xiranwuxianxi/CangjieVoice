@@ -461,6 +461,32 @@ class GuideCostTests(unittest.TestCase):
                 self.assertIn(first_run._mic_state(), (0, 1, 2, 3))
         self.assertEqual(load.call_count, 1)
 
+    def test_no_microphone_is_said_out_loud(self):
+        """没接麦克风时系统不会弹窗：引导直说没接，不叫人干等着点“允许”；接上了就照常。"""
+        store = settings_store.SettingsStore.memory()
+        for state, device, says in ((0, None, True), (0, object(), False), (2, None, False)):
+            lib = mock.Mock(authorizationStatusForMediaType_=lambda _, s=state: s, defaultDeviceWithMediaType_=lambda _, d=device: d)
+            with self.subTest(state=state, says=says), mock.patch.object(first_run, "_capture", return_value=lib), mock.patch.object(first_run, "fresh", return_value={}), \
+                    mock.patch.object(first_run, "permissions", return_value={"mic": False, "ax": True, "screen": True}):
+                self.assertIs(first_run.status(store)["no_mic"], says)
+        self.assertIn("没接麦克风", (Path(__file__).resolve().parents[1] / "app/ui/welcome.html").read_text("utf-8"))
+
+    def test_microphone_plugged_in_later_is_asked_for(self):
+        """开着以后才插的麦克风，这个进程看不见：另起一个小进程去开，系统才会弹窗。"""
+        with mock.patch.object(first_run, "_mic_state", return_value=0), mock.patch.dict(sys.modules, {"sounddevice": mock.Mock(InputStream=mock.Mock(side_effect=RuntimeError("no device")))}), \
+                mock.patch.object(first_run.subprocess, "run") as run:
+            self.assertFalse(first_run._mic(True))
+            self.assertFalse(first_run._mic(False))
+        run.assert_called_once()
+
+    def test_outside_brain_needs_no_key(self):
+        """选了用外面的大脑：不用贴密钥也算弄好了，不会每次都把引导翻出来。"""
+        store = settings_store.SettingsStore.memory()
+        with mock.patch.object(first_run, "permissions", return_value={"mic": True}):
+            self.assertFalse(first_run.status(store)["done"])
+            store.update({"brain_mode": "external"})
+            self.assertTrue(first_run.status(store)["done"])
+
     def test_models_wait_for_the_key_being_connected(self):
         """语音模型下好时他正在接模型：等接完再重来，刚贴的密钥不能白贴。"""
         me, ended = object(), []

@@ -472,7 +472,12 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
                 });
             }
             "quit" => app.exit(0),
-            "show" => reopen(app),
+            "show" => {      // 只管把小窗叫出来：有的人本来就不开录屏权限，别每次都把引导翻出来
+                if let Some(w) = app.get_webview_window("main") {
+                    appear(w.clone());
+                    let _ = w.emit("tray", "reopen");
+                }
+            }
             "type" => {
                 if let Some(w) = app.get_webview_window("main") {
                     appear(w.clone());

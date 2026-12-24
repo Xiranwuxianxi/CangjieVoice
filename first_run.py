@@ -227,13 +227,27 @@ def _mic_state() -> int:
         return -1
 
 
+def _no_mic() -> bool:
+    """一个麦克风都没接（Mac mini 常见）：系统不会弹窗问，让他点“允许”是白等。"""
+    try:
+        return _mic_state() == 0 and _capture().defaultDeviceWithMediaType_("soun") is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_OPEN_MIC = "import sounddevice as sd, time\nwith sd.InputStream(samplerate=16000, channels=1): time.sleep(0.2)"
+
+
 def _mic(ask: bool) -> bool:
     try:
         state = _mic_state()
         if ask and state == 0:            # 还没问过：打开一下麦克风，系统就会弹窗问
-            import sounddevice as sd
-            with sd.InputStream(samplerate=16000, channels=1):
-                time.sleep(0.2)
+            try:
+                import sounddevice as sd
+                with sd.InputStream(samplerate=16000, channels=1):
+                    time.sleep(0.2)
+            except Exception:  # noqa: BLE001 开着以后才插上的麦克风，这个进程看不见：另起一个去开
+                subprocess.run([sys.executable, "-c", _OPEN_MIC], check=False, timeout=20, capture_output=True)
         return state == 3
     except Exception as e:  # noqa: BLE001
         print(f"查麦克风权限失败：{e!r}", flush=True)
@@ -541,8 +555,13 @@ def _key(ep: Dict[str, Any]) -> bool:
     return bool(ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none"))
 
 
+def _brain(store) -> bool:
+    """有没有能想事的：接了模型，或者他选了用外面的大脑（那就不用再贴密钥）。"""
+    return store.get("brain_mode") == "external" or _key(store.endpoint_for("chat"))
+
+
 def _done(store, models: Optional[Models], perm: Dict[str, bool]) -> bool:
-    return bool((models is None or models.ready()) and _key(store.endpoint_for("chat")) and all(perm.values()))
+    return bool((models is None or models.ready()) and _brain(store) and all(perm.values()))
 
 
 def status(store, models: Optional[Models] = None) -> Dict[str, Any]:
@@ -551,8 +570,8 @@ def status(store, models: Optional[Models] = None) -> Dict[str, Any]:
     now = fresh() if not all(perm.values()) else {}
     late = [k for k in now if now[k] and not perm.get(k)]      # 开关已经开了，重开一次才生效
     m = models.status() if models is not None else {"ready": True}
-    key = _key(ep)
-    return {"models": m, "permissions": perm, "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
+    key = _brain(store)
+    return {"models": m, "permissions": perm, "no_mic": perm.get("mic") is False and _no_mic(), "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
             "presets": {k: {"label": v["label"], "needs_url": not v["base_url"], "no_key": v["auth"] == "none"} for k, v in settings_store.PROVIDER_PRESETS.items()},
             "again": _going().exists(), "flow": FLOW.view(),
             "done": bool(m["ready"] and key and all(perm.values()))}
