@@ -7,22 +7,22 @@ In December 2026 we took ideas from Skydive, Freefall and MiniSkydive and compar
 ## Conclusions
 
 - Do it locally when that is possible, ask the vision model only when it isn't, and keep watching the screen in the background while a task runs. This combination did best in the tests below.
-- Sending every round to the model as video was just as reliable and took about the same total time, but the first action came 1.1 s later and it used 30% more tokens. So a few frames are attached only when something on screen flashed by.
+- Sending every round to the model as video was just as reliable and took about the same total time, but the first action came 1.3 s later and it used 20% more tokens. So a few frames are attached only when something on screen flashed by.
 - Listening still uses on-device recognition. Audio tokens hear more accurately, but they are slower, and the vision model in use does not accept audio.
 - We tried asking the model once more at the end whether the goal had been reached. It helped once in 108 runs and made every task more than a second slower, so it was removed.
 
 ## Four approaches, the same tasks
 
-Twelve tasks: open the third item, find the cheapest, add to cart, fill in a form, flip switches, a submenu, scroll to find something, an install wizard, and two that are deliberately nasty, where the page shifts down just as it is about to click. Each was done twice, 24 runs in total, with a real model (qwen3.8-flash) and real text recognition on a drawn screen, on an M1 Mac.
+Twelve tasks: open the third item, find the cheapest, add to cart, fill in a form, flip switches, a submenu, scroll to find something, an install wizard, and two that are deliberately nasty, where the page shifts down just as it is about to click. Each was done four times, 48 runs in total, with a real model (qwen3.8-flash) and real text recognition on a drawn screen, on an M1 Mac.
 
 | Approach | Completed | Wrong clicks | Time per task (median) | First action (median) | Tokens per task |
 |---|---|---|---|---|---|
-| **Now: local first, always watching** | 24/24 | 0 | 7.6 s | 1.7 s | 11,900 |
-| Local first, not watching | 20/24 | 3 | 6.4 s | 1.7 s | 10,400 |
-| A screenshot every round, no local shortcuts | 18/24 | 4 | 7.8 s | 2.7 s | 14,600 |
-| Video every round, no local shortcuts | 24/24 | 0 | 7.6 s | 2.8 s | 15,400 |
+| **Now: local first, always watching** | 48/48 | 0 | 7.4 s | 1.7 s | 12,300 |
+| Local first, not watching | 41/48 | 6 | 7.0 s | 1.6 s | 11,600 |
+| A screenshot every round, no local shortcuts | 36/48 | 8 | 7.7 s | 2.8 s | 14,400 |
+| Video every round, no local shortcuts | 48/48 | 0 | 7.5 s | 3.0 s | 14,800 |
 
-All four use today's code and differ only in approach. "Not watching" is a second faster because it did not notice that the page had moved, and clicked anyway.
+All four use today's code and differ only in approach. "Not watching" is slightly faster because it did not notice that the page had moved, and clicked anyway.
 
 "Wrong clicks" means clicking something it should not have, such as Delete instead of Download.
 
@@ -35,19 +35,19 @@ Is watching the screen worth it on its own? (An earlier round, three runs per ta
 
 ## Compared with before this update
 
-The same twelve tasks, twice each, run with the code from before the update (c30e7fa):
+The same twelve tasks: twice each with the code from before the update (c30e7fa), against the four runs above:
 
 | | Before | Now |
 |---|---|---|
-| Completed | 17/24 | 24/24 |
+| Completed | 17/24 | 48/48 |
 | Wrong clicks | 2 | 0 |
-| Average time | 9.1 s | 6.6 s |
+| Average time | 9.1 s | 6.7 s |
 | First action (median) | 2.0 s | 1.7 s |
-| Flip three switches | 22 s, failed once | 8 s |
+| Flip three switches | 22 s, failed once | 5–9 s |
 | Click through a font installer | 19–24 s | 8–11 s |
-| Choose a colour, add to cart | 9–12 s | 3.5–4.5 s |
+| Choose a colour, add to cart | 9–12 s | 3.5–9.5 s |
 
-What did not get faster: a submenu takes 12–14 s (about 9 s before, but it failed); slow-loading pages still take 7–9 s; and when a page shifts, looking again costs a few extra seconds.
+What did not get faster: a submenu takes 10–14 s (about 9 s before, but it failed); slow-loading pages still take 7–9 s; and when a page shifts, looking again costs a few extra seconds.
 
 ## Listening: on-device recognition or audio tokens
 
@@ -86,7 +86,7 @@ We borrowed ideas and copied no code. Sources: [Skydive](https://openai.com/inde
 ## What these numbers do not show
 
 - The screen is drawn, not real software. Real web pages are messier and success will be lower.
-- Each task ran only two or three times, so a difference of one or two may be luck. Only large gaps mean something, such as the number of wrong clicks.
+- Each task ran only two to four times, so a difference of one or two may be luck. Only large gaps mean something, such as the number of wrong clicks.
 - Some of the tasks were used while fixing bugs, which favours the new version.
 - The voices are synthetic; there are no real accents.
 
