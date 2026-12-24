@@ -49,6 +49,8 @@ class Resampler:
 
 
 class EchoCanceller:
+    KEEP = SR      # 收音关着、没插麦克风时没人来取：只留最近一秒，不然越积越长，越来越费
+
     def __init__(self, delay_ms: int = 60, ns: bool = True):
         self.apm = rtc.AudioProcessingModule(echo_cancellation=True, noise_suppression=ns,
                                              high_pass_filter=True, auto_gain_control=False)
@@ -59,7 +61,7 @@ class EchoCanceller:
 
     def far(self, x: np.ndarray):
         with self.lock:
-            self.far_buf = np.concatenate([self.far_buf, x.astype(np.float32)])
+            self.far_buf = np.concatenate([self.far_buf[-self.KEEP:], x.astype(np.float32)])
 
     def far_cap(self, n: int):
         """参考信号积压太多（时钟漂移）时丢掉最旧的，保持和麦克风对齐。"""
