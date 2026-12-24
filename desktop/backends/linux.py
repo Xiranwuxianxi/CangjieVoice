@@ -551,11 +551,7 @@ class LinuxBackend(DesktopBackend):
         x, y, w, h = (round(v) for v in want)
         edge = [int(v) for v in re.findall(r"\d+", self._xprop(wid, "_NET_FRAME_EXTENTS").partition("=")[2])] or [0, 0, 0, 0]      # 窗口边框：左右上下
         self._wm("-i", "-r", at, "-e", f"0,{x},{y},{max(200, w - edge[0] - edge[1])},{max(150, h - edge[2] - edge[3])}")
-
-        def there_now():
-            g = self._geometry(wid)
-            return g is not None and abs(g[0] - x) <= 12 + edge[0] and abs(g[1] - y) <= 12 + edge[2]
-        return until(there_now)
+        return until(lambda: window_words.landed(op, (x, y, w - edge[0] - edge[1], h - edge[2] - edge[3]), now, self._geometry(wid), 12 + edge[0], 12 + edge[2]))
 
     def cursor_position(self) -> Optional[Tuple[int, int]]:
         if self.session != "x11":

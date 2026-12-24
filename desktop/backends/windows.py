@@ -852,12 +852,13 @@ class WindowsBackend(DesktopBackend):
             if not other:
                 return False
             area = other[0]
-        x, y, w, h = (round(v) for v in window_words.box(op, area, (r.left, r.top, r.right - r.left, r.bottom - r.top)))
+        old = (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        x, y, w, h = (round(v) for v in window_words.box(op, area, old))
         for _ in range(2):
             self._put_window(hwnd, x, y, w, h)
             time.sleep(0.15)
             r = self._seen_rect(hwnd)
-            if abs(r.left - x) <= 12 and abs(r.top - y) <= 12:
+            if window_words.landed(op, (x, y, w, h), old, (r.left, r.top, r.right - r.left, r.bottom - r.top)):
                 return True
         return False
 

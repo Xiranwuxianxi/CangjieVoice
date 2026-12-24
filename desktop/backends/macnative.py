@@ -438,9 +438,18 @@ def areas() -> List[Box]:
 def put_window(el, x: float, y: float, w: float, h: float) -> None:
     pos = AX.AXValueCreate(AX.kAXValueCGPointType, Quartz.CGPointMake(x, y))
     size = AX.AXValueCreate(AX.kAXValueCGSizeType, Quartz.CGSizeMake(w, h))
-    set_attr(el, "AXPosition", pos)
-    set_attr(el, "AXSize", size)
-    set_attr(el, "AXPosition", pos)      # 有的软件先认大小再认位置
+    err, pid = AX.AXUIElementGetPid(el, None)
+    app = AX.AXUIElementCreateApplication(pid) if err == 0 else None
+    slow = app is not None and bool(attr(app, "AXEnhancedUserInterface"))      # 开着它，窗口是带动画挪的，后一条会把前一条盖掉：大小就没变
+    if slow:
+        set_attr(app, "AXEnhancedUserInterface", False)
+    try:
+        set_attr(el, "AXSize", size)
+        set_attr(el, "AXPosition", pos)
+        set_attr(el, "AXSize", size)      # 原来的位置放不下这么大时，第一次会被截短
+    finally:
+        if slow:
+            set_attr(app, "AXEnhancedUserInterface", True)
 
 
 # ---------------------------------------------------------------- 焦点里的字、粘贴

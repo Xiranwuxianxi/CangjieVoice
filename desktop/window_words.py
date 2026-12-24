@@ -95,6 +95,13 @@ def box(op: str, area: Box, now: Box) -> Optional[Box]:
     return min(max(cx - nw / 2, x), x + w - nw), min(max(cy - nh / 2, y), y + h - nh), nw, nh
 
 
+def landed(op: str, want: Box, old: Box, got: Optional[Box], dx: float = 12, dy: float = 12) -> bool:
+    """真摆成了没有。有的软件大小是定死的，或者有最小宽度：放到哪边，位置对了就算；要变大变小的，一点没变就是没成。"""
+    if got is None or abs(got[0] - want[0]) > dx or abs(got[1] - want[1]) > dy:
+        return False
+    return all(abs(p - q) <= 24 for p, q in zip(got[2:], want[2:])) or op not in ("bigger", "smaller", "maximize") or any(abs(p - q) > 4 for p, q in zip(got[2:], old[2:]))
+
+
 def parse(text: str) -> Optional[Tuple[str, str]]:
     """→ (minimize | maximize | left | right | restore | close | center | topleft…, 窗口名；空串表示最前面的窗口)。同一句说了两遍也算一句。"""
     said = _said(text)

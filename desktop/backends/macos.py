@@ -654,10 +654,7 @@ class MacOSBackend(DesktopBackend):
         n.put_window(el, *want)
         n.raise_window(pid, el, 0.3)
 
-        def there():      # 有的软件有最小宽度，放不成正好一半：位置对了就算
-            b = n.box_of(el)
-            return b is not None and abs(b[0] - want[0]) <= 12 and abs(b[1] - want[1]) <= 12
-        return self._until(there, 1.0)
+        return self._until(lambda: window_words.landed(op, want, old, n.box_of(el)), 1.0)
 
     def pull_into_view(self) -> bool:
         n = native()

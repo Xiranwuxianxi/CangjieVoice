@@ -340,6 +340,16 @@ class Windows(unittest.TestCase):
             self.assertTrue(x >= 0 and y >= 25 and x + w <= 1400 and y + h <= 900, op)
         self.assertIsNone(window_words.box("go", area, now))
 
+    def test_says_done_only_when_it_really_is(self):
+        """真机出过的错：窗口挪了，大小一点没变，却说大了一点。"""
+        old, want = (100, 100, 600, 400), (40, 60, 720, 480)
+        self.assertFalse(window_words.landed("bigger", want, old, (40, 60, 600, 400)))
+        self.assertTrue(window_words.landed("bigger", want, old, (40, 60, 720, 480)))
+        self.assertTrue(window_words.landed("bigger", want, old, (40, 60, 660, 480)))      # 到它的上限了
+        self.assertTrue(window_words.landed("right", (700, 25, 700, 875), old, (700, 25, 230, 400)))      # 计算器这种大小定死的
+        self.assertFalse(window_words.landed("right", (700, 25, 700, 875), old, old))
+        self.assertFalse(window_words.landed("center", want, old, None))
+
     def test_linux_list(self):
         raw = ("0x01e00003 -1 desktop.Desktop        box Desktop\n0x02600007  0 gedit.Gedit           box 草稿.txt - gedit\n0x03000002  1 gnome-calculator.Gnome-calculator  box Calculator\n")
         self.assertEqual(linux.parse_wmctrl(raw), [(0x2600007, "Gedit", "草稿.txt - gedit"), (0x3000002, "Gnome-calculator", "Calculator")])
