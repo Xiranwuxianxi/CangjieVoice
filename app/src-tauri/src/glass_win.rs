@@ -20,14 +20,6 @@ struct Attribute {
     size: usize,
 }
 
-#[link(name = "user32")]
-extern "system" {
-    fn SetWindowRgn(hwnd: isize, region: isize, redraw: i32) -> i32;
-}
-#[link(name = "gdi32")]
-extern "system" {
-    fn CreateRoundRectRgn(l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> isize;
-}
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(name: *const u16) -> isize;
@@ -41,8 +33,6 @@ extern "system" {
 extern "system" {
     fn RegGetValueW(key: isize, sub: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
 }
-
-const RADIUS: f64 = 8.0; // 和 Windows 11 自己的圆角一样大，index.html 里的 .win 也写着
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -59,15 +49,15 @@ fn wanted() -> bool {
     rc != 0 || v != 0
 }
 
-/// 铺上 / 撤掉。返回现在是不是玻璃
-pub fn set(window: &WebviewWindow, on: bool) -> bool {
-    let Ok(hwnd) = window.hwnd().map(|h| h.0 as isize) else { return false };
+/// 铺上 / 撤掉。返回 "win"（Windows 11，圆角）、"win10"（那代系统的毛玻璃切不了圆角，窗口本来也都是直角）或空（没铺）
+pub fn set(window: &WebviewWindow, on: bool) -> &'static str {
+    let Ok(hwnd) = window.hwnd().map(|h| h.0 as isize) else { return "" };
     let on = on && wanted();
     // SAFETY: 取系统库里的函数地址；签名是公开已久的那一个，取不到就算没有
     let apply = unsafe {
         let p = GetProcAddress(GetModuleHandleW(wide("user32.dll").as_ptr()), c"SetWindowCompositionAttribute".as_ptr().cast());
         if p.is_null() {
-            return false;
+            return "";
         }
         std::mem::transmute::<*const c_void, extern "system" fn(isize, *mut Attribute) -> i32>(p)
     };
@@ -76,8 +66,12 @@ pub fn set(window: &WebviewWindow, on: bool) -> bool {
     let mut accent = Accent { state: if on { ACRYLIC } else { 0 }, flags: 0, color: if dark { 0x991C_170A } else { 0x99FD_FBF7 }, animation: 0 };
     let mut attr = Attribute { id: 19, data: (&raw mut accent).cast(), size: size_of::<Accent>() };
     let ok = apply(hwnd, &raw mut attr) != 0;
-    round(window, hwnd, on && ok);
-    on && ok
+    round(hwnd, on && ok);
+    match (on && ok, build() >= 22000) {
+        (true, true) => "win",
+        (true, false) => "win10",
+        _ => "",
+    }
 }
 
 /// 系统的内部版本号：22000 起是 Windows 11
@@ -100,23 +94,10 @@ fn build() -> u32 {
     i.build
 }
 
-/// Windows 11 让系统切圆角（边是平滑的）；老的系统自己裁
-fn round(window: &WebviewWindow, hwnd: isize, on: bool) {
+/// Windows 11 让系统切圆角（边是平滑的）
+fn round(hwnd: isize, on: bool) {
     const CORNER: u32 = 33;
     let how: u32 = if on { 2 } else { 1 };
-    // SAFETY: 传的是本地 4 字节整数
-    let told = unsafe { DwmSetWindowAttribute(hwnd, CORNER, (&raw const how).cast(), 4) } == 0;
-    if told && build() >= 22000 {      // Windows Server 2022 也说“好”，其实没切
-        return;
-    }
-    let region = match (on, window.outer_size(), window.scale_factor()) {
-        (true, Ok(s), Ok(k)) => {
-            let d = (RADIUS * 2.0 * k).round() as i32;
-            // SAFETY: 只建一个区域，交给窗口后归系统管
-            unsafe { CreateRoundRectRgn(0, 0, s.width as i32 + 1, s.height as i32 + 1, d, d) }
-        }
-        _ => 0,
-    };
-    // SAFETY: 句柄是本进程自己的窗口；0 表示不裁
-    unsafe { SetWindowRgn(hwnd, region, 1) };
+    // SAFETY: 传的是本地 4 字节整数；老系统不认，返回错误，不影响别的
+    unsafe { DwmSetWindowAttribute(hwnd, CORNER, (&raw const how).cast(), 4) };
 }

@@ -234,7 +234,7 @@ fn glass(window: WebviewWindow, on: bool) -> &'static str {
     #[cfg(target_os = "macos")]
     return if mac::glass(&window, on) { "mac" } else { "" };
     #[cfg(windows)]
-    return if glass_win::set(&window, on) { "win" } else { "" };
+    return glass_win::set(&window, on);
     #[cfg(target_os = "linux")]
     return glass_linux::set(&window, on);
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]

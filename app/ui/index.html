@@ -34,6 +34,7 @@
   /* 平时窗口只有圆环那么大；鼠标停上去，面板从它那里展开，圆环跟着变大 */
   .card { --mx: 24%; --my: -10%; position: absolute; inset: 0; border-radius: 26px; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); }
   .glass .card { background: none; }      /* 系统自己有玻璃（macOS 26 起、Windows、KDE）：底下那层交给系统，这里只画光 */
+  .win10 .card:not(.rest) { border-radius: 0; }      /* Windows 10 的毛玻璃切不了圆角，那代的窗口本来就是直角 */
   .win .card:not(.rest) { border-radius: 8px; }      /* Windows 的毛玻璃跟着系统的圆角走 */
   .solid { --bg: linear-gradient(165deg, #fdffff, #e9f5f8); }      /* 桌面透明不了：画实的，窗口已经裁成圆角 */
   .card.flip-y { flex-direction: column-reverse; }
@@ -495,8 +496,8 @@ function unfold(open) {
 const LINUX = /Linux/.test(navigator.platform);
 async function glass(on) {
   const tw = tauriWin(), kind = tw ? await tw.call("glass", { on }).catch(() => "") : "", root = document.documentElement.classList;
-  for (const k of ["mac", "win", "blur", "solid"]) root.toggle(k, kind === k);
-  root.toggle("glass", kind === "mac" || on && (kind === "win" || kind === "blur"));
+  for (const k of ["mac", "win", "win10", "blur", "solid"]) root.toggle(k, kind === k);
+  root.toggle("glass", kind === "mac" || on && (kind.startsWith("win") || kind === "blur"));
 }
 
 let busy = Promise.resolve(), dwell = 0, outSince = 0;
