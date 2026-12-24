@@ -378,7 +378,7 @@ def misplaced() -> str:
     app = app_path()
     if app is None:
         return ""
-    at = str(app)
+    at = app.as_posix()
     return "disk" if at.startswith("/Volumes/") else "loose" if "/AppTranslocation/" in at or app.parent == Path.home() / "Downloads" else ""
 
 
