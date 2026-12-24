@@ -637,7 +637,15 @@ The tests need no microphone, model files, network or keys, and they never touch
 
 ```
 python bench/arch.py --archs old,new,shots,video --repeat 2
+python bench/arch.py --archs new --set hard --model some-model
+python bench/words.py model-one model-two
 ```
+
+The last two compare models. In December 2026 they were used on one provider's models to decide whether to send simple work to a cheap model and hard work to a strong one. The answer for now is not to split:
+
+- **Sending simple work away saves little.** Rewording one sentence takes about 730 tokens; one task done by looking at the screen takes about 16,000. Only 3%–11% could be sent away. The smaller model was 0.2 s faster, but in the check before acting it let through 4 of the 10 steps that should be stopped. The everyday model let through none.
+- **A strong model for hard work was much slower and was not seen to finish more.** One look at a screenshot went from 1.7 s to 6.5 s, and the task that kept failing still failed. On sixteen thinking questions the everyday model, allowed to think, got 15 right and the strong one 16.
+- The samples are small and another provider may differ. The model list has no prices either, so this compares tokens and time, not money.
 
 Stand-ins can prove the logic is correct. They cannot prove the model is smart. So when prompts change, the same set of questions is also run repeatedly against a real model, and the hits before and after are compared. Model output is random to some degree, so a single run proves nothing.
 

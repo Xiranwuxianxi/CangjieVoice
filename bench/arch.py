@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
+import hard  # noqa: E402
 import sim  # noqa: E402
 import tasks  # noqa: E402
 from desktop import watch  # noqa: E402
@@ -97,6 +98,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--archs", default="old,new")
     ap.add_argument("--only", default="")
+    ap.add_argument("--set", default="tasks", choices=("tasks", "hard"), help="hard：八件要动脑子的")
+    ap.add_argument("--model", default="", help="临时换个型号比一比，不改设置")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--out", default="")
@@ -104,10 +107,12 @@ def main() -> None:
     chat = settings_store.SettingsStore(settings_store.default_config_path()).get("chat")
     if not chat.get("api_key"):
         sys.exit("设置里还没填对话模型的 API Key")
+    chat = {**chat, "model": a.model or chat["model"]}
+    todo = hard.TASKS if a.set == "hard" else tasks.TASKS
     reader = ScreenReader()
     reader.warm()
-    jobs = [(arch, n, mk, said) for _ in range(a.repeat) for n, mk, said in tasks.TASKS if not a.only or n in a.only.split(",") for arch in a.archs.split(",")]
-    for _, mk, _said in tasks.TASKS:      # 画图库第一次取名字不能好几个线程一起来：先挨个画一遍
+    jobs = [(arch, n, mk, said) for _ in range(a.repeat) for n, mk, said in todo if not a.only or n in a.only.split(",") for arch in a.archs.split(",")]
+    for _, mk, _said in todo:      # 画图库第一次取名字不能好几个线程一起来：先挨个画一遍
         sim.draw(mk().items())
     lock, rows = threading.Lock(), []
 

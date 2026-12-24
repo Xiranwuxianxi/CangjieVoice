@@ -188,6 +188,8 @@ class SimBackend(DesktopBackend):
             a.key(tuple(cmd.keys))
         elif cmd.verb == "scroll":
             a.scroll(cmd.direction != "up", max(1, int(cmd.amount or 3)))
+        elif cmd.verb == "drag" and hasattr(a, "drag"):
+            a.drag(cmd.x / K, cmd.y / K, cmd.x2 / K, cmd.y2 / K)
         elif cmd.verb not in ("click", "double", "focus", "move"):
             raise OSError(f"这里用不了 {cmd.verb}")
         return "ok"
