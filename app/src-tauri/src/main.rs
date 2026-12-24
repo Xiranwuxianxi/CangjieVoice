@@ -224,7 +224,10 @@ fn place(window: WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), St
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         window.set_size(tauri::PhysicalSize::new(w, h)).map_err(|e| e.to_string())?;
-        window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())
+        window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "linux")]
+        glass_linux::settle(&window);
+        Ok(())
     }
 }
 

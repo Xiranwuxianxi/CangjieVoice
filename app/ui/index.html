@@ -939,7 +939,10 @@ let faceLevel = 0, workTimer = 0;
 })();
 card.addEventListener("pointermove", (e) => { card.style.setProperty("--mx", e.clientX + "px"); card.style.setProperty("--my", e.clientY + "px"); });
 
-inTurn(async () => { await place(false); await glass(false); });      // 系统新建窗口有最小宽度，先收到圆环那么大
+inTurn(async () => {
+  await place(false); await glass(false);
+  if (LINUX && tauriWin()) { await new Promise((r) => setTimeout(r, 400)); orbAt = null; await place(false); }      // 桌面刚接手时可能把它放到角上了，再摆一次
+});      // 系统新建窗口有最小宽度，先收到圆环那么大
 showPin();
 render();
 connect();

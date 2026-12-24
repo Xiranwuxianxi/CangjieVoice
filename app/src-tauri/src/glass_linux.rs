@@ -24,6 +24,24 @@ fn rounded(w: i32, h: i32, r: f64) -> Vec<(i32, i32, i32, i32)> {
     out
 }
 
+/// 改完大小后补一次“碰一下”。GTK 发出改大小的请求后会先停下不画，等桌面回信；刚启动时 KDE 的回信有时丢了，
+/// 窗口就一直空着。这里绕过 GTK 直接挪一个像素再挪回来，一定会有回信，它就接着画了。
+pub fn settle(window: &WebviewWindow) {
+    let Ok(win) = window.gtk_window() else { return };
+    for ms in [200, 1200] {
+        let win = win.clone();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
+            let Some(surface) = win.window() else { return };
+            if surface.display().type_().name() != "GdkX11Display" {
+                return;
+            }
+            let (_, x, y) = surface.origin();
+            surface.move_(x + 1, y);
+            surface.move_(x, y);
+        });
+    }
+}
+
 /// 铺上 / 撤掉。返回 "blur"（后面真的是糊的）、"solid"（桌面透明不了）或空
 pub fn set(window: &WebviewWindow, on: bool) -> &'static str {
     let Ok(win) = window.gtk_window() else { return "" };
