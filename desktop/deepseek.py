@@ -118,6 +118,7 @@ class PlanRequest:
     retry: str = ""                     # 用户在重复 / 纠正时：上次做了什么、这次要注意什么（程序写的，可信）
     vision: Optional[bool] = None       # None=按规划器配置；False=本轮不上传截图（L1 无图 UIA 通道）
     hard: bool = False                  # 要动脑子的（写代码、改错、写文章）：让它一次写得完，第一轮先想一想
+    code: bool = False                  # 写代码、改代码：只求对，不赶时间，每一轮都想够了再写
     clip: List[np.ndarray] = field(default_factory=list)     # 上一步之后屏幕闪过的样子（小图，从旧到新）；模型收视频才发
 
 
@@ -487,6 +488,8 @@ class DeepSeekConfig:
     max_image_side: int = MAX_IMAGE_SIDE
     jpeg_quality: int = JPEG_QUALITY
     hard_max_tokens: int = 2400         # 要动脑子的活：512 写不完一份代码，写到一半就断了
+    code_extra: Dict[str, object] = field(default_factory=dict)      # 写代码每一轮都带的参数，想得更久
+    code_max_tokens: int = 6000
     hard_extra: Dict[str, object] = field(default_factory=dict)      # 第一轮先想一想要带的参数；空着就不想
     keep_alive: bool = True             # 持久化 HTTP(S) 连接（只在使用默认传输时生效）
 
@@ -936,7 +939,9 @@ class DeepSeekFlashPlanner:
         }
         if c.thinking:
             payload["thinking"] = {"type": c.thinking}
-        if req.hard:
+        if req.code:
+            payload.update({"max_tokens": max(int(c.max_tokens), c.code_max_tokens), **c.code_extra})
+        elif req.hard:
             payload.update({"max_tokens": max(int(c.max_tokens), c.hard_max_tokens), **(c.hard_extra if req.round == 1 else {})})
         return payload
 

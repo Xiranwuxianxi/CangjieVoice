@@ -37,6 +37,14 @@ _HARD = re.compile(r"代码|函数|算法|程序|报错|编译|(?<![a-z])bug(?![
 
 
 
+_CODE = re.compile(r"代码|函数|算法|程序|报错|编译|(?<![a-z])bug(?![a-z])|(?:做|解|答|写)[^，。,]{0,4}题|写[完好全]它?他?[。.!！\s]*$|补全", re.I)
+
+
+def code(said: str) -> bool:
+    """这句是不是要写代码、改代码。"""
+    return hard(said) and bool(_CODE.search(str(said or "").rsplit("当前用户要求：", 1)[-1]))
+
+
 def hard(said: str) -> bool:
     """这句是不是要动脑子的活。只是打开、点一下、切过去的，名字里带着“代码”“报告”也不算。"""
     s = str(said or "").rsplit("当前用户要求：", 1)[-1].strip()

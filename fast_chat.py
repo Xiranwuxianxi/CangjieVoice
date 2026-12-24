@@ -863,6 +863,7 @@ class FastVoiceBrain:
         )
         if "aliyuncs.com" in dcfg.base_url:      # 实测改六段坏代码：直接写对五段，先想一想全对，多等两秒。别家的想多久封不了顶，不开
             dcfg.hard_extra = self._thinking(True)
+            dcfg.code_extra = {**dcfg.hard_extra, "thinking_budget": 4000}      # 他说的：写代码不求快，只求准
         planner = DeepSeekFlashPlanner(dcfg, transport=self.transport)
         planner.meter = usage.watch
         return planner
