@@ -212,6 +212,9 @@ def parse(text: str) -> Optional[Tuple[str, tuple]]:
     m = full(rf"(?:看看?|看一?下|列一?下|告诉我)?{w}{_IN}(?:都|现在)?(?:有|放了|存了)(?:些)?(?:什么|啥|哪些)(?:东西|文件)?")
     if m:
         return "list", (_at(m["at"]),)
+    m = full(rf"(?:看看?|看一?下|数一?下|告诉我)?(?:(?:这个?|当前)(?:文件夹|目录){_IN}|{w}{_IN})(?:都|现在|一共|总共)*有(?:些)?(?:什么|啥|哪些|几|多少)(?:些|个|样)?(?:东西|文件)?")
+    if m:
+        return "list", (_at(m["at"]),)
     m = full(rf"{w}{_IN}(?:的)?(?P<k>{_KINDS_RE})(?:文件)?(?:都|全部?|全都|给我)*(?P<x>{_DEL}|{_MV}{_WHERE.format('to')}{_IN})|{_DEL}{_WHERE.format('at2')}{_IN}(?:的)?(?:所有|全部)?(?:的)?(?P<k2>{_KINDS_RE})")
     if m:
         kind, at = _KIND[(m["k"] or m["k2"]).lower()], _at(m["at"] or m["at2"])
@@ -607,9 +610,15 @@ def _run(name: str, v: tuple) -> str:
         show(p, reveal=True)
         return f"「{p.name}」在这儿。"
     if name == "list":
-        ps = items(folder(v[0]))
+        if v[0]:
+            here: Optional[Path] = folder(v[0])
+        else:
+            here = front()[0]
+            if here is None:
+                raise NotMine("最前面不是文件夹")
+        ps = items(here)
         if not ps:
-            return f"{v[0]}是空的。"
+            return f"{v[0] or '这里'}是空的。"
         by: Dict[str, int] = {}
         for p in ps:
             k = "文件夹" if p.is_dir() and not p.suffix else kind_of(p)

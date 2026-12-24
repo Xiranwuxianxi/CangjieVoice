@@ -158,6 +158,15 @@ class Files(unittest.TestCase):
         asked = pc.question(do) if do.risky else ""
         return asked, pc.run(do)
 
+    def test_what_is_in_this_folder(self):
+        self.chosen = [self.put("下载", "a.txt"), self.put("下载", "b.png")]
+        self.assertIn("有 2 样", self.do("看看这个文件夹里有几个文件")[1])
+        self.chosen = []
+        with self.assertRaises(filejobs.NotMine):      # 最前面不是文件夹：交给看屏幕的
+            filejobs.run("list", ("",))
+        for said in ("下载几个文件", "下载有什么好处", "这个文件夹里有什么好玩的"):
+            self.assertIsNone(filejobs.parse(said), said)
+
     def test_make_and_never_overwrite(self):
         self.assertIn("「考研资料」", self.do("在桌面建个文件夹叫考研资料")[1])
         self.assertIn("「考研资料 2」", self.do("在桌面建个文件夹叫考研资料")[1])

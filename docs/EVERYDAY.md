@@ -110,7 +110,7 @@ Also “我的IP地址是多少” (my IP address), “这台电脑什么配置�
 | “删除这个文件” (delete this file), “把桌面上的截图都删掉” (delete all screenshots on the desktop) | Only moves things to the recycle bin. For several at once it says how many and asks |
 | “把桌面整理一下” (tidy the desktop) | Says how many files there are and how it would sort them, and starts after you agree. Your own folders are left alone |
 | “撤销删除” (undo the delete), “撤销移动” (undo the move), “撤销整理” (undo the tidying) | Puts everything back |
-| “看看桌面上有什么” (what is on the desktop), “找出最大的文件” (find the largest files), “有没有重复的文件” (any duplicates) | Only looks |
+| “看看桌面上有什么” (what is on the desktop), “这个文件夹里有几个文件” (how many files are in this folder), “找出最大的文件” (find the largest files), “有没有重复的文件” (any duplicates) | Only looks |
 
 Verified: making a folder, looking at the desktop, tidying and undoing it were done on a Cloud machine (Windows and Linux). Deleting one file and bringing it back was done on a real Mac. The rest was really carried out in a temporary folder, which counts as Offline.
 
