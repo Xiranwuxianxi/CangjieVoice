@@ -14,6 +14,7 @@ os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "can
 import asr_context as ctx  # noqa: E402
 import asr_homophone  # noqa: E402
 import engine  # noqa: E402
+import heard  # noqa: E402
 import server  # noqa: E402
 
 PY = {**{c: "jing" for c in "静景经"}, **{c: "dian" for c in "电店"}, **{c: "rong" for c in "容蓉"}, "柚": "you", "见": "jian", "右": "you", "键": "jian",
@@ -33,6 +34,14 @@ class Settle(unittest.TestCase):
     def test_heard_clearly_stays(self):
         """就算同音，听得准就是在说另一个词。"""
         self.assertEqual(ctx.settle("点一下右键", sure("点一下右键"), ["柚见"], PY), "点一下右键")
+
+    def test_another_tone_is_another_name(self):
+        """屏幕上有“张谦”，你说的是“张倩”，听得有点含糊：不换。含糊得多，才信屏幕上的。同音又同调的，稍微含糊就换。"""
+        py = {"张": "zhang", "倩": "qian", "谦": "qian", "茜": "qian", "山": "shan", "三": "san", "小": "xiao"}
+        with mock.patch.object(heard, "TONE", {"张": "1", "倩": "4", "谦": "1", "茜": "4", "山": "1", "三": "1", "小": "3"}):
+            for p, said, word, want in ((-0.6, "张倩", "张谦", "张倩"), (-2.0, "张倩", "张谦", "张谦"), (-0.4, "张倩", "张茜", "张茜"), (-0.1, "张倩", "张茜", "张倩"),
+                                        (-0.6, "张小三", "张小山", "张小三"), (-2.0, "张小三", "张小山", "张小山")):
+                self.assertEqual(ctx.settle(said, [(c, 0.0 if c == "张" else p) for c in said], [word], py), want, (p, said, word))
 
     def test_different_sound_stays(self):
         self.assertEqual(ctx.settle("点一下右键", sure("点一下右键", "点右键"), ["阆中", "静电容"], PY), "点一下右键")

@@ -146,8 +146,8 @@
 测试：`test_spoken.Door.test_real_commands_get_in` `test_spoken.Door.test_people_nearby_stay_out`
 
 ### 34. 听清了的不改
-只有自己没把握、又跟刚聊过的、屏幕上的词同音，才换过去。听清楚的字，再像也不动。他自己登记、教过的名字除外。
-测试：`test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text`
+只有自己没把握、又跟刚聊过的、屏幕上的词同音，才换过去。声调不一样的多半是另一个名字（“张倩”和“张谦”），要没把握得多才换。听清楚的字，再像也不动。他自己登记、教过的名字除外。
+测试：`test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text`
 
 ### 35. 坏了说原因，能好就自己好
 麦克风拔了、网断了、额度用完了，要说清是哪一样；插回来、连上了，自己接着干，不用他重开。设置文件坏了，密钥不能丢。

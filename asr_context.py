@@ -89,7 +89,8 @@ class Talk:
         self._said.clear()
 
 
-UNSURE = -0.5                   # 一个字的把握低于这个（对数概率），才算没听准
+UNSURE = -0.3                   # 一个字的把握低于这个（对数概率），才算没听准
+UNSURE_FAR = -0.75              # 声调不一样、只是口音近的：多半是另一个名字（“张倩”和“张谦”），要没把握得多才换
 
 
 def doubts(tokens, probs) -> List[Tuple[str, float]]:
@@ -124,7 +125,9 @@ def settle(text: str, sure: List[Tuple[str, float]], words, table) -> str:
             like = [heard.same(table.get(text[i], ""), table.get(c, "")) for i, c in zip(at, w)]
             if not all(like) or (sum(like) / len(w) < 0.85 if len(w) > 2 else min(like) < 1.0):
                 continue
-            if low > 2 * UNSURE and heard.common_word(text[at[0]:at[-1] + 1]) or _splits(text, at[0], at[-1] + 1, heard.common_word):
+            if low > UNSURE_FAR and any(s < 1.0 or heard.TONE.get(text[i]) != heard.TONE.get(c) for i, c, s in zip(at, w, like)):
+                continue
+            if low > -1.0 and heard.common_word(text[at[0]:at[-1] + 1]) or _splits(text, at[0], at[-1] + 1, heard.common_word):
                 continue
             for i, c in zip(at, w):
                 out[i] = c

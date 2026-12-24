@@ -269,6 +269,7 @@ def note(words: Mapping[str, str], limit: int = 40) -> str:
 
 
 _book: Optional[Tuple[Dict[str, str], Set[str]]] = None
+TONE: Dict[str, str] = {}      # 单字 → 第几声，跟拼音一起读进来
 
 
 def _lexicon() -> Tuple[Dict[str, str], Set[str]]:
@@ -289,6 +290,7 @@ def _lexicon() -> Tuple[Dict[str, str], Set[str]]:
                         w, *rest = ln.split() or [""]
                         if len(w) == 1 and len(rest) == 1 and _HAN.match(w):
                             py.setdefault(w, rest[0].rstrip("12345"))
+                            TONE.setdefault(w, rest[0][-1])
                         elif len(w) > 1 and _HAN.match(w):
                             words.add(w)
             except (OSError, ValueError):
