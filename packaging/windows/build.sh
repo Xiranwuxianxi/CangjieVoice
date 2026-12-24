@@ -23,6 +23,10 @@ cp "$CRT"/{msvcp140,msvcp140_1,vcruntime140,vcruntime140_1}.dll "$DIR/python/"
 "$DIR/python/python.exe" -I -m compileall -q --invalidation-mode unchecked-hash "$DIR/python/Lib" >/dev/null || true
 copy_app "$DIR/app" "$DIR/python/python.exe"
 
+# 少了 WebView2 就画不出窗口：带上微软自己的小安装程序（2 MB，缺了才用），签名是微软的才收
+VIEW="$DIR/WebView2Setup.exe"; curl -fL --retry 3 -sS -o "$VIEW" "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+powershell -NoProfile -NonInteractive -Command "\$s = Get-AuthenticodeSignature '$(cygpath -w "$VIEW")'; if (\$s.Status -ne 'Valid' -or \$s.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') { Write-Host \"WebView2 的签名不对：\$(\$s.Status)\"; exit 1 }"
+
 NSIS="$(command -v makensis || echo "/c/Program Files (x86)/NSIS/makensis.exe")"
 EXE="$OUT/CangjieVoice-Windows-x64-setup.exe"; rm -f "$EXE"
 MSYS2_ARG_CONV_EXCL='*' "$NSIS" -V2 -INPUTCHARSET UTF8 "-DVERSION=${VERSION:-0.0.0}" "-DSRC=$(cygpath -w "$DIR")" "-DOUT=$(cygpath -w "$EXE")" "-DKB=$(du -sk "$DIR" | cut -f1)" "$(cygpath -w packaging/windows/installer.nsi)"
