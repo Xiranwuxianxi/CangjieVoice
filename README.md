@@ -98,7 +98,7 @@ The warnings appear because the installers are not signed with a paid developer 
 
 ![The four steps of the first launch on a Mac](docs/img/mac-first-open.png)
 
-**Once it opens**, a guide window appears at once and takes you through the rest. The speech models (270 MB) download in the background while you connect a model. Losing the network or shutting down does no harm: what was downloaded is kept. If the download is stuck, the guide says why and tries again every minute; you can also copy the files over from another computer.
+**Once it opens**, a guide window appears at once and takes you through the rest. The speech models (270 MB) download in the background while you connect a model. There is nothing to choose or press: if the official address cannot be reached or is too slow, it moves on to a mirror by itself. Losing the network or shutting down does no harm: what was downloaded is kept. The mirrors are run by others, so every file is checked after download, and one that does not match is never used.
 
 **Uninstalling.** On Windows, use Settings › Apps; it asks whether to delete your settings and the speech models too. On a Mac, drag the app from Applications to the Trash; on Linux, use the software centre or `sudo apt remove cangjievoice`. Both of these keep your settings and speech models, in `~/Library/Application Support/AgentVoice` on a Mac and in `~/.local/share/agentvoice` and `~/.config/agentvoice` on Linux. Delete those folders if you no longer need them.
 

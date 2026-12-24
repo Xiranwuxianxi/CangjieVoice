@@ -126,8 +126,8 @@
 测试：`test_manners.Window.test_opens_only_when_the_mouse_rests`
 
 ### 29. 第一次用，先做成一件
-不先摆一堆设置：一次只显示一步。要他去别处点的，点完引导自己回到最前面、接着下一步，不让他找窗口；该重开就自己重开。准备好了带着他说几句，真听到、真做成了才打勾。
-测试：`test_mac_and_attention.OneGoTests.test_goes_through_all_three_then_restarts_by_itself` `test_guide_page.TickTests.test_what_does_not` `test_manners.FirstUse.test_the_guide_already_had_him_try`
+不先摆一堆设置：一次只显示一步。要他去别处点的，点完引导自己回到最前面、接着下一步，不让他找窗口；该重开就自己重开。准备好了带着他说几句，真听到、真做成了才打勾。一打开就有窗口，不让人对着空桌面等。语音模型自己下好，不让他选、不让他点：一个地址不行自己换下一个，核对不上的文件绝不用；都不行了才说一句，接着试。新的没下好、没核对过，旧的照用。没麦克风、放错地方，也直说。卸载时先问，不说要删，设置就留着。来路不明的网站证书一律不认。
+测试：`test_mac_and_attention.OneGoTests.test_goes_through_all_three_then_restarts_by_itself` `test_guide_page.TickTests.test_what_does_not` `test_manners.FirstUse.test_the_guide_already_had_him_try` `test_install.DownloadTests.test_every_reason_is_said_in_plain_words` `test_install.DownloadTests.test_it_tries_again_by_itself` `test_install.MirrorTests.test_official_blocked` `test_install.MirrorTests.test_a_wrong_file_is_never_used` `test_install.MirrorTests.test_nothing_is_said_until_it_has_failed_for_a_while` `test_install.MirrorTests.test_the_old_model_works_until_the_new_one_is_complete_and_checked` `test_install.WhereItIsTests.test_the_page_can_say_all_of_it` `test_install.StartingPageTests.test_it_stands_alone` `test_install.WindowsInstallerTests.test_settings_go_only_when_someone_says_yes` `test_install.CertificateTests.test_a_self_made_certificate_is_refused` `test_install.CertificateTests.test_without_the_library_checking_stays_on`
 
 ### 30. 派出去的 agent，管得住才派
 不能运行命令，写不出给它的文件夹，不带插件；看见它要运行命令，马上停掉。已有的文件夹先问一句，而且不给它上网。

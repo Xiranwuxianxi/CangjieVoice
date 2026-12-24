@@ -746,6 +746,7 @@ python bench/words.py 型号一 型号二
 |---|---|
 | `server.py` | 语音服务（HTTP + SSE，麦克风/扬声器/打断/队列） |
 | `attention.py`、`attention_data/` | 在本机判断一句话是不是在叫电脑做事：规则加一个很小的分类模型，`attention_data/train.py` 重新训练 |
+| `mirrors.py`、`certs.py` | 从哪儿下：官方不行自己换镜像，每个文件都核对；Windows 上网站的证书交给系统核对 |
 | `first_run.py`、`where.py` | 第一次使用：下模型、要权限、贴了密钥自动挑型号；模型、日志、记录放在哪 |
 | `engine.py` | 模型加载、识别、合成 |
 | `asr_names.py` | 常用名字名单、热词写法、英文名纠正、中文数字、从屏幕文字里挑名字 |
