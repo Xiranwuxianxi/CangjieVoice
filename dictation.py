@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Optional, Tuple
 
+from desktop.editing import _MARKS
 from desktop.notepads import PAD as _PAD, writes
 
 IDLE_S = 900.0        # 这么久没往里写，就当写完了
@@ -84,6 +85,8 @@ def read(text: str) -> Tuple[str, str]:
         return "end", ""
     if _UNDO.fullmatch(core):
         return "undo", ""
+    if core in _MARKS:
+        return "type", _MARKS[core]      # 记着东西，单说一个“逗号”：要的是这个标点，不是这两个字
     m = _SAY.match(s)
     if m and m.end() < len(s):
         return "type", s[m.end():]

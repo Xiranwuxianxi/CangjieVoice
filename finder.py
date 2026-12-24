@@ -103,7 +103,8 @@ def parse(text: str, asked: bool = False) -> Optional[Want]:
     if rest and _DRIVE.fullmatch(head):       # “E 盘，打开 OPC 文件夹”
         head, rest = f"{head}{rest}", ""
     drive, head = _drive(head)
-    if not drive and _is_site(head):
+    seeks = re.match(rf"^{_LEAD}(?:找|搜|定位)", head) and re.search(r"(?:那个|这个)(?:表格?|视频)$", head)      # “找一下预算那个表格”：是找文件，不是切工作表
+    if not drive and not seeks and _is_site(head):
         return None                           # “打开腾讯视频”：是网站 / 软件的名字，不是叫“腾讯”的视频文件
     m = re.match(rf"^{_LEAD}(?P<v>{_VERB})?(?P<body>.*)$", head, re.I)
     verb, name = m.group("v") or "", m.group("body").strip()
@@ -112,7 +113,8 @@ def parse(text: str, asked: bool = False) -> Optional[Want]:
     if not verb and not (asked and (drive or kind)):
         return None
     seek = verb.startswith(("找", "搜", "定位"))
-    if not (drive or kind):
+    under = re.match(r"^.{1,16}?(?:文件夹|目录)(?:里面?|下面|底下)的?\s*.{2,20}$", name)      # “工作文件夹里的预算”：没说预算是文件还是文件夹
+    if not (drive or kind or under):
         return None
     if re.search(r"(?:有|是)(?:些)?(?:什么|啥|哪些)|多少|怎么|为什么|最大|最近|最新", name):
         return None                           # 问句、要比较的，不是一个名字
@@ -317,14 +319,20 @@ def others(hits: Sequence[Hit], hit: Hit) -> List[Hit]:
     return _spread([h for h in rest if h.score >= SURE] or (rest if len(hits) <= 3 else []))
 
 
+# “我的简历在哪”“合同那个文件放哪儿了”：硬盘上真有几乎同名的才算找文件，钥匙、手机不会有
+_WHERE_IS = re.compile(rf"{_LEAD}(?:我的(?P<a>[^，,。的]{{2,12}}?)(?:文件夹?|文档|表格)?|(?P<b>[^，,。]{{2,12}}?)(?:的|那个|这个)?(?:文件夹?|文档|表格))(?:现在)?(?:放|存|保存)?(?:在|到)?(?:了)?(?:哪里|哪儿|哪|什么地方)(?:了|啊|呀|呢)?")
+
+
 def parse_bare(text: str) -> Optional[Want]:
     """“打开 OPC”“帮我找一下专科三年规划”：没说是文件夹还是别的。只在名字几乎一样时才算数，否则照旧看屏幕。"""
     s = re.sub(r"[\s。.!！?？~～]+$", "", join_letters(text).strip())
+    if (at := _WHERE_IS.fullmatch(s)) and not _ONLINE.search(s) and not _KNOWN.match(name := _FILLER.sub("", (at["a"] or at["b"]).strip())) and 2 <= len(_norm(name)) <= 16:
+        return Want(name=name, folder=None, find=True, sure=False)
     parts = re.split(r"[，,。；;]|然后|接着|并且", s, maxsplit=1)
     m = re.match(rf"^{_LEAD}(?P<v>打开(?:一?下)?|开(?:一下)?|找(?:一?下|到|找)?)\s*(?P<x>.{{2,20}})$", parts[0].strip(), re.I)
     if not m or _ONLINE.search(s) or _TAIL.search(m.group("x")):
         return None
-    name = _FILLER.sub("", m.group("x").strip())
+    name = re.sub(r"(?<=.{2})(?:来)?(?:看看|看一下|瞧瞧)$", "", _FILLER.sub("", m.group("x").strip()))
     if _is_site(parts[0].strip()) or re.match(r"始|机", name) and m.group("v") == "开":
         return None                           # “开始放映”不是打开一个叫“始放映”的东西
     if not 2 <= len(_norm(name)) <= 16 or _KNOWN.match(name) or re.search(r"的|什么|怎么|哪|窗口|页面|软件|应用|第.|一个|开关|音乐|歌|视频", name):

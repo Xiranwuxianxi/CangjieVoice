@@ -20,7 +20,18 @@ MAX_LEN = 48
 MAX_TYPE_LEN = 240  # 语音打字口令允许更长内容（如邮箱、地址、一整句话）
 
 RETYPE_WINDOW_S = 60.0
-_EDITOR = re.compile(r"notepad|textedit|typora|obsidian|sublime|markdown|wordpad|onenote|\bcode\b|cursor|idea|pycharm|webstorm|devenv", re.I)
+_EDITOR = re.compile(r"notepad|textedit|text-editor|gedit|\bkate\b|mousepad|pluma|\bxed\b|typora|obsidian|sublime|markdown|wordpad|onenote|notion|evernote|\bnotes\b|^pages$|soffice|libreoffice|\bcode\b|cursor|idea|pycharm|webstorm|devenv", re.I)
+_TERMINAL = re.compile(r"terminal|iterm|konsole|powershell|\bcmd\b|alacritty|kitty", re.I)
+# 网页里写着的整篇东西、一封封邮件、一张张照片：在这些页面上全选再删，删掉的不是输入框里的字
+_HOLDS = re.compile(r"文档|表格|幻灯片|笔记|语雀|石墨|飞书|notion|\bdocs\b|\bsheets\b|邮箱|邮件|收件箱|mail|outlook|网盘|云盘|相册|\bdrive\b|photos|编辑", re.I)
+_VIDEO = re.compile(r"哔哩|bilibili|youtube|优酷|爱奇艺|腾讯视频|芒果|抖音|西瓜视频|快手|twitch|netflix|vimeo|虎牙|斗鱼|视频|直播|影院|第.{1,4}集", re.I)
+_PLAYER = re.compile(r"vlc|potplayer|mpv|mplayer|\biina\b|quicktime|totem|celluloid", re.I)
+# 光说“保存”时还没有名字的新文件：弹出来的是“存到哪”，不是已经存好了
+_UNNAMED = re.compile(r"^\*?\s*(?:无标题|未命名|untitled|新建|文档\s*\d|文字文稿\s*\d|工作簿\s*\d|演示文稿\s*\d|document\s*\d|book\s*\d|presentation\s*\d)", re.I)
+# “刷新下”“保存下”就是“……一下”；“放下”“留下”“往下”不是
+_XIA = re.compile(r"^(刷新|保存|复制|粘贴|撤销|重做|全选|截图|截屏|录屏|打印|放大|缩小|加粗|居中|剪切|求和|最小化|最大化|暂停|静音|后退|前进|返回|重命名)下(?=$|[吧呗啊呀了。.!！])")
+_NTH = (r"(?:(?:下|上|前|后|最后|左|右|另外?|旁)(?:面|边)?的?(?:那|一|这)*|第[一二两三四五六七八九十\d]+)(?:个|张|首|集|页|项|条|章|封|份|篇)(?:(?:文件|视频|链接|图片|照片|结果|邮件|消息|页面|网页|窗口|标签页?|选项|按钮))?"
+        r"|(?:上|下|左|右|旁|里)(?:面|边)的?(?:那个|这个)|文件|软件|程序|应用|窗口|页面|网页|链接")
 
 _CHAT = re.compile(r"weixin|wechat|wxwork|企业微信|qq(?!browser|music|live)|tim\b|dingtalk|feishu|lark|telegram|discord|slack|teams", re.I)
 
@@ -60,6 +71,7 @@ class _State:
     last_scroll: Optional[List[str]] = None
     last_scroll_at: float = -1e9
     last_type_at: float = -1e9
+    page_full: bool = False      # 网页是我按全屏的：退出时按同一个键
 
 
 def _is_file_manager(process_name: str = "", window_title: str = "") -> bool:
@@ -105,15 +117,18 @@ class InstantRouter:
         browser = _is_browser(proc, title)
 
         writing = bool(proc) and not browser and (bool(everyday.place(proc, False, False, title)) or bool(_EDITOR.search(proc)))
+        # 全选再删，只有在输入框里才不毁东西。邮件、照片、云盘里说“全部删除”，删掉的是真东西：不认得的软件一律看着屏幕办
+        box = not proc or browser and not _HOLDS.search(title or "") or bool(_CHAT.search(proc))
+        raw = _XIA.sub(r"\1", raw)
         # 日常动作表（整句就是一个动作，先认它：“最后一个标签页”“改成斜体”不能被下面的规则当成别的）
         if len(raw) <= MAX_LEN:
             spot = everyday.place(proc, browser, _is_file_manager(proc, title), title)
             said = _PREFIX.sub("", raw)
             move = everyday.find(re.sub(r"[\s。.!！?？~～]+$", "", said).lower(), spot) or everyday.find(_SUFFIX.sub("", said).strip().lower(), spot)
-            if move is not None and (keys := everyday.mac_dsl(move.label, proc or "") if mac else move.dsl):
+            if move is not None and (keys := everyday.mac_dsl(move.label, proc or "") if mac else everyday.linux_dsl(move) if plat is Platform.LINUX else move.dsl):
                 return InstantMatch(move.label, keys)
 
-            typed = editing.match(raw, mac, text_here=not {"sheet", "ppt", "files"} & set(spot))      # 删几个字、挪光标、标点、右键
+            typed = editing.match(raw, mac, text_here=not {"sheet", "ppt", "files"} & set(spot) and (writing or browser or box or bool(_TERMINAL.search(proc))), writing=writing)      # 删几个字、挪光标、标点、右键
             if typed is not None:
                 return InstantMatch(*typed)
 
@@ -125,7 +140,7 @@ class InstantRouter:
         )
         # “改成二级标题”“改成 1.5 倍”说的是格式：只有刚替他打过字，“改成……”才是换掉那几个字。文档里绝不全选清空
         just_typed = self.clock() - self.state.last_type_at <= RETYPE_WINDOW_S
-        if tm and len(raw) <= MAX_TYPE_LEN and not writing and not _is_file_manager(proc, title) and (just_typed or not re.search(r"改成|改为", raw)):
+        if tm and len(raw) <= MAX_TYPE_LEN and box and (just_typed or not re.search(r"改成|改为", raw)):
             val = tm.group(1).strip().strip("“”\"'「」")
             if val:
                 return InstantMatch("replace-text", [f"press {mod}+a", "press backspace", f"type {_q(val)}"])
@@ -170,7 +185,13 @@ class InstantRouter:
             return InstantMatch("system-volume", ["press " + ("volumeup" if m.group(1) in "大高" else "volumedown")] * 5)
 
         # 媒体快捷键仅在浏览器或已知播放器的前台窗口中生效。
-        media = browser or any(p in (proc or "").lower() for p in ("vlc", "potplayer", "mpv", "mplayer"))
+        media = browser and (not title or bool(_VIDEO.search(title))) or bool(_PLAYER.search(proc or ""))
+        if browser and not media and re.fullmatch(r"全屏", low):      # 不是视频的网页，按 f 是往里打字
+            self.state.page_full = True
+            return InstantMatch("page-full", ["press ctrl+cmd+f" if mac else "press f11"])
+        if browser and not media and re.fullmatch(r"(?:退出|不要|取消)(?:一下)?全屏了?", low):
+            was, self.state.page_full = self.state.page_full, False
+            return InstantMatch("video-exit-fullscreen", ["press esc" if not was else "press ctrl+cmd+f" if mac else "press f11"])
         if media:
             for pattern, label, key in (
                 (r"(?:把)?(?:这个|那个)?视频(?:全屏|放大)|全屏", "video-fullscreen", "f"),
@@ -185,32 +206,39 @@ class InstantRouter:
                     return InstantMatch(label, ["press " + key])
 
         # ---- 表单导航与常用编辑快捷键
-        if re.fullmatch(r"(?:下一项|下一个(?:输入框|表单项|字段)?|跳到下一(?:格|项|个)|next\s*(?:field|input|box))", low):
+        # Tab 只在表单和表格里是“下一个”：Word 里会多打一个空档，播放器、相册里说的是下一首、下一张
+        form = not proc or browser and not media or "sheet" in everyday.place(proc, browser, False, title) or re.search(r"输入框|表单项|字段|field|input|box", low) is not None
+        if form and re.fullmatch(r"(?:下一项|下一个(?:输入框|表单项|字段)?|跳到下一(?:格|项|个)|next\s*(?:field|input|box))", low):
             return InstantMatch("next-field", ["press tab"])
-        if re.fullmatch(r"(?:上一项|上一个(?:输入框|表单项|字段)?|跳到上一(?:格|项|个)|(?:previous|prev)\s*(?:field|input|box))", low):
+        if form and re.fullmatch(r"(?:上一项|上一个(?:输入框|表单项|字段)?|跳到上一(?:格|项|个)|(?:previous|prev)\s*(?:field|input|box))", low):
             return InstantMatch("prev-field", ["press shift+tab"])
-        if not writing and not _is_file_manager(proc, title) and re.fullmatch(r"(?:清空(?:输入框|内容|这里|全部)?|全选删除|全部删除|clear\s*(?:field|input|all|text)?)", low):
+        # 网页上光说“清空”“全部删除”，可能是购物车、回收站：刚替他打过字，或者说了是输入框，才是这几个字
+        if box and (not browser or just_typed or "输入框" in low) and re.fullmatch(r"(?:清空(?:输入框|内容|这里|全部)?|全选删除|全部删除|clear\s*(?:field|input|all|text)?)", low):
             return InstantMatch("clear-field", [f"press {mod}+a", "press backspace"])
         if re.fullmatch(r"(?:全选|全部选中|选中全部|select\s*all)", low):
             return InstantMatch("select-all", [f"press {mod}+a"])
-        if re.fullmatch(r"(?:复制|copy)", low):
+        if re.fullmatch(r"(?:复制|copy)|(?:复制|拷贝)(?:选中|选好|所选)的?(?:文字|内容|东西|文件|这些|部分)?|(?:把)?(?:选中|所选)的?(?:文字|内容|东西|文件|这些|部分)?(?:给我)?(?:复制|拷贝)(?:下来)?", low) \
+                or _is_file_manager(proc, title) and re.fullmatch(r"(?:复制|拷贝)(?:这|那)?(?:一?个|几个|些)?文件夹?|(?:把)?(?:这一?个|这几个|这些)文件夹?(?:给我)?(?:复制|拷贝)", low):
             return InstantMatch("copy", [f"press {mod}+c"])
-        if re.fullmatch(r"(?:粘贴|paste)", low):
+        if re.fullmatch(r"(?:粘贴|paste)|(?:粘贴|贴)(?:到|在|进)(?:这里|这儿|这里面|当前位置|这个文件夹里?)(?:来)?|贴(?:上[去来]?|进[去来]|过来)|(?:在)?(?:这里|这儿)粘贴", low):
             return InstantMatch("paste", [f"press {mod}+v"])
-        if re.fullmatch(r"(?:保存|存)(?:一下)?(?:这个|这份|当前)?(?:文档|文件|表格|幻灯片|ppt|修改)|保存|save", low):
-            return InstantMatch("save", [f"press {mod}+s"])
+        if re.fullmatch(r"(?:保存|存)(?:一下)?(?:这个|这份|当前)?(?:文档|文件|表格|幻灯片|ppt|修改)|保存|存(?:盘|个档)?|save", low):
+            # 网页上的“保存”是页面里的按钮，聊天、听歌的地方没东西可存：按了键也不是存好了
+            if proc and (browser and not re.search(r"文档|表格|幻灯片|语雀|石墨|docs|sheets", title or "", re.I) or _CHAT.search(proc) or _is_file_manager(proc, title)):
+                return None
+            return InstantMatch("save-new" if _UNNAMED.match(title or "") else "save", [f"press {mod}+s"])
         if re.fullmatch(r"(?:换[一个]?行|另起一行|new\s*line)", low):
             return InstantMatch("newline", ["press shift+enter"])
 
         # 重复上次滚动（15 秒内）
-        if re.fullmatch(r"(?:再来一次|再来|继续滚?|再[翻滚拉划](?:一?点儿?|[翻滚拉划])|再滚(?:一下|一点)?|接着滚|还要多?|多一点|多|again|more|keep (?:going|scrolling)|once more)", low):
+        if re.fullmatch(r"(?:再来一次|再来|继续滚?|再[翻滚拉划](?:一?点儿?|一?下|[翻滚拉划])?|再滚(?:一下|一点)?|接着滚|还要多?|多一点|多|again|more|keep (?:going|scrolling)|once more)", low):
             st = self.state
             if st.last_scroll and self.clock() - st.last_scroll_at <= REPEAT_WINDOW_S:
                 return InstantMatch("scroll-repeat", list(st.last_scroll))
             return None
 
         # 滚动
-        m = re.fullmatch(r"(?:再|继续|接着)(?:往|向)(下|上)(?:一?点儿?|一?些|去)?()", low) or re.fullmatch(r"(?:你|帮我)?(?:再|继续|接着|还要|还)*(?:往|向)?(下|上|左|右)(?:滚动?|滑动?|翻|拉|划)(?:一?(?:点|下|些)|[翻拉滑])?(?:看看?|吧|啊|呀)?(?:(?<=[翻滚滑拉划])[^，。\d]{0,6}(?:历史|记录|列表|页面|网页|评论|内容))?|scroll\s*(down|up|left|right)(?:\s*(?:a bit|a little))?", low)
+        m = re.fullmatch(r"(?:再|继续|接着)(?:往|向)(下|上)(?:一?点儿?|一?些|去)?()", low) or re.fullmatch(r"(?:往|向)(下|上)(?:一?点儿?|一些)?(?:看看)?()", low) or re.fullmatch(r"(?:你|帮我)?(?:再|继续|接着|还要|还)*(?:往|向)?(下|上|左|右)(?:滚动?|滑动?|翻|拉|划)(?:一?(?:点|下|些)|[翻拉滑])?(?:看看?|吧|啊|呀)?(?:(?<=[翻滚滑拉划])[^，。\d]{0,6}(?:历史|记录|列表|页面|网页|评论|内容))?|scroll\s*(down|up|left|right)(?:\s*(?:a bit|a little))?", low)
         if m:
             d = {"下": "down", "上": "up", "左": "left", "右": "right"}.get(m.group(1) or "", m.group(2))
             return InstantMatch("scroll-" + d, [f"scroll {d} 5"])
@@ -238,7 +266,7 @@ class InstantRouter:
             return InstantMatch("zoom-reset", [f"press {mod}+0"])
 
         # 全局撤销 / 重做
-        if re.fullmatch(r"(?:撤销|撤回上一步|撤销上一步|undo)", low):
+        if re.fullmatch(r"(?:撤销|撤回上一步|撤销上一步|undo)|(?:再)?(?:撤销?|撤回)(?:一[步次下]|上一步)|再撤销?|(?:往回)?撤一?步" + (r"|(?:退|撤)?回(?:退|到)?上一步" if writing else ""), low):
             return InstantMatch("undo", [f"press {mod}+z"])
         if re.fullmatch(r"(?:重做|恢复上一步|redo)", low):
             return InstantMatch("redo", ["press cmd+shift+z" if mac else "press ctrl+y"])
@@ -271,6 +299,8 @@ class InstantRouter:
             r"^(?:(?:请|麻烦|可以|能不能)?(?:帮我|给我|替我)?(?:在浏览器(?:里|中)?|在电脑(?:上|里)?|用浏览器)?\s*)+",
             "", s, flags=re.I,
         ).strip() or s
+        if (go := re.fullmatch(r"(?:去|上|逛|刷)(?:一下|一?逛|逛)?(.{2,10}?)(?:逛逛|看看|玩玩|转转)?", s_open)) and sites.find(go[1]) is not None:
+            s_open = "打开" + go[1]      # “上淘宝”“去B站看看”：真是认识的网站才算
         s_open = re.sub(r"^再(?=打开|开|启动|切)|(?<=打开)一次(?=.{2})|(?<=^打开)那个(?=.{2})|(?<=^开一下)那个(?=.{2})", "", s_open)
         if re.match(r"^.{0,8}?(?:在|用)浏览器", s) and (web := re.match(r"(?:打开|进入|上|开)\s*(.+)$", s_open)) and sites.find(web.group(1)):
             s_open = f"打开{web.group(1).strip()}网页版"     # 点名要在浏览器里开：别去开软件
@@ -295,6 +325,10 @@ class InstantRouter:
                 return None        # 眼前这个软件里的东西：看着屏幕点。微信里说“点开李老师”，李老师不是软件
             if re.fullmatch(r"(?:它|这个?|那个?)(?:网站|网页|软件|程序|东西|文件夹?|链接|页面)?", target) or re.search(r".(?:是不是|要不要|会不会|能不能|难不难|(?:需?要|得)?多久|为什么|怎么|(?:太|好|很|这么)[慢卡])", target):
                 return None        # “打开它”得看着屏幕；“打开微信要多久”是在问
+            if re.fullmatch(_NTH, target):
+                return None        # “打开下一个”“切到上面那个”：说的是眼前的第几个，没有软件叫这个
+            if (only := re.sub(r"(?<=.{2})(?:来)?(?:看看|看一下|瞧瞧|瞅瞅)$", "", target)) != target and self._openable(only):
+                target = only      # “打开回收站看看”：看看是顺嘴说的
             two = [x.strip() for x in re.split(r"和|跟|还有|、|(?:然后|再|，)+(?:打开|开)", target)]
             if len(two) > 1 and not self._openable(target) and all(x and self._openable(x) for x in two):
                 return InstantMatch("open", [f"open {_q(x)}" for x in two])
@@ -316,9 +350,9 @@ class InstantRouter:
             return True
 
     def _browser(self, low: str, s: str, mac: bool, mod: str) -> Optional[InstantMatch]:
-        if re.fullmatch(r"(?:后退|返回上一页|返回|上一个页面|go back|back)", low):
+        if re.fullmatch(r"(?:后退|返回)(?:一[页步下])?|(?:返回到?|退?回到?|退到)上一?[个]?(?:页|页面|网页)|上一个(?:页面|网页)|go back|back", low):
             return InstantMatch("back", ["press cmd+[" if mac else "press alt+left"], browser_only=True)
-        if re.fullmatch(r"(?:前进|下一个页面|go forward|forward)", low):
+        if re.fullmatch(r"前进(?:一[页步下])?|下一个(?:页面|网页)|go forward|forward", low):
             return InstantMatch("forward", ["press cmd+]" if mac else "press alt+right"], browser_only=True)
         if re.fullmatch(r"(?:刷新|重新加载)(?:一下)?(?:当前|这个|这一?)?(?:网页|页面|页)?|(?:这个|当前)?(?:网页|页面)刷新一?下?|reload|refresh", low):
             return InstantMatch("reload", ["press cmd+r" if mac else "press f5"], browser_only=True)

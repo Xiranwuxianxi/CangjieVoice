@@ -1,5 +1,6 @@
 """全假的电脑：窗口、标签页、记事本里的字、播放器都是内存里的；子进程、联网、真文件一律拦掉。
-Session(plat, front).say("……") → (这一句引发的事件列表, 回答)。plat: "win" / "mac"。"""
+Session(plat, front).say("……") → (这一句引发的事件列表, 回答)。plat: "win" / "mac" / "linux"。
+strict=True：没装的软件打不开、报错（真电脑就是这样），记成 miss:名字，不当成打开了。"""
 import atexit, contextlib, io, json, os, re, shutil, sys, tempfile, threading, time
 from pathlib import Path
 from unittest import mock
@@ -41,14 +42,26 @@ APPS = {  # 说的名字们 → (win 进程, mac 进程, 标题)
             ("NeteaseMusic", "NeteaseMusic", "网易云音乐", "网易云音乐"), ("TextEdit", "TextEdit", "未命名", "文本编辑"), ("Notes", "Notes", "备忘录", "备忘录"), ("Calculator", "Calculator", "计算器", "计算器"),
             ("Microsoft Word", "Microsoft Word", "文档1", ""), ("Microsoft Excel", "Microsoft Excel", "工作簿1", ""), ("Microsoft PowerPoint", "Microsoft PowerPoint", "演示文稿1", ""),
             ("Visual Studio Code", "Code", "Visual Studio Code", ""), ("腾讯会议", "TencentMeeting", "腾讯会议", ""), ("钉钉", "DingTalk", "钉钉", ""), ("剪映专业版", "JianyingPro", "剪映专业版", ""), ("Finder", "Finder", "桌面", "访达"),
-            ("Calendar", "Calendar", "日历", "日历"), ("System Settings", "System Settings", "系统设置", "系统设置"), ("Terminal", "Terminal", "终端", "终端"), ("Mail", "Mail", "收件箱", "邮件"), ("Music", "Music", "音乐", "音乐")],
+            ("Calendar", "Calendar", "日历", "日历"), ("System Settings", "System Settings", "系统设置", "系统设置"), ("Terminal", "Terminal", "终端", "终端"), ("Mail", "Mail", "收件箱", "邮件"), ("Music", "Music", "音乐", "音乐"), ("App Store", "App Store", "App Store", "")],
+    "linux": [("微信", "wechat", "微信", "WeChat"), ("QQ", "qq", "QQ", "腾讯QQ"), ("Google Chrome", "google-chrome", "新标签页 - Google Chrome", "chrome"), ("网易云音乐", "netease-cloud-music", "网易云音乐", ""),
+              ("文本编辑器", "gnome-text-editor", "无标题文档 - 文本编辑器", "gedit 记事本"), ("计算器", "gnome-calculator", "计算器", "calculator"), ("WPS 文字", "wps", "文字文稿1 - WPS Office", "wps Word"),
+              ("WPS 表格", "et", "工作簿1 - WPS 表格", "Excel"), ("WPS 演示", "wpp", "演示文稿1 - WPS 演示", "PPT PowerPoint"), ("Visual Studio Code", "code", "Visual Studio Code", "code"),
+              ("腾讯会议", "wemeetapp", "腾讯会议", ""), ("钉钉", "dingtalk", "钉钉", ""), ("文件", "nautilus", "主文件夹", "files"), ("终端", "gnome-terminal", "终端", "terminal"), ("设置", "gnome-control-center", "设置", "settings"), ("软件", "gnome-software", "软件", "gnome-software")],
 }
+# 名字里带空格、数字、中英文混着的：日常用得到，三种电脑上都装着
+for _p, _x in (("win", ".exe"), ("mac", ""), ("linux", "")):
+    APPS[_p] += [(n, n.replace(" ", "") + _x, n, "") for n in ("CC Switch", "OBS Studio", "Steam", "Notion", "7-Zip", "百度网盘", "QQ音乐")]
 FRONT = {"win": {"none": None, "web": ("chrome.exe", "新标签页 - Google Chrome"), "bili": ("chrome.exe", "猫咪日常_哔哩哔哩_bilibili - Google Chrome"), "taobao": ("chrome.exe", "纸巾_淘宝搜索 - Google Chrome"),
                  "music": ("cloudmusic.exe", "网易云音乐"), "word": ("WINWORD.EXE", "论文.docx - Word"), "wps": ("wps.exe", "论文.docx - WPS Office"), "excel": ("EXCEL.EXE", "成绩.xlsx - Excel"), "ppt": ("POWERPNT.EXE", "答辩.pptx - PowerPoint"),
                  "note": ("notepad.exe", "草稿.txt - 记事本"), "files": ("explorer.exe", "下载 - 文件资源管理器"), "wechat": ("Weixin.exe", "微信"), "qq": ("QQ.exe", "QQ"), "meeting": ("wemeetapp.exe", "腾讯会议"), "code": ("Code.exe", "main.py - Visual Studio Code")},
          "mac": {"none": None, "web": ("Google Chrome", "新标签页"), "bili": ("Google Chrome", "猫咪日常_哔哩哔哩_bilibili"), "taobao": ("Google Chrome", "纸巾_淘宝搜索"),
                  "music": ("NeteaseMusic", "网易云音乐"), "word": ("Microsoft Word", "论文.docx"), "wps": ("wpsoffice", "论文.docx"), "excel": ("Microsoft Excel", "成绩.xlsx"), "ppt": ("Microsoft PowerPoint", "答辩.pptx"),
-                 "note": ("TextEdit", "草稿.txt"), "files": ("Finder", "下载"), "wechat": ("WeChat", "微信"), "qq": ("QQ", "QQ"), "meeting": ("TencentMeeting", "腾讯会议"), "code": ("Code", "main.py")}}
+                 "note": ("TextEdit", "草稿.txt"), "files": ("Finder", "下载"), "wechat": ("WeChat", "微信"), "qq": ("QQ", "QQ"), "meeting": ("TencentMeeting", "腾讯会议"), "code": ("Code", "main.py")},
+         "linux": {"none": None, "web": ("google-chrome", "新标签页 - Google Chrome"), "bili": ("google-chrome", "猫咪日常_哔哩哔哩_bilibili - Google Chrome"), "taobao": ("google-chrome", "纸巾_淘宝搜索 - Google Chrome"),
+                   "music": ("netease-cloud-music", "网易云音乐"), "word": ("wps", "论文.docx - WPS Office"), "wps": ("wps", "论文.docx - WPS Office"), "excel": ("et", "成绩.xlsx - WPS 表格"), "ppt": ("wpp", "答辩.pptx - WPS 演示"),
+                   "note": ("gnome-text-editor", "草稿.txt - 文本编辑器"), "files": ("nautilus", "下载"), "wechat": ("wechat", "微信"), "qq": ("qq", "QQ"), "meeting": ("wemeetapp", "腾讯会议"), "code": ("code", "main.py - Visual Studio Code")}}
+KIND = {"win": Platform.WINDOWS, "mac": Platform.MACOS, "linux": Platform.LINUX}
+FILES = ("explorer.exe", "Finder", "nautilus")
 WEB = re.compile(r"chrome|msedge|safari", re.I)
 DISK = [("毕业论文.docx", False), ("简历.pdf", False), ("预算.xlsx", False), ("考研资料", True), ("OPC", True), ("工作", True), ("旅行照片", True), ("autoPost", True), ("会议纪要.docx", False)]
 _IDX = {}
@@ -57,10 +70,10 @@ _IDX = {}
 class Index(AppIndex):
     def refresh(self):
         self._entries = []
-        for name, proc, _t, also in APPS["win" if self.platform == "win32" else "mac"]:
+        for name, proc, _t, also in APPS[{"win32": "win", "darwin": "mac"}.get(self.platform, "linux")]:
             for k in dict.fromkeys([norm_key(name), *map(norm_key, also.split())]):
                 if k:
-                    self._entries.append((k, ResolvedApp("path" if self.platform == "win32" else "app_name", name, name, True)))
+                    self._entries.append((k, ResolvedApp({"win32": "path", "darwin": "app_name"}.get(self.platform, "desktop_id"), name, name, True)))
         self._built_at = time.monotonic()
 
     def _load_windows_uwp(self):
@@ -70,15 +83,15 @@ class Index(AppIndex):
 def index(plat):
     if plat not in _IDX:
         win = plat == "win"
-        _IDX[plat] = Index("win32" if win else "darwin", ttl=1e9, which_fn=lambda c: f"C:\\Windows\\{c}.exe" if win and c in ("explorer", "control", "taskmgr", "cmd", "powershell", "mspaint", "calc", "notepad") else None)
+        _IDX[plat] = Index({"win": "win32", "mac": "darwin"}.get(plat, "linux"), ttl=1e9, which_fn=lambda c: f"C:\\Windows\\{c}.exe" if win and c in ("explorer", "control", "taskmgr", "cmd", "powershell", "mspaint", "calc", "notepad") else None)
     return _IDX[plat]
 
 
 class Screen(FakeBackend):
-    def __init__(self, plat, log):
-        super().__init__(1400, 900, platform=Platform.WINDOWS if plat == "win" else Platform.MACOS, process_name="", window_title="", elements=[])
-        self.plat, self.ev, self.wins, self.tabs, self.n, self.buf = plat, log, [], [], 0, {}
-        self.desk = ("explorer.exe", "Program Manager") if plat == "win" else ("Finder", "")
+    def __init__(self, plat, log, strict=False):
+        super().__init__(1400, 900, platform=KIND[plat], process_name="", window_title="", elements=[])
+        self.plat, self.ev, self.wins, self.tabs, self.n, self.buf, self.strict = plat, log, [], [], 0, {}, strict
+        self.desk = {"win": ("explorer.exe", "Program Manager"), "mac": ("Finder", "")}.get(plat, ("gnome-shell", ""))
 
     # 窗口表：最后一个没最小化的就是最前面
     def add(self, proc, title, note=""):
@@ -142,7 +155,7 @@ class Screen(FakeBackend):
         for t in self.tabs:
             if t["hwnd"] == hwnd: t["sel"] = t["name"] == name
         w = next(x for x in self.wins if x["hwnd"] == hwnd)
-        w["title"] = name + (" - Google Chrome" if self.plat == "win" else "")
+        w["title"] = name + ("" if self.plat == "mac" else " - Google Chrome")
         self.raise_(w)
 
     def switch_tab(self, tab):
@@ -157,7 +170,7 @@ class Screen(FakeBackend):
 
     def typed_text(self):
         w = self.top()
-        return self.buf.get(w["hwnd"]) if w and re.search(r"notepad|TextEdit|Notes|WORD|Word|wps", w["proc"]) else None
+        return self.buf.get(w["hwnd"]) if w and re.search(r"notepad|TextEdit|text-editor|Notes|WORD|Word|wps", w["proc"]) else None
 
     def drop_last(self, text):
         w = self.top()
@@ -165,11 +178,17 @@ class Screen(FakeBackend):
             self.ev.append(f"erase:{text}"); self.buf[w["hwnd"]] = self.buf[w["hwnd"]][:-len(text)]; return True
         return None
 
+    def quit_app(self, names):      # 没窗口的软件：装了就是没开着，没装的不认得（跟 macOS 那边一样）
+        return "off" if self.plat == "mac" and any(e in names for e, _ in index(self.plat)._entries) else ""
+
     def do_open(self, name):
         app = index(self.plat).resolve(name)
+        if self.strict and not app.known:
+            self.ev[-1] = "miss:" + name
+            raise OSError(f"没找到 {name}")
         row = next((a for a in APPS[self.plat] if app.kind != "url" and app.target.lower().rsplit("\\", 1)[-1].removesuffix(".exe") in (a[0].lower(), a[1].lower().removesuffix(".exe"))), None)
         if row is None and app.kind == "url":
-            w = next((w for w in self.wins if WEB.search(w["proc"])), None) or self.add("chrome.exe" if self.plat == "win" else "Google Chrome", "x")
+            w = next((w for w in self.wins if WEB.search(w["proc"])), None) or self.add({"win": "chrome.exe", "mac": "Google Chrome"}.get(self.plat, "google-chrome"), "x")
             url = app.target if app.target.startswith("http") else name
             title = next((t for k, t in (("search.bilibili", "搜索结果-哔哩哔哩_Bilibili"), ("bilibili", "哔哩哔哩 (゜-゜)つロ 干杯~-bilibili"), ("s.taobao", "淘宝搜索"), ("taobao", "淘宝网 - 淘！我喜欢"),
                           ("zhihu", "首页 - 知乎"), ("xiaohongshu", "小红书 - 你的生活兴趣社区"), ("baidu", "百度一下，你就知道")) if k in url), f"{name[:40]} - 网页")
@@ -188,10 +207,10 @@ class Screen(FakeBackend):
             if w: self.buf[w["hwnd"]] = self.buf.get(w["hwnd"], "") + (cmd.text or "")
         else:
             k = re.sub(r"^press ", "", cmd.to_dsl()); self.ev.append("key:" + k)
-            if k in ("ctrl+left", "win+ctrl+left"): self.at_desk = max(0, self.at_desk - 1)
-            if k in ("ctrl+right", "win+ctrl+right"): self.at_desk = min(2, self.at_desk + 1)
+            if k in ("ctrl+left", "win+ctrl+left", "ctrl+alt+left"): self.at_desk = max(0, self.at_desk - 1)
+            if k in ("ctrl+right", "win+ctrl+right", "ctrl+alt+right"): self.at_desk = min(2, self.at_desk + 1)
             w = self.top()
-            if w and k in ("ctrl+n", "cmd+n") and re.search(r"notepad|TextEdit|Notes", w["proc"]): self.add(w["proc"], "无标题 - 记事本" if self.plat == "win" else "未命名")
+            if w and k in ("ctrl+n", "cmd+n") and re.search(r"notepad|TextEdit|text-editor|Notes", w["proc"]): self.add(w["proc"], "无标题 - 记事本" if self.plat == "win" else "未命名")
             elif w and k in ("ctrl+a", "cmd+a"): w["all"] = True; return "ok"
             elif w and k in ("backspace", "delete"): self.buf[w["hwnd"]] = "" if w.get("all") else self.buf.get(w["hwnd"], "")[:-1]
             elif w and k in ("ctrl+w", "cmd+w") and WEB.search(w["proc"]):
@@ -241,10 +260,10 @@ class Planner(FakePlanner):
 
 
 class Session:
-    def __init__(self, plat="win", front="none", tmp=None, playing=None):
+    def __init__(self, plat="win", front="none", tmp=None, playing=None, strict=False):
         self.plat, self.ev = plat, []
         self.tmp = Path(tmp or tempfile.mkdtemp(dir=TMP))
-        self.scr = Screen(plat, self.ev)
+        self.scr = Screen(plat, self.ev, strict)
         f = FRONT[plat][front]
         # 后面总开着两个别的窗口，像真的桌面
         for bg in ("web", "wechat"):
@@ -276,7 +295,7 @@ class Session:
         b.coder.handle, b.steward.handle = self._noted("code", b.coder.handle), self._noted("crew", b.steward.handle)
         b.finder, b.opener = self._find, self._hit
         b.power_fn = lambda w: (self.ev.append("power:" + w), "好")[1]
-        b._front_window = lambda: (lambda t: {"process": t[1], "title": t[0]} if re.search("explorer|Finder", t[1]) and t[0] not in ("", "Program Manager") else {})(self.scr.foreground_info())
+        b._front_window = lambda: (lambda t: {"process": t[1], "title": t[0]} if re.search("explorer|Finder|nautilus", t[1]) and t[0] not in ("", "Program Manager") else {})(self.scr.foreground_info())
         b._opened_folders = lambda key: []
         b._front_folder = lambda: ""
 
@@ -285,14 +304,14 @@ class Session:
         self.ev.append(f"vol:{a} {v}"); return {}
     def _question(self, d):
         if d.name == "later": q = osjobs.question(d.name, d.value)
-        elif d.name == "trash": q = "" if self.scr.process_name in ("explorer.exe", "Finder") or d.value[0] != "this" else self._nm()
+        elif d.name == "trash": q = "" if self.scr.process_name in FILES or d.value[0] != "this" else self._nm()
         else: q = f"{d.name}，要吗？"
         if q: self.ev.append(f"ask:{d.name} {d.value}")
         return q
     @staticmethod
     def _nm(): raise filejobs.NotMine("没选中文件")
     def _pc(self, d, kill=None):
-        if d.name in filejobs.JOBS and isinstance(d.value, tuple) and d.value and d.value[0] == "this" and self.scr.process_name not in ("explorer.exe", "Finder"): self._nm()
+        if d.name in filejobs.JOBS and isinstance(d.value, tuple) and d.value and d.value[0] == "this" and self.scr.process_name not in FILES: self._nm()
         self.ev.append(f"pc:{d.name} {d.value}"); return "好"
     def _noted(self, kind, fn):
         def run(text, **kw):
@@ -307,7 +326,7 @@ class Session:
         return sorted(out, key=lambda h: -h.score)
     def _hit(self, hit):
         self.ev.append(f"file:{hit.path}")
-        self.scr.add("explorer.exe" if self.plat == "win" else "Finder", hit.name) if hit.folder else self.scr.add("WINWORD.EXE" if self.plat == "win" else "Preview", hit.name)
+        self.scr.add({"win": "explorer.exe", "mac": "Finder"}.get(self.plat, "nautilus"), hit.name) if hit.folder else self.scr.add({"win": "WINWORD.EXE", "mac": "Preview"}.get(self.plat, "wps"), hit.name)
         return True
     def _send(self, ctx, sc, app, want, again):
         if not want.what and not want.only: return chat.Sent(False, f"要跟{want.who or '他'}说什么？", want=want)
@@ -332,7 +351,9 @@ class Session:
         n = len(self.model.requests)
         bare = re.sub(r"[。.!！?？\s]+$", "", text)
         if fast_chat.EXIT_RE.match(bare) or fast_chat.QUIT_RE.match(bare): return ["quit:"], ""
-        with mock.patch.object(fast_chat, "current_platform", lambda: Platform.WINDOWS if self.plat == "win" else Platform.MACOS), \
+        with mock.patch.object(fast_chat, "current_platform", lambda: KIND[self.plat]), \
+             mock.patch.multiple(osjobs, WIN=self.plat == "win", MAC=self.plat == "mac", disks=lambda: []), \
+             mock.patch.multiple(filejobs, WIN=self.plat == "win", MAC=self.plat == "mac"), \
              mock.patch.object(apps, "_DEFAULT_INDEX", index(self.plat)), \
              mock.patch.object(finder, "drives", lambda: ["C:\\", "D:\\", "E:\\"] if self.plat == "win" else ["/Users/x"]), \
              mock.patch.object(finder, "lookup", lambda *a, **k: []), \

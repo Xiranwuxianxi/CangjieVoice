@@ -269,6 +269,8 @@ def parse_voice_volume_cmd(text: str) -> tuple[str, float] | None:
         raw = m.group(1) or m.group(2)
         if raw is not None:
             return ("set", clamp_volume(int(raw) / 100.0))
+    if m := re.search(r"(?:声音|音量).{0,4}最(?:(大|高|响)|小|低|轻)", s):      # “调到最大”是一步到头，不是大一点
+        return ("set", VOLUME_MAX if m[1] else 0.1)
     if _VOL_DOWN_RE.search(s):
         return ("delta", -VOLUME_STEP)
     if _VOL_UP_RE.search(s):

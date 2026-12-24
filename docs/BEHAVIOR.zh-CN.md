@@ -176,3 +176,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 41. 点了名，就只动那一个
 说退出、打开、弹出、点击某个软件，动的就是它，做的就是那件事，绝不拿眼前的窗口顶替。没退就说没退；开着的是安装盘里的旧版，先说清楚，答应了才换；两张盘同名，问弹哪张。
 测试：`test_named_things.Quit.test_an_app_without_a_window_is_quit_by_name` `test_named_things.Quit.test_saying_it_is_quitting_is_not_quitting` `test_named_things.Rewording.test_his_own_window_stays_open` `test_named_things.Open.test_a_copy_from_the_installer_disk_is_said_and_offered` `test_named_things.Open.test_swapping_quits_first_and_tells_the_truth` `test_named_things.Eject.test_two_alike_are_asked_about` `test_named_things.Eject.test_a_disk_in_use_says_by_what` `test_named_things.Click.test_opening_is_not_clicking`
+
+### 42. 眼前是什么，才能做什么
+“清空”“全部删除”只在输入框里做；邮件、相册、整篇文档里说，删掉的是真东西，本机规则不碰。“保存”“下一个”“暂停”也先看眼前是不是能存、能换、在放的东西；没做就不说做了，Linux 上打不开的软件不说打开了。
+测试：`test_ordinary.Destroys.test_clear_all_only_in_an_input_box` `test_ordinary.Destroys.test_clearing_a_page_is_not_clearing_a_box` `test_ordinary.Destroys.test_deleting_a_line_is_for_text` `test_ordinary.Claims.test_saved_only_where_something_is_saved` `test_ordinary.Claims.test_linux_does_not_say_opened_for_a_missing_app` `test_ordinary.WrongThing.test_next_is_not_tab_everywhere` `test_ordinary.WrongThing.test_video_keys_only_on_a_video`

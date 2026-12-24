@@ -41,8 +41,12 @@ def _one(s: str) -> Optional[Tuple[str, str]]:
         said = _TAIL.sub("", re.sub(r"^一下(?=.{2})", "", m.group(1).strip())) if m.group(1) else ""
         kind = _KIND.search(said)
         name = _KIND.sub("", said).strip()
+        if op == "close" and kind and re.search(r"软件|程序|应用", kind.group()):
+            op = "quit"         # “关掉这个软件”：是整个软件不要了。Mac 上只关窗口，它还在程序坞里开着
         if re.fullmatch(r"那个(?:窗口|软件|程序|应用|界面)", said) and op in ("close", "quit"):
             return op, LAST         # “关掉那个窗口”：不一定是最前面这个
+        if op in ("quit", "close") and re.fullmatch(r"(?:视频|线上|网络|这个|当前)?(?:会议|通话|群聊?|直播间?|房间|账号|登录|游戏房间)", name):
+            return None         # “退出会议”是离开这场会，不是把开会的软件关掉
         if name and _LAST.fullmatch(name) and op not in ("minimize", "maximize", "go"):
             return op, LAST
         bare = re.sub(r"^那个(?=.{2})", "", _THIS.sub("", name)).strip()

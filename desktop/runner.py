@@ -49,7 +49,7 @@ from .dropdown import Dropdown
 from . import spot
 from . import page as pages
 from . import watch as watching
-from .media import clock_words, leaving, media_intent, playing_session, seek_intent
+from .media import clock_words, here_too, leaving, media_intent, playing_session, seek_intent
 from .protocol import (PASSIVE_ROLES, PLACE_VERBS, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
 from .safety import ConfirmFn, SafetyDecision, SafetyGate
@@ -1338,6 +1338,8 @@ class DesktopRunner:
         状态已知且 SMTC 命令真的生效 → 直接完成；SMTC 命令被网页忽略（实测 Tabbit 返回成功却不动）→
         不盲按空格，交给规划器点播放键，并在点完后按真实状态立刻完成。状态未知 → 原路径。"""
         jump = seek_intent(text) if mode.executes and self.media is not None else None
+        if jump is None and mode.executes and self.media is not None:
+            jump = here_too(text, (self._foreground_fast() or ("", ""))[1])
         if jump is not None:
             return self._media_jump(jump, rep, t0)
         intent = media_intent(text)
@@ -1806,6 +1808,8 @@ class DesktopRunner:
         ctx = _Ctx(self, rep, mode, ScreenFrame(1, 1, platform=getattr(self.backend, "platform", None) or Platform.current(),
                                                 window_title=w.title, process_name=w.process), ElementTable(), t0)
         ctx.scene = sc
+        if op == "quit" and re.sub(r"\.exe$", "", w.process.lower()) in ("explorer", "finder", "nautilus", "dolphin", "thunar"):
+            op = "close"      # 文件管理器管着整个桌面：只关这个窗口
         verb = "go" if op == "restore" and w.minimized else op
         ctx.handle(ActionCommand(verb=verb, text=w.ref, label=w.title[:60], raw=f"{verb} {w.ref}", source="tab"))
         rep.route = "window"

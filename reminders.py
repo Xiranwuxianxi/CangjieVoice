@@ -28,6 +28,10 @@ _LEAD = r"^(?:(?:那|好|嗯|你|请|麻烦|帮我|给我|记得|到时候|一�
 _OTHERS = re.compile(r"(?:他|她|他们|她们|人家|有人|老师|老板|领导|妈妈?|爸爸?|老婆|老公|同事|同学|朋友|客户|经理|[总姐哥])(?:刚才?|刚刚|昨天|今天|又|还|也|都|让|老)*$")
 
 
+# “周五上午提醒我交报告”：哪天说了，几点没说。只差这一样，就问这一样
+_NO_HOUR = re.compile(rf"(?:(?:请|麻烦|帮我|给我|记得|你|到时候)*){_DAY}{_PART}(?:要|再|记得)?(?:提醒|喊|通知)(?:一下)?我(?:一下)?(?P<what>.{{0,30}})")
+
+
 def path() -> Path:
     return settings_store.default_config_path().with_name("reminders.json")
 
@@ -122,7 +126,7 @@ class Reminders:
         self.items: List[dict] = []
         self.last: Optional[dict] = None      # 刚定的那个：他说“不对，是九点”，换掉的就是它
         self.last_at = -1e9
-        self.waiting: Optional[Tuple[float, str]] = None      # 问了“几点提醒你”，等他说时间
+        self.waiting: Optional[Tuple[float, str, str, str]] = None      # 问了“几点提醒你”，等他说时间；后两格是他已经说了的“周五”“上午”
         try:
             self.items = [x for x in json.loads(self.file.read_text("utf-8")) if isinstance(x, dict) and isinstance(x.get("at"), (int, float)) and x["at"] > 0]
         except (OSError, ValueError):
@@ -144,7 +148,7 @@ class Reminders:
             if not got:
                 return "现在没有定提醒。"
             return f"{len(got)} 个：" + "；".join(f"{say_when(x['at'], now, x.get('every') or '')}{x['what'] or '响铃'}" for x in got[:4]) + ("，后面还有。" if len(got) > 4 else "。")
-        m = re.fullmatch(r"(?:帮我|请|把|给我|\s)*(?:取消|删掉|删除|关掉|关闭|去掉|不要)(?P<a>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时|定时)(?:了|吧|都取消)?|(?:把)?(?P<b>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时)(?:都|全部?|给我)*(?:取消掉?|删掉|删了|关掉|关了|不要了?)(?:了|吧)?|(?:不用|别)(?:再)?(?:提醒|叫)我(?P<c>.{0,12}?)(?:了|吧)?", s)
+        m = re.fullmatch(r"(?:帮我|请|把|给我|\s)*(?:取消|删掉|删除|关掉|关闭|去掉|不要)(?P<a>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时|定时)(?:了|吧|都取消)?|(?:把)?(?P<b>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时)(?:都|全部?|给我)*(?:取消掉?|删掉|删了|关掉|关了|不要了?)(?:了|吧)?|(?:不用|别)(?:再)?(?:(?:提醒|叫)我|提醒(?=了?$))(?P<c>.{0,12}?)(?:了|吧)?", s)
         if m and m.group("c") and not any(m.group("c") in x["what"] or x["what"] and x["what"] in m.group("c") for x in self.items):
             return None        # “别叫我小明”：说的是称呼
         if m:
@@ -152,15 +156,19 @@ class Reminders:
         if self.last is not None and now - self.last_at < 60 and len(s) <= 16 and (got := self._amend(s, now)) is not None:
             return got
         got = parse(s, now)
+        if got is None and (m := _NO_HOUR.fullmatch(s)) and (m["day"] or m["part"]) and len(m["what"]) >= 2 and not re.search(r"[吗呢么？?谁]|什么|几点|提醒我[的了]", s):
+            self.waiting = (now, m["what"], m["day"] or "", m["part"] or "")
+            return f"{m['day'] or ''}{m['part'] or ''}几点提醒你？"
         if got is None and ask is not None and now - ask[0] < 40:
-            t = parse(s + "提醒我", now)
+            own = re.match(rf"{_DAY}{_PART}", s)      # 他这回又说了哪天、上午还是下午，就以这回的为准
+            t = parse((own["day"] or ask[2]) + (own["part"] or ask[3]) + s[own.end():] + "提醒我", now)
             got = (t[0], ask[1], t[2]) if t is not None and t[0] else None
         if got is None:
             self.last_at = -1e9      # 说到别的事了：后面的“取消吧”不再是说这个提醒
             return None
         at, what, every = got
         if not at:
-            self.waiting = (now, what)
+            self.waiting = (now, what, "", "")
             return "什么时候提醒你？"
         with self._lock:
             self.items.append({"at": at, "what": what, "every": every})

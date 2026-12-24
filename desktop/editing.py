@@ -39,7 +39,7 @@ def clock(now: Optional[float] = None) -> str:
     return time.strftime("%H:%M", time.localtime(now))
 
 
-def match(text: str, mac: bool, now: Optional[float] = None, text_here: bool = True) -> Optional[Tuple[str, List[str]]]:
+def match(text: str, mac: bool, now: Optional[float] = None, text_here: bool = True, writing: bool = False) -> Optional[Tuple[str, List[str]]]:
     s = re.sub(_TAIL, "", str(text or "").strip())
     s = re.sub(r"(?<=[\u4e00-\u9fff]) +| +(?=[\u4e00-\u9fff])", "", re.sub(_LEAD, "", s).strip())      # “按 Command 加 C”
     if not s or len(s) > 24:
@@ -77,6 +77,8 @@ def match(text: str, mac: bool, now: Optional[float] = None, text_here: bool = T
         return "caret-end", press(("cmd+up" if up else "cmd+down") if mac else ("ctrl+home" if up else "ctrl+end"))
     # ---- 写一点固定的
     m = full(rf"(?:加|打|输入|写|来|插入|补)(?:上)?(?:一?个|{_N}个)?(?:中文)?(?P<k>{'|'.join(sorted(_MARKS, key=len, reverse=True))})")
+    if m is None and writing and text_here:      # 正写着东西，光说一个“逗号”：就是要这个标点
+        m = full(r"(?P<k>逗号|句号|问号|感叹号|叹号|冒号|分号|顿号|省略号)")
     if m:
         k = _MARKS[m["k"]]
         return "mark", typed(k) + (press("left") if len(k) == 2 and k[0] != k[1] else [])      # 成对的，光标留在中间

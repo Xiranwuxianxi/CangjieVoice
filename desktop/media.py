@@ -413,6 +413,8 @@ def media_intent(text: str) -> Optional[str]:
         return None
     if re.search(r"(?:别|不要|不用)(?:再|给我|把它)?(?:暂停|停)|(?:没让你|怎么|为什么|为啥|谁).{0,3}(?:暂停|停)", s):
         return None
+    if re.search(r"(?:[他她]们?|人家|别人|有人|老师|老板|妈妈?|爸爸?|朋友|同事).{0,6}(?:说|讲|叫|让|喊|问)|(?:是|有)什么|什么意思|怎么|为什么", s):      # 在说别人的事、在问事情，不是叫停
+        return None
     if _PAUSE.search(s) and not re.search(r"继续|接着|恢复", s) or leaving(text):
         return "pause"
     if _PURE_PLAY.match(s):
@@ -439,9 +441,18 @@ _NEXT = re.compile(r"(?:请|帮我|给我|再)*(?:(?:切|换|放|播|听|来)?(?
 _PREV = re.compile(r"(?:请|帮我|给我|再)*(?:切|换|放|播|听|回)?(?:到|回)?上一?(?:首|曲)(?:歌|音乐)?(?:吧|啊|呀)?")
 
 
+_MUSIC = re.compile(r"cloudmusic|netease|qqmusic|qq音乐|spotify|kugou|kuwo|foobar|aimp|\bmusic\b|rhythmbox", re.I)
+
+
+def here_too(text: str, proc: str) -> Optional[Tuple[str, float]]:
+    """听歌的软件在最前面时，光说“下一个”“上一个”就是换歌。别的软件里说的是什么不知道，不认。"""
+    m = re.fullmatch(r"(?:换|切|放|听|来|再)?(?:到)?(下|上)一?个", _core(text)) if _MUSIC.search(proc or "") else None
+    return None if m is None else ("next" if m[1] == "下" else "prev", 0.0)
+
+
 def seek_intent(text: str) -> Optional[Tuple[str, float]]:
     """("to", 第几秒) / ("by", 往后几秒，负数是往回) / ("next", 0) / ("prev", 0) / None。"""
-    s = _core(text)
+    s = re.sub(r"^(?:还是|那就|那)(?=.{0,2}[上下]一?[首曲])", "", _core(text))
     if not s or len(s) > 24:
         return None
     if _NEXT.fullmatch(s) and s not in ("换个", "换一首", "换首") or s in ("换一首", "换首歌", "再换一首"):

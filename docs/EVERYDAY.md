@@ -88,7 +88,7 @@ On Linux this needs an X11 desktop with `wmctrl` installed. Wayland does not let
 
 | You can say | How it works |
 |---|---|
-| “电脑音量调到五十” (set the computer volume to fifty), “电脑声音调到最大” (turn the computer sound up to maximum) | Changes the system volume and reads it back to check (if you don't say “电脑” (computer), it adjusts the assistant's own voice) |
+| “电脑音量调到五十” (set the computer volume to fifty), “电脑声音调到最大” (turn the computer sound up to maximum) | Changes the system volume and reads it back to check (if you don't say “电脑” (computer), it adjusts the assistant's own voice, unless a song or video is playing: then the computer volume is meant) |
 | “亮度调到 50” (set brightness to 50), “屏幕亮一点” (make the screen a bit brighter), “屏幕太刺眼” (the screen is too glaring) | Changes the screen brightness and checks it |
 | “打开深色模式” (turn on dark mode), “换成浅色模式” (switch to light mode) | Changes the system theme |
 | “打开蓝牙” (turn on Bluetooth), “关闭 WiFi” (turn off WiFi) | Switches it directly. Turning off WiFi would cut the assistant off from the network, so it asks first |

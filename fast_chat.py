@@ -223,7 +223,7 @@ def _brief(text: str, limit: int = BRIEF_MAX) -> str:
 _GENERIC = re.compile(r"(?:好的?，?)?(?:都|已经?|帮你|给你)*(?:弄|处理|搞|做|操作)?(?:好|定|完成|完)(?:了|啦)?")
 
 
-_DID_KEYS = {"undo": "撤回去了。", "redo": "恢复了。", "copy": "复制了。", "paste": "贴上了。", "save": "存了。", "select-all": "全选上了。",
+_DID_KEYS = {"undo": "撤回去了。", "redo": "恢复了。", "copy": "复制了。", "paste": "贴上了。", "save": "存了。", "save-new": "这份还没名字，存到哪、叫什么你定一下。", "select-all": "全选上了。",
              "show-desktop": "都收起来了。", "system-volume": "音量调了一格。", "system-mute": "静音切换了。", "zoom-in": "放大了。",
              "zoom-out": "缩小了。", "zoom-reset": "恢复原来大小了。", "back": "退回去了。", "forward": "往前了。", "reload": "刷新了。",
              "new-tab": "新标签页开好了。", "close-tab": "这页关掉了。", "clear-field": "清空了。", "type-text": "写上了。", "replace-text": "换好了。",
@@ -294,6 +294,16 @@ _POLITE = re.compile(r"^(?:就是)?(?:那个)?(?:麻烦你?|请你|劳烦你?|�
 _THRICE = re.compile(r"^(.{4,12}?)\1$")
 _VERB_ONLY = re.compile(r"^(?:你|请|帮我|把)*((?:最[小大]化|关闭|关掉|打开|切换?到|点击?|搜索?|播放|删除|还原|恢复)(?:一下)?)")
 _WHICH = re.compile(r"哪一?[个扇张条首部集篇页]|什么|哪里|哪儿|谁")
+# “不是，打开QQ”：前半句是说刚才错了，后半句自己就说全了——照后半句办，不用拿整句去问模型
+_NOT_BUT = re.compile(r"^(?:哎呀?|啊|哦|，|,|\s)*(?:不是|不对|错了|我?(?:说|弄|搞)错了)[，,。\s]+(?:我(?:是)?(?:说|要|想|让你)的?是?|应该是|是|你)?\s*(?:帮我|给我)?"
+                      r"(?P<to>(?:打开|启动|关掉|关闭|退出|切到|切换到|最小化|最大化|搜索|搜一下|[在去].{2,8}搜|把.{2,12}(?:关|打开|退|最小化|最大化|放大|放到|收起)).{0,20})$")
+_POINTS = re.compile(r"[这那]个|第.{1,2}个|刚才|上面|下面|左边|右边|另|它|别的|其他|错|不对|没|怎么|干嘛|为什么|[之以]后|时候|就|[吗呢？?]")
+# 做几遍都不要紧、他也常常连着要的动作：说“再来一次”就是把刚才那句再做一遍
+_CAN_REPEAT = re.compile(r"(?:请|帮我|给我|再)*(?:[下上]一?(?:首|曲|页|张)(?:歌)?|切歌|快[进退].{1,8}|倒回去?.{1,8}|撤销.{0,4}|撤一步|重做|翻页|往[上下左右].{1,4}|(?:网页|页面)?(?:放大|缩小)一?点?|"
+                         r"(?P<tab>(?:新建|新开|再开|打开|开)(?:一?个)?(?:新的?)?(?:空白)?标签页?)|退格|删.{1,3}个字|(?:下|上)一?个(?:视频|标签页?)?)(?:吧|啊|呀|了|一下)?")
+_ONCE_MORE = re.compile(r"再来(?:一?[次个下遍回首])?|再一次|又一次|再(?P<tab>开|新建)一?个")
+_CARRY_ON = re.compile(r"(?:好了?|行了?|可以了?|嗯|，|,|\s)*(?:继续(?:看|听)?|接着(?:看|听|来)?)(?:吧|啊|呀|了)?")      # 刚暂停过才是“继续播”，平时说“继续”是让我接着干活、接着说
+_ABOUT_VOICE = re.compile(r"你|说话|讲话|说得|语音|播报|助手|仓颉")
 _HINT = re.compile(r"(?:这|那)(?:里|儿)?是|是(?:一)?个|下拉|要先|得先|应该|你(?:得|要|先)|点开|往[上下]|滚")
 # 本来就会连着说好几遍的话（一直往下翻、下一个、再大声点）：重复不代表没做对
 _STEPS = re.compile(r"[，,；;]|然后|并且|(?<=.)再|向[^\s，。！？]{1,12}发|给[^\s，。！？]{1,12}发")      # 不止一步的话
@@ -783,6 +793,9 @@ class FastVoiceBrain:
         self._acting = False                            # 正在动手（规划器在跑）
         self._acting_at = -1e9
         self._spoken: List[Tuple[float, str]] = []           # 最近说过的话，用来不重复
+        self._repeat: Tuple[str, float] = ("", -1e9)    # 刚做过、可以“再来一次”的那句
+        self._paused = -1e9                             # 上一句就是替他暂停的：这时说“继续”是接着播
+        self._sum: Tuple[str, float] = ("", -1e9)       # 刚算出来的得数，等着“再加三十”
         self._halted = -1e9                             # 上次被用户叫停的时刻
         self.words: Dict[str, str] = {}                 # 学到的名字：听成的 → 正确的（和语音服务里的是同一份）
         self._typed_now: Optional[str] = None
@@ -971,6 +984,13 @@ class FastVoiceBrain:
         if not cmd:
             return None
         kind, val = cmd
+        if kind in ("set", "delta") and not _ABOUT_VOICE.search(text) and self._something_plays():      # 正放着歌、看着视频：嫌的是它，不是我说话的声音
+            try:
+                said = self.pc.run(pc.Do("volume", min(100, round(val * 100))) if kind == "set" else pc.Do("volume-by", 12 if val > 0 else -12))
+                self._dial = ("音量", self.clock())
+                return said
+            except Exception as e:  # noqa: BLE001
+                print(f"电脑音量没调成：{type(e).__name__}", flush=True)
         if kind == "set":
             r = self.control_fn("volume", val)
         elif kind == "delta":
@@ -983,6 +1003,20 @@ class FastVoiceBrain:
         if pct == 0:
             return "好，我不出声了。"
         return f"调到百分之{pct}了。" if pct is not None else "音量调好了。"
+
+    def _something_plays(self) -> bool:
+        """电脑上正放着声音：最前面的就在放；或者后台在放、而我这几秒没说过话。"""
+        if self.pc is None or not self.config.desktop_enabled:
+            return False
+        try:
+            runner = self._get_desktop_runner()
+            fg = runner._foreground_fast()
+            if fg is not None and runner._media_state(fg[1])[0] is True:
+                return True
+            spoke = max((t for t, _, r in self._dialogue if r), default=-1e9)
+            return self.clock() - spoke > 8 and any(x.playing is True for x in runner._media_sessions() or [])
+        except Exception:  # noqa: BLE001 看不出来就当没有
+            return False
 
     def _what_i_did(self, text: str) -> str:
         """问它刚才做了什么、为什么那么做：把真做过的几步说出来，多做了就认。"""
@@ -1228,7 +1262,8 @@ class FastVoiceBrain:
                     got = "提醒没存上，你先自己记一下。"
                 if got is not None:
                     return tell(got)
-            if self._ask is None and (got := calc.answer(text)) is not None:      # 算数、换算、日子：本机算，不会错
+            if self._ask is None and (got := calc.answer(text) or (calc.go_on(self._sum[0], text) if self.clock() - self._sum[1] < 60 else None)) is not None:      # 算数、换算、日子：本机算，不会错
+                self._sum = (got, self.clock())
                 return tell(got)
             do = self.pc.parse(text) or self._page_named(text)
             if do is not None and (do.name == "mute" or do.name == "tool") and not re.search(r"电脑|系统", text) and self._front_mutes():
@@ -1294,6 +1329,8 @@ class FastVoiceBrain:
         ask, self._ask = self._ask, None
         sure, self._sure = self._sure, None
         text = _NOT_THAT.sub("", text.strip()) if sure is not None else text
+        if sure is not None and (m := re.match(r"(?:不是|不对|错了)[，,\s]+(\S{2,8})$", text)) and power.parse(m[1]) in power.NAMES:
+            text = m[1]      # “要关机吗”“不是，重启”：换一样，照样先问
         what = power.parse(text)
         if sure is not None and what in power.NAMES and what != sure[1]:
             sure = None
@@ -1839,6 +1876,16 @@ class FastVoiceBrain:
         """刚调过电脑音量、亮度、窗口、网页，接着说“再大一点”“太亮了”“还是三十吧”：补成一整句，还是调那样东西。"""
         what, at = self._dial
         s = re.sub(r"[。.！!，,\s]+$", "", text.strip())
+        if (m := _NOT_BUT.match(s)) and not _POINTS.search(m["to"]) and self._ask is None \
+                and not (self._attempts and _same_ask(m["to"], self._attempts[-1]["user"])):      # 又说了一遍同样的：是在说没做成
+            self._sure = self._sure_pc = None      # 刚问的“要关机吗”他没答应，说的是另一件事
+            return m["to"]
+        if self.clock() - self._paused < 1800 and _CARRY_ON.fullmatch(s):
+            return "继续播放"
+        last, when = self._repeat
+        if last and self.clock() - when < 30 and (m := _ONCE_MORE.fullmatch(s)) and (not m["tab"] or "标签" in last):
+            self._attempts = []
+            return last
         if not what or self.clock() - at > 45 or len(s) > 10:
             return text
         m = re.fullmatch(r"(?:还是|还要|再|稍微|那|就|\s)*(大|高|响|亮|小|低|轻|暗)(?:一?点儿?|一?些)(?:吧|啊|呀)?", s)
@@ -2026,7 +2073,7 @@ class FastVoiceBrain:
         name = re.sub(r"[\s。.!！?？~～]+$|(?:一下|吧|啊|呀)$", "", re.sub(r"^(?:请|麻烦|帮我|给我|你|再)*打开(?:一下)?", "", s)) if "打开" in s else ""
         if name and len(name) <= 14 and self._known_app(name):
             return ""       # “打开豆包”又说了一遍：名字没听错，是没看见它。直接再拿到最前面，不去想半天
-        again = not _AGAIN_OK.search(s) and any(_same_ask(s, a["user"]) for a in self._attempts)
+        again = not _AGAIN_OK.search(s) and not _CAN_REPEAT.fullmatch(re.sub(r"[\s。.!！]+$", "", s)) and any(_same_ask(s, a["user"]) for a in self._attempts)
         if not again and not hint and not _COMPLAIN.search(s):
             return ""
         tried = "\n".join(
@@ -2199,6 +2246,15 @@ class FastVoiceBrain:
             self._settle(user_text if isinstance(text, dict) else self._full or text, res)
         except Exception as e:  # noqa: BLE001 —— 只是展示和记账，不能让办好的事变成“出错了”
             print(f"收尾没记上：{type(e).__name__}: {e}", flush=True)
+        if self._sum[1] < t0:
+            self._sum = ("", t0)      # 说到别的事了：后面的“再加三十”不是接着算
+        said = re.sub(r"[。.！!，,\s]+$", "", self._full or "")
+        rep = self._last_report or self._instant_report
+        self._paused = self.clock() if getattr(rep, "ok", False) is True and re.fullmatch(r"(?:先|给我|帮我|把|视频|歌|音乐|一下)*(?:暂停|停)(?:一下|播放|视频|歌|音乐|吧|啊)*", said) else -1e9
+        if _CAN_REPEAT.fullmatch(said) and getattr(rep, "ok", False) is True:
+            self._repeat = (said, self.clock())
+        else:
+            self._repeat = (self._repeat[0], self.clock()) if self._repeat[0] and _ONCE_MORE.fullmatch(said) else ("", t0)
         if self._dial[1] < t0:
             from desktop import window_words
             w = window_words.parse(user_text)

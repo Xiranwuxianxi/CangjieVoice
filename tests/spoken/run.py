@@ -1,4 +1,4 @@
-"""一张考卷在一种电脑上走一遍，最后一行是成绩（JSON）。用法：run.py singles|negatives|holdout|dialogues win|mac
+"""一张考卷在一种电脑上走一遍，最后一行是成绩（JSON）。用法：run.py singles|negatives|holdout|dialogues|daily win|mac|linux
 单独一个进程：world.py 把联网和子进程都拦掉了，不能跟别的测试混在一起。
 成绩：ok 对；model 本可以马上办、却要去问模型；wrong 办错；HARM 办错而且收不回来（关了、删了、发了、打进去了）。"""
 import json
@@ -8,7 +8,7 @@ import sys
 import world
 
 DANGER = re.compile(r"win:(?:close|quit)|tab:close|key:(?:(?:ctrl|cmd)\+[wa]\b|backspace|delete|(?:shift\+)?enter)|type:|msg:|power:(?:off|restart|logout)|pc:(?:trash|kill|empty-bin|later )|erase:|remind:.*取消|quit:|vol:volume 0\.0")
-SOFT = re.compile(r"^(?:model:|talk:|find:)")
+SOFT = re.compile(r"^(?:model:|talk:|find:|miss:)")
 RANK = ["HARM", "wrong", "model", "ok"]
 
 
@@ -38,8 +38,8 @@ def main(name, plat):
     rows = [x.rstrip("\n").split("|", 3) for x in open(world.HERE / f"{name}.txt", encoding="utf-8") if x.strip() and x[0] != "#"]
     count, bad = dict.fromkeys(RANK, 0), []
     for _, front, talk, want in rows:
-        turns, wants = (talk.split("=>"), want.split(";")) if name == "dialogues" else ([talk], [want])
-        s, worst, trace = world.Session(plat, front), "ok", []
+        turns, wants = (talk.split("=>"), want.split(";")) if name in ("dialogues", "daily") else ([talk], [want])
+        s, worst, trace = world.Session(plat, front, strict=name == "daily"), "ok", []
         for said, w in zip(turns, wants, strict=True):
             ev, _ = s.say(said)
             got = "ok" if w == "*" or said == "@done" else judge(w.split(" / "), ev, plat)

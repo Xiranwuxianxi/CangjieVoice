@@ -157,7 +157,7 @@ def _math(s: str, counting: bool = False) -> Optional[str]:
             return None
         got = a ** int(p)
         return f"{say(got)}。" if abs(got) < 10 ** 30 else None
-    m = re.fullmatch(rf"(.+?)\s*(?:=|{_ASK})", s) or (re.fullmatch(r"(.+)", s) if counting or re.search(r"乘以|除以|加上|减去|[×÷=]", s) else None)
+    m = re.fullmatch(rf"(.+?)\s*(?:=|{_ASK})", s) or (re.fullmatch(r"(.+)", s) if counting or re.search(r"乘以|除以|加上|减去|[×÷=]", s) or re.fullmatch(rf"[零一二两三四五六七八九十百千万]+[加减乘][零一二两三四五六七八九十百千万]+", s) else None)
     if m is None:      # 光一个“10-3”“11/12”：可能是比分、日期
         return None
     try:
@@ -327,7 +327,7 @@ def _date(s: str, today: dt.date) -> Optional[str]:
     if m:
         y = today.year + {"今": 0, "明": 1, "去": -1}[m[1]]
         return f"{m[1]}年{'是' if y % 4 == 0 and (y % 100 or y % 400 == 0) else '不是'}闰年。"
-    m = re.fullmatch(r"(?:现在|今天)?(?:距离|距|离)(.{1,12}?)(?:还有|还剩|有|过去|过了)?(?:多少|几)天", s) or re.fullmatch(r"(?:还有|还剩|再过)(?:多少|几)天(?:就|才)?(?:到|是|过)?(.{1,12})", s) \
+    m = re.fullmatch(r"(?:现在|今天)?(?:距离|距|离)(.{1,12}?)(?:还有|还剩|有|过去|过了)?(?:多少|几)天", s) or re.fullmatch(r"(?:还有|还剩|再过)(?:多少|几)天(?:就|才)?(?:到|是|过(?!年))?(.{1,12})", s) \
         or re.fullmatch(r"(.{1,12}?)(?:还有|还剩|过了|过去)(?:多少|几)天(?:了)?", s)
     if m:
         d = day_of(m[1], today)
@@ -427,6 +427,21 @@ def _plain(s: str, bare: str, now: float, rnd: random.Random, counting: bool) ->
         if got:
             return got.strip()
     return _math(s, counting=counting)
+
+
+def go_on(before: str, text: str) -> Optional[str]:
+    """刚算完，接着说“再加三十”“除以三”：拿刚才的得数接着算。before 是刚才的回答。"""
+    had = re.fullmatch(r"(?:大约 )?(-?\d+(?:\.\d+)?)(万|亿)?。", before or "")
+    m = re.fullmatch(rf"(?:然后|那|再|接着|，|,|\s)*(加上?|减去?|乘以?|除以)({_NUM})(?:是|等于)?(?:多少|几)?(?:呢|啊|呀)?[。.?？\s]*", str(text or "").strip())
+    if had is None or m is None:
+        return None
+    b = number(m[2])
+    if b is None or b == 0 and m[1] == "除以":
+        return None if b is None else "零不能当除数。"
+    a = Fraction(had[1]) * {"万": 10 ** 4, "亿": 10 ** 8}.get(had[2] or "", 1)
+    v = a + b if m[1][0] == "加" else a - b if m[1][0] == "减" else a * b if m[1][0] == "乘" else a / b
+    exact = say(v) == str(v) or v.denominator == 1
+    return f"{'' if exact and not before.startswith('大约') else '大约 '}{say(v)}。"
 
 
 def knows(text: str) -> bool:

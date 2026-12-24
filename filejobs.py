@@ -203,7 +203,7 @@ def parse(text: str) -> Optional[Tuple[str, tuple]]:
         return "size", (_src(m["src"]),)
     if full(r"复制(?:一下)?(?:这个|当前)?(?:文件夹?)?(?:的)?(?:路径|地址|位置)|(?:这个)?(?:文件夹?)的?(?:路径|位置)(?:给我)?(?:复制|拷贝)(?:一下|下来)?"):
         return "path", ("this",)
-    m = full(rf"解压(?:缩)?(?:一下)?{_SRC}|{_SRC.replace('?P<src>', '?P<src2>')}(?:给我)?解压(?:缩|开)?")
+    m = full(rf"解压(?:缩)?(?:一下)?{_SRC}|{_SRC.replace('?P<src>', '?P<src2>')}(?:给我)?(?:解压(?:缩|开)?|解开)")
     if m:
         return "unzip", (_src(m["src"] or m["src2"]),)
     m = full(rf"(?:压缩|打包)(?:一下)?{_SRC}|{_SRC.replace('?P<src>', '?P<src2>')}(?:给我)?(?:压缩|打包|打个包)(?:起来|成(?:一?个)?(?:压缩包|zip))?")

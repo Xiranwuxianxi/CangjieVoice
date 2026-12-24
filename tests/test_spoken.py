@@ -1,4 +1,4 @@
-"""大白话考卷：一千多句平常人会说的话（和听着像命令、其实不是的话），在假的 Windows 和 Mac 上各走一遍。
+"""大白话考卷：一千多句平常人会说的话（和听着像命令、其实不是的话），在假的 Windows 和 Mac 上各走一遍；daily 那张是平常一天的事，Linux 上也走，没装的软件打不开。
 
 加新说法：往 tests/spoken/*.txt 里添一行就行。改了听懂那块，这里的成绩只许涨不许跌。"""
 from __future__ import annotations
@@ -19,7 +19,7 @@ import attention  # noqa: E402
 import heard  # noqa: E402
 import server  # noqa: E402
 
-LEAST = {"singles": 0.97, "negatives": 0.965, "holdout": 0.97, "dialogues": 0.88}
+LEAST = {"singles": 0.97, "negatives": 0.965, "holdout": 0.97, "dialogues": 0.92, "daily": 0.96}
 
 
 def rows(name):
@@ -37,7 +37,7 @@ class Paper(unittest.TestCase):
             out = subprocess.run([sys.executable, "-W", "ignore", str(ROOT / "tests" / "spoken" / "run.py"), *job], capture_output=True, encoding="utf-8", timeout=300,
                                  env={**os.environ, "PYTHONUTF8": "1"})
             return job, out
-        jobs = [(name, plat) for name in LEAST for plat in ("win", "mac")]
+        jobs = [(name, plat) for name in LEAST for plat in ("win", "mac") + (("linux",) if name == "daily" else ())]
         with ThreadPoolExecutor(2) as pool:
             for (name, plat), out in pool.map(sit, jobs):
                 with self.subTest(name=name, plat=plat):

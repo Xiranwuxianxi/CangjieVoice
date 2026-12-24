@@ -762,6 +762,8 @@ class LinuxBackend(DesktopBackend):
                 return focused
         resolved = apps.default_index().resolve(target)
         t = (resolved.target or target).strip()
+        if resolved.kind == "raw" and not which(t) and not re.match(r"[a-z][a-z0-9+.-]+:|[/~.]|\S+\.[a-z]{2,}(?:/|$)", t, re.I):
+            raise OSError(f"没装{target.strip()[:20]}")      # xdg-open 在后台自己失败，这边看不见：不拦就成了“打开了”
         if resolved.kind == "desktop_id" and which("gtk-launch"):
             args = ["gtk-launch", t]
         elif resolved.kind == "command" or (not (":" in t or t.startswith(("/", "~", "."))) and which(t)):
