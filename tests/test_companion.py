@@ -137,6 +137,13 @@ class Line(unittest.TestCase):
             got = [e.away("你别吵")[0] for _ in range(30)]
             self.assertTrue(all(a != b for a, b in zip(got, got[1:])))
 
+    def test_told_what_it_said_lately(self):
+        """真试过：不告诉它，十二句里六句都是“我安静待着”。"""
+        e = engine("好，你忙")
+        first = e.away("你别吵", hour=15)[0]
+        self.assertIn(first.rstrip("。"), e.away_prompt("别吵了", 15))
+        self.assertNotIn("最近回过", engine("好，你忙").away_prompt("别吵了", 15))
+
     def test_counted_like_every_other_call(self):
         with mock.patch.object(settings_store, "METER") as meter:
             engine("好，你忙").away("你别吵")
@@ -236,6 +243,12 @@ class Tone(unittest.TestCase):
         brain.style = lambda: ""
         self.assertNotIn("想要的语气", converse.materials("你好", brain)[0])
         self.assertIn("他想要的语气", converse.SYSTEM)
+
+    def test_a_sigh_is_never_met_with_silence(self):
+        for s in ("论文又被退回来了，好烦", "今天真的好累啊", "我睡不着"):
+            self.assertTrue(converse.sigh(s), s)
+        for s in ("把好烦这首歌放一下", "他说好累然后就走了", "困难的那道题", "打开微信"):
+            self.assertEqual(converse.sigh(s), "", s)
 
     def test_heart_to_heart_goes_straight_to_chat(self):
         for s in ("我好累", "今天好累啊", "好烦", "你真棒", "晚安", "我去睡了", "干得漂亮"):

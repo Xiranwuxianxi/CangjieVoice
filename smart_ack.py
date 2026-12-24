@@ -38,7 +38,7 @@ AWAY_PROMPT = (
     "你是住在用户电脑里的小伙伴，懂事、好脾气，像陪在桌边的小宠物。他刚才那句话是让你先别出声，或者说这事跟你没关系。回他一句，说完你就安静待着。\n"
     "要求：\n"
     "- 只输出一句 4 到 14 个字的中文口语，暖一点、体谅他，让他觉得你懂他；贴着他这句话和现在的时辰说，别老是同一种说法；\n"
-    "- 例：跟你没关系→“好，你们聊，我在边上待着”；你别吵→“嗯，我不出声了，你忙”；夜里说别吵→“好，夜里静，我轻轻的”；\n"
+    "- 例：跟你没关系→“哦，那你们聊你们的”；你别吵→“嗯，嘴巴闭上啦，你忙”；夜里说别吵→“好，夜里静，我轻轻的”；他烦→“嗯，你先缓一缓”；不要老说“安静待着”“你忙你的”；\n"
     "- 不委屈、不赌气、不讨好，不道歉，不说教，不装可爱；\n"
     "- 不问问题，不叫他做任何事，不说自己做了什么、看见了什么；\n"
     "- 不要表情、引号、解释或第二句话。"
@@ -179,6 +179,7 @@ class SmartAckEngine:
         self.last_phrase = ""
         self.last_source = ""
         self.last_away = ""
+        self.said_away: List[str] = []      # 最近回过的几句，叫模型换个说法
         self.last_error = ""
         self.stats = {"ai": 0, "fallback": 0, "errors": 0}
 
@@ -254,6 +255,7 @@ class SmartAckEngine:
             f"现在是{hour}点。",
             f"他的习惯（照着调整，不要说破）：{re.sub(chr(10), '；', known)[:200]}" if known else "",
             f"他想要的语气，跟上面不一样时听这个：{style[:120]}" if style else "",
+            f"你最近回过这几句，这次用词和开头都要不一样：{'；'.join(self.said_away[-4:])}" if self.said_away else "",
             f"他刚说：「{re.sub(r'[ 　]+', ' ', text or '').strip()[:60]}」", "直接给出你的那一句：") if x)
 
     def away(self, text: str, known: Callable[[], str] = str, hour: Optional[int] = None) -> Tuple[str, str]:
@@ -266,6 +268,7 @@ class SmartAckEngine:
         if source == "fallback":
             line = self.rng.choice([p for p in away_pool(text, hour) if _norm(p) != _norm(self.last_away)])
         self.last_away = line
+        self.said_away = (self.said_away + [line])[-4:]
         return line, source
 
     def _in_time(self, ask: Callable[[], str], timeout: float) -> str:

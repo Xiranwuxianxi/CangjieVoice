@@ -1806,6 +1806,8 @@ class FastVoiceBrain:
                 if got:
                     self._chatting(False)
                     return {"act": got}
+                if converse.sigh(text):
+                    return self._answered(text, converse.sigh(text), say_fn, record_fn, t0)
                 return {"reply": "", "instant": False, "aborted": False, "first_token_ms": 0.0, "first_clause_ms": 0.0,
                         "total_ms": round((self.clock() - t0) * 1000.0, 1), "clauses": [], "silent": True}
         cut = self._stop_talk.is_set()
