@@ -69,6 +69,20 @@ class FloatingUiHooksTest(unittest.TestCase):
         src = (ROOT / "app" / "src-tauri" / "src" / "main.rs").read_text("utf-8")
         self.assertRegex(src, r"generate_handler!\[\s*place,\s*pointer_inside\b")
 
+    def test_windows_has_what_the_mac_has(self):
+        """Windows 也有图标、快捷键；设置和更新是自己的窗口；× 只是收起来。两个系统用同一份 shell.rs。"""
+        script, src = extract_script(self.html), ROOT / "app" / "src-tauri" / "src"
+        self.assertIn("const TRAY = /Mac|Win/.test(navigator.platform)", script)
+        for s in ("if (TRAY) sync(s);", 'if (TRAY) window.__TAURI__.event.listen("tray"', 'case "update": if (TRAY)', 'if (TRAY) shell("open_page", { name: "settings" })',
+                  "return TRAY ? collapse() : quit();", "收起（退出在任务栏右下角的图标里）"):
+            self.assertIn(s, script)
+        main, shell = (src / "main.rs").read_text("utf-8"), (src / "shell.rs").read_text("utf-8")
+        for f in ("tray_state", "open_page", "close_page"):
+            self.assertRegex(main, rf'#\[cfg\(any\(windows, target_os = "macos"\)\)\]\s*shell::{f}\b')
+        for s in ("Ctrl+Alt+空格", "⌃⌥空格", "Modifiers::CONTROL | Modifiers::ALT", '"接模型…"', "被别的软件占着"):
+            self.assertIn(s, shell)
+        self.assertIn("同时按 Ctrl、Alt 和空格", (ROOT / "app/ui/welcome.html").read_text("utf-8"))
+
     def test_mode_names_without_parenthetical_annotation(self):
         self.assertIn("极速直连模式", self.html)
         self.assertIn("外部 Agent 模式", self.html)

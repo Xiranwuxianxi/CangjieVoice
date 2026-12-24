@@ -568,6 +568,13 @@ class OneGoTests(unittest.TestCase):
         self.flow.finish()
         self.assertFalse(top())
 
+    def test_guide_stays_on_top_on_windows_too(self):
+        self.app = None
+        for system, top in (("win32", True), ("linux", False)):
+            with self.subTest(system=system), mock.patch.object(first_run.sys, "platform", system):
+                self.act(action="trying", on=True)
+                self.assertEqual(top, self.flow.trying)
+
     def test_first_time_the_microphone_only_pops_up(self):
         """第一次要麦克风，系统自己弹窗：不再打开系统设置去挡着。不允许过，才带他去系统设置里开。"""
         for state, opened in ((0, []), (2, ["mic"])):

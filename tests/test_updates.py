@@ -150,6 +150,16 @@ class UpdateTests(unittest.TestCase):
         up.tick(1e9 + 6 * 3600)
         self.assertGreater(len(hub.asked), n)
 
+    def test_only_linux_needs_the_browser(self):
+        """新版本下好了：Mac 和 Windows 的悬浮窗自己开小窗口问，再开一个浏览器就是问两遍。"""
+        import server
+        for system, opened in (("darwin", []), ("win32", []), ("linux", ["update"])):
+            svc = mock.Mock(open_page=mock.Mock())
+            with self.subTest(system=system), mock.patch.object(server.sys, "platform", system):
+                server.VoiceService.tell_update(svc, "update", version="1.2.0")
+            svc.emit.assert_called_once_with("update", version="1.2.0")
+            self.assertEqual(opened, [c.args[0] for c in svc.open_page.call_args_list])
+
     def test_windows_installer_outlives_us(self):
         with mock.patch.object(updates.sys, "platform", "win32"), mock.patch.object(updates.subprocess, "Popen") as popen:
             up = self.up(GitHub(release()))
