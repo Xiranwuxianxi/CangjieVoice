@@ -3,6 +3,7 @@
 
 use gtk::prelude::*;
 use gtk::{cairo, gdk};
+use std::time::Duration;
 use tauri::WebviewWindow;
 
 const RADIUS: f64 = 26.0;
@@ -24,22 +25,31 @@ fn rounded(w: i32, h: i32, r: f64) -> Vec<(i32, i32, i32, i32)> {
     out
 }
 
-/// 改完大小后补一次“碰一下”。GTK 发出改大小的请求后会先停下不画，等桌面回信；刚启动时 KDE 的回信有时丢了，
-/// 窗口就一直空着。这里绕过 GTK 直接挪一个像素再挪回来，一定会有回信，它就接着画了。
-pub fn settle(window: &WebviewWindow) {
+/// 改完大小后核对几次。GTK 发出改大小的请求后会先停下不画，等桌面回信；刚启动时 KDE 的回信有时对不上，
+/// 窗口外框变大了、里面还是原来那么小，就一直空着。里外对不上时，绕过 GTK 直接改一次大小再改回来，它就接着画了。
+/// 位置也直接说一遍：GTK 以为已经在那儿了，就不会再去跟桌面说。
+pub fn settle(window: &WebviewWindow, x: i32, y: i32) {
     let Ok(win) = window.gtk_window() else { return };
-    for ms in [200, 1200] {
+    if let Some(surface) = win.window().filter(on_x11) {
+        let k = surface.scale_factor();
+        surface.move_(x / k, y / k);
+    }
+    for ms in [250, 700, 1500, 3000] {
         let win = win.clone();
-        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
-            let Some(surface) = win.window() else { return };
-            if surface.display().type_().name() != "GdkX11Display" {
+        gtk::glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+            let Some(surface) = win.window().filter(on_x11) else { return };
+            let (w, h) = (surface.width(), surface.height());
+            if (win.allocated_width(), win.allocated_height()) == (w, h) {
                 return;
             }
-            let (_, x, y) = surface.origin();
-            surface.move_(x + 1, y);
-            surface.move_(x, y);
+            surface.resize(w + 1, h + 1);
+            gtk::glib::timeout_add_local_once(Duration::from_millis(60), move || surface.resize(w, h));
         });
     }
+}
+
+fn on_x11(surface: &gdk::Window) -> bool {
+    surface.display().type_().name() == "GdkX11Display"
 }
 
 /// 铺上 / 撤掉。返回 "blur"（后面真的是糊的）、"solid"（桌面透明不了）或空
@@ -54,7 +64,7 @@ pub fn set(window: &WebviewWindow, on: bool) -> &'static str {
         return "solid";
     }
     let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.to_uppercase().contains("KDE"));
-    if !kde || surface.display().type_().name() != "GdkX11Display" {
+    if !kde || !on_x11(&surface) {
         return "";
     }
     let name = gdk::Atom::intern("_KDE_NET_WM_BLUR_BEHIND_REGION");
