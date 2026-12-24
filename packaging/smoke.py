@@ -1,13 +1,17 @@
 """装好之后真的打开一次，再真的更新一次：
 
     python packaging/smoke.py old 程序文件夹              # 把装好的这份改成“0.0.0 版”，更新时改问本机这个假的 GitHub
-    python packaging/smoke.py run 程序路径 安装包 版本号    # 打开、等语音模型载入，再点更新，看新的换上没有
+    python packaging/smoke.py run 程序路径 安装包 版本号    # 照新用户走一遍：断网时打开、网好了接着下、又点一次图标，等语音模型载入，再点更新
+    python packaging/smoke.py gone 程序文件夹 数据文件夹    # 卸载以后：程序没了，设置和语音模型还在
+
+“断网”是本机一个假的下载站装出来的，不真的动网络，所以这几步不看网速快慢。
 
 只在 GitHub 打包时用（会改掉装好的软件，别在自己电脑上跑）。不用麦克风，也不接大模型。"""
 import atexit
 import hashlib
 import http.server
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -69,6 +73,60 @@ def fake_github(package, version):
     threading.Thread(target=web.serve_forever, daemon=True).start()
 
 
+class Downloads:
+    """假的模型下载站：先当断网，说一声“网好了”才把人指到真的发布页去。"""
+
+    REAL = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+
+    def __init__(self):
+        self.up, me = False, self
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                self.send_response(302 if me.up else 503)
+                self.send_header("Content-Length", "0")
+                if me.up:
+                    self.send_header("Location", me.REAL + self.path)
+                self.end_headers()
+
+        web = http.server.ThreadingHTTPServer(("127.0.0.1", 8798), Page)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+
+
+def guide_window():
+    """引导窗口在不在屏幕上。macOS 上要权限才看得到别人的窗口标题，不查。"""
+    if sys.platform == "darwin":
+        return True
+    if sys.platform != "win32":
+        return subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "欢迎使用"], capture_output=True, check=False).returncode == 0
+    import ctypes
+    from ctypes import wintypes
+    user, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(h, _):
+        name = ctypes.create_unicode_buffer(200)
+        user.GetWindowTextW(h, name, 200)
+        if user.IsWindowVisible(h) and "欢迎使用" in name.value:
+            found.append(name.value)
+        return True
+
+    user.EnumWindows(look, 0)
+    return bool(found)
+
+
+def until(what, good, limit):
+    t0 = time.time()
+    while not good():
+        if time.time() - t0 > limit:
+            sys.exit(f"{what}：等了 {limit} 秒没等到")
+        time.sleep(0.3)
+    print(f"{what}：{time.time() - t0:.0f} 秒", flush=True)
+
+
 def post(path, body):
     ask = urllib.request.Request(BASE + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
     try:
@@ -87,6 +145,13 @@ def close():
 if sys.argv[1] == "old":
     make_old(Path(sys.argv[2]))
     sys.exit()
+if sys.argv[1] == "gone":
+    app, data = Path(sys.argv[2]), Path(sys.argv[3])
+    until("程序删干净了", lambda: not (app / "app" / "server.py").exists() and not (app / "python").exists(), 60)
+    if not any((data / "models").iterdir()):
+        sys.exit("卸载把语音模型也删了，没问过人")
+    print("设置和语音模型还在")
+    sys.exit()
 if get("/state") is not None:
     sys.exit("8765 端口已经有服务在跑，测不出来")
 exe, package, version = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
@@ -94,8 +159,21 @@ inside = exe.resolve().parent.parent / "Resources" / "app" if sys.platform == "d
 assert (inside / "old-copy").is_file()
 fake_github(package, version)
 atexit.register(close)
-app = subprocess.Popen([str(exe)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-wait("服务起来了", "/api/setup", lambda d: "models" in d, 60, app)
+site = Downloads()
+quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+app = subprocess.Popen([str(exe)], env={**os.environ, "AV_MODEL_BASE": "http://127.0.0.1:8798"}, **quiet)
+until("引导窗口出来了", guide_window, 90)
+wait("服务起来了", "/api/setup", lambda d: "models" in d, 90, app)
+print("断网时说的是：", wait("说清楚了卡在哪", "/api/setup", lambda d: d["models"]["error"], 90, app)["models"]["error"])
+again = subprocess.Popen([str(exe)], **quiet)      # 没反应就又点了一次图标
+try:
+    again.wait(60)
+except subprocess.TimeoutExpired:
+    sys.exit("开着的时候又点一次图标，开出了第二份")
+if app.poll() is not None or get("/api/setup") is None:
+    sys.exit("又点一次图标，把开着的那份弄没了")
+site.up = True
+post("/api/setup", {"action": "download"})
 wait("语音模型下好了", "/api/setup", lambda d: d["models"]["ready"], 600, app)
 print(wait("语音服务就绪", "/health", lambda d: d.get("ok"), 180, app))
 print("状态", get("/state"))

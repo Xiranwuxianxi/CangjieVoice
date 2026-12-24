@@ -1,6 +1,7 @@
 # 在 GitHub 上正式发布一个版本（Release，标签写成 v1.2.3）时，自动打好 macOS、Windows、Linux 三个安装包，一起挂到这个版本下面。
 # 平时提交代码不会触发。也可以在 Actions 页面手动跑一次试打包：只能在那次运行里下载，不会发布。
-# 每个包都会在 GitHub 的机器上真的装一遍、打开、等语音模型载入，再从旧版更新一次，有一个不行就都不发布。
+# 每个包都会在 GitHub 的机器上照新用户的样子走一遍：装好、断网时打开、网好了接着下、又点一次图标、等语音模型载入，
+# 从旧版更新一次，最后卸载。Windows 和 Linux 上文件夹名里带中文和空格。有一个不行就都不发布。
 name: Installers
 
 on:
@@ -98,10 +99,15 @@ jobs:
       - name: Install, open and update it (Windows)
         if: runner.os == 'Windows'
         run: |
+          # 很多人的用户名是中文的，有的还带空格
+          mkdir -p "/c/Users/小明 张/AppData/Local"; export LOCALAPPDATA='C:\Users\小明 张\AppData\Local' PYTHONUTF8=1
+          powershell -NoProfile -Command 'Set-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders" "Local AppData" $env:LOCALAPPDATA'
           MSYS2_ARG_CONV_EXCL='*' "dist/${{ matrix.file }}" /S
-          HOME_DIR="$(cygpath -w "$LOCALAPPDATA")\Programs\CangjieVoice"; export PYTHONUTF8=1
+          HOME_DIR="$LOCALAPPDATA\Programs\CangjieVoice"
           python packaging/smoke.py old "$HOME_DIR\app"
           python packaging/smoke.py run "$HOME_DIR\CangjieVoice.exe" "dist/${{ matrix.file }}" "$VERSION"
+          MSYS2_ARG_CONV_EXCL='*' "$HOME_DIR\uninstall.exe" /S
+          python packaging/smoke.py gone "$HOME_DIR" "$LOCALAPPDATA\AgentVoice"
 
       - name: Install, open and update it (Linux)
         if: runner.os == 'Linux'
@@ -111,12 +117,15 @@ jobs:
           sudo sed -i '/^Package: cangjievoice$/,/^$/s/^Version: .*/Version: 0.0.0/' /var/lib/dpkg/status
           # 这里没有人输密码，用 sudo 顶替
           printf '#!/bin/sh\nexec sudo "$@"\n' | sudo tee /usr/local/bin/pkexec >/dev/null; sudo chmod +x /usr/local/bin/pkexec
+          export XDG_DATA_HOME="$RUNNER_TEMP/小明 的数据"
           dbus-run-session -- xvfb-run -a python3 packaging/smoke.py run /usr/bin/cangjievoice "dist/${{ matrix.file }}" "$VERSION"
+          sudo apt-get remove -yq cangjievoice
+          python3 packaging/smoke.py gone /usr/lib/cangjievoice "$XDG_DATA_HOME/agentvoice"
 
       - name: Service log
         if: always()
         run: |
-          cat "$HOME/Library/Application Support/AgentVoice/server.log" "$HOME/.local/share/agentvoice/server.log" "${LOCALAPPDATA:-/none}/AgentVoice/server.log" 2>/dev/null || true
+          cat "$HOME/Library/Application Support/AgentVoice/server.log" "$RUNNER_TEMP/小明 的数据/agentvoice/server.log" "/c/Users/小明 张/AppData/Local/AgentVoice/server.log" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v7
         with:
