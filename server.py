@@ -665,7 +665,7 @@ class VoiceService:
                     data = json.loads(p.read_text(encoding="utf-8"))
                 except Exception:
                     data = {}
-            data["volume"], data["muted"] = round(self.volume, 2), self.muted
+            data["volume"], data["muted"] = round(self.volume, 2), self.muted and not getattr(self, "rested", False)
             p.parent.mkdir(parents=True, exist_ok=True)
             tmp = p.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -757,7 +757,7 @@ class VoiceService:
         if not mins or self.muted or self.mode != "vad" or self.quiet_for() < mins * 60:
             return False
         print(f"{mins} 分钟没叫它，自己关掉收音了", flush=True)
-        self.set_listening(False)
+        self.set_listening(False, rested=True)
         self.emit_state()
         return True
 
@@ -1062,8 +1062,10 @@ class VoiceService:
             print(f"麦克风没打开：{e!r}", flush=True)
             self._mic_trouble("麦克风没打开。看看插好没有、是不是别的软件占着，或者系统设置里没允许我用。")
 
-    def set_listening(self, on: bool) -> None:
-        """开 / 关收音。关了以后什么都听不到，也就不会接话；记住这个选择，下次打开还是这样。"""
+    def set_listening(self, on: bool, rested: bool = False) -> None:
+        """开 / 关收音。关了以后什么都听不到，也就不会接话；记住这个选择，下次打开还是这样。
+        rested：没人叫它才自己关的，不是他选的，不记：下次打开照样在听。"""
+        self.rested = rested and not on
         self._cancel_think_ack()
         if on and self.muted:
             self.gate.opened()      # 刚打开：他多半会先试一句“听得到吗”

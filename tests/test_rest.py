@@ -1,7 +1,9 @@
 """它自己关掉：说一句就关，久了没人叫也关；网页里的视频按一次就停；眼前的文件说“打开”就双击。"""
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -39,13 +41,35 @@ class Rest(unittest.TestCase):
         store, done = settings_store.SettingsStore.memory(), []
         if mins is not None:
             store.update({"preferences": {"rest_min": mins}})
-        me = types.SimpleNamespace(settings=store, muted=muted, mode=mode, quiet_for=lambda: quiet, set_listening=done.append, emit_state=lambda: None)
+        me = types.SimpleNamespace(settings=store, muted=muted, mode=mode, quiet_for=lambda: quiet, set_listening=lambda on, rested=False: done.append((on, rested)), emit_state=lambda: None)
         return server.VoiceService.rest_if_idle(me), done
 
     def test_idle_long_enough_turns_listening_off(self):
-        self.assertEqual(self.svc(10, 601), (True, [False]))
+        self.assertEqual(self.svc(10, 601), (True, [(False, True)]))
         for case in ((None, 1e6), (0, 1e6), (10, 599), (10, 1e6, True), (10, 1e6, False, "ptt")):      # 没设过就一直听着；还没到点、已经关着、按住才说的，都不动
             self.assertEqual(self.svc(*case), (False, []), case)
+
+    def test_someone_using_it_is_never_idle(self):
+        """在听、在说、派出去的活没干完、还有话没办，都算有人用；旁边的人聊天不算叫它。"""
+        def quiet(**kw):
+            base = dict(user_speaking=False, speaking_agent="", ptt_buf=None, crew=[], used_at=server.time.monotonic() - 3600, _queue_for_active_mode=lambda: types.SimpleNamespace(qsize=lambda: 0))
+            return server.VoiceService.quiet_for(types.SimpleNamespace(**{**base, **kw}))
+        self.assertGreater(quiet(), 3599)
+        for kw in ({"user_speaking": True}, {"speaking_agent": "a"}, {"ptt_buf": []}, {"crew": ["x"]}, {"_queue_for_active_mode": lambda: types.SimpleNamespace(qsize=lambda: 1)}):
+            self.assertEqual(quiet(**kw), 0.0, kw)
+        me = types.SimpleNamespace(talk=None, subs=[], used_at=0.0, turn_at=0.0)
+        server.VoiceService.emit(me, "level", rms=0.1)
+        self.assertEqual(me.used_at, 0.0)
+        server.VoiceService.emit(me, "step", text="点一下")
+        self.assertGreater(me.used_at, 0.0)
+
+    def test_next_start_listens_again_unless_he_turned_it_off(self):
+        """自己歇的不记到下次，不然重新打开它还是聋的；他亲口关的才记。"""
+        for rested, kept in ((True, False), (False, True)):
+            with tempfile.TemporaryDirectory() as d:
+                me = types.SimpleNamespace(volume=1.0, muted=True, rested=rested, _prefs_path=lambda: Path(d) / "v.json")
+                server.VoiceService._save_volume(me)
+                self.assertIs(json.loads(me._prefs_path().read_text(encoding="utf-8"))["muted"], kept)
 
     def test_only_offered_values_are_kept(self):
         store = settings_store.SettingsStore.memory()
