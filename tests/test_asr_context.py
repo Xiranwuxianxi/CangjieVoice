@@ -1,0 +1,102 @@
+"""看上下文猜字：刚聊过的词听得准，别的话不乱改。"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))
+
+import asr_context as ctx  # noqa: E402
+import asr_homophone  # noqa: E402
+import engine  # noqa: E402
+import server  # noqa: E402
+
+PY = {**{c: "jing" for c in "静景经"}, **{c: "dian" for c in "电店"}, **{c: "rong" for c in "容蓉"}, "柚": "you", "见": "jian", "右": "you", "键": "jian",
+      "阆": "lang", "郎": "lang", "中": "zhong", "沈": "shen", "砚": "yan", "清": "qing", "燕": "yan", "青": "qing", "深": "shen", "点": "dian", "谁": "shui"}
+
+
+def sure(text, low=""):
+    return [(c, -2.0 if c in low else 0.0) for c in text if "\u4e00" <= c <= "\u9fff"]
+
+
+class Settle(unittest.TestCase):
+    def test_unsure_and_same_sound(self):
+        for heard, low, words, want in (("郎中有什么好吃的", "郎", ["阆中"], "阆中有什么好吃的"), ("右键更新了什么？", "键", ["柚见"], "柚见更新了什么？"),
+                                        ("沈燕青的合同", "燕", ["沈砚清"], "沈砚清的合同")):
+            self.assertEqual(ctx.settle(heard, sure(heard, low), words, PY), want)
+
+    def test_heard_clearly_stays(self):
+        """就算同音，听得准就是在说另一个词。"""
+        self.assertEqual(ctx.settle("点一下右键", sure("点一下右键"), ["柚见"], PY), "点一下右键")
+
+    def test_different_sound_stays(self):
+        self.assertEqual(ctx.settle("点一下右键", sure("点一下右键", "点右键"), ["阆中", "静电容"], PY), "点一下右键")
+
+    def test_when_it_does_not_line_up_nothing_moves(self):
+        self.assertEqual(ctx.settle("郎中", sure("郎", "郎"), ["阆中"], PY), "郎中")
+        self.assertEqual(ctx.settle("郎中", [], ["阆中"], PY), "郎中")
+        self.assertEqual(ctx.settle("郎中", sure("郎中", "郎"), ["阆中"], {}), "郎中")
+        self.assertEqual(ctx.settle("郎，中", sure("郎中", "郎"), ["阆中"], PY), "郎，中")
+
+    def test_already_there(self):
+        self.assertEqual(ctx.settle("阆中的郎中", sure("阆中的郎中", "郎"), ["阆中"], PY), "阆中的郎中")
+
+    def test_tokens_to_characters(self):
+        self.assertEqual(ctx.doubts(["▁右", "键", "，", "▁ok"], [-1.0, -0.2, -3.0, -0.1]), [("右", -1.0), ("键", -0.2)])
+
+
+@unittest.skipUnless(asr_homophone.shared().load(), "没有词典")
+class Terms(unittest.TestCase):
+    def test_picks_what_is_rare(self):
+        for said, want in (("静电容键盘手感更软", "静电容"), ("你可以去法喜寺，人少很多", "法喜寺"), ("给苏晏舟的邮件已经归档", "苏晏舟"), ("布洛芬不要空腹吃", "布洛芬")):
+            self.assertIn(want, ctx.terms(said))
+        self.assertEqual(ctx.terms("好的，已经打开了。"), [])
+
+
+class Remember(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.object(ctx, "terms", lambda t: t.split())
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_nearest_first_and_forgotten_later(self):
+        t = ctx.Talk()
+        t.note("旧词", 0.0)
+        t.note("新词 旧词", 400.0)
+        self.assertEqual(t.words(401.0), ["新词", "旧词"])
+        self.assertEqual(t.words(401.0 + ctx.KEEP_S), [])
+        t.clear()
+        self.assertEqual(t.words(401.0), [])
+
+    def test_not_too_many(self):
+        t = ctx.Talk()
+        for i in range(50):
+            t.note(f"词{i} 名{i} 字{i} 句{i} 话{i} 言{i}", 1.0)
+        self.assertEqual(len(t.words(2.0)), ctx.MOST)
+
+    def test_only_what_it_said_or_you_typed(self):
+        """嘴里说的可能本来就听错了，不拿来当准。"""
+        svc = server.VoiceService.__new__(server.VoiceService)
+        svc.talk, svc.subs, svc.turn_at, svc.used_at = ctx.Talk(), [], 0.0, 0.0
+        svc.emit("user", text="竞电融")
+        svc.emit("agent", text="静电容")
+        self.assertEqual(svc.talk.words(server.time.monotonic()), ["静电容"])
+
+
+class Wired(unittest.TestCase):
+    def test_the_recogniser_gets_them(self):
+        x = engine.XAsr.__new__(engine.XAsr)
+        x._words, x._hot, x._homo = ("阆中",), "", mock.Mock(fix=lambda t: t)
+        res = mock.Mock(text="郎中好玩吗", tokens=["▁郎", "▁中", "▁好", "▁玩", "▁吗"], ys_log_probs=[-2.0, 0, 0, 0, 0])
+        x.rec = mock.Mock(create_stream=lambda hotwords: mock.Mock(result=res))
+        with mock.patch.object(engine.heard, "pinyin", lambda: PY):
+            self.assertEqual(x.transcribe_raw(engine.np.zeros(16000, engine.np.float32)), "阆中好玩吗")
+
+
+if __name__ == "__main__":
+    unittest.main()

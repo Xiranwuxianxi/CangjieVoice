@@ -69,6 +69,7 @@ import sounddevice as sd
 
 import attention
 import dictation
+import asr_context
 import engine
 from history import HistoryStore
 from housekeeper import Housekeeper
@@ -412,6 +413,7 @@ def flag(value, default: bool = True) -> bool:
 
 class VoiceService:
     typed = ""      # 刚打进来、还没交出去的那句
+    talk = None     # 刚聊过的词，帮识别选对字
     def __init__(self, a):
         self.init_state(a, realtime=not a.out)
         t = time.perf_counter()
@@ -511,6 +513,7 @@ class VoiceService:
         self.early_job = None     # 最近一次提前识别 {start, end, text, done}
         self.typed = ""                # 刚打进来、还没交出去的那句
         self.writing: tuple = ("", 0.0)      # (正往哪个软件里记, 从什么时候起)
+        self.talk = asr_context.Talk()
         self.screen_words: tuple = ()  # 直连大脑报来的屏幕上的名字，帮识别选对字
         self.asr_errors = 0
         self.voice = None
@@ -695,6 +698,8 @@ class VoiceService:
     def emit(self, type_: str, **kw):
         if type_ == "user":
             self.turn_at = time.perf_counter()
+        elif type_ == "agent" and self.talk:
+            self.talk.note(str(kw.get("text") or ""), time.monotonic())
         if type_ in ("user", "agent", "step", "ptt", "ask_name", "crew"):
             self.used_at = time.monotonic()
         ev = {"type": type_, "t": time.time(), **kw}
@@ -1118,9 +1123,10 @@ class VoiceService:
         return {"ok": True, "words": new, "changed": new != words}
 
     def recognize(self, samples: np.ndarray) -> str:
-        """识别一段声音；用户登记的热词和屏幕上的名字一起交给识别器参考。"""
+        """识别一段声音；用户登记的热词、刚聊过的词和屏幕上的名字一起交给识别器参考。"""
         if hasattr(self.rec, "set_words"):
-            self.rec.set_words((*(self.settings.get("hotwords") or {}).values(), *self.screen_words))
+            said = self.talk.words(time.monotonic()) if self.talk else ()
+            self.rec.set_words((*(self.settings.get("hotwords") or {}).values(), *said, *self.screen_words))
         return engine.transcribe(self.rec, samples)
 
     def handle_probe(self, samples: np.ndarray, say_start: float):
@@ -1537,6 +1543,8 @@ class VoiceService:
         if not text:
             return {"ok": False, "error": "text 不能为空"}
         self.quiet_turn = False
+        if self.talk:
+            self.talk.note(text, time.monotonic())
         self.typed = text      # 打出来的字是准的：大脑拿它对照刚才听错的那句
         self.gate.took(text)
         if interrupt and self.speaking_agent:
@@ -1954,9 +1962,11 @@ class VoiceService:
             self.set_volume(0.0 if self.volume > 0 else (self._last_nonzero_volume or 1.0))
         elif action == "new_session":
             sid = self.history.new_session()
+            self.talk.clear()
             return {**self.state(), "ok": True, "session_id": sid}
         elif action == "clear_history":
             n = self.history.clear_memory()
+            self.talk.clear()
             return {**self.state(), "ok": True, "cleared": n}
         elif action == "step":      # 直连大脑每做一步报一声，悬浮窗显示做到哪了、花了几秒
             v = value if isinstance(value, dict) else {}

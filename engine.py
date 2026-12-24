@@ -11,9 +11,11 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 
+import asr_context
 import asr_homophone
 import asr_names
 import asr_sound
+import heard
 import where
 
 ROOT = Path(__file__).resolve().parent
@@ -140,7 +142,7 @@ class XAsr(_SherpaOffline):
         self._homo.set_names((*words, *asr_names.COMMON_ZH))
 
     def set_words(self, words) -> None:
-        """这一刻特别可能说到的名字（用户登记的热词、屏幕上的名字）；没变化时不重新拼。"""
+        """这一刻特别可能说到的词（用户登记的热词、刚聊过的、屏幕上的）；没变化时不重新拼。"""
         words = tuple(words or ())
         if words != self._words:
             self._set(words)
@@ -151,7 +153,8 @@ class XAsr(_SherpaOffline):
         s = self.rec.create_stream(hotwords=self._hot)
         s.accept_waveform(sr, np.asarray(samples, np.float32))
         self.rec.decode_stream(s)
-        text = asr_sound.fix(asr_names.fix_names(asr_names.fix_commands(s.result.text.strip())), asr_names.COMMON_NAMES, leave=self._words)
+        text = asr_context.settle(s.result.text.strip(), asr_context.doubts(s.result.tokens, s.result.ys_log_probs), self._words, heard.pinyin()) if self._words else s.result.text.strip()
+        text = asr_sound.fix(asr_names.fix_names(asr_names.fix_commands(text)), asr_names.COMMON_NAMES, leave=self._words)
         return asr_names.digits(self._homo.fix(text))
 
     def describe(self) -> dict:
