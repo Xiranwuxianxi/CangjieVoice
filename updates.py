@@ -33,6 +33,7 @@ ASSETS = {"darwin": "CangjieVoice-macOS-arm64.dmg", "win32": "CangjieVoice-Windo
 ASSET = ASSETS.get(sys.platform, "")
 EVERY_S, QUIET_S = 6 * 3600.0, 600.0
 MAX_BYTES = 600 << 20
+_GUIDE = re.compile(r"<!-- install -->.*?<!-- /install -->", re.S)      # 发布页上“下载哪一个”那一段：已经装着的人不用看
 _REPO = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 
 
@@ -68,7 +69,7 @@ def latest(repo: str, opener: Callable = _open) -> Optional[Dict[str, Any]]:
     for a in d.get("assets") or []:
         url, sha = str(a.get("browser_download_url") or ""), re.fullmatch(r"sha256:([0-9a-f]{64})", str(a.get("digest") or ""))
         if a.get("name") == ASSET and sha and url.startswith(f"https://github.com/{repo}/releases/download/") and 0 < int(a.get("size") or 0) <= MAX_BYTES:
-            return {"version": str(d["tag_name"]).lstrip("v"), "url": url, "size": int(a["size"]), "sha": sha.group(1), "notes": str(d.get("body") or "")[:4000]}
+            return {"version": str(d["tag_name"]).lstrip("v"), "url": url, "size": int(a["size"]), "sha": sha.group(1), "notes": _GUIDE.sub("", str(d.get("body") or "")).strip()[:4000]}
     return None
 
 

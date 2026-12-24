@@ -133,6 +133,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -141,3 +144,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$TAG" dist/CangjieVoice-* --clobber --repo "$GITHUB_REPOSITORY"
+      # “下载哪一个、第一次打开怎么点”放在发布说明最前面；重跑一次不会加两遍
+      - name: Say which file to download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > body.md
+          python3 packaging/release_notes.py body.md "$GITHUB_REPOSITORY" "$TAG" > notes.md
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
