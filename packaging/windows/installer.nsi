@@ -35,7 +35,8 @@ LangString Kept ${LANG_ENGLISH} "The program was removed. Settings in %APPDATA%\
   ; 只关自己：不能带 /T，用语音打开的窗口也算它的子进程，会跟着没掉
   nsExec::Exec 'taskkill /F /IM CangjieVoice.exe'
   Pop $0
-  nsExec::Exec /TIMEOUT=20000 `powershell -NoProfile -NonInteractive -InputFormat None -Command "Get-Process python -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith('$INSTDIR\', 'OrdinalIgnoreCase') } | Stop-Process -Force"`
+  ; 安装程序是 32 位的，它叫起来的 PowerShell 也是，用 Get-Process 看不见 64 位程序在哪儿，所以问系统（CIM）
+  nsExec::Exec /TIMEOUT=30000 `powershell -NoProfile -NonInteractive -InputFormat None -Command "Get-CimInstance Win32_Process | Where-Object { $$_.Name -eq 'python.exe' -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith('$INSTDIR\', 'OrdinalIgnoreCase') } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force }"`
   Pop $0
   Sleep 800
 !macroend
