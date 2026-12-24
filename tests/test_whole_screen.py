@@ -289,13 +289,13 @@ class OpenTabTests(unittest.TestCase):
 
     def test_open_site_prefers_the_tab_already_open(self):
         b = DeskFake()
-        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="url")):
+        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="url", known=True)):
             rep, planner = run(b, "打开 Gemini")
         self.assertEqual((b.switched, rep.route, planner.requests), (["模型路由器解析 - Google Gemini"], "tab", []))
 
     def test_installed_app_wins_over_tab(self):
         b = DeskFake()
-        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="path")):
+        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="path", known=True)):
             run(b, "打开 Gemini", 'done "?"')
         self.assertEqual(b.switched, [])
 

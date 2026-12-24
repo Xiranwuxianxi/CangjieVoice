@@ -140,13 +140,22 @@ def only_confused(said: str) -> bool:
     return _HUH.search(str(said or "").strip()) is not None
 
 
+def front_process() -> str:
+    """最前面是哪个软件；查不了返回空串。"""
+    try:
+        from desktop import backends
+        global _front_backend
+        _front_backend = _front_backend or backends.create_backend()
+        return _front_backend.foreground_info()[1] or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def chat_in_front() -> bool:
     """最前面是不是微信、QQ 这类聊天软件。只在听到“跟他说……”时才查；查不了就当不是。"""
     try:
-        from desktop import backends, deepseek
-        global _front_backend
-        _front_backend = _front_backend or backends.create_backend()
-        return bool(deepseek._CHAT.search(_front_backend.foreground_info()[1] or ""))
+        from desktop import deepseek
+        return bool(deepseek._CHAT.search(front_process()))
     except Exception:  # noqa: BLE001
         return False
 

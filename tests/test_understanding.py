@@ -161,7 +161,8 @@ class ToolFormatTests(unittest.TestCase):
             rep = r.run("我要看猫的视频")
             said = fast_chat._report_text(rep, "好的，已经处理好了。")
             self.assertNotIn("没有需要执行", said)
-            self.assertIn("不是你说错了", said)
+            self.assertIn("没弄成", said)
+            self.assertNotIn("再说一遍", said)      # 是我们没办成，不叫他重说
             self.assertEqual(rep.rounds, 3)
             planner.use_spare.assert_called()
 

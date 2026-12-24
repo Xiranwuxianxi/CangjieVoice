@@ -520,6 +520,13 @@ class DesktopBackend(abc.ABC):
         默认回退到 foreground()；子类可以覆盖成更快的实现（如带进程名缓存）。"""
         return self.foreground()
 
+    def typed_text(self) -> Optional[str]:
+        """光标所在的地方现在写着什么；读不了返回 None。"""
+        return None
+
+    def drop_last(self, text: str) -> Optional[bool]:
+        return None
+
     def scene(self):
         """全部窗口和浏览器标签页的清单（desktop.scene.Scene）；不支持时返回 None。"""
         return None

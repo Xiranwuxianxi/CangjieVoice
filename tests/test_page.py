@@ -215,7 +215,7 @@ class ForeseeTests(unittest.TestCase):
     def test_brain_only_foresees_plain_requests(self):
         seen = []
         b = fast_chat.FastVoiceBrain.__new__(fast_chat.FastVoiceBrain)
-        b.__dict__.update(clock=lambda: 100.0, busy=False, memory=None, _ask=None, _sure=None, _sure_pc=None, _asked=None, _attempts=[], _dialogue=[], _talked=(-1e9, ""),
+        b.__dict__.update(clock=lambda: 100.0, busy=False, notes=SimpleNamespace(on=False), memory=None, _ask=None, _sure=None, _sure_pc=None, _asked=None, _attempts=[], _dialogue=[], _talked=(-1e9, ""),
                           config=SimpleNamespace(desktop_enabled=True, desktop_always=True, base_url="x", api_key="x"),
                           _get_desktop_runner=lambda: SimpleNamespace(foresee=lambda *a: seen.append(a[0]) or True))
         b.foresee("点一下销量")

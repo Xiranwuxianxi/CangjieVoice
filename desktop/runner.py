@@ -34,7 +34,7 @@ from . import guard
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
-from . import apps, sites, tab_words, window_words
+from . import apps, notepads, sites, tab_words, window_words
 from .ocr import _norm as ocr_key, matches as ocr_matches
 from heard import plain
 from .apps import candidate_names, norm_key
@@ -264,7 +264,7 @@ _WHICH_ONE = re.compile(r"第[一二两三四五六七八九十\d]+|最[左右�
 _THAT_ONE = re.compile(r"(?:打开|点开|点进|进)(?:一下)?(?:.*(?:那个|这个|那条|这条)|最(?!近|新版|小化|大化))")
 RETRY_ON = "用户在说上次没做对。错在哪你已经想过了：不要再写 think，也不要重复上面做过的步骤，直接做下一步。"
 _SEARCHY = re.compile(r"搜|查找|地址|网址|提问|search|find|address|url|ask", re.I)     # 带联想词的搜索框也叫 combobox，但它是用来打字的
-NOTHING_DONE = "这次没弄成，是我这边没处理好，不是你说错了。你再说一遍"      # 用户开口要的事，绝不能回一句“没有需要执行的操作”
+NOTHING_DONE = "这个没弄成，我没找到该点哪儿。你告诉我它在哪，或者叫什么名字"      # 用户开口要的事，绝不能回一句“没有需要执行的操作”
 ONLY_COMMANDS = ("[上一轮写的不是命令，一步都没有执行。这一轮直接写命令，每行一条，第一个词就是命令，例如 go T2 / open \"https://search.bilibili.com/all?keyword=词\" / "
                  "click 250 80 \"目标上的字\" / done \"一句话\"。不要写解释，不要写标签，不要抄这些方括号里的话]")
 WRITE_LINE = re.compile(r"^\s*(?:[-*]\s+|\d+[.)]\s+)?(?:click|double|pick|drag|type|press|open|focus|go|close|minimize|maximize|restore|scroll|move|find|(?:left|right)\s+w\d)\b", re.I)
@@ -1156,6 +1156,8 @@ class DesktopRunner:
         b = self.backend
         if self._whats_open(text, rep):
             return rep
+        if mode.executes and self._tab_nth(text, rep, mode, t0):
+            return rep
         if mode.executes:
             handled, res = self._tab_by_scene(text, rep, t0)
             if handled:
@@ -1208,6 +1210,49 @@ class DesktopRunner:
             rep.timing["tab_ms"] = round((time.perf_counter() - t0) * 1000, 1)
             return rep
         return None
+
+    def _tab_nth(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float) -> bool:
+        """“第四个标签页”“关掉第二个标签页”：照标签栏的顺序数，不看图、不问模型。"""
+        want = tab_words.nth(_said_now(text))
+        sc = self._scene() if want is not None else None
+        if want is None:
+            return False
+        n, close = want
+        wins = [w for w in (sc.windows if sc is not None else []) if any(t.hwnd == w.hwnd for t in sc.tabs)]
+        win = next((w for w in wins if w.foreground), wins[0] if wins else None)
+        if win is None:      # 读不到标签栏：浏览器就在眼前的话，前八个有快捷键
+            fg = self._foreground_fast()
+            if close or fg is None or not _is_browser(fg[1], fg[0]) or not (1 <= n <= 8 or n == -1):
+                return False
+            plat = getattr(self.backend, "platform", None) or Platform.current()
+            mod = "cmd" if plat is Platform.MACOS else "alt" if plat is Platform.LINUX else "ctrl"
+            ctx = _Ctx(self, rep, mode, ScreenFrame(1, 1, platform=plat, window_title=fg[0], process_name=fg[1]), ElementTable(), t0)
+            ctx.handle(ActionCommand(verb="press", keys=(mod, str(9 if n == -1 else n)), raw=f"press {mod}+{9 if n == -1 else n}", source="tab"))
+            rep.route, rep.done = "tab", "切过去了。"
+            self.invalidate_frame()
+            return True
+        tabs = sorted((t for t in sc.tabs if t.hwnd == win.hwnd), key=lambda t: t.index)
+        rep.route = "tab"
+        if n > len(tabs) or -n > len(tabs):
+            rep.done = f"一共只有 {len(tabs)} 个标签页。"
+            return True
+        tab = tabs[n - 1 if n > 0 else n]
+        name = re.split(r"\s*[-–—|_·]\s*", tab.name)[0][:16] or tab.name[:16]
+        if tab.selected and win.foreground and not close:
+            rep.done = f"已经在这页了，{name}。"
+            return True
+        ok = self.backend.close_tab(tab) if close else self.backend.switch_tab(tab)
+        self.invalidate_frame()
+        rep.timing["tab_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        verb = "close" if close else "go"
+        cmd = ActionCommand(verb=verb, text=tab.ref, label=tab.name[:60], raw=f"{verb} {tab.ref}", source="tab")
+        if not ok:
+            rep.route = ""
+            rep.extra["tab_hint"] = f"[要的是第 {tabs.index(tab) + 1} 个标签页 {tab.ref}「{tab.name[:40]}」，程序直接{'关' if close else '切'}没成功，换个办法]"
+            return False
+        rep.results.append(ActionResult(cmd, "executed", "已核对", "L4"))
+        rep.done = f"关掉了，{name}。" if close else f"到了，{name}。"
+        return True
 
     def _scene(self) -> Optional[Scene]:
         """全部窗口和标签页的清单；后端不支持或出错时返回 None。
@@ -1586,7 +1631,8 @@ class DesktopRunner:
             if not _names_it(plain, tab.name):
                 return False, None
             from . import apps
-            if apps.default_index().resolve(plain).kind not in ("url", "raw", "app_name"):
+            app = apps.default_index().resolve(plain)
+            if app.known and app.kind != "url":
                 return False, None
         if self.retry and not _names_it(rest or said, tab.name):
             return True, None  # 用户在抱怨：没有确实的名字就别再凭感觉切，交给规划器想
@@ -1819,6 +1865,82 @@ class DesktopRunner:
                 parts.append(f"未匹配 {len(plan.unmatched)} 项")
             rep.done = "，".join(parts)
         return ctx.finish()
+
+    # ------------------------------------------------------------ 记事本：开一份、往里写、收回一句
+
+    def _press_now(self, verb: str, **kw) -> bool:
+        plat = Platform.parse(getattr(self.backend, "platform", None) or Platform.current())
+        fg = self._foreground_fast() or ("", "")
+        rep = RunReport(text=verb, mode=self.mode.value, route="note", rounds=1)
+        ctx = _Ctx(self, rep, self.mode, ScreenFrame(1, 1, platform=plat, window_title=fg[0], process_name=fg[1]), ElementTable(), time.perf_counter())
+        try:
+            ctx.handle(ActionCommand(verb=verb, raw=verb, source="note", **kw))
+        except _Stop:
+            return False
+        self.invalidate_frame()
+        return bool(rep.results) and rep.results[-1].status == "executed"
+
+    def _mod(self) -> str:
+        return Platform.parse(getattr(self.backend, "platform", None) or Platform.current()).primary_modifier
+
+    def _new_note(self) -> bool:
+        """新建一份，等到光标真落在空白的地方。只按一次：多按一次就多一份。"""
+        if not self._press_now("press", keys=(self._mod(), "n")):
+            return False
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end and not self.cancel.is_set():
+            got = self.backend.typed_text()
+            if got == "":
+                return True
+            time.sleep(0.05 if got is not None else 0.3)
+            if got is None and time.monotonic() > end - 1.4:
+                break      # 这个系统读不到光标处的字：等窗口画出来就行
+        return self.backend.typed_text() in (None, "")
+
+    def open_note(self, what: str, new: bool) -> Tuple[bool, str, bool, str]:
+        """→ (成没成, 软件名, 是不是空白的新一份, 没成的话怎么说)"""
+        if not self.mode.executes:
+            return False, "", False, ""
+        fg = self._foreground_fast() or ("", "")
+        here = notepads.pad(fg[1]) if re.fullmatch(notepads.PAD, what or "", re.I) else notepads.writes(fg[1])
+        if what and not (here and apps.default_index().resolve(what).target.lower().startswith(fg[1].lower()[:6])):
+            if not self._press_now("open", text=re.sub(r"(?<=.)文[档稿]$", "", what)):
+                return False, "", False, f"{what}没打开。"
+            if not self._until(lambda: notepads.writes((self._foreground_fast() or ("", ""))[1]), 6.0):
+                return False, "", False, f"{what}还没出来，等它一下。"
+        if new:
+            if not self._new_note():
+                return False, "", False, "没新建成。"
+        return True, (self._foreground_fast() or ("", ""))[1], new, ""
+
+    def write_note(self, text: str, fresh: bool) -> Tuple[bool, str]:
+        """把这句写在光标处，读回来核对。刚打开、里面原来有东西的，先另起一份，不往他旧的里面掺。"""
+        if not fresh:
+            now, title = self.backend.typed_text(), (self._foreground_fast() or ("", ""))[0]
+            blank = now == "" or now is None and re.match(r"(?:未命名|无标题|新建文本文档|untitled|new document)", title, re.I) is not None
+            if not blank and not self._new_note():
+                return False, "没新建成，这句还没写进去。"
+        before = self.backend.typed_text()
+        rep = self.type_text(text)
+        if not rep.ok:
+            return False, "" if rep.stopped else "没写进去，你点一下要写的地方。"
+        flat = lambda s: re.sub(r"\s+", "", s or "")      # noqa: E731
+        if before is not None and not self._until(lambda: flat(text)[-8:] in flat(self.backend.typed_text()), 1.5):
+            return False, "没写进去，你点一下要写的地方。"
+        return True, ""
+
+    def take_back(self, text: str) -> bool:
+        """收回刚写的那句：光标前面确实还是它，才一个个退掉。"""
+        now = self.backend.typed_text()
+        if now is not None and not now.endswith(text):
+            return False
+        done = self.backend.drop_last(text)
+        if done is not None:
+            return done
+        for _ in range(min(len(text), 300)):
+            if not self._press_now("press", keys=("backspace",)):
+                return False
+        return now is None or self._until(lambda: self.backend.typed_text() == now[:-len(text)], 1.5)
 
     def type_text(self, text: str, mode=None, replace: bool = False, enter: bool = False) -> RunReport:
         """零截屏极速打字：直接向当前焦点输入框输入文本（可选先清空、输完回车），全程经过 SafetyGate。"""
@@ -2335,7 +2457,7 @@ class DesktopRunner:
                             bad = len(parser.errors)
                             if WRITE_LINE.match(parser.errors[-1][0]):
                                 ctx.round_failed = True
-                                ctx.notes.append(f"[这行没看懂，没有执行：{parser.errors[-1][0][:80]}（{parser.errors[-1][1][:50]}）；它后面的也没做]")
+                                ctx.notes.append(f"[这行没看懂，没有执行：{parser.errors[-1][0][:80]}（{parser.errors[-1][1][:90]}）；它后面的也没做]")
                         if ctx.finished:
                             break
                     if ctx.finished:

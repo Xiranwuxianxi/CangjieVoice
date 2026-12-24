@@ -291,7 +291,7 @@ class LineParser:
             m = re.search(r'\s*"((?:[^"\\]|\\.)*)"?\s*$', rest)
             if m and m.start() > 0:
                 label, rest = m.group(1).strip(), rest[:m.start()].strip()
-        toks = rest.split()
+        toks = re.sub(r"(?<=\d)\s*[,，]\s*(?=-?\d)", " ", rest).split() if verb in ("click", "double", "move", "drag") else rest.split()      # “382,109” 也认
         held: Tuple[str, ...] = ()
         if verb == "click" and len(toks) > 1 and toks[-1].lower() in ("ctrl", "shift", "cmd"):
             held = (toks.pop().lower(),)
@@ -413,7 +413,9 @@ class LineParser:
                 raise DSLError(f"{verb} 只能用于窗口：{line!r}")
             item = self.scene.get(ref) if self.scene is not None else None
             if item is None:
-                raise DSLError(f"清单里没有 {ref}：{line!r}")
+                have = len(self.scene.tabs if ref[0] == "T" else self.scene.windows) if self.scene is not None else 0
+                kind = "标签页" if ref[0] == "T" else "窗口"
+                raise DSLError(f"清单里没有 {ref}，" + (f"{kind}只有 {ref[0]}1 到 {ref[0]}{have}" if have else f"这次没有{kind}清单，别再用 {verb} {ref[0]}…，照着截图点") + f"：{line!r}")
             return mk(verb=verb, text=ref, label=item.name[:60])
 
         if verb in ("say", "think", "office"):

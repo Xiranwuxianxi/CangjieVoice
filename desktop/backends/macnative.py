@@ -269,6 +269,16 @@ class Handles:
 HANDLES = Handles()
 
 
+def _app_windows(app) -> list:
+    """一个软件的窗口。全屏的窗口在另一个桌面上时系统给的是空清单，再问一下它的主窗口。"""
+    got = list(attr(app, "AXWindows") or [])
+    for k in ("AXMainWindow", "AXFocusedWindow") if not got else ():
+        el = attr(app, k)
+        if el is not None and el not in got:
+            got.append(el)
+    return got
+
+
 def windows(limit: int = 24) -> List[Win]:
     """全部软件的窗口，最上面的在前，收进程序坞的在后。"""
     order = onscreen_windows()
@@ -281,7 +291,7 @@ def windows(limit: int = 24) -> List[Win]:
         app = app_name(pid)
         ref = AX.AXUIElementCreateApplication(pid)
         AX.AXUIElementSetMessagingTimeout(ref, 0.25)
-        for el in attr(ref, "AXWindows") or []:
+        for el in _app_windows(ref):
             if _text(attr(el, "AXSubrole")) not in ("AXStandardWindow", "AXDialog", "AXFloatingWindow"):
                 continue
             title = window_title(el) or app
@@ -308,10 +318,11 @@ def tab_strip(win) -> List[Tuple[object, str, bool]]:
         if err != 0 or v is None:
             continue
         role, kids, tabs = v
-        if role == "AXWebArea":
+        if role in ("AXWebArea", "AXOutline", "AXTable"):      # 网页正文、Safari 边栏：又大又没有标签栏
             continue
         kids = list(kids) if hasattr(kids, "__iter__") and not isinstance(kids, str) else []
-        if role == "AXTabGroup":
+        # 新版 Safari 的标签栏不再是 AXTabGroup：一个普通的组，里面一排“标签按钮”
+        if role == "AXTabGroup" or role == "AXOpaqueProviderGroup" and any(_text(attr(k, "AXSubrole")) == "AXTabButton" for k in kids[:3]):
             items = list(tabs) if hasattr(tabs, "__iter__") and not isinstance(tabs, str) else kids
             out = []
             for t in items:
@@ -326,7 +337,16 @@ def tab_strip(win) -> List[Tuple[object, str, bool]]:
     return []
 
 
+def _close_action(tab) -> str:
+    """新版 Safari 的标签上没有关闭按钮，只登记了一个叫“关闭标签页”的动作。"""
+    err, names = AX.AXUIElementCopyActionNames(tab, None)
+    return next((str(n) for n in names or [] if re.match(r"Name:\s*(?:关闭|關閉|Close)", str(n), re.I)), "") if err == 0 else ""
+
+
 def close_tab(tab) -> bool:
+    act = _close_action(tab)
+    if act and press(tab, act):
+        return True
     return any(press(k) for k in attr(tab, "AXChildren") or [] if _text(attr(k, "AXRole")) == "AXButton") or press(tab, "AXClose")
 
 
@@ -404,6 +424,74 @@ def focused_value() -> Optional[str]:
         return None
     v = attr(el, "AXValue")
     return str(v) if isinstance(v, str) else None
+
+
+def secure_focus() -> bool:
+    el = focused()
+    return el is not None and "AXSecureTextField" in (_text(attr(el, "AXSubrole")), _text(attr(el, "AXRole")))
+
+
+def insert_text(text: str) -> bool:
+    """把字直接放到光标处，不经过键盘和输入法（微信输入法这类开着拼音时，会把发过去的字截走）。
+    读回来确实多了才算；网页里的框不这么写：网页自己收不到“有人打字了”的消息。"""
+    el = focused()
+    if el is None or _text(attr(el, "AXRole")) not in ("AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"):
+        return False
+    err, names = AX.AXUIElementCopyAttributeNames(el, None)
+    if err != 0 or any(str(n).startswith("AXDOM") for n in names or []):
+        return False
+    before = attr(el, "AXValue")
+    if not isinstance(before, str) or not set_attr(el, "AXSelectedText", text):
+        return False
+    end = time.perf_counter() + 0.4
+    while time.perf_counter() < end:
+        now = attr(el, "AXValue")
+        if isinstance(now, str) and now != before:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def drop_last(text: str) -> Optional[bool]:
+    el = focused()
+    now = focused_value()
+    if el is None or now is None or not now.endswith(text) or any(str(n).startswith("AXDOM") for n in AX.AXUIElementCopyAttributeNames(el, None)[1] or []):
+        return None
+    size = lambda s: len(s.encode("utf-16-le")) // 2      # noqa: E731
+    at = AX.AXValueCreate(AX.kAXValueCFRangeType, (size(now) - size(text), size(text)))
+    if at is None or not set_attr(el, "AXSelectedTextRange", at) or not set_attr(el, "AXSelectedText", ""):
+        return None
+    return focused_value() == now[:-len(text)]
+
+
+def with_clipboard(text: str, paste) -> bool:
+    """借剪贴板贴一下，贴完把他原来复制的东西原样放回去；中途他自己又复制了别的就不动。"""
+    from AppKit import NSPasteboard, NSPasteboardItem
+    pb = NSPasteboard.generalPasteboard()
+    kept = []
+    for it in pb.pasteboardItems() or []:
+        new = NSPasteboardItem.alloc().init()
+        for t in it.types() or []:
+            data = it.dataForType_(t)
+            if data is not None:
+                new.setData_forType_(data, t)
+        kept.append(new)
+    item = NSPasteboardItem.alloc().init()
+    item.setString_forType_(text, "public.utf8-plain-text")
+    item.setString_forType_("", "org.nspasteboard.TransientType")      # 剪贴板历史一类的软件看到它就不记
+    pb.clearContents()
+    if not pb.writeObjects_([item]):
+        return False
+    mine = pb.changeCount()
+    try:
+        paste()
+        time.sleep(0.3)      # 有的软件收到按键后过一会儿才来取
+    finally:
+        if pb.changeCount() == mine:
+            pb.clearContents()
+            if kept:
+                pb.writeObjects_(kept)
+    return True
 
 
 # ---------------------------------------------------------------- 图：压缩、认字

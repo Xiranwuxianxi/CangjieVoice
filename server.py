@@ -68,6 +68,7 @@ import numpy as np
 import sounddevice as sd
 
 import attention
+import dictation
 import engine
 from history import HistoryStore
 from housekeeper import Housekeeper
@@ -507,6 +508,7 @@ class VoiceService:
         self.early_start = None   # 这句话（主断句还没结束的那句）在环形缓冲里的起点
         self.early_job = None     # 最近一次提前识别 {start, end, text, done}
         self.typed = ""                # 刚打进来、还没交出去的那句
+        self.writing: tuple = ("", 0.0)      # (正往哪个软件里记, 从什么时候起)
         self.screen_words: tuple = ()  # 直连大脑报来的屏幕上的名字，帮识别选对字
         self.asr_errors = 0
         self.voice = None
@@ -1050,7 +1052,7 @@ class VoiceService:
                 job[2]["done"].set()
                 heard = self.known_names(job[2]["text"])
                 fresh = job[2] is self.early_job and self.meaningful(heard) and not self.looks_like_noise(heard)
-                if fresh and self.selective():
+                if fresh and self.selective() and not self.taking_notes():
                     v = self.gate.judge(heard, peek=True)
                     fresh, heard = v.ok and v.why != "hello", v.text      # 打招呼在本机就回了，不用惊动大脑
                     if fresh:                    # 是对电脑说的，大脑这才开始准备
@@ -1334,6 +1336,12 @@ class VoiceService:
         """是对电脑说的就返回要办的话（去掉开头叫它的名字），不是就返回空串：不显示、不记录、不交给大脑。"""
         if not self.selective():
             return text
+        if self.taking_notes():
+            self.said_hello = False
+            self.writing = (self.writing[0], time.monotonic())
+            self.gate.took(text)
+            self.quiet_turn = False
+            return text
         v = self.gate.judge(text)
         if not v.ok:
             self.emit("ignored", why=v.why)      # 只说有一句没理，不带内容
@@ -1342,6 +1350,11 @@ class VoiceService:
         self.gate.took(v.text, v.sure or v.why == "hello")
         self.quiet_turn = not v.sure      # 没把握：悬浮窗先别出来，真动手了再说
         return v.text
+
+    def taking_notes(self) -> bool:
+        """他开着记事本在记东西：最前面还是那个软件，说的就是要写进去的。"""
+        app, at = self.writing
+        return bool(app) and time.monotonic() - at < dictation.IDLE_S and attention.front_process() == app
 
     def trigger_interrupt(self, probe: str = "", grace: float = INTERRUPT_GRACE):
         """立即停播并开一个归属窗口：grace 秒内落地的用户整句都交给被打断的 agent。"""
@@ -1826,6 +1839,9 @@ class VoiceService:
             return self.learn_name(value if isinstance(value, dict) else {})
         if action == "ask_name":      # 名字没听准：让悬浮窗把打字框打开，等他写
             self.emit("ask_name", heard=str(value or "")[:names.MAX_WORD])
+            return {"ok": True}
+        if action == "writing":      # 记事本开着，大脑在替他记：说的都算数
+            self.writing = (str(value or "")[:80], time.monotonic())
             return {"ok": True}
         if action == "words":  # 直连大脑在前台窗口变化时报来：屏幕上的名字（只留在内存里）
             words = value if isinstance(value, list) else []

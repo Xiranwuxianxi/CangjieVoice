@@ -42,6 +42,7 @@ import memory as mem  # noqa: E402
 import settings_store  # noqa: E402
 import coder  # noqa: E402
 import converse  # noqa: E402
+import dictation  # noqa: E402
 import finder  # noqa: E402
 import pc  # noqa: E402
 import power  # noqa: E402
@@ -700,6 +701,7 @@ class FastVoiceBrain:
         self.words: Dict[str, str] = {}                 # 学到的名字：听成的 → 正确的（和语音服务里的是同一份）
         self._typed_now: Optional[str] = None
         self._exact = ""                                # 他刚打字写明的名字
+        self.notes = dictation.Notes(self)              # 开了记事本，接着说的直接写进去
         self.typed = False                              # 这句是打字来的：字是准的，拿来对照刚才听错的
         self._name_asked: Optional[dict] = None         # 刚请他打字告诉我一个名字：{at, user, heard}
         self._names_asked: List[str] = []               # 这次开着已经问过的，不追着问
@@ -990,7 +992,7 @@ class FastVoiceBrain:
             if sites.find(name) is not None:
                 return True
             app, key = apps.default_index().resolve(name), apps.norm_key(name)
-            if app.kind not in ("raw", "app_name") and (key in apps.APP_ALIAS_TABLE or key in apps.SITE_ALIASES or app.kind == "url"
+            if app.known and (key in apps.APP_ALIAS_TABLE or key in apps.SITE_ALIASES or app.kind == "url"
                                                         or finder.likeness(name, app.label) >= 0.9):
                 return True
             scene = self._get_desktop_runner()._scene()
@@ -1508,10 +1510,15 @@ class FastVoiceBrain:
         self._said = (self._said + [text])[-2:]
         return text
 
+    def _can_note(self) -> bool:
+        """有话等着他回答的时候，这句是回答，不是要记的。"""
+        return self.config.desktop_enabled and self.finder is not None and self.desktop_executor is None \
+            and all(x is None for x in (self._ask, self._sure, self._sure_pc, self._asked))
+
     def foresee(self, text: str) -> bool:
         """话音刚停，按听到的先算着（简单的事常常他刚说完就有结果）。要先问一句、在纠错、在聊天的不预测。"""
         c = self.config
-        if self.busy or not (c.desktop_enabled and c.desktop_always and c.base_url and c.api_key) or len(text.strip()) < 3 \
+        if self.busy or self.notes.on or not (c.desktop_enabled and c.desktop_always and c.base_url and c.api_key) or len(text.strip()) < 3 \
                 or self._ask is not None or self._sure is not None or self._sure_pc is not None or self._asked is not None:
             return False
         now = self.clock()
@@ -1757,8 +1764,17 @@ class FastVoiceBrain:
             return {"reply": "", "instant": True, "silent": False, "first_token_ms": 0.0, "first_clause_ms": 0.0, "total_ms": 0.0, "clauses": []}
         text_in = user_text
         acting = self._desktop_runner or self._runner
+        if isinstance(getattr(acting, "cancel", None), threading.Event):
+            acting.cancel.clear()       # 叫停的是上一件事。不清掉，这一句刚要直接做就被自己叫停，只好绕去问模型
         if acting is not None and hasattr(getattr(acting, "backend", None), "clear_stop"):
             acting.backend.clear_stop()     # 上次连按两下 Esc 停的是上次那件事
+        noted = None if was_typed or not self._can_note() else self.notes.turn(text_in)
+        if noted is not None:
+            if noted[0] == "said":
+                res = self._answered(text_in if noted[1] else "", noted[1], say_fn, record_fn, t0) if noted[1] else None
+                return res or {"reply": "", "instant": True, "silent": True, "noted": True, "first_token_ms": 0.0, "first_clause_ms": 0.0,
+                               "total_ms": round((self.clock() - t0) * 1000.0, 1), "clauses": []}
+            user_text = text_in = noted[1]
         user_text = finder.join_letters(user_text) if not _DICTATE.search(user_text) else user_text
         self._hearing = text_in
         user_text = self._filled_in(_neat(user_text)) if not _DICTATE.search(user_text) else user_text
@@ -1902,7 +1918,7 @@ class FastVoiceBrain:
                     reply = ""     # 已经边做边说过了，不重复
             except Exception:
                 report = None
-                reply = "刚才没弄成，你再说一遍？"
+                reply = "这个没弄成，我这边出了点问题。"
             if not (self.config.base_url and self.config.api_key) and self.desktop_planner is None and self._runner is None \
                     and not getattr(report, "ok", False):
                 reply = NO_MODEL       # 不是没弄成，是还没法弄：直说该去哪接

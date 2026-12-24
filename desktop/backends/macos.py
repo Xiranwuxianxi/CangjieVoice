@@ -292,6 +292,8 @@ class _Quartz:
             self.cf.CFRelease(event)
 
 
+# 方向键、翻页键、F 键在真键盘上本来就带着的标记（fn、小键盘）
+_NATURAL = {**{k: 0xA00000 for k in (123, 124, 125, 126)}, **{k: 0x800000 for k in (114, 115, 116, 117, 119, 121, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111)}}
 _QZ: Optional[_Quartz] = None
 
 
@@ -538,6 +540,15 @@ class MacOSBackend(DesktopBackend):
         return int(round(p.x * self._scale)), int(round(p.y * self._scale))
 
     # -- 窗口和标签页（要 pyobjc；没有时返回 None / False，其余流程不变）
+    def typed_text(self) -> Optional[str]:
+        n = native()
+        return n.focused_value() if n is not None and n.trusted() else None
+
+    def drop_last(self, text: str) -> Optional[bool]:
+        """收回光标前面刚写的那几个字；这里不能直接改的返回 None（上层一个个退格）。"""
+        n = native()
+        return n.drop_last(text) if n is not None and n.trusted() else None
+
     def scene(self) -> Optional[Scene]:
         n = native()
         if n is None or not n.trusted():
@@ -735,7 +746,7 @@ class MacOSBackend(DesktopBackend):
 
     def _mouse_event(self, etype: int, x: float, y: float, button: int = 0, clicks: int = 1):
         ev = self.q.cg.CGEventCreateMouseEvent(None, etype, self._to_points(x, y), button)
-        if ev and self._held:
+        if ev:       # 没按着就写明没按着：不然刚用过 cmd 快捷键，接着的一下点击会变成 cmd+点击
             self.q.cg.CGEventSetFlags(ev, self._held)
         if ev and clicks > 1:
             self.q.cg.CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, clicks)
@@ -766,20 +777,38 @@ class MacOSBackend(DesktopBackend):
 
     def _key(self, keycode: int, down: bool, flags: int = 0):
         ev = self.q.cg.CGEventCreateKeyboardEvent(None, keycode, down)
-        if ev and flags:
-            self.q.cg.CGEventSetFlags(ev, flags)
+        if ev:      # 每次都写明带哪些修饰键：系统会把上一个键的 cmd、方向键的 fn 带进下一个键，
+            # 不写明的话，按过“到底部”再复制、粘贴、新建全都失灵，按完 cmd+n 再退格就把整行删了
+            self.q.cg.CGEventSetFlags(ev, flags | _NATURAL.get(keycode, 0))
         self.q.post(ev)
+
+    def _put_text(self, line: str) -> bool:
+        """不经过输入法把字写进去：先直接放到光标处，不行就粘贴。密码框照旧一个个按。"""
+        n = native()
+        if n is None or not n.trusted() or n.secure_focus():
+            return False
+        if n.insert_text(line):
+            return True
+
+        def paste():
+            code, flags = key_plan(("cmd", "v"))
+            self._key(code, True, flags)
+            self._key(code, False, flags)
+        return n.with_clipboard(line, paste)
 
     def _type_text(self, text: str):
         for line_no, line in enumerate(text.replace("\r\n", "\n").split("\n")):
             if line_no:
                 self._key(KEYCODES["enter"], True)
                 self._key(KEYCODES["enter"], False)
+            if line and self._put_text(line):
+                continue
             for chunk in utf16_chunks(line):
                 arr = (ctypes.c_uint16 * len(chunk))(*chunk)
                 for down in (True, False):
                     ev = self.q.cg.CGEventCreateKeyboardEvent(None, 0, down)
                     if ev:
+                        self.q.cg.CGEventSetFlags(ev, 0)
                         self.q.cg.CGEventKeyboardSetUnicodeString(ev, len(chunk), arr)
                     self.q.post(ev)
 
@@ -815,7 +844,10 @@ class MacOSBackend(DesktopBackend):
                 self._mouse_event(EV_MOVED, cmd.x, cmd.y)
             dy = cmd.amount if cmd.direction == "up" else -cmd.amount if cmd.direction == "down" else 0
             dx = cmd.amount if cmd.direction == "left" else -cmd.amount if cmd.direction == "right" else 0
-            self.q.post(self.q.cg.CGEventCreateScrollWheelEvent2(None, K_CG_SCROLL_UNIT_LINE, 2, dy, dx, 0))
+            ev = self.q.cg.CGEventCreateScrollWheelEvent2(None, K_CG_SCROLL_UNIT_LINE, 2, dy, dx, 0)
+            if ev:
+                self.q.cg.CGEventSetFlags(ev, 0)
+            self.q.post(ev)
             return f"Quartz scroll {cmd.direction} {cmd.amount}"
         if v == "type":
             if cmd.has_point:

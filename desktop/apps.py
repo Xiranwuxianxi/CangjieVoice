@@ -170,6 +170,11 @@ class ResolvedApp:
     kind: str       # url | path | command | app_name | desktop_id | uwp | raw
     target: str     # 传给系统启动器的实际目标
     label: str = "" # 人类可读名称
+    found: bool = False   # 真在这台电脑上找到了（Mac 上装好的和没找到的都是 app_name，靠它分）
+
+    @property
+    def known(self) -> bool:
+        return self.found or self.kind not in ("raw", "app_name")
 
 
 def candidate_names(query: str, platform: Optional[str] = None) -> List[str]:
@@ -381,7 +386,17 @@ class AppIndex:
     def _mac_roots(self) -> List[Path]:
         if self._roots is not None:
             return self._roots
-        return [p for p in (Path("/Applications"), Path.home() / "Applications", Path("/System/Applications")) if p.is_dir()]
+        return [p for p in (Path("/Applications"), Path.home() / "Applications", Path("/System/Applications"), Path("/System/Applications/Utilities"),
+                            Path("/Applications/Utilities"), Path("/System/Cryptexes/App/System/Applications"), Path("/System/Library/CoreServices")) if p.is_dir()]
+
+    @staticmethod
+    def _shown_name(p: Path) -> str:
+        """访达里显示的名字：“Calendar.app” 在中文系统里叫“日历”。"""
+        try:
+            from Foundation import NSFileManager
+            return re.sub(r"\.app$", "", str(NSFileManager.defaultManager().displayNameAtPath_(str(p)) or ""))
+        except Exception:  # noqa: BLE001 —— 不是 Mac，或没装 PyObjC
+            return ""
 
     def _scan_macos(self) -> List[Tuple[str, ResolvedApp]]:
         out: List[Tuple[str, ResolvedApp]] = []
@@ -390,9 +405,9 @@ class AppIndex:
                 continue
             for p in root.iterdir():
                 if p.suffix.lower() == ".app":
-                    k = norm_key(p.stem)
-                    if k:
-                        out.append((k, ResolvedApp("app_name", p.stem, p.stem)))
+                    for k in dict.fromkeys(norm_key(n) for n in (p.stem, self._shown_name(p) if self._roots is None else "")):
+                        if k:
+                            out.append((k, ResolvedApp("app_name", p.stem, p.stem, True)))
         return out
 
     # -- Linux 扫描
