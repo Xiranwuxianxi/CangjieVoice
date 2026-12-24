@@ -104,7 +104,7 @@ Microphone 16 kHz → echo cancellation → ring buffer → VAD endpointing → 
 
 | Stage | What it uses | File |
 |---|---|---|
-| Echo cancellation | WebRTC AEC3 (livekit package) | `aec.py` |
+| Echo cancellation | WebRTC AEC3 (livekit package); while the computer plays something else, our own frequency-domain Kalman filter runs in front of it | `aec.py` `loopback.py` |
 | Endpointing (VAD) | Silero VAD; 0.30 s of silence counts as finished | `engine.py` |
 | Recognition (ASR) | X-ASR zipformer, Chinese-English bilingual, int8, plus hotwords, run on the CPU through sherpa-onnx; falls back to SenseVoice if not installed; can also be swapped for Whisper or an HTTP API | `engine.py` |
 | Correction | Words just talked about, English names, Chinese numerals, homophones | `asr_context.py` `asr_names.py` `asr_sound.py` `asr_homophone.py` |
@@ -212,6 +212,30 @@ Simulated test (real echo cancellation, endpointing and recognition; synthetic v
 | 14 dB louder | 2 → 16 | 6.19 s → 0.28 s |
 
 In 18 runs with nobody speaking, it never stopped by mistake and paused briefly 5 times. In 9 runs with coughing, desk bumps and mouse clicks, it never stopped by mistake and paused briefly once. When the speaker is very loud, very short phrases such as “停一下” ("stop for a second") may still not be heard.
+
+### A video playing nearby
+
+People talking in a video must not be taken for you, and you must still be understood when you talk over it. To do that, the assistant also looks at the sound the computer is playing (`loopback.py`):
+
+1. **Subtract it.** A linear frequency-domain Kalman filter first removes the video from the microphone, then AEC3 cleans up. AEC3 alone also damages the voice of someone talking over the video.
+2. **Compare each sentence once more.** If its rise and fall is almost the same as what the computer played, and what is left after subtracting still resembles it, it is the video leaking in, and it is dropped.
+
+Windows uses the system's own WASAPI loopback. Linux uses the monitor of the default output (needs `parec` or `pw-record`). macOS needs the user's consent to record system audio; that is not built, so nothing changes there.
+
+- It captures only while listening is on. The sound itself is kept for at most 2 s and is never written to a file, logged or sent anywhere.
+- When the computer is silent, when only the assistant is speaking, or when capture is unavailable, everything is exactly as it was without this layer.
+- When a video plays into headphones, the microphone cannot hear it, and nothing should change either. At present a chance match sometimes makes it believe the video is leaking in, and more commands are lost (see the table). This still needs fixing.
+- The environment variable `AV_LOOPBACK=0` turns it off.
+
+Simulated test (real echo cancellation, endpointing and recognition; recordings of real people from MAGICDATA; room, speaker distortion and delay are computed; 40 scenes, 246 commands, thresholds set on a different group of speakers; not tested in a real room with real speakers):
+
+| | Before | Video fed to AEC3 only | Per-sentence comparison only | Now |
+|---|---|---|---|---|
+| Video playing: command understood and accepted | 15.4% | 52.8% | 15.0% | 76.8% |
+| Video speech taken for a command (per hour of video speech) | 245 | 30 | 130 | 18 |
+| Command-like video sentences accepted | 51.4% | 0% | 13.9% | 1.4% |
+| Nothing playing: command understood and accepted | 95.9% | 95.9% | 95.9% | 95.9% |
+| Video playing into headphones: command understood and accepted | 95.9% | 83.7% | 93.9% | 87.8% |
 
 There are three layers of protection, so if one misses, the next can catch it: the signal layer (AEC3 subtracts the speaker's sound), the text layer (the recognized text is compared with what it just said), and the common-sense layer (single English words and very short noises are ignored).
 
@@ -654,6 +678,7 @@ Stand-ins can prove the logic is correct. They cannot prove the model is smart. 
 ## 15. Known limits
 
 - Day-to-day use has been on Windows. The macOS version has been tried on one M1 Mac; the Linux code has not been verified on a real machine.
+- The comparison with what the computer is playing exists only on Windows and Linux, and has not been tested in a real room with real speakers. Sound from a TV or a phone is unknown to the computer, so this cannot block it.
 - With multiple monitors, it sees only the primary screen.
 - It does not look things up online by itself and then explain them to you. Apart from reminders that are due, it does not start talking when nobody is speaking.
 - For file content, it can read only text and `.docx`. It cannot read PDFs or spreadsheets yet.
@@ -696,6 +721,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `asr_homophone.py` | Homophone correction |
 | `asr_context.py` | Guessing from context: picks rare words out of the recent conversation, and uses one when a character was unclear and sounds the same |
 | `aec.py` | Echo cancellation wrapper |
+| `loopback.py` | Compares the microphone with what the computer is playing, so a video is not taken for a person |
 | `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |
 | `converse.py` | Conversation channel: routing rules, personality and speaking style, preparing reference material, the prompt for organizing memory |

@@ -75,6 +75,14 @@ class EchoCanceller:
             if len(self.far_buf) > n:
                 self.far_buf = self.far_buf[-n:]
 
+    def _take(self) -> np.ndarray:
+        """这 10ms 该拿什么参考声去比。"""
+        with self.lock:
+            if len(self.far_buf) < F:
+                return np.zeros(F, np.float32)  # 扬声器没声音时送静音，保持两路时间对齐
+            f, self.far_buf = self.far_buf[:F], self.far_buf[F:]
+            return f
+
     def _frame(self, x: np.ndarray) -> rtc.AudioFrame:
         return rtc.AudioFrame(_to_i16(x).tobytes(), SR, 1, F)
 
@@ -84,11 +92,7 @@ class EchoCanceller:
         self.near_rest = x[n:]
         out = np.empty(n, np.float32)
         for i in range(0, n, F):
-            with self.lock:
-                if len(self.far_buf) >= F:
-                    f, self.far_buf = self.far_buf[:F], self.far_buf[F:]
-                else:
-                    f = np.zeros(F, np.float32)  # 扬声器没声音时送静音，保持两路时间对齐
+            f = self._take()
             self.apm.process_reverse_stream(self._frame(f))
             self.apm.set_stream_delay_ms(self.delay_ms)
             fr = self._frame(x[i:i + F])

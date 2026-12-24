@@ -453,8 +453,8 @@ class VoiceService:
             self.rec, self.voice = rec.result(), voice.result()
         self.load_s = time.perf_counter() - t
         if not a.no_aec and not a.out:
-            from aec import EchoCanceller
-            self.aec = EchoCanceller()
+            from loopback import Listener
+            self.aec = Listener()      # 回声消除；收音开着时还对照电脑正在放的声音，放视频不当成有人说话
         self.player = Player(self.voice.sr, a.out, on_played=self._played if self.aec else None, volume=self.volume)
         if not a.out:
             threading.Thread(target=self._prewarm_cache, name="tts-prewarm", daemon=True).start()
@@ -983,6 +983,7 @@ class VoiceService:
             if stream is not None:
                 self.mic_stream = None
                 stream.close()
+                self._hear_computer(False)
                 return
             # 必须保留引用，否则流对象被回收后麦克风会静默停止
             stream = sd.InputStream(samplerate=engine.SR, channels=1, dtype="float32", blocksize=512,
@@ -993,6 +994,16 @@ class VoiceService:
                 stream.close()
                 raise
             self.mic_stream, self.mic_at = stream, time.monotonic()
+            self._hear_computer(True)
+
+    def _hear_computer(self, on: bool) -> None:
+        """跟着麦克风开关：收音关了，电脑放的声音也不拿。"""
+        if hasattr(self.aec, "listen"):
+            self.aec.listen(on and flag(os.environ.get("AV_LOOPBACK"), True))
+
+    def _only_computer(self, start: int, end: int) -> bool:
+        """这一段（ring 里的位置）是不是只有电脑放的声音，没有人在说话。"""
+        return hasattr(self.aec, "only_playback") and self.aec.only_playback(self.ring.total - start, self.ring.total - end)
 
     def _mic_on(self) -> None:
         try:
@@ -1074,6 +1085,9 @@ class VoiceService:
             self.vad.pop()
             early, end = self.early_job, start + len(seg)
             self.early_start = self.early_job = None
+            if self._only_computer(start, end):
+                self.emit("ignored", why="playback")
+                continue
             pre_from = max(start - pre, self.ring.oldest)
             if pre_from < start:
                 seg = np.concatenate([self.ring.read(pre_from, start), seg])
@@ -1138,7 +1152,7 @@ class VoiceService:
             self.early_vad.pop()
             if self.early_start is None or self.early_start < self.ring.oldest:
                 self.early_start = start
-            if speaking or not self.asr_q.empty():
+            if speaking or not self.asr_q.empty() or self._only_computer(self.early_start, start + n):
                 self.early_job = None  # 正在播报（可能是回声）或识别忙不过来：不抢算力
                 continue
             job = {"start": self.early_start, "end": start + n, "text": None, "done": threading.Event()}
