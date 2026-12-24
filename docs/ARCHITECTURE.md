@@ -107,7 +107,7 @@ Microphone 16 kHz → echo cancellation → ring buffer → VAD endpointing → 
 | Echo cancellation | WebRTC AEC3 (livekit package) | `aec.py` |
 | Endpointing (VAD) | Silero VAD; 0.30 s of silence counts as finished | `engine.py` |
 | Recognition (ASR) | X-ASR zipformer, Chinese-English bilingual, int8, plus hotwords, run on the CPU through sherpa-onnx; falls back to SenseVoice if not installed; can also be swapped for Whisper or an HTTP API | `engine.py` |
-| Correction | English names, Chinese numerals, homophones | `asr_names.py` `asr_sound.py` `asr_homophone.py` |
+| Correction | Words just talked about, English names, Chinese numerals, homophones | `asr_context.py` `asr_names.py` `asr_sound.py` `asr_homophone.py` |
 
 Key practices:
 
@@ -119,7 +119,7 @@ Key practices:
 
 ### How it hears “打开 GitHub” ("open GitHub") and “切到智谱清言” ("switch to Zhipu Qingyan") correctly
 
-The hard part is not Mandarin. It is English names, unusual product names and technical terms mixed into Chinese. There are six steps:
+The hard part is not Mandarin. It is English names, unusual product names and technical terms mixed into Chinese. There are seven steps:
 
 1. **Hotwords.** About 400 common names (`asr_names.py`), plus the ones you registered in settings and the ones on screen right now, are given to the recognition model. When it is unsure, it leans toward these names. Names on screen are reported by `fast_chat.ScreenWords`: it reads only when the foreground window changes, sends only to the local voice service, keeps them only in memory, and does not read password fields.
 2. **English name correction.** "Litcode" is not an English word and is only slightly different from LeetCode, so it is corrected. Real English words are never touched, so "open code review" does not become OpenCode.
@@ -127,6 +127,7 @@ The hard part is not Mandarin. It is English names, unusual product names and te
 4. **Homophone correction.** “质朴轻言” (literally "plain, soft words") and “智谱清言” (Zhipu Qingyan, a product name) are pronounced the same. `asr_homophone.py` re-segments the whole sentence with the dictionary that ships with the speech synthesis model, and swaps in a homophone only if the whole sentence becomes clearly more natural. Characters with a different pronunciation are never changed, so “夏季” ("summer") will not become “冬季” ("winter"). It takes about 1 ms per sentence. In more than 5,500 normal Chinese sentences, it wrongly changed 1.
 5. **Command words at the start of a sentence.** If “打开” ("open") is heard as “大开” ("wide open"), the whole sentence cannot be executed. Only the start of the sentence is checked; “大开眼界” ("an eye-opener") is left alone.
 6. **Numbers.** “百分之五十” ("fifty percent") is written as 50%, and “二零二六年” ("the year 2026") as 2026年. “万一” ("just in case"), “第三集” ("episode three") and “乱七八糟” ("a complete mess") stay as they are.
+7. **Guessing from context.** If you were just talking about 阆中 (Langzhong, a city), the next “郎中有什么好吃的” most likely means it, although 郎中 ("herbal doctor") sounds the same. `asr_context.py` picks the rare words out of the recent conversation and gives them to the recognition model as hotwords. After recognition, a character is replaced only if the model itself was unsure of it and one of those words sounds the same. Characters heard clearly are left alone, and so are different sounds; a whole word is never cut in half to make room. Only what it said and what you typed is used, never the speech of people nearby, and it is forgotten after a while.
 
 Two easy traps: in this model every Chinese character carries a word-start marker, so a hotword must be written as “魔 搭 社 区” (ModelScope community, with spaces between characters). And if a hotword contains even one character the model does not know, sherpa-onnx drops the entire hotword string without reporting an error. `asr_names.hotword` handles both.
 
@@ -151,6 +152,16 @@ Tested again with other voices and added noise:
 The 100-speaker set says the most about how well it hears people it has never met. The first run scored 80.1%. After that, only two things were added: command words at the start of a sentence (“大开微信” → “打开微信”, "open WeChat") and DeepSeek. That synthesizer cannot pronounce some English names itself (Kaggle, Evernote); those sentences also count as errors.
 
 Synthetic speech is clearer than real people, and most of the difficult words are already on the list. So these numbers are good for comparing before and after a change. They do not represent accuracy on real human speech. Rare idioms and place names (纨绔 "spoiled rich kid", 番禺 "Panyu", 蔚县 "Yu County") are still often wrong.
+
+Step 7 was tested on its own (synthetic voices, Windows cloud machine):
+
+| What was tested | No context | Hotwords only | Hotwords, then guessing |
+|---|---|---|---|
+| Rare words just talked about, 198 sentences | 43.4% | 82.3% | 86.9% |
+| Misleading on purpose: the recent word only sounds similar, 149 sentences | 91.9% | 91.9% | 91.9% |
+| Everyday sentences, 291 | 79.0% | 79.0% | 79.0% |
+
+The second row checks whether it does harm. The first version dropped to 81.1% there; it was kept only after being tightened.
 
 ---
 
@@ -620,6 +631,7 @@ The tests need no microphone, model files, network or keys, and they never touch
 
 - `desktop/backends/fake.py`: a fake desktop that records "where it clicked" without really clicking.
 - `FakePlanner`: a fake model that outputs commands from a preset script.
+- `tests/spoken/`: the plain-speech exam. More than a thousand sentences ordinary people would say, each run on a fake Windows and a fake Mac. Over two hundred of them sound like commands but are not (“输入法怎么切换” "how do I switch the input method", “别暂停” "don't pause"). Not one may end in something wrong that cannot be undone. To add a wording, add a line to the `.txt` file.
 
 `bench/` also contains a drawn computer (runs on a Mac): twelve error-prone tasks, done with a real model and real text recognition, to compare architectures. It uses your own model quota:
 
@@ -674,6 +686,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `asr_names.py` | List of common names, hotword format, English name correction, Chinese numerals, picking names out of on-screen text |
 | `asr_sound.py` | Correcting English names by pronunciation |
 | `asr_homophone.py` | Homophone correction |
+| `asr_context.py` | Guessing from context: picks rare words out of the recent conversation, and uses one when a character was unclear and sounds the same |
 | `aec.py` | Echo cancellation wrapper |
 | `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |

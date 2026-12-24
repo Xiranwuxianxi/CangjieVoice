@@ -136,3 +136,23 @@ Tests: `test_agents.Held.test_no_commands_no_plugins` `test_steward.Safe.test_ru
 ### 31. One sentence to hand out, one to report
 The conversation goes on right after handing out work; several working together report once, when all are done; when the user says “这两种” (these two) about something just discussed, that context goes along. If it failed, say why.
 Tests: `test_steward.Hand.test_two_at_once` `test_steward.Hand.test_what_was_just_said_goes_along` `test_steward.Watch.test_why_it_failed`
+
+### 32. Something else is not a yes
+Asked “要关机吗” (shut down?), the answer “重启” (restart) does not mean yes to shutting down; “输入法怎么切换” (how do I switch the input method) is not text to type. When unsure, ask again; never do the other thing.
+Tests: `test_spoken.Paper.test_everyday_phrases_on_both_computers`
+
+### 33. Right after use, just keep talking
+When something has just been done, a sum, a date or a volume change in the next sentence needs no wake word. Later on, such sentences are more likely meant for someone nearby and are left alone.
+Tests: `test_spoken.Door.test_real_commands_get_in` `test_spoken.Door.test_people_nearby_stay_out`
+
+### 34. What was heard clearly is not changed
+A character is replaced only if it was unclear and sounds the same as a word just talked about. A clear one stays, however similar.
+Tests: `test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_heard_clearly_stays`
+
+### 35. Say what broke, and recover alone
+Microphone unplugged, network down, quota used up: say which one it is. Once it is plugged in or connected again, carry on without a restart. A damaged settings file must not lose the key.
+Tests: `test_sturdy.Causes.test_says_what_is_really_wrong` `test_sturdy.Sound.test_unplugged_microphone_is_said_and_comes_back` `test_sturdy.Files.test_a_damaged_settings_file_does_not_lose_the_key`
+
+### 36. Quitting closes only itself
+When it quits or updates, windows opened by voice stay open; agents it sent out stop with it and do not keep using quota in the background.
+Tests: `test_cross_platform.MainRsTest.test_kill_per_platform`

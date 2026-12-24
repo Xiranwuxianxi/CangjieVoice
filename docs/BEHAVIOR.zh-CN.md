@@ -136,3 +136,23 @@
 ### 31. 派活说一句，汇报也说一句
 派完马上能接着聊；几个一起干的，都完了才说一次；他指着刚才聊的东西说“这两种”，要把前面的话一起交代过去。没弄成就说为什么。
 测试：`test_steward.Hand.test_two_at_once` `test_steward.Hand.test_what_was_just_said_goes_along` `test_steward.Watch.test_why_it_failed`
+
+### 32. 说的是另一件事，就不算答应
+问他“要关机吗”，他说“重启”，不是答应关机；他抱怨“输入法怎么切换”，不是要打这几个字。拿不准就再问，不能办成另一件。
+测试：`test_spoken.Paper.test_everyday_phrases_on_both_computers`
+
+### 33. 刚用过它，接着说就接
+刚办完一件事，下一句算数、问日子、调音量，不用再叫一声。隔久了，这些话多半是问旁边的人，就不接。
+测试：`test_spoken.Door.test_real_commands_get_in` `test_spoken.Door.test_people_nearby_stay_out`
+
+### 34. 听清了的不改
+只有自己没把握、又跟刚聊过的词同音，才换过去。听清楚的字，再像也不动。
+测试：`test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_heard_clearly_stays`
+
+### 35. 坏了说原因，能好就自己好
+麦克风拔了、网断了、额度用完了，要说清是哪一样；插回来、连上了，自己接着干，不用他重开。设置文件坏了，密钥不能丢。
+测试：`test_sturdy.Causes.test_says_what_is_really_wrong` `test_sturdy.Sound.test_unplugged_microphone_is_said_and_comes_back` `test_sturdy.Files.test_a_damaged_settings_file_does_not_lose_the_key`
+
+### 36. 退出只关自己
+它退出、更新的时候，用语音打开的窗口都留着；派出去的 agent 跟着停，不在后台接着花额度。
+测试：`test_cross_platform.MainRsTest.test_kill_per_platform`
