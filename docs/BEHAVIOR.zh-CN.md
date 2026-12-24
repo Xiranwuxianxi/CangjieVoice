@@ -126,8 +126,8 @@
 测试：`test_manners.Window.test_opens_only_when_the_mouse_rests`
 
 ### 29. 第一次用，先做成一件
-不先摆一堆设置：一次只显示一步，准备好了就让他说一句、再做成一件事。
-测试：`test_manners.FirstUse.test_hear_once_then_do_one_thing`
+不先摆一堆设置：一次只显示一步。要他去别处点的，点完引导自己回到最前面、接着下一步，不让他找窗口；该重开就自己重开。准备好了带着他说几句，真听到、真做成了才打勾。
+测试：`test_mac_and_attention.OneGoTests.test_goes_through_all_three_then_restarts_by_itself` `test_guide_page.TickTests.test_what_does_not` `test_manners.FirstUse.test_the_guide_already_had_him_try`
 
 ### 30. 派出去的 agent，管得住才派
 不能运行命令，写不出给它的文件夹，不带插件；看见它要运行命令，马上停掉。已有的文件夹先问一句，而且不给它上网。

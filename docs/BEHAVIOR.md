@@ -126,8 +126,8 @@ Passing the mouse over it does not open it; resting does. It can be pinned open 
 Tests: `test_manners.Window.test_opens_only_when_the_mouse_rests`
 
 ### 29. First run: get one thing done
-No wall of settings: one step at a time, then have him say one sentence and get one thing done.
-Tests: `test_manners.FirstUse.test_hear_once_then_do_one_thing`
+No wall of settings: one step at a time. When he has to click somewhere else, the guide comes back to the front by itself and goes on, so he never hunts for the window; if a restart is needed it restarts itself. Then it has him say a few sentences, and ticks only what was really heard and really done.
+Tests: `test_mac_and_attention.OneGoTests.test_goes_through_all_three_then_restarts_by_itself` `test_guide_page.TickTests.test_what_does_not` `test_manners.FirstUse.test_the_guide_already_had_him_try`
 
 ### 30. Only send out agents that can be held
 No running commands, no writing outside the given folder, no plug-ins; if one tries to run a command, it is stopped at once. An existing folder is confirmed first, and then the agent gets no web access.
