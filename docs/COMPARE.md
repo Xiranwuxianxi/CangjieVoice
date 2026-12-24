@@ -51,7 +51,7 @@ What did not get faster: a submenu takes 10–14 s (about 9 s before, but it fai
 
 ## Listening: on-device recognition or audio tokens
 
-70 sentences in natural synthetic voices, plus the same set with other people talking. Audio tokens used qwen-audio-3.0-realtime-plus.
+70 sentences in natural synthetic voices, plus the same set with other people talking. The audio-token approach sends the sound straight to a model; for this test that was qwen-audio-3.0-realtime-plus. It was used only in this comparison and is not part of the app: the app always recognizes your speech on your own computer, and you do not need to set up another model.
 
 | | Correct, quiet | Correct, others talking | End of speech to text (median) |
 |---|---|---|---|
