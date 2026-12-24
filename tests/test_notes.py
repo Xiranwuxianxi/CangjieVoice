@@ -134,7 +134,7 @@ class Gate(unittest.TestCase):
     def test_everything_said_counts_while_the_note_is_in_front(self):
         import attention
         import server
-        c = types.SimpleNamespace(writing=("TextEdit", 0.0), gate=attention.Gate(), quiet_turn=True, said_hello=False, selective=lambda: True, emit=lambda *a, **k: None)
+        c = types.SimpleNamespace(writing=("TextEdit", 0.0), gate=attention.Gate(), settings={}, quiet_turn=True, said_hello=False, selective=lambda: True, emit=lambda *a, **k: None)
         c.taking_notes = lambda: server.VoiceService.taking_notes(c)
         said = "昨天我跟他说这个事情其实挺难的"
         with mock.patch.object(server.time, "monotonic", return_value=10.0), mock.patch.object(attention, "front_process", return_value="TextEdit"):

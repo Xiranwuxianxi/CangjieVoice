@@ -208,3 +208,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 49. 多认一个词，不能多听错一句
 词包默认不开；里面每个词都考过，现在听不对、加了能听对、又不害平常话，才收。口令听到什么就是什么，词包不许把它改成别的。一次加一批时，平常的词、一个字的词不收，并说清为什么。
 测试：`test_wordbook.PackTests.test_off_by_default_and_checked` `test_wordbook.PackTests.test_every_word_passed_the_exam` `test_wordbook.BatchTests.test_says_what_was_taken_and_why_not` `test_wordbook.PackTests.test_a_command_is_never_turned_into_another`
+
+### 50. 教它一个词，照他说的写
+每个字都听准了，照原话念一遍，记住；差一点都不存，打开打字框，把最像的写法先填好，请他改一下按回车。绝不悄悄记，也不替他猜。随时能忘掉。“记住……”后面说的是一件事、一个习惯、一个提醒的，还是老样子。
+测试：`test_spell_word.TeachTests.test_ways_people_describe_characters` `test_spell_word.TeachTests.test_stored_at_once_only_with_solid_evidence` `test_spell_word.BrainTests.test_not_certain_ends_at_the_box` `test_spell_word.TeachTests.test_unclear_character_is_asked_not_guessed` `test_spell_word.TeachTests.test_other_remember_sentences_are_left_alone` `test_spell_word.BrainTests.test_teach_confirm_and_undo` `test_spell_word.HearingTests.test_teaching_is_never_taken_for_chatter`

@@ -190,8 +190,9 @@ Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极�
 | Type instead of talking | Expand the panel and click the keyboard icon |
 | Close it | “把你自己关掉” (close yourself) |
 
-Does it keep mishearing a name or a technical term? You can add words, and it also learns by itself:
+Does it keep mishearing a name or a technical term? You can teach it, and it also learns by itself:
 
+- **Teach it by saying it once**: “记住，图鸭是图画的图、鸭子的鸭” (remember, 图鸭 is the 图 of 图画 and the 鸭 of 鸭子). “双人旁的徐” (the xu with the 彳 radical), “弓长张” and “拼写是 T A B B I T” (spelled T A B B I T) work too. If it heard you clearly, it reads the word back and saves it. If not, it opens the text box in the floating window with what it heard already filled in: fix the character and press Return. You can also say just “教你一个词” (let me teach you a word) and type it. To undo it, say “忘掉刚才那个词” (forget that last word).
 - **Add many at once**: 「一次加一批词」 (add a batch of words) on the settings page takes pasted text or a text file, one word per line. It shows what was taken, what was not, and why.
 - **More words for what you do**: six groups: office, teaching, programming, video making, health and medicine, investing. Turn them on in settings; they are off by default.
 - When the characters are wrong but the sound is right, it looks for something on screen that sounds the same: "青茶山爱抚" is the tab called "青茶山IF". If you don't object, it remembers, and recognizes the name directly next time.

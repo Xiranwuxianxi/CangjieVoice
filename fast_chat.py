@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import dataclasses
 import http.client
 import inspect
 import json
@@ -810,6 +811,8 @@ class FastVoiceBrain:
         self.typed = False                              # 这句是打字来的：字是准的，拿来对照刚才听错的
         self._began, self._full, self._note_later, self._yours = -1e9, "", "", False
         self._name_asked: Optional[dict] = None         # 刚请他打字告诉我一个名字：{at, user, heard}
+        self._lesson: Optional[tuple] = None            # 他在教一个词，还差哪个字没说清：(什么时候问的, spell_word.Lesson)
+        self._last_word = ""                            # 刚教会的那个词（“忘掉刚才那个词”）
         self._names_asked: List[str] = []               # 这次开着已经问过的，不追着问
         self._shown: dict = {}              # 报给语音服务的那一份
         self._reword_missed, self._reword_rest = 0, 0.0      # 请模型翻口令，连着几次没等到；歇到什么时候
@@ -2030,6 +2033,8 @@ class FastVoiceBrain:
         typed, self.typed = self.typed, False
         asked, maybe = self._name_asked, self._maybe
         from desktop import phonetic
+        if not self.notes.on and self._word_taught(text, typed, say_fn, now):
+            return ""
         m = _DROP_NAME.fullmatch(text.strip())
         if m and self.words and any(heard.plain(m[1]) in (heard.plain(k), heard.plain(v)) for k, v in self.words.items()):
             self._learn_name(forget=m[1])
@@ -2058,6 +2063,51 @@ class FastVoiceBrain:
                 self._attempts = []
                 break
         return text
+
+    def _word_taught(self, text: str, typed: bool, say_fn, now: float) -> bool:
+        """“记住，图鸭是图画的图、鸭子的鸭”“教你一个词”“忘掉图鸭”，还有问了以后的回答。每个字都有凭据才直接记；不然把最像的写法放进打字框，请他看一眼。"""
+        import spell_word
+        table = heard.pinyin()
+        asked, self._lesson = self._lesson, None
+        if asked is not None and now - asked[0] > NAME_TTL_S:
+            asked = None
+        got = spell_word.teach(text, table, typed)
+        if got is None and asked is not None:
+            old, s = asked[1], re.sub(r"[\s。.!！~～]+$", "", text.strip())
+            if re.fullmatch(r"(?:不用|算了|不记|取消|没事|别记)(?:记|了|吧|，|,)*", s):
+                say_fn("好，不记了。", False, True)
+                return True
+            if old.word and re.fullmatch(r"(?:对|是|没错|就是|嗯|可以|写?得?对)(?:的|了|对|啊|呀|这个|它|，|,)*", s):
+                got = dataclasses.replace(old, sure=True)
+            else:
+                got = spell_word.answer(old, text, table, typed)
+            if got is None and typed and spell_word.fits(old, s):      # 打在框里的，就是准的
+                got = spell_word.Lesson(old.heard, [s], s, sure=True)
+        if got is None:
+            gone = spell_word.forgets(text, self.words, table, self._last_word)
+            if gone:
+                self._learn_name(forget=gone)
+                say_fn(f"「{gone}」我忘掉了。", False, True)
+            elif not typed:
+                self._lesson = asked      # 说的是别的事：框还开着，等他打
+            return bool(gone)
+        if mem.SECRET.search(text):
+            say_fn("像是密码、证件这类，我不存。", False, True)
+            return True
+        if not (got.word and got.sure):
+            self._lesson = (now, got)
+            try:
+                self.control_fn("ask_name", {"heard": got.heard, "draft": got.draft})
+            except Exception:  # noqa: BLE001 —— 打字框没弹出来，他自己也能点开
+                pass
+            say_fn(got.ask, False, True)
+            return True
+        new = self._learn_name(heard=got.heard, word=got.word)
+        kept = got.word in self.words.values()
+        self._last_word = got.word if kept else self._last_word
+        say_fn((f"{got.word}，{got.how}，记住了。" if got.how else f"「{got.word}」记住了。") + "说错了就讲“忘掉刚才那个词”。" if new
+               else f"「{got.word}」早就记着了。" if kept else f"「{got.word}」没记成。", False, True)
+        return True
 
     def _sounds_like(self, text: str) -> Tuple[str, str, str]:
         """他说的名字眼前没有，但有且只有一个读音对得上的：换成那个。返回 (换好的话, 听成的, 正确的)。"""

@@ -379,7 +379,10 @@ Code: `desktop/phonetic.py`, `_sound_hints` in `desktop/deepseek.py`.
 - After 20 quiet seconds, names of people, companies, works and similar words that no dictionary has are picked out of what you **typed** and saved into the same `hotwords`. A word must appear exactly as you typed it. Nothing is learned this way from speech, so a misheard spelling is never taken as correct.
 - Measured (12 made-up names, 3 sentences each, synthetic speech, local recognition): 2 / 36 written correctly before learning, 25 / 36 after; 10 ordinary sentences were left unchanged. Most of the misses are two-character names that sound like an ordinary word ("柚见" and "右键"); those are deliberately not rewritten.
 
-**Adding a batch, topic packs** (`wordbook.py`):
+**Teaching a word** (`spell_word.py`)**, adding a batch, topic packs** (`wordbook.py`):
+- “记住，图鸭是图画的图、鸭子的鸭” (remember, 图鸭 is the 图 of 图画 and the 鸭 of 鸭子): it counts as teaching only if the described characters match the heard name by sound, one by one. Anything else (“记住我每周三不排课”, remember I have no classes on Wednesdays) goes on to the other features unchanged. Radicals, set phrases such as “弓长张” and letters read one by one are understood. All of this runs locally, without the language model.
+- A word is stored at once in one case only: every description is a real word, contains its character, and matches the heard name by sound. Anything less is not stored: the closest spelling goes into the text box of the floating window (the `ask_name` event carries `draft`), to be fixed and confirmed with Return, or by saying “对” (yes).
+- “记住” (remember) is often misheard as “第一种” or “地主”. If the opening sounds like it and a character-by-character spelling really follows, the text box opens too; nothing is stored directly. With new sentences and voices synthesized after the rules were final, 128 clips: 31 stored right at once, 94 opened the text box (50 of them with nothing left to fix), 0 stored wrong, 3 got no reaction.
 - Adding a batch only returns the merged list to the settings page; nothing is stored until Save is pressed. The limit is 500 words.
 - The longer the list, the more often a name happens to sound like a piece of normal speech (“了公众” in “吸引了公众的注意”, drew the public's attention). So a piece is left alone if it already reads as normal speech, or if replacing it would cut a whole word in two (`heard._ordinary`).
 - How the words were chosen: the candidates in `tests/words/candidates.txt` were written from general knowledge, not copied from a word list. `scripts/words_eval.py` synthesizes and recognizes them, and `scripts/words_pick.py` selects. A word is taken only if it is misheard today and comes out right once added; words that changed a correctly heard ordinary word were removed.
@@ -398,6 +401,8 @@ Measured with synthetic voices (voices not used to choose words; words that gain
 | Investing | 30 | 9 | 22 |
 
 Ordinary speech, 1834 clips: the new common names changed 6 (1 better, 4 worse; those 4 were already misheard). All six packs on changed 1 more, neither better nor worse. Commands, 3570 clips: with all six packs on, none changed.
+
+The radical table `assets/radicals.txt` was compiled from Unihan data (see `assets/unicode.LICENSE.txt`).
 
 The Chinese word-frequency list `assets/jieba.dict.utf8` comes from jieba (MIT, see `assets/jieba.LICENSE.txt`). The default speech package does not include it, and homophone correction does not work without it.
 
@@ -753,6 +758,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |
 | `converse.py` | Conversation channel: routing rules, personality and speaking style, preparing reference material, the prompt for organizing memory |
 | `memory.py` | Long-term memory (local JSON) and looking up old conversations |
+| `spell_word.py` | Teach a word by saying it once; ask for typing when it was not heard clearly |
 | `wordbook.py` | Add a batch of words, topic packs |
 | `heard.py` | Misheard names: match by sound, remember after one correction, pick up the accent |
 | `finder.py` | Finding folders / files on disk; how to ask when unsure and how to understand the answer |

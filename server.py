@@ -87,6 +87,7 @@ import memory as longterm
 from memory import SECRET
 import warmcopy
 import where
+import spell_word
 import wordbook
 from media_duck import MediaDucker, NoopAudioDucker
 from settings_store import SettingsError, SettingsStore
@@ -1541,11 +1542,14 @@ class VoiceService:
             self.quiet_turn = False
             return text
         v = self.gate.judge(text)
+        if not v.ok and spell_word.about_words(text, self.settings.get("hotwords")):      # “记住，图鸭是图画的图、鸭子的鸭”“忘掉图鸭”
+            v = attention.Verdict(True, "words", text)
         if not v.ok:
             self.emit("ignored", why=v.why)      # 只说有一句没理，不带内容
             return ""
         self.said_hello = v.why == "hello"
         self.gate.took(v.text, v.sure or v.why == "hello")
+        self.gate.half = self.gate.half or (text if spell_word.half(text) else "")      # 还差一个字没说，下半句也收
         self.quiet_turn = not v.sure and v.why != "answer"      # 没把握：悬浮窗先别出来，真动手了再说
         return v.text
 
@@ -1842,7 +1846,7 @@ class VoiceService:
             # 只说了半句（停顿 0.3 秒就会断句）：等一等下半句再交付；用户还在说就继续等，最多多等 6 秒
             wait_until = min(deadline, time.time() + unfinished_wait(parts[-1]))
             hard_stop = min(deadline, time.time() + 6.0)
-            while looks_unfinished(parts[-1]):
+            while looks_unfinished(parts[-1]) or spell_word.half(" ".join(parts)):
                 now = time.time()
                 if now >= hard_stop or (now >= wait_until and not getattr(self, "user_speaking", False)):
                     break
@@ -2074,7 +2078,8 @@ class VoiceService:
         if action == "learn":
             return self.learn_name(value if isinstance(value, dict) else {})
         if action == "ask_name":      # 名字没听准：让悬浮窗把打字框打开，等他写
-            self.emit("ask_name", heard=str(value or "")[:names.MAX_WORD])
+            v = value if isinstance(value, dict) else {"heard": value}
+            self.emit("ask_name", heard=str(v.get("heard") or "")[:names.MAX_WORD], **({"draft": str(v["draft"] or "")[:names.MAX_WORD]} if "draft" in v else {}))
             return {"ok": True}
         if action == "writing":      # 记事本开着，大脑在替他记：说的都算数
             self.writing = (str(value or "")[:80], time.monotonic())

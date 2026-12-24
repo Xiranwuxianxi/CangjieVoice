@@ -617,6 +617,7 @@ async function setTyping(open, focus = true) {
   await resize();
   if (open && focus) focusInput();
 }
+let drafted = "";      // 替他先写在框里的词，等他改
 function toggleTyping() { return setTyping(!typingOpen, true); }
 
 async function toggleHist() {
@@ -681,7 +682,7 @@ function connect() {
     const e = JSON.parse(m.data);
     switch (e.type) {
       case "state": st = e; if ((e.crew || []).length) renderSteps(); guide(); if (e.speaking) thinkingAgent = ""; break;
-      case "user": took = ended = ""; badge(); showPicks();
+      case "user": took = ended = ""; badge(); showPicks(); if (e.queued && drafted && $("txt").value === drafted) $("txt").value = drafted = "";      // 他用嘴答了；旁边的闲话不算
         caption(e.queued ? "user" : "ignored", e.text);
         if (MAC && e.queued) { working = true; clearTimeout(workTimer); workTimer = setTimeout(() => { working = false; }, 90000); if (e.sure !== false) peek(LINGER); } break;
       case "plan": caption("plan", `准备${e.text}`); if (e.effect) addStep({ text: e.effect, s: 1e9, live: true, hint: true }); if (MAC && (shown || e.effect)) peek(LINGER); break;      // 还没动手：先让他知道要做什么
@@ -707,7 +708,8 @@ function connect() {
         faceLevel = Math.min(e.rms * 9, 1); return;      // 一秒十次，只管圆环的动静：别的都没变，不用重画整块界面
       case "guide_done": page("close_page", "welcome"); caption("tip", "直接说话就行"); present(); break;      // 引导页点了“开始用”：换到这里来
       case "ask_name":      // 名字没听准：打开打字框，请他写一遍
-        caption("tip", `“${e.heard}”准确怎么写？`); $("txt").placeholder = "打在这里，按回车";
+        caption("tip", e.draft === undefined ? `“${e.heard}”准确怎么写？` : e.draft ? "写得对吗？改好按回车" : "是什么词？写好按回车"); $("txt").placeholder = "打在这里，按回车";
+        if (e.draft !== undefined && (!$("txt").value.trim() || $("txt").value === drafted)) $("txt").value = drafted = e.draft;      // 他自己正打着字就不动
         (window.__TAURI__ ? present() : Promise.resolve()).then(() => { holdAt = performance.now() + 60000; setTyping(true); }); break;
       case "quit": quit(); return;      // “把你自己关掉”
     }
