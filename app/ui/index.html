@@ -353,11 +353,12 @@ if (MAC) {
     shown = false; shell("vanish");
   }, 200);
   window.__TAURI__.event.listen("tray", (e) => {
+    if (e.payload === "back") { peek(8000); return; }      // 引导走完或关掉了：小窗回来
     present().then(() => e.payload === "type" && setTyping(true));
-    if (e.payload === "reopen") { guided = false; guide(); }      // 又点了一次图标：没弄好的接着弄
   });
 }
 let working = false;      // 正在办一件事：不收
+if (MAC) $("status").onclick = () => { if (st.state === "setup" || /模型|差“/.test(st.limit || "")) shell("open_page", { name: "welcome" }); };      // 说还差什么的那行字：点一下就到引导
 
 function renderBrainMode() {
   const mode = st.brain_mode === "external" ? "external" : "direct";
@@ -678,13 +679,13 @@ function connect() {
     lostAt = 0;
     const e = JSON.parse(m.data);
     switch (e.type) {
-      case "state": st = e; if ((e.crew || []).length && !coach) renderSteps(); guide(); if (e.speaking) thinkingAgent = ""; break;
+      case "state": st = e; if ((e.crew || []).length) renderSteps(); guide(); if (e.speaking) thinkingAgent = ""; break;
       case "user": took = ended = ""; badge(); showPicks();
         caption(e.queued ? "user" : "ignored", e.text);
         if (MAC && e.queued) { working = true; clearTimeout(workTimer); workTimer = setTimeout(() => { working = false; }, 90000); if (e.sure !== false) peek(LINGER); } break;
       case "plan": caption("plan", `准备${e.text}`); if (e.effect) addStep({ text: e.effect, s: 1e9, live: true, hint: true }); if (MAC && (shown || e.effect)) peek(LINGER); break;      // 还没动手：先让他知道要做什么
       case "outcome": outcome(e); break;
-      case "crew": st = { ...st, crew: e.jobs || [] }; if (!coach) renderSteps(); break;
+      case "crew": st = { ...st, crew: e.jobs || [] }; renderSteps(); break;
       case "step": addStep(e); if (MAC && (shown || !e.live)) peek(LINGER); break;
       case "hold": holding(e.text, Number(e.s) || 0); break;      // 收不回来的操作：倒数，能停
       case "ignored": if (e.why === "unsure") { thinkingAgent = ""; working = false; } break;
@@ -692,18 +693,18 @@ function connect() {
       case "mic_error": caption("agent", e.text); if (MAC) peek(12000); expand(); break;
       case "ptt": if (MAC && e.down) peek(LINGER); break;
       case "delivered": thinkingAgent = e.agent; lastAgent = e.agent; break;
-      case "agent": thinkingAgent = ""; if (steps.length && steps[steps.length - 1].live) steps.pop(); lastAgent = e.agent; caption("agent", e.text, e.agent); working = false; if (coach) coachOn("agent"); if (MAC) peek(LINGER); break;
+      case "agent": thinkingAgent = ""; if (steps.length && steps[steps.length - 1].live) steps.pop(); lastAgent = e.agent; caption("agent", e.text, e.agent); working = false; if (MAC) peek(LINGER); break;
       case "latency": took = `${Number(e.s).toFixed(1)} 秒`; badge(); $("badge").title = "你说完到 agent 开口（含 agent 思考）"; break;
       case "interrupted": took = "你插话了"; ended = ""; badge(); break;
       case "echo": break;
-      case "history": if (!coach && (e.items || []).length) { try { localStorage.setItem(COACH, "1"); } catch (_) {} } hist = { session_id: e.session_id, file_md: e.file_md, items: e.items || [] }; renderHist(); break;
+      case "history": hist = { session_id: e.session_id, file_md: e.file_md, items: e.items || [] }; renderHist(); break;
       case "history_item":
         if (e.item && e.item.session_id === hist.session_id) { hist.items.push(e.item); if (hist.items.length > 300) hist.items.shift(); }
         else if (e.item) { hist = { ...hist, session_id: e.item.session_id, items: [e.item] }; }
         renderHist(); break;
       case "level": if (st.state === "listening")
         faceLevel = Math.min(e.rms * 9, 1); return;      // 一秒十次，只管圆环的动静：别的都没变，不用重画整块界面
-      case "guide_done": if (MAC) shell("close_page", { name: "welcome" }); localStorage.getItem(COACH) ? (caption("tip", "直接说话就行"), present()) : coachStart(); break;      // 引导页点了“开始用”：换到这里来
+      case "guide_done": if (MAC) shell("close_page", { name: "welcome" }); caption("tip", "直接说话就行"); present(); break;      // 引导页点了“开始用”：换到这里来
       case "ask_name":      // 名字没听准：打开打字框，请他写一遍
         caption("tip", `“${e.heard}”准确怎么写？`); $("txt").placeholder = "打在这里，按回车";
         (window.__TAURI__ ? present() : Promise.resolve()).then(() => { holdAt = performance.now() + 60000; setTyping(true); }); break;
@@ -780,22 +781,6 @@ function outcome(e) {
   if (e.kind === "stopped") caption("tip", `停下了，${e.note}`);
   else if (e.note) addStep({ text: e.note, s: 1e9 });
   if (e.choices && e.choices.length) { if (MAC) peek(20000); holdAt = performance.now() + 20000; expand(); }      // 要他选的：摆出来等一会儿
-  if (coach) coachOn("outcome", e.kind);
-}
-
-// ---------- 第一次用：先听见一句，再做成一件 ----------
-let coach = 0;
-const COACH = "agentvoice.coached.v1";
-function coachStart() { coach = 1; steps = []; caption("tip", "先试一句：对电脑说“你好”"); $("steps").innerHTML = "<li>1　让它听见你</li><li>2　让它做成一件事</li>"; holdAt = performance.now() + 90000; present(); holdAt = performance.now() + 90000; }
-function coachEnd() { coach = 0; try { localStorage.setItem(COACH, "1"); } catch (_) {} }
-function coachOn(what, v) {
-  if (coach === 1 && what === "agent") {
-    coach = 2;
-    setTimeout(() => { if (coach !== 2) return; caption("tip", "听见了。现在说：“打开计算器”"); showPicks([{ label: "打开计算器", say: "打开计算器" }]); holdAt = performance.now() + 90000; }, 2200);
-  } else if (coach === 2 && what === "outcome" && v === "done") {
-    coachEnd();
-    setTimeout(() => { caption("tip", "成了，就这样用。想做什么直接说"); holdAt = performance.now() + 8000; }, 2600);
-  }
 }
 
 $("mute").onclick = toggleMute;

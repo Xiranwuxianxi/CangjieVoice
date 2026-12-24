@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::{channel, Sender};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::{ActivationPolicy, App, AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
+use tauri::{ActivationPolicy, App, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 /// 按下到松开不到这么久，算点了一下（开 / 关收音）；更久算按住说话
@@ -59,14 +59,30 @@ fn post(action: &'static str, value: &'static str) {
     }
 }
 
+/// 问语音服务一件事；没起来、没答上来就是 None
+fn ask(path: &str, wait: u64) -> Option<serde_json::Value> {
+    let mut s = TcpStream::connect_timeout(&super::addr(), Duration::from_millis(500)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(wait))).ok()?;
+    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", super::PORT).ok()?;
+    let mut got = String::new();
+    s.read_to_string(&mut got).ok()?;
+    serde_json::from_str(got.split_once("\r\n\r\n")?.1).ok()
+}
+
 fn ns_window(window: &WebviewWindow) -> Option<&AnyObject> {
     // SAFETY: tauri 给的是本进程自己的 NSWindow，窗口活着它就活着；下面都在主线程用
     window.ns_window().ok().and_then(|p| unsafe { p.cast::<AnyObject>().as_ref() })
 }
 
+/// 引导开着、还没弄好：小窗先不出来。一个灰白的小圆球摆在旁边，没人知道那是什么
+static QUIET: AtomicBool = AtomicBool::new(false);
+
 /// 出现，但不抢键盘焦点
 #[tauri::command]
 pub fn appear(window: WebviewWindow) {
+    if QUIET.load(Ordering::SeqCst) && window.label() == "main" {
+        return;
+    }
     if let Some(w) = ns_window(&window) {
         // SAFETY: 主线程上对自己的窗口发普通消息
         let _: () = unsafe { msg_send![w, orderFrontRegardless] };
@@ -232,7 +248,11 @@ fn show_page(app: &AppHandle, name: &str) -> Result<(), String> {
         _ => return Err("没有这个页面".into()),
     };
     if let Some(win) = app.get_webview_window(name) {
+        let _ = win.unminimize();
         let _ = win.show();
+        if name == "welcome" {
+            raise(&win);
+        }
         return win.set_focus().map_err(|e| e.to_string());
     }
     let url = format!("http://127.0.0.1:{}/{}", super::PORT, name).parse().map_err(|_| "地址不对")?;
@@ -242,7 +262,97 @@ fn show_page(app: &AppHandle, name: &str) -> Result<(), String> {
         .center()
         .build()
         .map_err(|e| e.to_string())?;
+    if name == "welcome" {
+        raise(&win);
+    }
     win.set_focus().map_err(|e| e.to_string())
+}
+
+/// 叫到最前面，不动键盘焦点。系统设置在前面时，macOS 14 起不一定肯让出焦点，这样叫也看得见
+fn raise(win: &WebviewWindow) {
+    let w = win.clone();
+    let _ = win.run_on_main_thread(move || appear(w));
+}
+
+/// 开权限的时候：引导靠到屏幕右边、收窄一点、一直在最上面，中间让给系统设置和系统的弹窗。开完了放回中间
+fn aside(win: &WebviewWindow, on: bool) {
+    let _ = win.set_always_on_top(on);
+    let _ = win.set_visible_on_all_workspaces(on); // 系统设置可能开在别的桌面上
+    if !on {
+        let _ = win.set_size(LogicalSize::new(640.0, 720.0));
+        let _ = win.center();
+        return;
+    }
+    let Ok(Some(m)) = win.current_monitor() else { return };
+    let (k, a) = (m.scale_factor(), m.work_area());
+    let (wide, high) = (f64::from(a.size.width) / k, f64::from(a.size.height) / k);
+    let w = ((wide - 730.0) / 2.0).clamp(400.0, 640.0); // 系统设置大约 715 宽
+    let _ = win.set_size(LogicalSize::new(w, (high - 48.0).min(720.0)));
+    let _ = win.set_position(PhysicalPosition::new(a.position.x + ((wide - w - 8.0) * k) as i32, a.position.y + (12.0 * k) as i32));
+}
+
+/// 小窗先收着（on）/ 可以出来了
+fn quiet(app: &AppHandle, on: bool) {
+    if QUIET.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    let Some(w) = app.get_webview_window("main") else { return };
+    let _ = app.run_on_main_thread(move || {
+        if on {
+            vanish(w);
+        } else {
+            appear(w.clone());
+            let _ = w.emit("tray", "back");
+        }
+    });
+}
+
+/// 引导开着的时候，隔一会儿问一次语音服务该怎么摆。不靠网页来叫：收着的、被盖住的网页，系统会让它慢下来甚至停住
+fn watch_guide(app: &AppHandle) {
+    let (mut on, mut top, mut had, mut front, mut over) = (false, false, false, 0, 0);
+    loop {
+        std::thread::sleep(Duration::from_millis(600));
+        let win = app.get_webview_window("welcome");
+        if win.is_none() {
+            quiet(app, false); // 提前关了引导：小窗得在，不然屏幕上什么都没有
+            (top, had) = (false, false);
+            if !on {
+                continue;
+            }
+        }
+        let Some(r) = ask("/api/setup/window", 5) else { continue };
+        let yes = |k: &str| r[k].as_bool().unwrap_or(false);
+        let count = |k: &str| r[k].as_u64().unwrap_or(0);
+        on = yes("on");
+        let ended = had && count("over") > over;
+        over = count("over");
+        if let (true, Some(w)) = (ended, &win) {
+            let _ = w.close();
+            quiet(app, false);
+            continue;
+        }
+        if count("front") != front {
+            front = count("front");
+            match &win {
+                Some(w) if front > 0 => {
+                    let _ = w.unminimize();
+                    raise(w);
+                }
+                None if front > 0 => drop(show_page(app, "welcome")),
+                _ => {}
+            }
+        }
+        let Some(w) = app.get_webview_window("welcome") else { continue };
+        had = true;
+        if yes("top") != top {
+            top = !top;
+            aside(&w, top);
+            if !top {
+                let _ = show_page(app, "welcome"); // 开完了：这时才把键盘也交给它，只这一次
+            }
+        }
+        quiet(app, yes("left"));
+    }
 }
 
 #[tauri::command]
@@ -252,12 +362,19 @@ pub fn close_page(app: AppHandle, name: String) {
     }
 }
 
-/// 程序开着时又点了一次它的图标：把小窗叫出来，不然看着像没反应
+/// 程序开着时又点了一次它的图标：把小窗叫出来，不然看着像没反应。引导开着、或者还没弄好，就把引导叫到前面
 pub fn reopen(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+    if let Some(w) = app.get_webview_window("main").filter(|_| !QUIET.load(Ordering::SeqCst)) {
         appear(w.clone());
         let _ = w.emit("tray", "reopen");
     }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let left = || ask("/api/setup", 10).is_some_and(|r| r["done"] == false || r["again"] == true);
+        if app.get_webview_window("welcome").is_some() || left() {
+            let _ = show_page(&app, "welcome");
+        }
+    });
 }
 
 /// 键盘快捷键：复制粘贴照旧；⌘W、⌘Q 只关眼前这个页面。真要退出在菜单栏图标里，免得在引导页按一下整个就没了
@@ -352,19 +469,20 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
                 });
             }
             "quit" => app.exit(0),
-            id @ ("show" | "type") => {
+            "show" => reopen(app),
+            "type" => {
                 if let Some(w) = app.get_webview_window("main") {
                     appear(w.clone());
-                    if id == "type" {
-                        let _ = w.set_focus();
-                    }
-                    let _ = w.emit("tray", id.to_string());
+                    let _ = w.set_focus();
+                    let _ = w.emit("tray", "type");
                 }
             }
             _ => {}
         })
         .build(app)?;
     app.manage(Tray { icon, listen, muted: Mutex::new(None) });
+    let handle = app.handle().clone();
+    std::thread::spawn(move || watch_guide(&handle));
 
     // 点一下：开 / 关收音。按住：说一句，松开就办（收音关着也行）
     let key = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);

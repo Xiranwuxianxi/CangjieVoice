@@ -9,6 +9,7 @@ import base64
 import hashlib
 import http.client
 import json
+import math
 import os
 import random
 import re
@@ -140,7 +141,10 @@ _ASK_FRESH = """import ctypes
 f = lambda lib, name: getattr(ctypes.CDLL('/System/Library/Frameworks/%s.framework/%s' % (lib, lib)), name)
 a, s = f('ApplicationServices', 'AXIsProcessTrusted'), f('CoreGraphics', 'CGPreflightScreenCaptureAccess')
 a.restype = s.restype = ctypes.c_bool
-print(int(a()), int(s()))"""
+v, o, p = ctypes.CDLL('/System/Library/Frameworks/AVFoundation.framework/AVFoundation'), ctypes.CDLL('/usr/lib/libobjc.A.dylib'), ctypes.c_void_p
+o.objc_getClass.restype = o.sel_registerName.restype = p
+m = ctypes.CFUNCTYPE(ctypes.c_long, p, p, p)(('objc_msgSend', o))(o.objc_getClass(b'AVCaptureDevice'), o.sel_registerName(b'authorizationStatusForMediaType:'), p.in_dll(v, 'AVMediaTypeAudio'))
+print(int(a()), int(s()), int(m == 3))"""
 
 
 def app_path() -> Optional[Path]:
@@ -151,8 +155,8 @@ def app_path() -> Optional[Path]:
 def fresh() -> Dict[str, bool]:
     """另起一个小进程去问系统。已经在跑的进程会一直记着刚打开时的答案，用户后来开了开关它也不知道。"""
     try:
-        a, s = subprocess.run([sys.executable, "-S", "-c", _ASK_FRESH], capture_output=True, text=True, timeout=5).stdout.split()
-        return {"ax": a == "1", "screen": s == "1"}
+        a, s, m = subprocess.run([sys.executable, "-S", "-c", _ASK_FRESH], capture_output=True, text=True, timeout=5).stdout.split()
+        return {"ax": a == "1", "screen": s == "1", "mic": m == "1"}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
 
@@ -204,12 +208,21 @@ def permissions(ask: str = "") -> Dict[str, bool]:
     return out
 
 
-def _mic(ask: bool) -> bool:
+def _mic_state() -> int:
+    """0 还没问过，2 不允许，3 允许；-1 查不出来。"""
     try:
         import objc
         ns: Dict[str, Any] = {}
         objc.loadBundle("AVFoundation", ns, "/System/Library/Frameworks/AVFoundation.framework")
-        state = int(ns["AVCaptureDevice"].authorizationStatusForMediaType_("soun"))
+        return int(ns["AVCaptureDevice"].authorizationStatusForMediaType_("soun"))
+    except Exception as e:  # noqa: BLE001
+        print(f"查麦克风权限失败：{e!r}", flush=True)
+        return -1
+
+
+def _mic(ask: bool) -> bool:
+    try:
+        state = _mic_state()
         if ask and state == 0:            # 还没问过：打开一下麦克风，系统就会弹窗问
             import sounddevice as sd
             with sd.InputStream(samplerate=16000, channels=1):
@@ -226,6 +239,143 @@ PANES = {"mic": "Privacy_Microphone", "ax": "Privacy_Accessibility", "screen": "
 def open_pane(which: str) -> None:
     if sys.platform == "darwin" and which in PANES:
         subprocess.run(["/usr/bin/open", f"x-apple.systempreferences:com.apple.preference.security?{PANES[which]}"], check=False, timeout=10)
+
+
+def ask_for(which: str) -> Dict[str, bool]:
+    """要一个权限：先清掉不算数的旧开关，再请系统弹窗，还没有就打开系统设置的那一页。"""
+    if which in ("ax", "screen") and not permissions().get(which) and fresh().get(which) is False:
+        forget_old(which)
+    popup = which == "mic" and _mic_state() == 0      # 还没问过：系统自己会弹窗，这时别再开系统设置去挡着
+    got = permissions(which)
+    if not got.get(which) and not popup:
+        open_pane(which)
+    return got
+
+
+ORDER = ("mic", "ax", "screen")
+_linking: set = set()      # 正在接模型的那几次：这时重开，刚贴的密钥就白贴了
+
+
+def _lack() -> tuple:
+    """(还没开的, 开了但要重开一次才生效的)"""
+    perm = permissions()
+    off = [k for k in ORDER if perm.get(k) is False]
+    now = fresh() if off else {}
+    return [k for k in off if not now.get(k)], [k for k in off if now.get(k)]
+
+
+def _mark(step: str) -> None:
+    """在记号里写下走到哪一步：系统自己把软件退出再打开、模型下好后服务重来一遍，都能接着走。"""
+    try:
+        if step or _going().exists():
+            _going().write_text(step, "utf-8")
+    except OSError:
+        pass
+
+
+class Flow:
+    """一口气开完三个权限：开好一个就把引导叫到前面，接着要下一个，都开了自己重开。
+    由服务来盯：引导页被系统设置盖住时会慢下来，靠不住。窗口由悬浮窗那边（mac.rs）隔一会儿来问一次 window()。"""
+
+    TICK, LEAVE = 1.2, 2.0      # 打上勾给人看多久；说了“要重开”再等多久
+
+    def __init__(self, clock=time.monotonic, watch: bool = True):
+        self.clock, self.watch = clock, watch
+        self.on, self.step, self.at, self.due = False, "", 0.0, 0.0
+        self.pin = ""                   # 没走一口气，只单独点了某一个“去允许”
+        self.trying = False             # 引导页正带着他试：别让他刚打开的窗口把引导盖住
+        self.front = self.over = 0      # 该把引导叫到前面、该收起引导：各数到第几次了
+        self._lock, self._watching = threading.RLock(), False
+
+    def view(self) -> Dict[str, Any]:
+        return {"on": self.on, "step": self.step if self.on else "", "since": round(self.clock() - self.at, 1) if self.on else 0}
+
+    def start(self, kept: str = "") -> bool:
+        """kept：重开之前就在等的那一步，已经要过了，不再弹一遍。"""
+        if app_path() is None:
+            return False
+        with self._lock:
+            if self.on and self.due == math.inf:      # 已经在重开了
+                return True
+            self.on, self.pin, self.due = True, "", 0.0
+            self._next(kept)
+            if self.on and self.watch and not self._watching:
+                self._watching = True
+                threading.Thread(target=self._run, name="setup-flow", daemon=True).start()
+        return True
+
+    def stop(self) -> None:
+        self.on, self.pin, self.step = False, "", ""
+        _mark("")
+
+    def finish(self) -> None:
+        """点了“开始用”：收起引导，换小窗出来。"""
+        self.stop()
+        self.trying = False
+        going(False)
+        self.over += 1
+
+    def resume(self) -> None:
+        try:
+            step, old = _going().read_text("utf-8"), time.time() - _going().stat().st_mtime
+        except (OSError, ValueError):
+            return
+        if step and old < 1800:
+            self.start(step)
+
+    def _next(self, kept: str = "") -> None:
+        left, late = _lack()
+        if not self.on:      # 问系统的工夫里点了“以后再说”
+            return
+        self.step, self.at = left[0] if left else "restart" if late else "", self.clock()
+        if not self.step:
+            return self.stop()
+        _mark(self.step)
+        if self.step == "restart":
+            self.front += 1
+            self.due = self.clock() + self.LEAVE
+        elif self.step != kept:
+            ask_for(self.step)
+
+    def tick(self) -> None:
+        if not self.on:
+            return
+        if not self.due:
+            if self.step not in _lack()[0]:
+                self.front += 1
+                self.due = self.clock() + self.TICK
+        elif self.clock() >= self.due:
+            if self.step != "restart":
+                self.due = 0.0
+                self._next()
+            elif not _linking:
+                self.due = math.inf
+                _mark("")      # 重开回来只开引导，不再接着要、更不会又重开一次
+                if not restart():
+                    self.stop()
+
+    def _run(self) -> None:
+        while True:
+            time.sleep(0.6)
+            with self._lock:
+                if not self.on:
+                    self._watching = False
+                    return
+                try:
+                    self.tick()
+                except Exception as e:  # noqa: BLE001 一次没查成，下次再查
+                    print(f"盯权限出错：{e!r}", flush=True)
+
+    def window(self, store, models: Optional[Models] = None) -> Dict[str, Any]:
+        """引导窗口现在该怎么摆：要不要叫到前面、要不要一直在最上面，还差不差东西（差着，小窗就先不出来）。"""
+        if self.pin and self.pin not in _lack()[0]:
+            self.pin = ""
+            self.front += 1
+        return {"on": self.on, "front": self.front, "over": self.over, "top": bool(self.on or self.pin or self.trying),
+                "left": not _done(store, models, permissions())}
+
+
+FLOW = Flow()
 
 
 # ---------------------------------------------------------------- 接模型：选一家、贴密钥，型号自己挑
@@ -380,16 +530,24 @@ def connect(store, preset: str, key: str, base_url: str = "", model: str = "", t
 
 # ---------------------------------------------------------------- 合起来
 
+def _key(ep: Dict[str, Any]) -> bool:
+    return bool(ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none"))
+
+
+def _done(store, models: Optional[Models], perm: Dict[str, bool]) -> bool:
+    return bool((models is None or models.ready()) and _key(store.endpoint_for("chat")) and all(perm.values()))
+
+
 def status(store, models: Optional[Models] = None) -> Dict[str, Any]:
     ep = store.endpoint_for("chat")
     perm = permissions()
-    now = fresh() if not all(perm.get(k, True) for k in ("ax", "screen")) else {}
+    now = fresh() if not all(perm.values()) else {}
     late = [k for k in now if now[k] and not perm.get(k)]      # 开关已经开了，重开一次才生效
     m = models.status() if models is not None else {"ready": True}
-    key = bool(ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none"))
+    key = _key(ep)
     return {"models": m, "permissions": perm, "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
             "presets": {k: {"label": v["label"], "needs_url": not v["base_url"], "no_key": v["auth"] == "none"} for k, v in settings_store.PROVIDER_PRESETS.items()},
-            "again": _going().exists(),
+            "again": _going().exists(), "flow": FLOW.view(),
             "done": bool(m["ready"] and key and all(perm.values()))}
 
 
@@ -402,22 +560,32 @@ def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[st
         return {"ok": True}
     if what == "permission":
         which = str(body.get("which") or "")
-        if which in ("ax", "screen") and not permissions().get(which) and fresh().get(which) is False:
-            forget_old(which)
-        got = permissions(which)
-        if not got.get(which):
-            open_pane(which)
+        got = ask_for(which)
+        if which in ORDER and not got.get(which) and app_path() is not None:
+            FLOW.pin = which
         return {"ok": True, "permissions": got}
+    if what == "trying":
+        FLOW.trying = app_path() is not None and body.get("on") is True
+        return {"ok": True}
+    if what == "flow":
+        if body.get("on") is False:
+            FLOW.stop()
+            return {"ok": True, "flow": FLOW.view()}
+        return {"ok": FLOW.start(), "flow": FLOW.view()}
     if what == "restart":
-        return {"ok": restart()}
+        return {"ok": False, "error": "正在接模型，接好再重开"} if _linking else {"ok": restart()}
     if what == "download" and models is not None:
         models.start()
         return {"ok": True}
     if what == "connect":
+        me = object()
+        _linking.add(me)
         try:
             return connect(store, str(body.get("preset") or ""), str(body.get("api_key") or ""), str(body.get("base_url") or ""), str(body.get("model") or ""))
         except settings_store.SettingsError as e:
             return {"ok": False, "error": str(e)}
+        finally:
+            _linking.discard(me)
     return {"ok": False, "error": "unknown action"}
 
 
@@ -446,6 +614,7 @@ def wait_for_models(port: int, store, make_handler, server_cls) -> bool:
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     models.start()
     greet(port, store, models)
+    FLOW.resume()
     while not models.ready() or models.busy:
         time.sleep(0.5)
     srv.shutdown()

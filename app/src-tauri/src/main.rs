@@ -21,7 +21,9 @@ mod glass_linux;
 #[cfg(windows)]
 mod glass_win;
 
-use tauri::{Manager, RunEvent, WebviewWindow};
+#[cfg(not(target_os = "macos"))]
+use tauri::Manager;
+use tauri::{RunEvent, WebviewWindow};
 
 const PORT: u16 = 8765;
 #[cfg(windows)]
@@ -377,6 +379,9 @@ fn main() {
     let app = tauri::Builder::default()
         // 全机只跑一份：再次启动时只把已有窗口调到前面
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            #[cfg(target_os = "macos")]
+            mac::reopen(app);
+            #[cfg(not(target_os = "macos"))]
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();

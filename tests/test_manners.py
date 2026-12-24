@@ -283,11 +283,12 @@ globalThis.fetch = async () => { REPLY };
 
 
 class FirstUse(unittest.TestCase):
-    def test_hear_once_then_do_one_thing(self):
+    def test_the_guide_already_had_him_try(self):
+        """带着试一遍是引导页的事（见 test_guide_page）：走完回到小窗，不再从头教一次。"""
         html = (ROOT / "app" / "ui" / "index.html").read_text("utf-8")
-        tour = html[html.index("function coachStart()"):html.index("const TYPE_HINT")] if html.index("function coachStart()") < html.index("const TYPE_HINT") else html[html.index("function coachStart()"):html.index('$("mute").onclick')]
-        self.assertLess(tour.index("你好"), tour.index("打开计算器"))
-        self.assertIn('what === "outcome" && v === "done"', tour)      # 真做成了才算走完
+        done = html[html.index('case "guide_done"'):].split("break;")[0]
+        self.assertIn("直接说话就行", done)
+        self.assertNotIn("coach", html)
 
 
 if __name__ == "__main__":

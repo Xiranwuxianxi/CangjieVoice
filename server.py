@@ -2284,11 +2284,14 @@ def make_handler(svc: VoiceService):
             if path == "/api/update":
                 return self._json(svc.updater.status() if getattr(svc, "updater", None) else {"can": False})
             if path in ("/welcome", "/welcome.html"):
+                first_run.FLOW.trying = False      # 重新打开：从头来，不接着上回试到一半的
                 return self._ui("welcome.html")
             if not self._settings_allowed():
                 return self._json({"error": "forbidden"}, 403)
             if path == "/api/setup":
                 return self._json(first_run.status(svc.settings, getattr(svc, "models", None)))
+            if path == "/api/setup/window":
+                return self._json(first_run.FLOW.window(svc.settings, getattr(svc, "models", None)))
             if getattr(svc, "starting", False) and path not in ("/state", "/events"):
                 return self._json({"error": "语音模型还没下好"}, 503)
             if path.startswith("/api/settings"):
@@ -2340,7 +2343,7 @@ def make_handler(svc: VoiceService):
             if path == "/api/setup":
                 if body.get("action") == "finish" and not getattr(svc, "starting", False):      # 引导页上点了“开始用”
                     was = svc.muted
-                    first_run.going(False)
+                    first_run.FLOW.finish()
                     svc.control("unmute")
                     svc.emit("guide_done")
                     if was and svc.voice is not None and svc.player is not None:
@@ -2512,6 +2515,7 @@ def main():
     print(f"对话记录：{svc.history.file_path('md') or '只留在内存（--no-history）'}", flush=True)
     print(f"配置后台：http://127.0.0.1:{a.port}/settings（配置文件 {svc.settings.path or '仅内存'}）", flush=True)
     first_run.greet(a.port, svc.settings)
+    threading.Thread(target=first_run.FLOW.resume, name="setup-resume", daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
