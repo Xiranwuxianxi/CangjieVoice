@@ -203,7 +203,7 @@ Does it keep mishearing a name or a technical term? It learns:
 - It only sees the main display, not additional monitors.
 - The floating window doesn't appear in your screenshots or screen recordings. This is deliberate: otherwise it would block the model's view.
 
-Resource use: about 1.1 GB of memory for the voice service and 230 MB for the floating window. CPU use is close to 0 when nobody is speaking (measured on an i5-13500H with 16 GB of memory).
+Resource use: about 1.1 GB of memory for the voice service and 230 MB for the floating window. CPU use is close to 0 when nobody is speaking (older version, measured on an i5-13500H with 16 GB of memory). The current version runs the same models differently, with identical text output: on a 4-core Windows cloud machine, recognition and speech together went from 877 MB to 604 MB, one sentence from 170 ms to 87 ms, and CPU time to about a fifth.
 
 ## Can I connect it to Claude Code or Codex?
 
