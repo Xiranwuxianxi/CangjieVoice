@@ -775,6 +775,12 @@ class KeepAliveTransport:
         self.release(key, conn, True)
         return True
 
+    def _spare_line(self, url: str) -> None:
+        try:
+            self.warm(url)
+        except Exception:  # noqa: BLE001 —— 备用的连不上不要紧，用的时候照常新建
+            pass
+
     def close(self) -> None:
         with self._lock:
             for pool in self._idle.values():
@@ -792,6 +798,8 @@ class KeepAliveTransport:
         hdrs = dict(headers)
         hdrs.setdefault("Connection", "keep-alive")
         waits = self._waits(key, timeout)
+        if self.eager:      # 画面一变就断开重问、慢了就补问：手边总备着一条连好的，省掉重新握手的将近半秒
+            threading.Timer(0.02, self._spare_line, (url,)).start()
         race = _Race(time.monotonic(), self._aborts, sum(waits))
         lead, other, main = self._bodies(body)
         sent: List[bytes] = []

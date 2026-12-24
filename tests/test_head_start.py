@@ -138,6 +138,21 @@ class StalledConnectionTests(unittest.TestCase):
             self.assertEqual(self.t.waiting_s(), 0.0)
             self.assertLess(self.t._waits(next(iter(self.t._took)), 60)[0], 0.5)
 
+    def test_watching_jobs_keep_a_line_ready(self):
+        """真实出过的错：盯弹窗时断开重问，每次都要重新连网，白等将近半秒。平时的活不多连。"""
+        for eager in (False, True):
+            t = deepseek.KeepAliveTransport()
+            t.eager = eager
+            with Stalling(9) as s:      # 问了，对面一直不回
+                th = threading.Thread(target=lambda: self.assertRaises(Exception, t.post, s.url, b"{}", {}, 5.0), daemon=True)
+                th.start()
+                time.sleep(0.4)
+                ready = sum(len(v) for v in t._idle.values())
+                t.abort()
+                th.join(3.0)
+                self.assertEqual(ready, int(eager))
+            t.close()
+
     def test_watching_jobs_ask_again_sooner(self):
         """盯着画面的长活：弹出来的东西几秒就没，对面慢一点点就多问一份；平时的活不变。"""
         key = ("https", "x", 443)
