@@ -255,6 +255,7 @@ class Coder:
         if not cli:
             return "这台电脑没装 Claude Code，我自己写不了整段代码。"
         self._cli = cli
+        resumed = bool(job.session)      # 先记下：一启动，后台那条线程就会把会话号填进去
         with self._lock:
             if self.now is not None:
                 if len(self.queue) >= 3:
@@ -262,10 +263,10 @@ class Coder:
                 self.queue.append(job)
                 return "记下了，手上这个写完接着弄。"
             self._start(job)
-        if job.new and not job.session:
+        if job.new and not resumed:
             where = f"在 {job.folder.drive[0]} 盘的{job.folder.name}里" if job.folder.parent == Path(job.folder.anchor) else "在后台"
             return f"好，我{where}写，" + ("VS Code 里能看着，" if job.editor else "") + "咱们接着聊。"
-        return "好，接着改，你先忙别的。" if job.session else f"好，我在后台{'写' if job.new else '改'}，咱们接着聊。"
+        return "好，接着改，你先忙别的。" if resumed else f"好，我在后台{'写' if job.new else '改'}，咱们接着聊。"
 
     def _start(self, job: Job) -> None:
         job.state, job.started, self.now = "running", self.clock(), job
