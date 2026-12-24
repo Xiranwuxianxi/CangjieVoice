@@ -484,13 +484,13 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         url = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
         film = clip_part(req.clip) if clips and req.clip else None
         if film:
-            text += "\n\n（附的视频是上一步之后屏幕上变过的样子，已经过去了，用来判断那一步做成没有；最后那张截图才是现在，坐标只按截图来）"
+            text += "\n\n（附的视频是上一步之后屏幕上变过的样子，已经过去了，用来判断那一步做成没有；最后那张截图才是现在，坐标只按截图来。视频看过就行，别描述它，第一个字就写命令）"
         few = []
         if req.long and req.clip and not film:      # 这个型号不收视频：挑最后三张小图
             from .backends.base import encode_jpeg_rgb
             few = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(s).decode("ascii")}} for s in (encode_jpeg_rgb(v, 50) for v in req.clip[-3:]) if s]
             if few:
-                text += "\n\n（前面几张小图是你上次看完以后屏幕上连着发生的，已经过去了；最后那张大的才是现在，坐标只按它来）"
+                text += "\n\n（前面几张小图是你上次看完以后屏幕上连着发生的，已经过去了；最后那张大的才是现在，坐标只按它来。看过就行，别描述，第一个字就写命令）"
         content: Union[str, List[dict]] = [{"type": "text", "text": text}, *([film] if film else few), {"type": "image_url", "image_url": {"url": url}}]
     else:
         content = text
@@ -568,6 +568,7 @@ IDLE_TRUST_S = 300.0  # 实测闲置 400 秒仍能用；旧连接上首字约 0.
 FAST_HOST_S = 3.0
 WAITS_FAST = (2.2, 6.0, 14.0)
 HEDGE_MIN_S = 1.5
+EAGER_MIN_S = 1.2          # 盯着画面的长活：弹出来的东西几秒就没，慢一点点就多问一份
 JAMMED_S = 120.0
 WAIT_NEW = 2.0            # 云上的服务，头一次用
 WAIT_UNKNOWN = 8.0        # 本机的大模型头一次用（载入要时间），或者本来就慢的
@@ -595,6 +596,7 @@ class KeepAliveTransport:
         self._took: Dict[Tuple[str, str, int], List[float]] = {}  # 各服务最近几次多久开始回应
         self._waiting: Dict[object, Tuple[float, http.client.HTTPConnection]] = {}  # 发出去了、还没等到回应的
         self._aborts = 0
+        self.eager = False     # 手上是盯着画面的长活
         self.spare: Dict[str, str] = {}      # 型号 → 卡住时换谁来答（同一家、同一把密钥）。常常是那个型号自己的机器堵了，换条连接也没用
         self._jammed: Dict[str, float] = {}  # 刚才卡住、是备用的先答上来的型号：接下来一会儿直接先问备用的
 
@@ -621,7 +623,7 @@ class KeepAliveTransport:
         usual = took[len(took) // 2] if took else 0.0
         if took and usual <= FAST_HOST_S:
             a, b, c = WAITS_FAST
-            first = min(a, max(HEDGE_MIN_S, 2 * usual))
+            first = min(a, max(EAGER_MIN_S, 1.35 * usual) if self.eager else max(HEDGE_MIN_S, 2 * usual))
             return tuple(min(w, timeout) for w in (first, min(b, 1.5 * first), c))
         local = re.match(r"localhost$|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|::1$|.*\.local$", key[1])
         first = max(WAIT_UNKNOWN, 3 * usual) if took or local else min(WAIT_NEW, WAIT_UNKNOWN)
@@ -776,7 +778,8 @@ class KeepAliveTransport:
             for n, wait in enumerate(waits):
                 if n:
                     self.stalls += 1
-                    self._drop_idle(key)      # 换过网络时，池里别的旧连接多半也坏了
+                    if n > 1 or not self.eager:
+                        self._drop_idle(key)      # 换过网络时，池里别的旧连接多半也坏了
                 race.left += 1
                 sent.append(other if n % 2 else lead)
                 threading.Thread(target=self._try, args=(race, key, path, sent[-1], hdrs), name="model-ask", daemon=True).start()
@@ -993,6 +996,8 @@ class DeepSeekFlashPlanner:
         payload = self.build_payload(req)
         timing = PlanTiming(model=self.config.model, kind="screen" if self.config.vision and req.vision is not False else "words")
         self.last_payload = payload
+        if hasattr(self.transport, "eager"):
+            self.transport.eager = bool(req.long)
         return PlanStream(self._run(payload, timing), timing)
 
     def point(self, pixels: np.ndarray, name: str) -> Optional[Tuple[float, float]]:

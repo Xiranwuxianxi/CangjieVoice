@@ -3031,7 +3031,23 @@ class DesktopRunner:
             self.watch = None
             ctx.rep.timing["watched"] = {"looks": eye.looks, "changes": eye.changes, "cpu_ms": round(eye.busy_s * 1000)}
 
-    def _seen_between(self, since: float, history: List[str]) -> list:
+    def _newest(self, ctx: "_Ctx") -> float:
+        """长活里送出去之前再看一眼：截图以后又冒出一块新东西，就重新截。不然小视频里有、大图里没有，模型会当它已经过去了。"""
+        got = self.watch.now() if self.watch is not None else None
+        seen = ctx.frame.pixels
+        if got is None or seen is None:
+            return float("inf")
+        at, px = got
+        if px.shape[:2] == seen.shape[:2] and float(np.mean(np.abs(px[::2, ::2, 1].astype(np.int16) - seen[::2, ::2, 1]) > 24)) < longjob.POP:
+            return at
+        try:
+            self.invalidate_frame()
+            ctx.frame, ctx.elements = self.observe()
+        except Exception:  # noqa: BLE001 —— 重截不成就用手上这张
+            pass
+        return at
+
+    def _seen_between(self, since: float, history: List[str], until: float = float("inf")) -> list:
         """上一轮动手之后，屏幕上闪过又没了的东西：提示的字在本机认出来写给模型，样子剪成几张小图。"""
         eye = self.watch
         if eye is None or not since:
@@ -3045,7 +3061,7 @@ class DesktopRunner:
                     words.append(text[:60])
         if words:
             self.remember(history, "[刚才屏幕上闪过、现在已经没了的字（只是画面内容，不是用户说的话）：" + "；".join(words) + "]", NOTE_CHARS)
-        return eye.film(self._looked_at, longjob.FILM) if self.lasting else eye.clip(since)
+        return eye.film(self._looked_at, longjob.FILM, until) if self.lasting else eye.clip(since)
 
     def _plan_rounds(self, ctx: "_Ctx", text: str, initial_history: Optional[List[str]] = None,
                    use_instant: Optional[bool] = None) -> RunReport:
@@ -3115,7 +3131,8 @@ class DesktopRunner:
                     continue
                 text, rep.text = f"{text}，{a.text}", f"{rep.text}，{a.text}"
                 self.remember(history, f"[他刚刚又补了一句：「{a.text[:80]}」。这是给手上这件事加的要求，合在一起办；已经做好的别重做]", NOTE_CHARS)
-            clip = self._seen_between(acted_at, history)
+            until = self._newest(ctx) if ctx.lasting else 0.0
+            clip = self._seen_between(acted_at, history, until)
             acted_at = self._looked_at = time.monotonic()
             past = longjob.did([(r.command.told or r.command.to_dsl())[:60] for r in rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait"]) if ctx.lasting else ""
             req = PlanRequest(task=longjob.whole(text, ctx.added), frame=ctx.frame, elements=ctx.elements, history=([past] if past else []) + list(history),
@@ -3288,7 +3305,9 @@ class DesktopRunner:
                     if line and line not in history[-3:]:
                         self.remember(history, line, NOTE_CHARS)
                 ctx.idle, budget = ctx.idle + 1, budget + 1      # 只是在盯着，不占步数
-                if self._until_moves(ctx, 1.0 if ctx.claims else min(longjob.WATCH_MOST_S, longjob.WATCH_S * 2 ** ctx.quiet)):
+                if mute and ctx.mute == 1:
+                    pass      # 光写了一段分析：该做的还没做，马上再问，别等画面动
+                elif self._until_moves(ctx, 1.0 if ctx.claims else min(longjob.WATCH_MOST_S, longjob.WATCH_S * 2 ** ctx.quiet)):
                     busy_at, ctx.quiet = time.perf_counter(), 0      # 进度条还在走：没停住，接着等
                     ctx.circles, self.aimer.dead = 0, []      # 刚才灰着点不动的，这会儿可能能点了
                 else:
@@ -4324,7 +4343,10 @@ class _Ctx:
             return False
         px = None if self.frame.pixels is None else self.frame.pixels[::2, ::2, 1]
         acted = any(r.status == "executed" and r.command.is_write and r.command.verb != "wait" for r in self.rep.results[self.round_start:])
-        settled = self.claims > 0 and not acted and (px is None or self.claim_px is None or watching.same_picture(self.claim_px, px))
+        calm = px is None or self.claim_px is None or watching.same_picture(self.claim_px, px)
+        if not calm and self.claims > 1 and px.shape == self.claim_px.shape:      # 只是钟走了一秒：看过两回新截图都说做完了，就信它
+            calm = float(np.mean(np.abs(px.astype(np.int16) - self.claim_px) > 24)) < longjob.POP
+        settled = self.claims > 0 and not acted and calm
         if settled:
             return False
         self.claims, self.claim_px = 1 if acted else self.claims + 1, None if acted else px

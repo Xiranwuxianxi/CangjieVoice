@@ -175,10 +175,10 @@ class ScreenWatch:
         with self._lock:
             self._shots = deque(self._shots, maxlen=n)
 
-    def film(self, at: float, most: int = 6) -> List[np.ndarray]:
-        """at 之后画面一路怎么变的，挑几张，按时间排好；没变过就是空的。"""
+    def film(self, at: float, most: int = 6, until: float = float("inf")) -> List[np.ndarray]:
+        """at 之后（到 until 为止）画面一路怎么变的，挑几张，按时间排好；没变过就是空的。"""
         with self._lock:
-            old, new = [s for s in self._shots if s.at <= at][-1:], [s for s in self._shots if s.at > at]
+            old, new = [s for s in self._shots if s.at <= at][-1:], [s for s in self._shots if at < s.at <= until]
         if not new:
             return []
         shots = old + new

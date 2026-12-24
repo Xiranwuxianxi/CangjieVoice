@@ -4,12 +4,13 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-from desktop import longjob  # noqa: E402
+from desktop import longjob, runner  # noqa: E402
 from desktop.deepseek import build_messages  # noqa: E402
 from test_interject import Brain  # noqa: E402
 
@@ -174,6 +175,37 @@ class Lasting(unittest.TestCase):
         count = lambda clips: [p["type"] for p in build_messages(req, clips=clips)[-1]["content"]]      # noqa: E731
         self.assertEqual(count(True), ["text", "video", "image_url"])
         self.assertEqual(count(False), ["text"] + ["image_url"] * 4)      # 不收视频的型号：几张小图
+
+    def test_the_big_picture_is_never_older_than_the_film(self):
+        """真实出过的错：弹窗在截图之后才冒出来，小视频里有、大图里没有，模型以为已经过去了，没点。"""
+        me = Moving()
+        self.addCleanup(me.stop)
+        run, old = me._desktop_runner, me.screen._pixels.copy()
+        new = old.copy()
+        new[100:160, 900:1260] = 20
+        for now, times in ((new, 1), (old, 0)):
+            ctx = SimpleNamespace(frame=SimpleNamespace(pixels=old), elements=None)
+            run.watch = SimpleNamespace(now=lambda now=now: (5.0, now))
+            with mock.patch.object(run, "observe", return_value=(SimpleNamespace(pixels=new), None)) as again:
+                self.assertEqual(run._newest(ctx), 5.0)
+            self.assertEqual(again.call_count, times)
+            self.assertIs(ctx.frame.pixels, new if times else old)
+        run.watch = None
+
+    def test_a_ticking_clock_does_not_keep_it_checking(self):
+        """真实出过的错：事情办完了，页面上钟在走，它反复核对四遍才收工。变了一大块的还是要接着核对。"""
+        me = Moving()
+        self.addCleanup(me.stop)
+        base = me.screen._pixels.copy()
+        done = SimpleNamespace(text="都弄好了")
+        for wide, want in ((8, [True, True, False]), (400, [True, True, True])):
+            ctx, got = SimpleNamespace(claims=0, claim_px=None, frame=None, rep=SimpleNamespace(results=[]), round_start=0), []
+            for i in range(3):
+                px = base.copy()
+                px[200:216, 100:100 + wide] = 60 * i
+                ctx.frame = SimpleNamespace(pixels=px)
+                got.append(runner._Ctx._too_soon(ctx, done))
+            self.assertEqual(got, want)
 
     def test_says_so_when_nothing_happens(self):
         with mock.patch.object(longjob, "IDLE_S", 0.3):

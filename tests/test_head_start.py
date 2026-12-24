@@ -138,6 +138,15 @@ class StalledConnectionTests(unittest.TestCase):
             self.assertEqual(self.t.waiting_s(), 0.0)
             self.assertLess(self.t._waits(next(iter(self.t._took)), 60)[0], 0.5)
 
+    def test_watching_jobs_ask_again_sooner(self):
+        """盯着画面的长活：弹出来的东西几秒就没，对面慢一点点就多问一份；平时的活不变。"""
+        key = ("https", "x", 443)
+        self.t._took[key] = [1.1] * 5
+        usual = self.t._waits(key, 60)[0]
+        self.t.eager = True
+        self.assertAlmostEqual(usual, 2.2, 1)
+        self.assertLess(self.t._waits(key, 60)[0], 1.6)
+
     def test_another_model_answers_when_one_jams(self):
         """卡的常常是那个型号自己：补问的那份换备用型号；刚卡过的一会儿里直接先问备用的。"""
         a, b = b'{"model": "main-1", "x": 1}', b'{"model": "spare-2", "x": 1}'
