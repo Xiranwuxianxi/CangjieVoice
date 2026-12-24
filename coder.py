@@ -182,6 +182,12 @@ class Coder:
         self.waiting: Optional[tuple] = None                     # (时刻, "改哪个"/"确认"/"打开", 数据)
         self.agreed: set = set()                                 # 这次运行里点过头的文件夹
         self._news: List[str] = []
+        self.on_change: Callable[[], None] = lambda: None        # 悬浮窗上那一行
+
+    def crew(self) -> List[dict]:
+        """给悬浮窗看的，跟 steward.crew() 一个样子。"""
+        job = self.now
+        return [] if job is None or job.state != "running" else [{"id": "code", "who": "Claude", "name": job.name, "state": "running", "doing": f"在{'写' if job.new else '改'}{job.name}", "s": round(self.clock() - job.started)}]
 
     # ---------------------------------------------------------------- 听懂
 
@@ -310,6 +316,7 @@ class Coder:
 
     def _start(self, job: Job) -> None:
         job.state, job.started, self.now = "running", self.clock(), job
+        self.on_change()
         threading.Thread(target=self._run, args=(job,), name="coder", daemon=True).start()
 
     def _run(self, job: Job) -> None:
@@ -384,6 +391,7 @@ class Coder:
                     if page and not job.editor:
                         self.waiting = (self.clock(), "打开", None)
             self.last, self.now = job, None
+            self.on_change()
             if job.new and not job.files:
                 try:
                     job.folder.rmdir()      # 什么都没写成，空文件夹不留

@@ -28,6 +28,9 @@
   .end { background: var(--fill); border-radius: 12px; padding: 18px 20px; margin-bottom: 26px; } .end button { margin-top: 14px; padding: 9px 22px; font-size: 15px; }
   .saved { display: flex; align-items: center; gap: 14px; margin-top: 4px; } .saved p { flex: 1; } .end ul { padding-left: 20px; margin-top: 6px; }
   [hidden] { display: none !important; }
+  @media (prefers-color-scheme: dark) { :root { --text: #eaf6f9; --dim: #a9bfc8; --line: #2a3d46; --fill: #1a2b33; --main: #0a8298; --ok: #6fd6a0; --red: #ff9b92; color-scheme: dark; }
+    body, button, input { background: #111c21; } button, input { border-color: #3d5561; } button.main:hover { background: #0b94ad; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
@@ -35,7 +38,7 @@
 <p class="lead" id="lead">正在看还差什么。</p>
 
 <div class="end" id="end" hidden>
-  <ul><li>“打开微信”“电脑声音小一点”“把这段翻译成英文”</li><li>你和别人聊天、讲解录屏时，它不会插话</li><li>不想让它听：点菜单栏的话筒，或按 ⌃⌥空格。再按一次又打开</li></ul>
+  <ul><li>“打开微信”“电脑声音小一点”“把这段翻译成英文”</li><li>你和别人聊天、讲解录屏时，它不会插话</li><li>不想让它听：点菜单栏的图标，或同时按 Control、Option 和空格。再按一次又打开</li></ul>
   <button class="main" id="begin">开始用</button>
 </div>
 
@@ -43,17 +46,17 @@
   <h2>允许它听和操作 <span class="state" id="permState"></span></h2>
   <div id="perms"></div>
   <p class="hint" id="permHint" hidden>在弹出的系统设置里，把 CangjieVoice 的开关打开。</p>
-  <p class="hint" id="lateHint" hidden>开关已经打开了，重开一次就生效。 <button class="main" id="again">帮我重开</button></p>
+  <p class="hint" id="lateHint" style="margin-top:14px" hidden>开关已经打开了，重开一次就生效。 <button class="main" id="again">帮我重开</button></p>
 </section>
 
 <section id="sKey">
   <h2>接一个模型 <span class="state" id="keyState"></span></h2>
   <div class="saved" id="saved" hidden><p>密钥已经存在这台电脑里，重开、更新都不用再贴。</p><button id="change">换一个</button></div>
   <div id="form" hidden>
-  <p>选一家，贴上密钥，就会自动连。型号会自动挑能看图、反应快的。密钥只存在这台电脑里。</p>
+  <p>选一家，贴上密钥，就会自动连，型号它自己挑。密钥是一串很长的字母数字：登录那家的网站，找“API Key”，新建一个复制过来。它只存在这台电脑里。用多少花多少钱，由那家收。</p>
   <div class="who" id="who" role="group" aria-label="选一家模型服务"></div>
   <input id="url" type="url" placeholder="接口地址，例如 https://…/v1" aria-label="接口地址" autocomplete="off" spellcheck="false" hidden>
-  <div class="key"><input id="key" type="password" placeholder="贴上 API Key" aria-label="API Key" autocomplete="off" spellcheck="false"><button class="main" id="go">连接</button></div>
+  <div class="key"><input id="key" type="password" placeholder="把密钥贴在这里" aria-label="密钥（API Key）" autocomplete="off" spellcheck="false"><button class="main" id="go">连接</button></div>
   </div>
   <div class="msg" id="keyMsg" role="status"></div>
 </section>
@@ -128,7 +131,7 @@ async function tick() {
     $("keyState").textContent = r.key.ok ? `已接上 ${r.key.model}` : ""; $("keyState").className = "state ok";
     if (r.models.ready) muted = !!(await (await fetch("/state")).json()).muted;
     drawTop(r);
-    if (r.done && !seen) { seen = true; scrollTo({ top: 0, behavior: "smooth" }); call({ action: "seen" }); }
+    if (r.done && !seen) { seen = true; scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); call({ action: "seen" }); }
   } catch (_) { /* 模型下好后服务会重启一下，等它回来 */ }
 }
 // 有的密钥一看开头就知道是哪家；认不准的不猜，免得把密钥发给别家

@@ -654,10 +654,11 @@ class Steward:
             return "现在没派活。"
         return (f"{len(told)} 个在干：" if len(told) > 1 else "") + "；".join(told) + "。" + (f"后面还排着 {rest} 件。" if rest else "")
 
-    def stop(self, who: str = "") -> str:
+    def stop(self, who: str = "", one: str = "") -> str:
+        """one：悬浮窗上点了哪一行的 ×（crew() 给的 id）。"""
         with self._lock:
-            mine = [t for t in self.tasks if not t.over and (not who or t.who == who)]
-            planning = bool(self._planning) and not who
+            mine = [t for t in self.tasks if not t.over and (not who or t.who == who) and (not one or str(id(t)) == one)]
+            planning = bool(self._planning) and not who and not one
             if planning:
                 self._planning.clear()
             for t in mine:
@@ -719,7 +720,7 @@ class Steward:
         """给悬浮窗看的：谁在干什么。"""
         with self._lock:
             live = [t for t in self.tasks if not t.over]
-            return [{"who": agents.BY_ID[t.who].name, "name": t.name, "state": t.state, "doing": t.doing, "s": round(self.clock() - t.started) if t.started else 0} for t in live[:6]]
+            return [{"id": str(id(t)), "who": agents.BY_ID[t.who].name, "name": t.name, "state": t.state, "doing": t.doing, "s": round(self.clock() - t.started) if t.started else 0} for t in live[:6]]
 
     def _changed(self) -> None:
         try:

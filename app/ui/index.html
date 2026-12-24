@@ -38,6 +38,7 @@
   .win10 .card:not(.rest) { border-radius: 0; }      /* Windows 10 的毛玻璃切不了圆角，那代的窗口本来就是直角 */
   .win .card:not(.rest) { border-radius: 8px; }      /* Windows 的毛玻璃跟着系统的圆角走 */
   .solid { --bg: linear-gradient(165deg, #fdffff, #e9f5f8); }      /* 桌面透明不了：画实的，窗口已经裁成圆角 */
+  @media (prefers-color-scheme: dark) { .solid { --bg: linear-gradient(165deg, #1b2b32, #0c171c); } }
   .card.flip-y { flex-direction: column-reverse; }
   .card.rest { width: 64px; height: 64px; background: none; overflow: visible; }
   /* 玻璃的边：左上迎光最亮，右下透出一道反光；鼠标经过时，表面的光跟着走 */
@@ -79,8 +80,8 @@
   /* 右边从上到下：状态、你说的、它的回答、做到哪了 */
   .mid { height: 100%; min-width: 0; display: flex; flex-direction: column; }
   .top { flex: none; display: flex; align-items: center; gap: 6px; height: 18px; font-size: 11.5px; color: var(--dim); white-space: nowrap; min-width: 0; }
-  .who { flex: none; max-width: 84px; overflow: hidden; text-overflow: ellipsis; color: var(--soft); }
-  #status { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-weight: 600; }
+  .who { flex: 0 1 auto; min-width: 0; max-width: 84px; overflow: hidden; text-overflow: ellipsis; color: var(--soft); }
+  #status { flex: 0 1 auto; min-width: 2em; overflow: hidden; text-overflow: ellipsis; color: var(--ink); font-weight: 600; }
   [data-state=thinking] #status { color: var(--amber-ink); } [data-state=muted] #status, [data-state=offline] #status { color: var(--red); }
   .badge { margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
   .badge:empty { display: none; }
@@ -100,6 +101,8 @@
   .badge.stopped { color: var(--soft); background: var(--fill); }
   .badge.failed { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
   .picks { margin-top: auto; display: flex; gap: 6px; }
+  .picks.names { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 6px; } .picks.names button { height: 26px; padding: 0 9px; }
+  .mid:has(.picks.names button) .said { display: none; }      /* 名字在问话里要能看全 */
   .picks:empty { display: none; } .picks:not(:empty) + .steps { display: none; }
   .picks button { min-width: 0; height: 28px; padding: 0 12px; border-radius: 14px; font-size: 12.5px; font-weight: 600; color: var(--text); background: var(--fill); box-shadow: inset 0 0 0 1px var(--edge);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: background .15s, transform .15s; }
@@ -111,12 +114,14 @@
   .steps li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .steps li b { flex: none; font-weight: 500; color: var(--ink); font-variant-numeric: tabular-nums; }
   .steps li.live, .steps li.live b { color: var(--amber-ink); }
+  .steps li:has(.off) { gap: 6px; } .steps li:has(.off) span { flex: 1; }
+  .steps .off { flex: none; min-width: 22px; height: 21px; padding: 0 4px; border-radius: 7px; color: var(--dim); } .steps .off:hover { color: var(--red); background: var(--fill); }
 
   /* 模式：平时只显示当前这个，移上去才展开两个 */
-  .modecap { display: flex; flex: none; align-items: center; gap: 2px; border-radius: 6px; }
+  .modecap { display: flex; flex: 0 99 auto; min-width: 2em; overflow: hidden; align-items: center; gap: 2px; border-radius: 6px; }
   .modecap::before { content: "·"; margin: 0 2px 0 -1px; }
   .modecap button { display: none; height: 18px; padding: 0 3px; border-radius: 6px; line-height: 18px; color: var(--dim); }
-  .modecap button.on { display: block; }
+  .modecap button.on { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .modecap:hover button, .modecap:focus-within button { display: block; padding: 0 7px; }
   .modecap button:hover { color: var(--text); } .modecap button.going { opacity: .5; }
   .modecap:hover button.on, .modecap:focus-within button.on { color: var(--ink); background: var(--fill); }
@@ -203,37 +208,37 @@
   <div class="mid" data-tauri-drag-region>
    <div class="top" data-tauri-drag-region><span class="who" id="who" hidden>CangjieVoice</span><span id="status">正在启动</span><div class="modecap" id="modecap" role="group" aria-label="大脑模式切换"><button type="button" data-v="direct" id="modeDirect">极速直连模式</button><button type="button" data-v="external" id="modeExternal">外部 Agent 模式</button></div><span class="badge" id="badge"></span></div>
    <div class="said" id="said" data-tauri-drag-region></div>
-   <div class="cap" id="cap" data-tauri-drag-region>想做什么，直接说</div>
+   <div class="cap" id="cap" aria-live="polite" data-tauri-drag-region>想做什么，直接说</div>
    <div class="picks" id="picks" role="group" aria-label="点一下就能回答"></div>
-   <ul class="steps" id="steps"><li>打开 B 站</li><li>跟第一个好友说我到了</li><li>十分钟后提醒我关火</li></ul>
+   <ul class="steps" id="steps"><li>“打开 B 站”</li><li>“跟第一个好友说我到了”</li><li>“十分钟后提醒我关火”</li></ul>
   </div>
  </div>
   <div class="drawer" id="drawer">
   <div class="dhead">
     <span class="sid" id="sid" title="">当前会话</span>
     <span class="act">
-      <button class="dbtn" id="copy" type="button" title="把本次会话记录以 Markdown 复制到剪贴板">复制记录</button>
-      <button class="dbtn" id="newsess" type="button" title="开始新的会话（旧记录仍保存在 history 目录）">新会话</button>
+      <button class="dbtn" id="copy" type="button" title="把这次聊的都复制下来，可以粘贴到别处">复制记录</button>
+      <button class="dbtn" id="newsess" type="button" title="从头聊起；之前的记录还留着">重新聊</button>
     </span>
   </div>
   <div class="log" id="log"></div>
   <form class="composer" id="composer">
-    <input id="txt" type="text" autocomplete="off" placeholder="不方便说话？打字也行" />
+    <input id="txt" type="text" autocomplete="off" placeholder="不方便说话？打字也行" aria-label="打字给它" />
     <button id="send" type="submit">发送</button>
     <button id="chatclose" type="button" title="关闭打字输入 (Esc)" aria-label="关闭打字输入">×</button>
   </form>
  </div>
- <div class="ctrlbar">      <div class="volrow" title="仅单独调节 CangjieVoice 播报音量（不影响电脑其他软件声音）">
-        <button class="volbtn" id="volmute" type="button" title="单独静音 / 恢复 CangjieVoice 播报声音">
+ <div class="ctrlbar">      <div class="volrow" title="它说话的音量，不影响电脑里别的声音">
+        <button class="volbtn" id="volmute" type="button" title="让它不出声 / 恢复声音" aria-label="让它不出声或恢复声音">
           <svg id="volico" viewBox="0 0 24 24"><path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02ZM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z"/></svg>
         </button>
-        <input class="volslider" id="vol" type="range" min="0" max="150" step="5" value="100" style="--pct:66.7%" aria-label="CangjieVoice 独立音量" />
+        <input class="volslider" id="vol" type="range" min="0" max="150" step="5" value="100" style="--pct:66.7%" aria-label="它说话的音量" />
         <span class="volpct" id="volpct">100%</span>
       </div>
 <button class="btn" id="mute" type="button" title="开 / 关收音" aria-label="开关收音" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-3 0h6"/></svg></button>
-<button class="stopnow" id="stop" type="button" title="停下正在说的和正在做的；已经做完的会留着">停止当前</button>
-<button class="btn" id="chatbtn" type="button" title="打字开关" aria-label="打字开关" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 9h.01M11 9h.01M15 9h.01M18 9h.01M7 12h.01M11 12h.01M15 12h.01M7 15h10"/></svg></button>
-<button class="btn" id="hist" type="button" title="对话记录" aria-label="对话记录" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5z"/></svg></button>
+<button class="stopnow" id="stop" type="button" title="停下正在说的和正在做的；做完的留着，派出去的 agent 不受影响">停止当前</button>
+<button class="btn" id="chatbtn" type="button" title="打字" aria-label="打字" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 9h.01M11 9h.01M15 9h.01M18 9h.01M7 12h.01M11 12h.01M15 12h.01M7 15h10"/></svg></button>
+<button class="btn" id="hist" type="button" title="对话记录" aria-label="对话记录" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 1-8 8H5l1-3a8 8 0 1 1 14-5z"/></svg></button>
 <div class="btns"><button class="btn" id="pin" type="button" aria-label="展开方式" title="展开方式" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3-1-6ZM12 15v6"/></svg></button><button class="btn" id="setbtn" type="button" title="设置" aria-label="设置" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></svg></button><button class="btn" id="close" type="button" title="关闭" aria-label="关闭" ><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div></div>
 </div>
 <div class="rz rz-n" data-dir="North"></div>
@@ -246,7 +251,7 @@
 <div class="rz rz-se" data-dir="SouthEast"></div>
 <script>
 const API = "http://127.0.0.1:8765";
-const BALL = 64, DEFAULT_W = 400, H_SMALL = 220, H_CHAT = 270, H_BIG = 420, H_HIST = 360, MIN_W = 370;   // 收起时的圆环窗口；展开后的宽和三种高度；记录开着时最矮多少
+const BALL = 64, DEFAULT_W = 400, H_SMALL = 220, H_CHAT = 270, H_BIG = 420, H_HIST = 360, MIN_W = 390;   // 收起时的圆环窗口；展开后的宽和三种高度；记录开着时最矮多少
 const MAC = /Mac/.test(navigator.platform) && !!window.__TAURI__;      // macOS 悬浮窗：平时收着，有事才出来
 const DWELL = 480, LEAVE = 650;      // 停稳多久才展开（只是路过、还在移动都不算）、离开多久才收起
 const SIZE_KEY = "agentvoice.winSize.v3";
@@ -280,7 +285,7 @@ function renderVol(pct) {
   $("volico").innerHTML = p === 0 ? VOL_SVG_OFF : VOL_SVG_ON;
 }
 
-const IDLE_CAP = "想做什么，直接说";
+const IDLE_CAP = "想做什么，直接说", EXAMPLES = $("steps").innerHTML;
 const label = {
   setup: "正在准备，看一下引导窗口", offline: "没连上语音服务", idle: "还没有程序来接活", listening: "在听",
   thinking: "正在办", speaking: "正在说", muted: "收音关着，打字能用",
@@ -294,13 +299,17 @@ function render() {
   $("who").textContent = who;
   $("who").hidden = who === "CangjieVoice";   // 自己说话不用报名字，外部 agent 才显示
   let t = label[s] || s;
-  if (st.listening.length > 1) t += `（${st.listening.length} 个程序在等）`;
+  if (st.listening.length > 1) t += `（${st.listening.length} 个在等）`;
   if (s === "listening" && st.limit) t = "听得到，还不能动手";
   if (s === "idle" && st.limit) t = st.limit;
-  if ((s === "listening" || s === "idle") && st.limit && !$("cap").dataset.kind) caption("", st.limit);
-  if (s !== "listening" && s !== "idle" || !st.limit) { if (!$("cap").dataset.kind && $("cap").textContent !== IDLE_CAP) caption("", IDLE_CAP); }
+  const say = s === "muted" ? "收音关着。点圆环打开，或者打字" : s === "offline" ? "还没连上，正在重试…" : (s === "listening" || s === "idle") && st.limit || IDLE_CAP;
+  if (!$("cap").dataset.kind && $("cap").textContent !== say) {
+    caption("", say);
+    if (say === IDLE_CAP && !(st.crew || []).length) $("steps").innerHTML = EXAMPLES;
+    showPicks(MAC && /模型|差“/.test(say) ? [{ label: "去弄好", do: "fix" }] : []);      // 差权限、差模型：点一下就到引导页
+  }
   card.classList.toggle("busy", s === "thinking" || s === "speaking");
-  if (st.pending && s !== "offline") t += ` · 后面排着 ${st.pending} 句`;
+  if (st.pending && s !== "offline") t += ` · 还有 ${st.pending} 句`;
   $("status").textContent = t;
   $("mute").classList.toggle("on", !!st.muted);
   if (typeof st.volume_pct === "number") renderVol(st.volume_pct);
@@ -400,17 +409,29 @@ function renderSteps() {
   const c = $("cap"), n = c.textContent.length, long = n > 22, crew = st.crew || [];
   c.className = "cap" + (c.dataset.kind === "wait" ? " wait" : c.dataset.kind === "err" ? " err" : "") + (long ? " long" : "") + (steps.length || crew.length ? "" : " roomy");
   const room = n > 11 && steps.length ? 2 : 3;
-  $("steps").innerHTML = (steps.length || !crew.length) ? steps.slice(-room).map((s) =>
+  const html = (steps.length || !crew.length) ? steps.slice(-room).map((s) =>
     `<li${s.live ? ' class="live"' : ""}><span>${esc(s.text)}${s.live && !s.hint ? "…" : ""}</span><b>${s.s < 600 ? Number(s.s).toFixed(1) + " 秒" : ""}</b></li>`).join("") : crewRows(crew, room);
+  if (html !== drawn || !$("steps").querySelector("[data-since]")) $("steps").innerHTML = drawn = html;      // 没变就不重画：不然正要点的 × 会被换掉
+  tickCrew();
 }
 // 派出去的 agent 各在干什么：手上没别的事时显示在这里；放不下的合成一行
 function crewRows(crew, room) {
-  const show = crew.length > room ? room - 1 : room, now = Date.now() / 1000;
-  const took = (s) => s < 60 ? `${Math.max(0, Math.floor(s))} 秒` : `${Math.floor(s / 60)} 分 ${Math.floor(s % 60)} 秒`;
-  return crew.slice(0, show).map((j) => `<li${j.state === "running" ? ' class="live"' : ""}><span title="${esc(j.name)}">${esc(j.who)}　${esc(j.state === "running" ? j.doing || j.name : j.name)}</span><b>${j.state === "running" ? took(now - j.since) : "排着"}</b></li>`).join("")
-    + (crew.length > show ? `<li><span>还有 ${crew.length - show} 份</span><b></b></li>` : "");
+  const show = crew.length > room ? room - 1 : room;
+  const off = (id, what, name) => id ? `<button type="button" class="off" data-off="${esc(id)}" title="${esc(name)}" aria-label="${esc(name)}">${what}</button>` : "";
+  return crew.slice(0, show).map((j) => `<li${j.state === "running" ? ' class="live"' : ""}><span title="${esc(j.name)}">${esc(j.who)}　${esc(j.state === "running" ? j.doing || j.name : j.name)}</span><b${j.state === "running" ? ` data-since="${Number(j.since)}"` : ""}>${j.state === "running" ? "" : "排着"}</b>${off(j.id, "×", `让 ${j.who} 停下：${j.name}`)}</li>`).join("")
+    + (crew.length > show ? `<li><span>还有 ${crew.length - show} 份</span>${off("all", "全部停下", "派出去的全部停下")}</li>` : "");
 }
-setInterval(() => { if (!steps.length && !coach && (st.crew || []).length) renderSteps(); }, 1000);
+let drawn = "";
+function tickCrew() {
+  document.querySelectorAll("#steps [data-since]").forEach((b) => { const s = Math.max(0, Math.floor(Date.now() / 1000 - b.dataset.since)); b.textContent = s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分钟`; });
+}
+setInterval(tickCrew, 1000);
+$("steps").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-off]");
+  if (!b) return;
+  b.disabled = true;
+  if (!await post("crew_stop", b.dataset.off)) b.disabled = false;
+});
 
 // ---------- 历史记录抽屉 + 独立打字开关 ----------
 let hist = { session_id: "", file_md: null, items: [] };
@@ -421,8 +442,8 @@ function esc(s) {
 }
 
 function renderHist() {
-  $("sid").textContent = hist.session_id ? `会话 ${hist.session_id} · ${hist.items.length} 条` : "当前会话";
-  $("sid").title = hist.file_md ? `完整记录：${hist.file_md}` : "未落盘（--no-history）";
+  $("sid").textContent = hist.items.length ? `这次聊的 · ${hist.items.length} 条` : "这次聊的";
+  $("sid").title = hist.file_md ? `完整记录：${hist.file_md}` : "这次的记录没有存成文件";
   if (!histOpen) return;
   const log = $("log");
   const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
@@ -443,9 +464,9 @@ function applyOpenClasses() {
   const cb = $("chatbtn");
   cb.classList.toggle("on", typingOpen);
   cb.setAttribute("aria-pressed", typingOpen ? "true" : "false");
-  cb.title = typingOpen ? "关闭打字输入（再点一次或按 Esc）" : "直接打字对话（与语音同一会话）";
+  cb.title = typingOpen ? "收起打字（按 Esc 也行）" : "打字给它";
   const hb = $("hist");
-  hb.classList.toggle("on", histOpen);
+  hb.classList.toggle("on", histOpen); hb.setAttribute("aria-pressed", String(histOpen));
 }
 
 function focusInput() {
@@ -647,7 +668,7 @@ function connect() {
   es.onmessage = (m) => {
     const e = JSON.parse(m.data);
     switch (e.type) {
-      case "state": st = e; guide(); if (e.speaking) thinkingAgent = ""; break;
+      case "state": st = e; if ((e.crew || []).length && !coach) renderSteps(); guide(); if (e.speaking) thinkingAgent = ""; break;
       case "user": took = ended = ""; badge(); showPicks();
         caption(e.queued ? "user" : "ignored", e.text);
         if (MAC && e.queued) { working = true; clearTimeout(workTimer); workTimer = setTimeout(() => { working = false; }, 90000); if (e.sure !== false) peek(LINGER); } break;
@@ -674,7 +695,7 @@ function connect() {
         faceLevel = Math.min(e.rms * 9, 1); break;
       case "guide_done": if (MAC) shell("close_page", { name: "welcome" }); localStorage.getItem(COACH) ? (caption("tip", "直接说话就行"), present()) : coachStart(); break;      // 引导页点了“开始用”：换到这里来
       case "ask_name":      // 名字没听准：打开打字框，请他写一遍
-        $("txt").placeholder = `“${e.heard}”准确怎么写？打在这里，按回车`;
+        caption("tip", `“${e.heard}”准确怎么写？`); $("txt").placeholder = "打在这里，按回车";
         (window.__TAURI__ ? present() : Promise.resolve()).then(() => { holdAt = performance.now() + 60000; setTyping(true); }); break;
       case "quit": quit(); return;      // “把你自己关掉”
     }
@@ -721,9 +742,11 @@ async function sendText(e) {
 
 // 问你的时候，点一下就能答
 function showPicks(list) {
+  $("picks").classList.toggle("names", (list || []).some((c) => c.label.length > 6));
   $("picks").replaceChildren(...(list || []).map((c) => {
     const b = document.createElement("button"); b.type = "button"; b.textContent = b.title = c.label;
     b.onclick = async () => {
+      if (c.do === "fix") { shell("open_page", { name: "welcome" }); return; }
       if (c.do === "type") { showPicks(); setTyping(true); return; }
       if (c.do === "mine") { showPicks(); openBy === "pin" ? caption("tip", "你来，弄好了直接接着说") : collapse(); return; }
       b.disabled = true;
@@ -768,7 +791,7 @@ $("stop").onclick = async () => {
   const r = await post("stop"), w = r && r.stopped;
   if (!w) return;
   if (w.doing) caption("wait", "正在停…");      // 停在哪一步，由干活的那边说
-  else caption("tip", w.talking ? "不念了。前面做好的都留着" : w.waiting ? "停了" : "现在没有在做的事");
+  else caption("tip", w.talking ? "不念了。前面做好的都留着" : w.waiting ? "停了" : (st.crew || []).length ? "派出去的还在干，点右边的 × 让它停" : "现在没有在做的事");
 };
 $("volmute").onclick = () => post("volume_mute");
 $("vol").addEventListener("pointerdown", () => { draggingVol = true; });
@@ -857,7 +880,7 @@ $("copy").onclick = copyHist;
 $("newsess").onclick = () => post("new_session");
 const quit = () => window.__TAURI__ ? window.__TAURI__.window.getCurrentWindow().close() : window.close();
 $("close").onclick = () => { holdAt = 0; return MAC ? collapse() : quit(); };      // Mac 上 × 只是收起来：真要退出在菜单栏图标里，免得点一下整个就没了
-if (MAC) $("close").title = "收起（退出在菜单栏图标里）", $("close").setAttribute("aria-label", "收起");
+$("close").title = MAC ? "收起（退出在菜单栏图标里）" : "退出 CangjieVoice"; $("close").setAttribute("aria-label", MAC ? "收起" : "退出");
 
 // ---------- 白底的字母 C ----------
 // 和软件图标是同一个样子：一圈开口的环，中间三根声波。每种状态：环的上端、下端、声波三种颜色。切换时都是渐变过去的

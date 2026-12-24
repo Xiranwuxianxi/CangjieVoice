@@ -76,6 +76,7 @@ from housekeeper import Housekeeper
 import first_run
 import heard as names
 import settings_store
+import agents
 import smart_ack
 import memory as longterm
 from memory import SECRET
@@ -1253,6 +1254,7 @@ class VoiceService:
             pub["preferences"]["history_keep_days"] = self.housekeeper.history_keep_days
         ep = self.smart_ack.endpoint() or settings_store.resolve_chat_endpoint(
             self.settings, env={}, opencode_cfg=False)
+        found = agents.installed()
         return {
             "settings": pub,
             "presets": copy.deepcopy(settings_store.PROVIDER_PRESETS),
@@ -1260,6 +1262,7 @@ class VoiceService:
             "config_path": str(self.settings.path) if self.settings.path else "",
             "persist": self.settings.persist,
             "load_error": self.settings.load_error,
+            "agents": [{"name": k.name, "good": k.good, "here": k.id in found} for k in agents.KINDS],
             "status": {**self.state(), "chat_endpoint": settings_store.public_endpoint(ep),
                        "smart_ack": {"ai_available": self.smart_ack.ai_available(),
                                      "last_phrase": self.smart_ack.last_phrase,
@@ -1987,8 +1990,11 @@ class VoiceService:
         elif action == "crew":      # 派出去的 agent 各在干什么；空的就是都干完了
             jobs = [j for j in value[:6] if isinstance(j, dict)] if isinstance(value, list) else []
             now = time.time()
-            self.crew = [{**{k: str(j.get(k) or "")[:24] for k in ("who", "name", "state", "doing")}, "since": now - float(j.get("s") or 0)} for j in jobs]
+            self.crew = [{**{k: str(j.get(k) or "")[:24] for k in ("id", "who", "name", "state", "doing")}, "since": now - float(j.get("s") or 0)} for j in jobs]
             self.emit("crew", jobs=self.crew)
+            return {"ok": True}
+        elif action == "crew_stop":      # 悬浮窗上点了派出去那一行的 ×
+            self.emit("crew_stop", id=str(value or "")[:24])
             return {"ok": True}
         elif action == "plan":      # 动手之前：准备做什么、会不会切窗口或改眼前的文档
             v = value if isinstance(value, dict) else {}

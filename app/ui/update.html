@@ -16,6 +16,9 @@
   button:hover { background: var(--fill); } button:disabled { opacity: .55; cursor: default; }
   button.main { background: var(--main); border-color: var(--main); color: #fff; font-weight: 600; } button.main:hover { background: #005d6f; }
   button:focus-visible { outline: 2px solid var(--main); outline-offset: 2px; } .bad { color: var(--red); } [hidden] { display: none !important; }
+  @media (prefers-color-scheme: dark) { :root { --text: #eaf6f9; --dim: #a9bfc8; --line: #2a3d46; --fill: #1a2b33; --main: #0a8298; --red: #ff9b92; color-scheme: dark; }
+    body, button { background: #111c21; } button { border-color: #3d5561; } button.main:hover { background: #0b94ad; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 </head>
 <body>
@@ -32,7 +35,7 @@ let going = false, problem = "";
 function draw(s) {
   const loading = s.busy && s.new && !s.ready;
   $("title").textContent = going ? "正在换上新版本，马上重新打开…" : !s.can ? "这一份不能自动更新" : s.ready ? `新版本 ${s.new} 下好了` : loading ? `正在下载 ${s.new}` : s.busy ? "正在检查…" : s.checked && !s.error ? "已经是最新的了" : "检查更新";
-  $("now").textContent = s.can ? `现在用的是 ${s.version}` : "它是在自己电脑上打包的，不是从 GitHub 正式发布下载的。";
+  $("now").textContent = s.can ? `现在用的是 ${s.version}` : "它是在这台电脑上自己做出来的。要自动更新，得装从官方发布页下载的那一份。";
   $("bar").hidden = !loading; $("bar").firstElementChild.style.width = (s.size ? Math.min(100, s.got / s.size * 100) : 0) + "%";
   if (loading) $("now").textContent += `，已下载 ${mb(s.got)} / ${mb(s.size)} MB`;
   const bad = problem || s.error; $("err").hidden = !bad; $("err").textContent = bad;

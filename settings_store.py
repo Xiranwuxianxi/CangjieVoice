@@ -61,8 +61,8 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
                    "wire_format": "openai_chat", "auth": "bearer", "note": "OpenAI 兼容聚合网关"},
     "ollama": {"label": "本地 Ollama", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:7b",
                "wire_format": "openai_chat", "auth": "none", "note": "本机模型，无需 API Key"},
-    "custom": {"label": "自定义结构模型", "base_url": "", "model": "", "wire_format": "openai_chat", "auth": "bearer",
-               "note": "任意兼容网关；可配 wire_format / extra_headers / extra_body"},
+    "custom": {"label": "别家（自己填地址）", "base_url": "", "model": "", "wire_format": "openai_chat", "auth": "bearer",
+               "note": "要填接口地址和型号"},
 }
 
 _CHAT_DEFAULT: Dict[str, Any] = {

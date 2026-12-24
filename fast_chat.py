@@ -517,6 +517,8 @@ class FastChatConfig:
     @property
     def endpoint(self) -> str:
         base = self.base_url.rstrip("/")
+        if base.endswith("generativelanguage.googleapis.com/v1beta"):      # Gemini 的这种写法在 /openai 下面
+            base += "/openai"
         return base if base.endswith("/chat/completions") else base + "/chat/completions"
 
     def public(self) -> dict:
@@ -1033,6 +1035,13 @@ class FastVoiceBrain:
             self._halted = self.clock()
             cancel.set()
             self.transport.abort()
+
+    def call_off(self, one: str) -> None:
+        """悬浮窗上点了派出去那一行的 ×；all 是全部。"""
+        if one in ("code", "all") and self.coder is not None:
+            self.coder.stop()
+        if one and one != "code" and self.steward is not None:
+            self.steward.stop(one="" if one == "all" else one)
 
     def interrupted(self, text: Optional[str] = None) -> None:
         """用户插话了（text 是他新说的话，None 表示刚打断还没听完）：正在说的、正在想的都停下。"""
@@ -2420,6 +2429,8 @@ class HeadStart:
                             self.on(ev.get("stage", ""), str(ev.get("text") or ""))
                         elif line.startswith(b'data: {"type": "halt"'):
                             self.brain.halt()
+                        elif line.startswith(b'data: {"type": "crew_stop"'):
+                            self.brain.call_off(str(json.loads(line[6:]).get("id") or ""))
                         elif line.startswith(b'data: {"type": "interrupted"'):
                             self.brain.interrupted()
                         elif line.startswith(b'data: {"type": "user"'):
@@ -2560,7 +2571,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
 
         threading.Thread(target=report, name="steps", daemon=True).start()
         brain.on_step = lambda text, live=False: todo.put(("step", {"text": text, "live": live}))
-        brain.steward.on_change = lambda crew: todo.put(("crew", crew))
+        brain.coder.on_change = lambda: todo.put(("crew", [*brain.coder.crew(), *brain.steward.crew()]))
+        brain.steward.on_change = lambda _crew: brain.coder.on_change()
         todo.put(("crew", []))      # 上一个大脑派的活，跟着它一起停了
 
         def holding(what: str, seconds: float) -> None:
