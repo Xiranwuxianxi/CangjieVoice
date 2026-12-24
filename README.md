@@ -89,6 +89,8 @@ Each published version has three installers on the [releases page](https://githu
 
 The warnings appear because the installers are not signed with a paid developer certificate. The first launch downloads the speech models (270 MB) and opens a guide where you connect a model.
 
+**The three permissions on a Mac.** The first time, you switch on Microphone, Accessibility and Screen Recording yourself. Apple requires this, and no app can click them for you. The guide takes you to each page in turn and reopens the app when all three are on. Whether you have to do it again after an update depends on whether the installer was signed with the same fixed certificate: if it was, the permissions stay; if not, every update asks again. The release notes of each version say which kind it is.
+
 **Updates.** A version from the releases page looks for newer ones by itself: once after it starts, then every six hours. Choose what happens on the settings page under 「软件更新」 (Updates), where you can also check at any time:
 
 - **提醒我** (remind me, the default): downloads the new version, then asks. It is installed only when you click.
