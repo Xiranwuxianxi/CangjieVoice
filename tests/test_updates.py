@@ -30,7 +30,7 @@ class GitHub:
     def __init__(self, answer, body=DMG):
         self.answer, self.body, self.asked = answer, body, []
 
-    def __call__(self, url, timeout=20):
+    def __call__(self, url, timeout=20, have=0):
         self.asked.append(url)
         if "api.github.com" not in url:
             return io.BytesIO(self.body)

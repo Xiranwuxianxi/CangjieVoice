@@ -5,6 +5,7 @@
   ask   下载好提醒一声，点了才换（默认）
   auto  下载好后，等十分钟没人用再自己换；换不成就改为提醒，同一个版本不反复试
   off   不自动检查，只在用户点“检查更新”时看
+有没有新版本、它的 SHA-256 是多少，只听 GitHub 自己的；安装包可以从镜像下（mirrors.py）。
 换之前核对 GitHub 给的 SHA-256（macOS 还有签名、软件标识和版本号），有一样不对就不换。
 三个系统换法不同：macOS 换掉 .app；Windows 静默跑安装程序；Linux 用 apt 装 .deb，要用户输开机密码，所以不能自己装。
 """
@@ -27,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 import first_run
+import mirrors
 import where
 
 ASSETS = {"darwin": "CangjieVoice-macOS-arm64.dmg", "win32": "CangjieVoice-Windows-x64-setup.exe", "linux": "CangjieVoice-Linux-x64.deb"}
@@ -51,8 +53,9 @@ def installed(root: Path = where.ROOT) -> Dict[str, str]:
         return {"version": "", "repo": ""}
 
 
-def _open(url: str, timeout: float = 20):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "CangjieVoice", "Accept": "application/vnd.github+json"}), timeout=timeout)
+def _open(url: str, timeout: float = 20, have: int = 0):
+    more = {"Range": f"bytes={have}-"} if have else {}
+    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "CangjieVoice", "Accept": "application/vnd.github+json", **more}), timeout=timeout)
 
 
 def latest(repo: str, opener: Callable = _open) -> Optional[Dict[str, Any]]:
@@ -117,8 +120,10 @@ exec /usr/bin/cangjievoice
 
 class Updater:
     def __init__(self, emit: Callable[..., Any] = lambda *a, **k: None, folder: Path = where.DATA, opener: Callable = _open, me: Optional[Dict[str, str]] = None,
-                 mode: Callable[[], str] = lambda: "ask", quiet_for: Callable[[], float] = lambda: 0.0):
+                 mode: Callable[[], str] = lambda: "ask", quiet_for: Callable[[], float] = lambda: 0.0,
+                 pick: Callable[[], str] = lambda: "auto"):
         self.emit, self.folder, self.opener, self.mode, self.quiet_for = emit, folder / "update", opener, mode, quiet_for
+        self.route = mirrors.Route(pick, lambda url, timeout, have=0: self.opener(url, timeout, have) if have else self.opener(url, timeout))
         self._auto_ok: Optional[bool] = None
         self.me = me or installed()
         self.lock, self.busy = threading.Lock(), False
@@ -201,17 +206,14 @@ class Updater:
         if self.file().is_file() and self._sha(self.file()) == f["sha"]:
             self.got = f["size"]
             return
-        part, h, self.got = self.file().with_suffix(".part"), hashlib.sha256(), 0
-        with self.opener(f["url"], 60) as r, open(part, "wb") as out:
-            while chunk := r.read(1 << 18):
-                self.got += len(chunk)
-                if self.got > f["size"]:
-                    break
-                h.update(chunk)
-                out.write(chunk)
-        if self.got != f["size"] or h.hexdigest() != f["sha"]:
+        part, self.got = self.file().with_suffix(".part"), 0
+        part.unlink(missing_ok=True)      # 上回可能是另一个版本的
+        self.route.fresh()
+        try:
+            self.route.pull(f["url"], part, f["size"], f["sha"], lambda have: setattr(self, "got", have))
+        except mirrors.WrongFile as e:
             part.unlink(missing_ok=True)
-            raise ValueError("下载的安装包不完整，过会儿再试")
+            raise ValueError("下载的安装包不完整，过会儿再试") from e
         part.replace(self.file())
 
     @staticmethod

@@ -117,9 +117,8 @@
   <p id="modelText">已经自动开始下载，不用管它。只下载一次；以后听和说都在这台电脑上完成，声音不会上传。</p>
   <div class="bar" id="bar" hidden><i></i></div>
   <div class="msg" id="modelMsg" role="status"></div>
-  <button id="retry" hidden>现在就再试</button>
   <details id="byHand" hidden><summary>一直下不动？换个办法</summary>
-    <p>用一台能下的电脑，点下面的名字把它们下好，拷进这台电脑的文件夹里，不用解开。拷好了点“现在就再试”。</p>
+    <p>用一台能下的电脑，点下面的名字把它们下好，拷进这台电脑的文件夹里，不用解开。拷好了什么都不用点，过一会儿它自己会认出来。</p>
     <div class="who" id="files"></div><button id="folder">打开要放的文件夹</button>
   </details>
 </section>
@@ -154,7 +153,7 @@ function drawTop(r, f) {
   const [title, lead] = {
     place: ["先把它搬进“应用程序”", "现在是直接在安装包里打开的，差一步。"],
     sPerm: f.on ? ["跟着打开就行", "开好一个，下一个自己会来。"] : ["先让它听得见、动得了手", "一共三步：开权限、接模型、说几句试试。"],
-    sKey: two ? ["欢迎，先接一个会想事的模型", r.models.ready ? "接好了，就能开口试。" : "一共两步：接模型、说几句试试。要用的东西正在后面下，不耽误。"] : ["再接一个会想事的模型", "接好了，就能开口试。"],
+    sKey: two ? ["欢迎，先接一个会想事的模型", r.models.ready ? "接好了，就能开口试。" : r.models.error ? "要用的东西还没下来，它会自己接着试。你先接模型，不耽误。" : "一共两步：接模型、说几句试试。要用的东西正在后面下，不耽误。"] : ["再接一个会想事的模型", "接好了，就能开口试。"],
     sModel: ["马上就好", r.models.error ? "语音模型还没下完，看下面。" : r.models.unpacking ? "再等一小会儿，就能开口试。" : "正在下语音模型，下完就能开口试。"],
     sTry: phase === "try" ? ["对着电脑，照着念", "念错了没关系，再念一遍。"] : r.mic ? ["就差麦克风了", "弄好了，就能开口试。"] : ["都好了，说几句试试", "一分钟就够。"],
     end: n ? ["你已经会用了", `${n === marks.length ? "四句都" : `刚才 ${n} 句`}办成了。以后想到什么就说什么。`] : ["都好了，直接说话就行", "点“开始用”，想到什么就说什么。"],
@@ -235,9 +234,9 @@ function drawModels(m) {
   $("bar").hidden = !!m.ready; $("bar").firstElementChild.style.width = pct + "%";
   $("modelMsg").className = "msg" + (m.error ? " bad" : "");
   const far = m.total && m.got ? `已下载 ${mb(m.got)} / ${mb(m.total)} MB` : "";
-  put("modelMsg", m.ready ? "" : m.error ? m.error + (far ? ` ${far}，下过的不用重下。` : "") : m.unpacking ? "下完了，正在解开，要半分钟左右。" : far ? far + about(m.left) : "正在连接…");
-  $("retry").hidden = !m.error || m.busy;
+  put("modelMsg", m.ready ? "" : m.error ? m.error + (far ? ` ${far}。` : "") : m.unpacking ? "下完了，正在解开，要半分钟左右。" : far ? far + about(m.left) : "正在连接，不用管它。");
   $("byHand").hidden = !m.error && !$("byHand").open || !!m.ready;
+  if (m.error && !$("key").value && $("sKey").previousElementSibling !== $("sModel")) $("sKey").before($("sModel"));      // 下不动了：挪到贴密钥的上面，小屏幕上不用往下翻才看见；正贴着密钥就不挪
   if ($("files").dataset.sig !== String(m.files)) {
     $("files").dataset.sig = String(m.files);
     $("files").replaceChildren(...(m.files || []).map((f) => { const b = document.createElement("button"); b.textContent = f; b.onclick = () => call({ action: "get", file: f }).catch(() => {}); return b; }));
@@ -420,7 +419,6 @@ $("stay").onclick = () => { stayed = true; tick(); };
 $("micFix").onclick = () => call({ action: "mic" }).catch(() => {});
 $("siteGo").onclick = () => call({ action: "site", preset: picked }).catch(() => {});
 $("folder").onclick = () => call({ action: "folder" }).catch(() => {});
-$("retry").onclick = async () => { await call({ action: "download" }); tick(); };
 tick(); setInterval(tick, 1500);
 </script>
 </body>

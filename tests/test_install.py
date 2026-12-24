@@ -4,12 +4,14 @@ from __future__ import annotations
 import errno
 import hashlib
 import importlib.util
+import io
 import re
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -22,7 +24,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import certs  # noqa: E402
+import engine  # noqa: E402
 import first_run  # noqa: E402
+import mirrors  # noqa: E402
 import settings_store  # noqa: E402
 import updates  # noqa: E402
 
@@ -67,18 +71,18 @@ class DownloadTests(unittest.TestCase):
         self.dir = Path(d.name)
 
     def test_every_reason_is_said_in_plain_words(self):
-        for e, says in ((urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed")), "没连上网"), (TimeoutError("timed out"), "GitHub"),
-                        (urllib.error.URLError(ConnectionRefusedError(61, "refused")), "手机热点"), (OSError(errno.ENOSPC, "No space left"), "磁盘满了"),
-                        (urllib.error.URLError(ssl.SSLCertVerificationError(1, "bad cert")), "公司网络"), (PermissionError(13, "denied"), "杀毒软件"),
-                        (urllib.error.HTTPError("u", 504, "Gateway", None, None), "GitHub")):
+        for e, says in ((urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed")), "没连上网"), (TimeoutError("timed out"), "几个下载地址"),
+                        (urllib.error.URLError(ConnectionRefusedError(61, "refused")), "自己接着试"), (OSError(errno.ENOSPC, "No space left"), "磁盘满了"),
+                        (urllib.error.URLError(ssl.SSLCertVerificationError(1, "bad cert")), "证书不对"), (PermissionError(13, "denied"), "杀毒软件"),
+                        (mirrors.WrongFile("x"), "核对不上"), (urllib.error.HTTPError("u", 504, "Gateway", None, None), "几个下载地址")):
             with self.subTest(e=e):
                 said = first_run.trouble(e)
                 self.assertIn(says, said)
-                self.assertNotRegex(said, r"关掉杀毒|关闭杀毒|[Ee]rror|Errno|SSL|DNS")
+                self.assertNotRegex(said, r"关掉杀毒|关闭杀毒|代理|热点|点一下|[Ee]rror|Errno|SSL|DNS")
 
     def test_a_cut_line_goes_on_from_where_it_was(self):
         site, m = Site(self, broken=2), first_run.Models(self.dir)
-        with mock.patch.object(first_run.time, "sleep"):
+        with mock.patch.object(mirrors.time, "sleep"):
             m._run()
         self.assertEqual(("", GOOD), (m.error, (self.dir / "silero_vad.onnx").read_bytes()))
         self.assertEqual(site.ranges[0], "")
@@ -91,11 +95,11 @@ class DownloadTests(unittest.TestCase):
         def run(me):
             runs.append(1)
             if len(runs) == 1:
-                me.busy, me.error = False, "没连上网。网好了，它会自己接着下。"
+                me.busy, me._why = False, "没连上网。网好了，它会自己接着下。"
                 return None
             return real(me)
 
-        with mock.patch.object(first_run.Models, "_run", run), mock.patch.object(first_run, "RETRY_S", 0.05):
+        with mock.patch.object(first_run.Models, "_run", run), mock.patch.object(first_run, "RETRY_S", (0.05,)):
             m.start()
             for _ in range(200):
                 if (self.dir / "silero_vad.onnx").is_file() and not m.busy:
@@ -124,6 +128,172 @@ class DownloadTests(unittest.TestCase):
         self.assertIsNone(m.left())
         m._pace.extend([(now - 10, 0), (now, 100)])
         self.assertAlmostEqual(20, m.left(), delta=1)
+
+
+class Place:
+    """一个假的下载地址。kind：good / dead（不答话）/ slow / wrong（大小对、内容错）/ page（报错页）/ whole（不管从哪接都从头给）/ cut（给 cut 个字节就断）。"""
+
+    def __init__(self, case, kind="good", cut=0, data=GOOD):
+        self.kind, self.cut, self.data, self.asked, me = kind, cut, data, [], self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                span = self.headers.get("Range") or ""
+                me.asked.append(span)
+                if me.kind == "dead":
+                    time.sleep(4)
+                    return
+                data = {"wrong": bytes(len(me.data)), "page": b"<html>busy</html>"}.get(me.kind, me.data)
+                at = int(re.search(r"\d+", span).group()) if span and me.kind != "whole" else 0
+                self.send_response(206 if at else 200)
+                if at:
+                    self.send_header("Content-Range", f"bytes {at}-{len(data) - 1}/{len(data)}")
+                self.send_header("Content-Length", str(len(data) - at))
+                self.end_headers()
+                try:
+                    if me.kind == "slow":
+                        while at < len(data):
+                            self.wfile.write(data[at:at + 8000])
+                            at += 8000
+                            time.sleep(0.05)
+                    else:
+                        self.wfile.write(data[at:at + me.cut] if me.cut and span else data[at:at + me.cut] if me.cut and len(me.asked) > 1 else data[at:])
+                except OSError:
+                    pass
+
+        web = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        web.daemon_threads = True
+        web.handle_error = lambda *a: None
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        case.addCleanup(web.server_close)
+        case.addCleanup(web.shutdown)
+        self.url = f"http://127.0.0.1:{web.server_port}/"
+
+
+class MirrorTests(unittest.TestCase):
+    """用户定的：模型要自己下好，不让人选、不让人点。用真的本机网站试，每一种坏法都要自己走到底。"""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.part = Path(d.name) / "a.part"
+        for k, v in {"FIRST_S": 2.0, "PROBE_S": 2.0, "WAIT_S": 2.0, "LOOK_S": 0.5, "BETTER": 4.0}.items():
+            p = mock.patch.object(mirrors, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def go(self, github, one, two, pick="auto", have=0):
+        for p in (mock.patch.object(mirrors, "MIRRORS", {"github": github.url, "mirror1": one.url, "mirror2": two.url}), mock.patch("builtins.print")):
+            p.start()
+            self.addCleanup(p.stop)
+        route = mirrors.Route(lambda: pick)
+        if have:
+            self.part.write_bytes(GOOD[:have])
+        route.begin("a", len(GOOD))
+        route.pull("a", self.part, len(GOOD), hashlib.sha256(GOOD).hexdigest())
+        self.assertEqual(GOOD, self.part.read_bytes())
+        return route
+
+    def test_official_first_and_nobody_else_is_asked(self):
+        one, two = Place(self), Place(self)
+        self.assertEqual("github", self.go(Place(self), one, two).at)
+        self.assertEqual([], one.asked + two.asked)
+
+    def test_official_blocked(self):
+        self.assertEqual("mirror2", self.go(Place(self, "dead"), Place(self, "dead"), Place(self)).at)
+
+    def test_official_crawls(self):
+        two = Place(self)
+        self.assertEqual("mirror2", self.go(Place(self, "slow"), Place(self, "dead"), two).at)
+        self.assertTrue(any(two.asked), "下过的要接着下，不从头来")
+
+    def test_slow_everywhere_stays_put(self):
+        """慢可是在走：别处不快一倍就不换来换去。"""
+        one, two = Place(self, "slow"), Place(self, "slow")
+        self.assertEqual("github", self.go(Place(self, "slow"), one, two).at)
+        self.assertTrue(one.asked and two.asked)
+        self.assertLessEqual(len(one.asked), 5)      # 越看越稀，不是一直去比
+
+    def test_a_wrong_file_is_never_used(self):
+        for kind in ("wrong", "page", "whole"):
+            with self.subTest(kind=kind):
+                self.part.unlink(missing_ok=True)
+                r = self.go(Place(self, "dead"), Place(self, kind), Place(self, "slow" if kind == "wrong" else "good"), have=1000 if kind == "whole" else 0)
+                self.assertEqual("mirror2", r.at)
+
+    def test_a_break_in_the_middle(self):
+        self.go(Place(self, cut=70_000), Place(self), Place(self, "dead"), have=0)
+
+    def test_a_pinned_address_is_the_only_one(self):
+        gh, one, two = Place(self), Place(self), Place(self)
+        self.assertEqual("mirror1", self.go(gh, one, two, pick="mirror1").at)
+        self.assertEqual([], gh.asked + two.asked)
+
+    def test_all_dead_gives_the_reason_and_leaves_what_is_there(self):
+        with self.assertRaises(OSError):
+            self.go(Place(self, "dead"), Place(self, "dead"), Place(self, "dead"), have=5000)
+        self.assertEqual(GOOD[:5000], self.part.read_bytes())
+
+    def test_nothing_is_said_until_it_has_failed_for_a_while(self):
+        m = first_run.Models(self.part.parent)
+        m._failed(TimeoutError())
+        self.assertEqual("", m.error)
+        m._stuck -= first_run.SAY_S
+        self.assertIn("自己接着试", m.error)
+        m._count("a", 10)
+        self.assertEqual("", m.error)
+        m._failed(OSError(errno.ENOSPC, "full"))      # 这个得他来办，马上说
+        self.assertIn("磁盘满了", m.error)
+
+    def test_the_old_model_works_until_the_new_one_is_complete_and_checked(self):
+        """真下一遍：先给错的，再给对的。核对过、解开、放到位之前，用的一直是旧的。"""
+        d = self.part.parent
+        old, new = d / "sherpa-onnx-x-asr-old", d / first_run.XASR
+        for f in [old / n for n in engine.XASR_FILES] + [d / "silero_vad.onnx", d / "vocos-16khz-univ.onnx", d / "matcha-icefall-zh-en/model-steps-3.onnx"]:
+            f.parent.mkdir(exist_ok=True)
+            f.write_bytes(b"x")
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w:bz2") as t:
+            for n in engine.XASR_FILES:
+                i = tarfile.TarInfo(f"{new.name}/{n}")
+                i.size = 3
+                t.addfile(i, io.BytesIO(b"new"))
+        data = b.getvalue()
+        site = Place(self, "wrong", data=data)
+        need = [n if n[1] != new.name else (*n[:3], len(data), hashlib.sha256(data).hexdigest()) for n in first_run.NEEDED]
+        with mock.patch.object(first_run, "NEEDED", need), mock.patch.object(first_run, "BASE", site.url), mock.patch("builtins.print"), mock.patch.object(mirrors.time, "sleep"):
+            m = first_run.Models(d)
+            self.assertTrue(m.ready())      # 旧的在，照常能听
+            self.assertEqual([new.name], [n[1] for n in m.missing()])
+            m._run()
+            self.assertEqual((old.name, False, True), (engine._xasr_dir(d), new.exists(), m.ready()))
+            site.kind = "good"
+            seen, real = [], tarfile.TarFile.extractall
+
+            def unpack(*a, **k):
+                seen.append(engine._xasr_dir(d))
+                real(*a, **k)
+                seen.append(engine._xasr_dir(d))
+            with mock.patch.object(tarfile.TarFile, "extractall", unpack):
+                m._run()
+        self.assertEqual([old.name, old.name], seen)
+        self.assertEqual((new.name, []), (engine._xasr_dir(d), m.missing()))
+        (new / engine.XASR_FILES[0]).unlink()      # 缺一个文件也不算齐
+        self.assertEqual(old.name, engine._xasr_dir(d))
+
+    def test_the_choice_is_only_in_settings(self):
+        page = (ROOT / "app/ui/settings.html").read_text("utf-8")
+        for v in mirrors.PICKS:
+            self.assertIn(f'data-v="{v}"', page)
+        self.assertIn("镜像是别人办的", page)
+        s = settings_store.SettingsStore.memory()
+        s.update({"preferences": {"download_from": "mirror2"}})
+        self.assertEqual("mirror2", first_run._from(s)())
+        with self.assertRaises(settings_store.SettingsError):
+            s.update({"preferences": {"download_from": "https://example.com/"}})
 
 
 class CertificateTests(unittest.TestCase):
@@ -222,8 +392,15 @@ class WhereItIsTests(unittest.TestCase):
         for k in ("mic", "misplaced", "hands_off"):
             self.assertIn(k, s)
             self.assertIn(f"r.{k}", page)
-        for w in ("没找到麦克风", "先把它搬进“应用程序”", "大约还要", "一直下不动"):
+        for w in ("没找到麦克风", "先把它搬进“应用程序”", "大约还要", "不用管它"):
             self.assertIn(w, page)
+
+    def test_a_stuck_download_is_seen_without_scrolling(self):
+        """真实看到的：768 高的屏幕上，出错的那行在窗口最底下，被切掉一半。"""
+        page = (ROOT / "app/ui/welcome.html").read_text("utf-8")
+        self.assertRegex(page, r'if \(m\.error && !\$\("key"\)\.value.*\$\("sKey"\)\.before\(\$\("sModel"\)\)')
+        self.assertIn("它会自己接着试", page)
+        self.assertNotRegex(page, "国内镜像|换一个下载地址|再试</button>")      # 引导页上不要人选地址、点重试
 
 
 class ReleasePageTests(unittest.TestCase):

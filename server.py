@@ -2605,7 +2605,8 @@ def main():
     if not svc.muted:
         svc.gate.opened()
     import updates
-    svc.updater = updates.Updater(svc.tell_update, mode=lambda: svc.settings.get("preferences").get("update_mode") or "ask", quiet_for=svc.quiet_for)
+    svc.updater = updates.Updater(svc.tell_update, mode=lambda: svc.settings.get("preferences").get("update_mode") or "ask", quiet_for=svc.quiet_for,
+                                  pick=lambda: svc.settings.get("preferences").get("download_from") or "auto")
     threading.Thread(target=svc.updater.watch, name="update-watch", daemon=True).start()
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     threading.Thread(target=svc.watch_brain, name="brain-watch", daemon=True).start()

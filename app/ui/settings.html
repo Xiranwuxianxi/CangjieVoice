@@ -584,6 +584,16 @@
           </div>
           <div class="hint" id="uSays"></div>
         </div>
+        <div class="field">
+          <span class="lbl">语音模型和新版本从哪里下</span>
+          <div class="seg" id="dFrom">
+            <button type="button" data-v="auto">自动</button>
+            <button type="button" data-v="github">官方</button>
+            <button type="button" data-v="mirror1">国内镜像 1</button>
+            <button type="button" data-v="mirror2">国内镜像 2</button>
+          </div>
+          <div class="hint">“自动”先用官方的，连不上就自己换，一般不用改。镜像是别人办的；每个文件下完都会核对，对不上就不用。</div>
+        </div>
         <div class="result bad hidden" id="uErr" role="alert"></div>
         <details class="hidden" id="uNotes"><summary>这一版改了什么</summary><div class="hint" id="uNotesText" style="white-space: pre-wrap; overflow-wrap: anywhere"></div></details>
         <div class="actions" id="uBtns">
@@ -744,6 +754,17 @@ function setUpdateMode(v) {
   updateMode = UPDATE_SAYS[v] ? v : "ask";
   document.querySelectorAll("#uMode button").forEach((b) => { const on = b.dataset.v === updateMode; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
   $("uSays").textContent = updateMode === "auto" && up && up.why ? up.why : UPDATE_SAYS[updateMode];
+}
+function setDownloadFrom(v) {
+  document.querySelectorAll("#dFrom button").forEach((b) => { const on = b.dataset.v === (v || "auto"); b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
+}
+async function chooseDownloadFrom(v) {
+  const was = (document.querySelector("#dFrom .on") || { dataset: { v: "auto" } }).dataset.v; setDownloadFrom(v);
+  try {
+    const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ preferences: { download_from: v } }) });
+    if (j.error || j.ok === false) throw new Error(j.error || "未知错误");
+    toast("下载地址已保存 ✓", "ok");
+  } catch (e) { setDownloadFrom(was); toast("保存失败：" + e.message, "bad"); }
 }
 function drawUpdate() {
   const s = up; if (!s) return;
@@ -937,7 +958,7 @@ function render() {
   $("pKeep").value = p.history_keep_days == null ? "" : p.history_keep_days;
   setCursorPreset(p.cursor_preset || "natural");
   setCursorTheme(p.cursor_theme || "cyan");
-  setUpdateMode(p.update_mode || "ask");
+  setUpdateMode(p.update_mode || "ask"); setDownloadFrom(p.download_from);
   $("mLearn").checked = p.learn_me !== false;
   $("pIgnore").checked = p.ignore_playback !== false;
   drawMacSound();
@@ -1585,6 +1606,7 @@ document.querySelectorAll("#pDuck button").forEach((b) => { b.onclick = () => se
 document.querySelectorAll("#pCursor button").forEach((b) => { b.onclick = () => setCursorPreset(b.dataset.v); });
 document.querySelectorAll("#bHold button").forEach((b) => { b.onclick = () => setHold(b.dataset.v); });
 document.querySelectorAll("#uMode button").forEach((b) => { b.onclick = () => chooseUpdateMode(b.dataset.v); });
+document.querySelectorAll("#dFrom button").forEach((b) => { b.onclick = () => chooseDownloadFrom(b.dataset.v); });
 $("uCheck").onclick = () => askUpdate("check"); $("uGo").onclick = () => askUpdate("install"); pollUpdate();
 document.querySelectorAll("#pCurTheme button").forEach((b) => { b.onclick = () => setCursorTheme(b.dataset.v); });
 $("cTest").onclick = () => testConn("chat");

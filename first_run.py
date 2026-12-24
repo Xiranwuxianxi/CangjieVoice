@@ -1,7 +1,7 @@
 """第一次用：下载语音模型、要系统权限、接一个模型。三件事都做完了就不再出现。
 
 页面是 app/ui/welcome.html，接口是 /api/setup。模型没下好时语音服务还起不来，由这里的小服务先顶着同一个端口。
-语音模型不随安装包分发，从 sherpa-onnx 官方发布页下载；AV_MODEL_BASE 可以换成镜像地址。
+语音模型不随安装包分发，一打开就自己下：先用 sherpa-onnx 官方发布页，不行自己换镜像（mirrors.py）；AV_MODEL_BASE 可以换成别的地址。
 """
 from __future__ import annotations
 
@@ -30,12 +30,14 @@ import webbrowser
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
+import mirrors
 import settings_store
 import where
 
-BASE = (os.environ.get("AV_MODEL_BASE") or "https://github.com/k2-fsa/sherpa-onnx/releases/download").rstrip("/")
+OFFICIAL = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+BASE = (os.environ.get("AV_MODEL_BASE") or OFFICIAL).rstrip("/")
 XASR = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
 # (发布页路径, 解开后的名字, 有了这个文件才算下好, 字节数, 发布页给的 SHA-256)
 NEEDED = (
@@ -50,7 +52,8 @@ NEEDED = (
 )
 
 
-RETRY_S = 60.0      # 没下成，隔多久自己再试
+RETRY_S = (5.0, 15.0, 30.0, 60.0)      # 一圈都没下成，隔多久自己再来一圈
+SAY_S = 60.0      # 一直没进展这么久，才在引导页上说一声
 
 
 def trouble(e: BaseException) -> str:
@@ -60,24 +63,38 @@ def trouble(e: BaseException) -> str:
         return "磁盘满了。腾出 1 GB，它会自己接着下。"
     if isinstance(e, PermissionError):
         return "文件存不进去，可能是杀毒软件拦了一下。看看它有没有弹出提示，允许 CangjieVoice 就行。"
+    if isinstance(e, mirrors.WrongFile):
+        return "下来的文件核对不上，没有用。它会自己接着试。"
     if isinstance(e, ssl.SSLCertVerificationError):
-        return "这个网络拦住了下载，公司网络常这样。换个网络试试，比如手机热点。电脑的日期不对也会这样。"
+        return "对方网站的证书不对，没有下。看看电脑的日期对不对；它会自己接着试。"
     if isinstance(e, socket.gaierror):
         return "没连上网。网好了，它会自己接着下。"
-    return "连不上放模型的网站（GitHub），国内有时会这样。它会接着试；换个网络，比如手机热点，往往就好了。"
+    return "几个下载地址现在都连不上，它会自己接着试。"
 
 
 class Models:
     """缺哪个下哪个。先下到临时文件，下完、解开了才放到位；断了接着下，没下成过一分钟自己再试。"""
 
-    def __init__(self, folder: Optional[Path] = None):
+    def __init__(self, folder: Optional[Path] = None, pick: Callable[[], str] = lambda: "auto"):
         self.folder = Path(folder or where.MODELS)
         self.got = self.total = 0
-        self.name = self.error = ""
+        self.name = self._why = ""
+        self._stuck = 0.0      # 从什么时候起一点没进展
         self.busy = False
         self._have: Dict[str, int] = {}
         self._pace: collections.deque = collections.deque(maxlen=60)      # (什么时候, 那时下了多少)，算还要多久
         self._lock, self._poke, self._waiting = threading.Lock(), threading.Event(), False
+        self.route = mirrors.Route(pick, only=BASE != OFFICIAL)
+
+    @property
+    def error(self) -> str:
+        """要不要说一声。磁盘满了、写不进去得他来办，马上说；连不上的先自己换着地址试，一直不行才说。"""
+        mine = self._why.startswith(("磁盘", "文件存不进去"))
+        return self._why if self._why and (mine or time.monotonic() - self._stuck >= SAY_S) else ""
+
+    def _failed(self, e: BaseException) -> None:
+        self._stuck = self._stuck or time.monotonic()
+        self._why = trouble(e)
 
     def missing(self) -> List[tuple]:
         return [n for n in NEEDED if not (self.folder / n[2]).is_file()]
@@ -87,9 +104,13 @@ class Models:
         if not (self.folder / "silero_vad.onnx").is_file():
             return False
         have = {p.name for p in self.folder.iterdir()}
-        asr = XASR in have and not any(n[1] == XASR for n in self.missing()) or any("sense-voice" in n or "whisper" in n for n in have)
+        asr = XASR in have and not any(n[1] == XASR for n in self.missing()) or any("sense-voice" in n or "whisper" in n for n in have) or bool(self.older())
         tts = not any("matcha-icefall-zh-en" in n[1] or "vocos-16" in n[1] for n in self.missing()) or any("kokoro" in n or "zh-baker" in n for n in have)
         return asr and tts
+
+    def older(self) -> List[Path]:
+        """上一版软件用的识别模型还在：先用着它，新的在后面悄悄下。"""
+        return [p for p in self.folder.glob("sherpa-onnx-x-asr-*") if p.name != XASR and (p / "tokens.txt").is_file() and len(list(p.glob("*.onnx"))) >= 3] if self.folder.is_dir() else []
 
     def left(self) -> Optional[int]:
         """照最近半分钟的快慢，大约还要几秒；还看不出来就是 None。"""
@@ -106,23 +127,28 @@ class Models:
         with self._lock:
             if self.busy:
                 return
-            self.busy, self.error = True, ""
+            self.busy = True
             if self._waiting:      # 正等着自己再试：不等了
                 return self._poke.set()
             self._waiting = True
         threading.Thread(target=self._keep, name="models", daemon=True).start()
 
     def _keep(self) -> None:
+        n = 0
         while True:
+            had = self.got
             self._run()
-            if not self.error:
+            if not self._why:
                 self._waiting = False
                 return
-            self._poke.wait(RETRY_S)
+            n = 0 if self.got > had else n + 1
+            self._poke.wait(RETRY_S[min(n, len(RETRY_S) - 1)])
             self._poke.clear()
             self.busy = True      # 上次为什么没成先留着，真下起来了再收掉
 
     def _count(self, name: str, have: int) -> None:
+        if have > self._have.get(name, 0):
+            self._why, self._stuck = "", 0.0
         self._have[name] = have
         self.got = sum(self._have.values())
         if not self._pace or time.monotonic() - self._pace[-1][0] >= 0.5:
@@ -144,46 +170,21 @@ class Models:
                 self._count(name, min(want, part.stat().st_size) if part.is_file() else 0)
             if shutil.disk_usage(self.folder).free < (self.total - self.got) + self.total * 1.5 + 200e6:
                 raise OSError(errno.ENOSPC, "磁盘空间不够")
+            if todo:
+                self.route.begin(f"{BASE}/{todo[0][0]}", todo[0][3])
             with ThreadPoolExecutor(3) as pool:
                 for job in [pool.submit(self._fetch, *n) for n in todo]:
                     job.result()
-            self.error = ""
+            self._why, self._stuck = "", 0.0
         except Exception as e:  # noqa: BLE001
-            self.error = trouble(e)
+            self._failed(e)
             print(f"下载模型出错：{e!r}", flush=True)
         finally:
             self.busy = False
 
     def _fetch(self, path: str, name: str, _mark: str, want: int, sha: str) -> None:
         part = self.folder / (Path(path).name + ".part")
-        for attempt in range(8):      # GitHub 时不时回个 504，等一下就好
-            have = part.stat().st_size if part.is_file() else 0
-            if have < want:
-                try:
-                    ask = urllib.request.Request(f"{BASE}/{path}", headers={"User-Agent": "CangjieVoice", **({"Range": f"bytes={have}-"} if have else {})})
-                    with urllib.request.urlopen(ask, timeout=20) as r, open(part, "ab" if have and r.status == 206 else "wb") as f:
-                        have = f.tell()
-                        while chunk := r.read(1 << 18):
-                            f.write(chunk)
-                            have += len(chunk)
-                            self._count(name, have)
-                            self.error = ""
-                except (OSError, http.client.HTTPException) as e:
-                    print(f"{name} 第 {attempt + 1} 次没下完：{e!r}", flush=True)
-                    self.error = trouble(e)      # 还在接着试，可先说一声卡在哪，不让人对着“正在连接”干等
-                    if attempt == 7 or getattr(e, "errno", None) == errno.ENOSPC:
-                        raise
-                    time.sleep(min(10, 1.5 * (attempt + 1)))
-                    continue
-            if have < want:
-                continue
-            with open(part, "rb") as f:
-                if hashlib.file_digest(f, "sha256").hexdigest() == sha:
-                    break
-            part.unlink()             # 内容不对：重下
-            self._count(name, 0)
-        else:
-            raise OSError(f"{name} 下载不完整")
+        self.route.pull(f"{BASE}/{path}", part, want, sha, lambda have: self._count(name, have))
         if path.endswith(".tar.bz2"):
             tmp = self.folder / (name + ".new")
             shutil.rmtree(tmp, ignore_errors=True)
@@ -747,7 +748,7 @@ def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[st
         return {"ok": True}
     if what == "get" and models is not None:
         for path in [n[0] for n in models.missing() if n[0].split("/")[-1] == body.get("file")]:
-            webbrowser.open(f"{BASE}/{path}")
+            webbrowser.open(models.route.url(models.route.at, f"{BASE}/{path}"))
         return {"ok": True}
     if what == "connect":
         me = object()
@@ -775,10 +776,16 @@ def greet(port: int, store, models: Optional[Models] = None) -> bool:
     return True
 
 
+def _from(store) -> Callable[[], str]:
+    return lambda: store.get("preferences").get("download_from") or "auto"
+
+
 def wait_for_models(port: int, store, make_handler, server_cls) -> bool:
     """模型没下好就先开个小服务，把引导页和进度给出来；下好了把端口让给语音服务。"""
-    models = Models()
+    models = Models(pick=_from(store))
     if models.ready():
+        if models.older() and models.missing():      # 新版本换了识别模型：旧的照用，新的下好了下次打开就换上
+            models.start()
         return False
     print("第一次用：正在下载语音模型", flush=True)
     srv = server_cls(("127.0.0.1", port), make_handler(store, models))

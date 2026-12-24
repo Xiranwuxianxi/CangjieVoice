@@ -114,8 +114,17 @@ def make_vad(min_silence: float = MIN_SILENCE, min_speech: float = 0.25, thresho
 # http_asr:       AV_ASR_URL（OpenAI 兼容，…/v1 或完整 …/audio/transcriptions）、AV_ASR_KEY、AV_ASR_MODEL
 
 ASR_ENGINES = ("local_xasr", "local_sensevoice", "local_whisper", "http_asr")
-XASR_DIR = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
 XASR_FILES = ("encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx", "tokens.txt", "bpe.model")
+
+
+def _xasr_dir(models: Path, want: str = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03") -> str:
+    """要的那一版还没下好，就先用上一版留下的。"""
+    whole = lambda d: all((d / f).is_file() for f in XASR_FILES)  # noqa: E731
+    old = [] if whole(models / want) or not models.is_dir() else sorted(d.name for d in models.glob("sherpa-onnx-x-asr-*") if whole(d))
+    return old[-1] if old else want
+
+
+XASR_DIR = _xasr_dir(M)
 SENSEVOICE_DIR = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 
 

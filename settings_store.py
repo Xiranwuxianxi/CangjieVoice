@@ -29,6 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
+import mirrors
 from heard import MAX_KEEP
 from wordbook import PACKS
 
@@ -83,7 +84,7 @@ _SMART_ACK_DEFAULT: Dict[str, Any] = {
 # None = 沿用服务当前值（prefs.json / 环境变量 / 内置默认）
 _PREFS_DEFAULT: Dict[str, Any] = {
     "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
-    "cursor_preset": None, "cursor_theme": None, "update_mode": None, "hold_s": None, "learn_me": None,
+    "cursor_preset": None, "cursor_theme": None, "update_mode": None, "download_from": None, "hold_s": None, "learn_me": None,
     "ignore_playback": None,   # 不把电脑放的声音当成有人说话（loopback.py）；没设过：Mac 上关着，别的系统开着
     "token_prices": None,      # {型号: [发出去, 收回来, 命中缓存的]}，每一百万 token 多少钱；他自己填的，没填就不算钱
 }
@@ -415,6 +416,10 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
         elif k in ("learn_me", "ignore_playback"):
             if not isinstance(v, bool):
                 raise SettingsError(f"preferences.{k} 只能是 true / false")
+            out[k] = v
+        elif k == "download_from":
+            if v not in mirrors.PICKS:
+                raise SettingsError(f"preferences.download_from 只能是 {' / '.join(mirrors.PICKS)}")
             out[k] = v
         elif k == "update_mode":
             v = _as_text(v, "preferences.update_mode", 10).lower()

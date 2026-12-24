@@ -164,7 +164,7 @@ quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": su
 app = subprocess.Popen([str(exe)], env={**os.environ, "AV_MODEL_BASE": "http://127.0.0.1:8798"}, **quiet)
 until("引导窗口出来了", guide_window, 90)
 wait("服务起来了", "/api/setup", lambda d: "models" in d, 90, app)
-print("断网时说的是：", wait("说清楚了卡在哪", "/api/setup", lambda d: d["models"]["error"], 90, app)["models"]["error"])
+print("断网时说的是：", wait("说清楚了卡在哪", "/api/setup", lambda d: d["models"]["error"], 180, app)["models"]["error"])
 again = subprocess.Popen([str(exe)], **quiet)      # 没反应就又点了一次图标
 try:
     again.wait(60)
@@ -176,6 +176,7 @@ site.up = True
 post("/api/setup", {"action": "download"})
 wait("语音模型下好了", "/api/setup", lambda d: d["models"]["ready"], 600, app)
 print(wait("语音服务就绪", "/health", lambda d: d.get("ok"), 180, app))
+wait("没点什么，自己就准备好了", "/state", lambda d: d.get("state") not in (None, "setup") and not d.get("muted"), 60, app)
 print("状态", get("/state"))
 
 post("/api/update", {"action": "check"})
