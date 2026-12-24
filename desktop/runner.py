@@ -3057,7 +3057,7 @@ class DesktopRunner:
             acted_at = time.monotonic()
             req = PlanRequest(task=text, frame=ctx.frame, elements=ctx.elements, history=list(history),
                               mode=mode, round=rnd, vision=False if round_text_only else None,
-                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON, hard=bool(self.retry or pages.hard(text)), code=pages.code(text) or bool(self.retry and pages.code(self.retry)),
+                              dialogue=list(self.dialogue), scene=ctx.scene, retry=self.retry if rnd == 1 or not self.retry else RETRY_ON, hard=bool(self.retry or pages.hard(text)), code=pages.about_code(text, self.retry),
                               can_talk=self.can_talk, memory=self.memory, direct=not ctx.no_office,
                               page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "",
                               lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip)

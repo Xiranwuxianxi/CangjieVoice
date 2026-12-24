@@ -148,6 +148,14 @@ class HardJobs(unittest.TestCase):
         for said in ("写一封请假邮件", "打开代码仓库", "往下滑", "这段话润色一下"):
             self.assertFalse(page.code(said), said)
 
+    def test_wrong_after_writing_code_is_still_about_code(self):
+        for first, want in (("写完他。", True), ("打开第三个标签页", False)):
+            b = Brain("", "press a\n", 'press b\ndone "改了。"\n')
+            self.addCleanup(b.close)
+            b._attempts = [{"at": b.clock() - 5, "user": first, "reply": "写好了。", "steps": "打了一段字", "retry": False}]
+            b.hear("不对")
+            self.assertEqual((b.planner.requests[0].code, b.planner.requests[0].hard), (want, True), first)
+
     def test_a_whole_program_fits_in_one_answer(self):
         from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, PlanRequest
         import numpy as np

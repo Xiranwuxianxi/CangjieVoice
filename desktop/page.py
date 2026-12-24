@@ -45,6 +45,11 @@ def code(said: str) -> bool:
     return hard(said) and bool(_CODE.search(str(said or "").rsplit("当前用户要求：", 1)[-1]))
 
 
+def about_code(text: str, retry: str = "") -> bool:
+    """这次是不是在写代码；只说了句“不对”的，看他说的是不是刚才写的那份（retry 是程序写的，里面有他前几句原话）。"""
+    return code(text) or any(code(x) for x in re.findall(r"用户说「(.*?)」", retry or ""))
+
+
 def hard(said: str) -> bool:
     """这句是不是要动脑子的活。只是打开、点一下、切过去的，名字里带着“代码”“报告”也不算。"""
     s = str(said or "").rsplit("当前用户要求：", 1)[-1].strip()
