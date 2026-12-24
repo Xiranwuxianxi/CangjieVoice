@@ -147,6 +147,21 @@ class RunTests(unittest.TestCase):
             rep = r.run("哪个卖得好一点")
             self.assertEqual((rep.done, [q.vision for q in p.requests], s.log), ("是左边那个。", [False, None], []), first)
 
+    def test_giving_up_in_a_chatty_tone_still_needs_the_picture(self):
+        """真出过：“挑两件，加起来正好两百，加进去”，它光看字就说“我算了一下，凑不出来”，其实有。"""
+        for first in ('talk "我算了一下，加起来不够，页面上没有正好的"\n', 'talk "这两样凑不出两百"\n'):
+            r, p = runner(Screen(), first, 'done "加好了。"\n')
+            r.can_talk = True
+            r.run("帮我挑两件放进去")
+            self.assertEqual([q.vision for q in p.requests], [False, None], first)
+
+    def test_chatting_about_the_page_is_left_alone(self):
+        for said, reply in (("你觉得哪个好", "没有特别好的"), ("这里面有没有便宜的", "没有便宜的"), ("帮我挑两件放进去", "这两件都挺好的，你想要哪种颜色")):
+            r, p = runner(Screen(), f'talk "{reply}"\n', 'done "不该再问"\n')
+            r.can_talk = True
+            rep = r.run(said)
+            self.assertEqual((len(p.requests), rep.extra.get("talk")), (1, True), said)
+
     def test_unread_is_seen_not_read(self):
         """没读过的只是字粗一点、前面有个点：光看字分不出来，别先白问一趟。"""
         for t in ("把没读过的那封标上星", "打开最早的未读邮件"):

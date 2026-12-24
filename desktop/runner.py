@@ -293,6 +293,8 @@ SEEK_STEP = 3         # 找东西时一小段翻几格
 _SEEKS = re.compile(r"(?:点开|打开|点进|点击|(?<![一有几])点(?!看)|找到?一?下?|找出|进入?|播放|选择?)(?:一下)?(?:那个|这个)?([^，,。！!？?\s]{2,20}?)(?:那个|这个|吧|呗|啊|呀|给我)?(?:$|[，,。！!？?\s])")      # 他要找的那个名字
 _ABOUT_TO = re.compile(r"我(?:打算|准备|这就|马上|先)|先(?:点|打开|去点|按)|(?:点开|打开)「|(?:需要|得|要)走?.{0,4}菜单|点(?:一下)?(?:顶|左|右|上|下)[部面边上]")      # 光说不做
 _CANT_SEE = re.compile(r"没看[到见]|看不[到见清]|没找[到着]|找不[到着]|没有看到|截图|画面里没|屏幕上没|你(?:说|指)的?(?:是)?(?:哪|什么)|是哪一?[个张款]|要哪一?[个张款]|哪个[？?]")
+_GIVES_UP = re.compile(_CANT_SEE.pattern + r"|没有|不够|凑不|不行|[办做弄]不[了到成]|没法|没办法|超了")
+_ASKING = re.compile(r"[吗呢？?]|什么|怎么|有没有|哪|多少|几[个点]|觉得|为啥")      # 他在问，不是让办事
 # “打开插入菜单了，请选择表格”：走到一半就停下、剩下的叫用户自己点。要用户本人做的（密码、扫码、付款）不算
 _HALFWAY = re.compile(r"请(?:你)?(?:再|手动|自己|继续)?(?:选|点|挑|找)|看看(?:有没有|里面|.{0,8}(?:选项|在哪))|我再(?:看看|找找|试)|接下来(?:再|就|请)?")
 _ONLY_HE_CAN = re.compile(r"密码|验证码|扫码|二维码|付款|支付|登录|指纹|人脸|确认|权限|哪[个一种些]|[？?]")
@@ -3648,6 +3650,10 @@ class _Ctx:
             return True
         if cmd.verb == "done":
             return bool(_CANT_SEE.search(cmd.text or ""))
+        if cmd.verb == "talk":       # 让它办事，它光看字就聊起来：“我算了一下，凑不出来”。多半是没看全或者算错了，看着图再定
+            said = self.rep.text.rsplit("当前用户要求：", 1)[-1]
+            return self.r.can_talk and _GIVES_UP.search(cmd.text or "") is not None and _ORDER.search(said) is not None and not _ASKING.search(said) \
+                and not any(r.status == "executed" and r.command.is_write for r in self.rep.results)
         if cmd.verb in ("click", "double", "pick", "move", "drag") and cmd.has_point and cmd.element_id is None:
             return not self.page.near(cmd.label or (cmd.text if cmd.verb == "pick" else "") or "", cmd.x, cmd.y)
         return False
@@ -4280,6 +4286,10 @@ class _Ctx:
                 self.all_talk = self.round_failed = True      # 光说“我打算先点文件菜单”，手没动：话是对的，去做就行
                 self._add(ActionResult(cmd, "skipped", "说了要做，还没做", "L0"))
                 self.recheck = "[你刚才只说了打算怎么做，没有动手。这是要你操作的事：直接写动作，别再说打算]"
+                return
+            if self.page is not None and self._needs_eyes(cmd):
+                self.look = self.round_failed = True
+                self._add(ActionResult(cmd, "skipped", "光看文字定不了，换成截图", "L0"))
                 return
             if self.r.can_talk:
                 self.rep.extra["talk"] = True
