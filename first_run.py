@@ -258,6 +258,14 @@ def restart() -> bool:
     return True
 
 
+_WANT_SCREEN = "import ctypes; ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics').CGRequestScreenCaptureAccess()"
+
+
+def _ask_screen() -> None:
+    """另起一个小进程去要。同一个进程要过一次，系统就不再理它：清掉旧开关以后再要，列表里还是没有这个软件，“重来一次”也是白点。"""
+    subprocess.run([sys.executable, "-S", "-c", _WANT_SCREEN], check=False, timeout=10, capture_output=True)
+
+
 def permissions(ask: str = "") -> Dict[str, bool]:
     """现在有哪些权限；ask 指定一个就请系统弹窗要。用户自己点允许。"""
     if sys.platform != "darwin":
@@ -265,7 +273,9 @@ def permissions(ask: str = "") -> Dict[str, bool]:
     out: Dict[str, bool] = {}
     try:
         from desktop.backends import macnative
-        out["ax"], out["screen"] = macnative.trusted(ask == "ax"), macnative.screen_allowed(ask == "screen")
+        if ask == "screen":
+            _ask_screen()
+        out["ax"], out["screen"] = macnative.trusted(ask == "ax"), macnative.screen_allowed(False)
     except Exception as e:  # noqa: BLE001
         print(f"查权限失败：{e!r}", flush=True)
     out["mic"] = _mic(ask == "mic")

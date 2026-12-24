@@ -68,8 +68,8 @@
   <h2>允许它听和操作 <span class="state" id="permState"></span></h2>
   <ol id="perms"></ol>
   <div id="ask">
-    <p style="margin-top:12px" id="askText">点一下，我一个一个替你翻到那一页，你只管打开开关。开完它自己重开，再回到这里。</p>
-    <div class="acts"><button class="main go" id="run">一路帮我打开</button></div>
+    <p style="margin-top:12px" id="askText">点一下，会一个一个翻到那一页，开关要请你自己拨。开完它自己重开，再回到这里。</p>
+    <div class="acts"><button class="main go" id="run">带我一个个开</button></div>
   </div>
   <div class="msg ok" id="permMsg" role="status"></div>
   <div class="big" id="step" hidden>
@@ -82,7 +82,7 @@
 
 <section id="sTry" hidden>
   <div id="offer">
-    <p>跟着念四句，看它听不听得见、做不做得成。会替你打开系统设置，别的都不动。<span id="offerMic"></span></p>
+    <p>跟着念四句，看它听不听得见、做不做得成。中间会打开一下系统设置，别的都不动。<span id="offerMic"></span></p>
     <div class="acts"><button class="main go" id="tryGo">开始试</button><button id="tryNo">先不试</button></div>
     <div class="msg bad" id="offerMsg" role="status"></div>
   </div>
@@ -126,11 +126,11 @@
 <script>
 const $ = (id) => document.getElementById(id);
 // 叫什么、干什么用、现在该做什么、再补一句、等久了给的出路
-const REDO = "开关开着也没反应？点这里重来一次", TOUCH = "可能要按指纹，或输开机密码。";
+const REDO = "开关开着也没反应？点这里重来一次", TOUCH = "可能要按指纹，或输开机密码。", ADD = "列表里没有它？点列表下面的加号，从“应用程序”里选 CangjieVoice。";
 const PERMS = {
   mic: ["麦克风", "听你说话", "屏幕上会弹出一个小窗，点“允许”。", "要是打开的是系统设置，就把 CangjieVoice 的开关打开。", "没看到小窗？点这里重来一次"],
-  ax: ["辅助功能", "替你点击、打字", "在系统设置里找到 CangjieVoice，把它的开关打开。", "先弹出小窗的话，点“打开系统设置”。" + TOUCH, REDO],
-  screen: ["屏幕录制", "看懂屏幕上有什么。画面只在你让它做事时发给你选的模型", "在系统设置里找到 CangjieVoice，把它的开关打开。", "问你要不要退出，点哪个都行。" + TOUCH, REDO],
+  ax: ["辅助功能", "替你点击、打字", "在系统设置里找到 CangjieVoice，把它的开关打开。", "先弹出小窗的话，点“打开系统设置”。" + ADD + TOUCH, REDO],
+  screen: ["屏幕录制", "看懂屏幕上有什么。画面只在你让它做事时发给你选的模型", "在系统设置里找到 CangjieVoice，把它的开关打开。", ADD + "问你要不要退出，点哪个都行。" + TOUCH, REDO],
 };
 const NO_MIC = ["麦克风", "", "这台电脑没接麦克风。插一个，或连上带麦克风的耳机。", "接好了，点下面的按钮。", "接好了，再试一次"];
 const SLOW = 25;      // 一步等了这么多秒，就把出路摆出来
@@ -196,11 +196,11 @@ function drawPerms(p, late, f, noMic) {
   }
   // 刚开好的，说一声，再说接下来是哪个
   const fresh = was && names.filter((k) => good(k) && !was.includes(k)).pop();
-  if (fresh) put("permMsg", `${PERMS[fresh][0]}开好了。` + (next ? `下一个是${next[0]}，正在替你打开。` : ""));
+  if (fresh) put("permMsg", `${PERMS[fresh][0]}开好了。` + (next ? next === PERMS.mic ? "下一个是麦克风，弹出小窗请点“允许”。" : `下一个是${next[0]}，设置页会打开，开关要请你自己拨。` : ""));
   was = names.filter(good);
   $("ask").hidden = on; $("step").hidden = !on; $("halt").hidden = !f.on || f.step === "restart";
-  put("askText", left.length ? "点一下，我一个一个替你翻到那一页，你只管打开开关。开完它自己重开，再回到这里。" : "开关都打开了，重开一次就生效，再回到这里。");
-  put("run", left.length ? was.length ? "接着帮我打开" : "一路帮我打开" : "帮我重开"); $("run").disabled = busy || leaving;
+  put("askText", left.length ? "点一下，会一个一个翻到那一页，开关要请你自己拨。开完它自己重开，再回到这里。" : "开关都打开了，重开一次就生效，再回到这里。");
+  put("run", left.length ? was.length ? "接着带我开" : "带我一个个开" : "帮我重开"); $("run").disabled = busy || leaving;
   if (!on) return;
   put("stepName", step ? `现在开：${step[0]}` : f.step === "restart" ? "都开好了，正在重开" : next ? `马上开：${next[0]}` : "都开好了");
   put("stepDo", step ? step[2] : f.step === "restart" ? "几秒后它自己回来，还是这一页。" : "等一两秒。"); put("stepMore", step ? step[3] : f.step === "restart" ? "不用点什么。" : "");

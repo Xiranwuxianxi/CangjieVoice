@@ -343,6 +343,25 @@ class MacNativeTests(unittest.TestCase):
         self.assertEqual([m.call_args.args for m in (ax, screen, mic)], [(False,)] * 3)
 
 
+    def test_screen_recording_is_asked_from_a_new_process_every_time(self):
+        """真出过：清掉旧开关后，同一个进程再要，系统不理，列表里没有这个软件。"""
+        from unittest import mock
+
+        from desktop.backends import macnative
+        with mock.patch.object(macnative, "trusted", return_value=False), mock.patch.object(macnative, "screen_allowed", return_value=False) as here, \
+                mock.patch.object(first_run, "_mic", return_value=False), mock.patch.object(first_run.subprocess, "run") as run:
+            first_run.permissions("screen")
+            first_run.permissions("screen")
+            first_run.permissions("ax")
+        self.assertEqual([c.args for c in here.call_args_list], [(False,)] * 3)
+        self.assertEqual(sum("CGRequestScreenCaptureAccess" in c.args[0][-1] for c in run.call_args_list), 2)
+
+    def test_guide_never_says_it_flips_the_switch(self):
+        """开关只能他自己拨：不说“替你打开”；列表里没有它，也要说怎么加。"""
+        page = (Path(first_run.__file__).parent / "app/ui/welcome.html").read_text("utf-8")
+        self.assertNotRegex(page, "正在替你|帮我打开|替你打开")
+        self.assertIn("从“应用程序”里选 CangjieVoice", page)
+
     def test_switch_turned_on_after_launch_is_noticed(self):
         """跑着的进程只记得刚打开时的答案：另问一次系统，开了就请用户重开，不说“没开”。"""
         from unittest import mock
