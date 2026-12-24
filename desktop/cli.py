@@ -827,6 +827,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     _utf8_stdio()
+    try:
+        importlib.import_module("certs").use_system()      # Windows 上证书交给系统核对（certs.py 在仓库根目录；单独用这个包时照原来的办法）
+    except ImportError:
+        pass
     parser = build_parser()
     args = parser.parse_args(argv)
     if getattr(args, "list_providers", False):

@@ -21,6 +21,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+import certs  # noqa: E402
 import first_run  # noqa: E402
 import settings_store  # noqa: E402
 import updates  # noqa: E402
@@ -123,6 +124,64 @@ class DownloadTests(unittest.TestCase):
         self.assertIsNone(m.left())
         m._pace.extend([(now - 10, 0), (now, 100)])
         self.assertAlmostEqual(20, m.left(), delta=1)
+
+
+class CertificateTests(unittest.TestCase):
+    """真实量到的：根证书少的 Windows 上，浏览器能上网，Python 却说所有网站的证书都不对。"""
+
+    def test_windows_checks_with_its_own_store(self):
+        lib = mock.Mock()
+        with mock.patch.dict(sys.modules, {"truststore": lib}):
+            with mock.patch.object(certs.sys, "platform", "win32"):
+                self.assertTrue(certs.use_system())
+            with mock.patch.object(certs.sys, "platform", "linux"):
+                self.assertFalse(certs.use_system())
+        lib.inject_into_ssl.assert_called_once()
+
+    def test_without_the_library_checking_stays_on(self):
+        """没装、装坏了：退回 Python 原来的核对，绝不是不核对。"""
+        broken = mock.Mock()
+        broken.inject_into_ssl.side_effect = OSError("坏了")
+        for lib in (None, broken):
+            with self.subTest(lib=lib):
+                with mock.patch.dict(sys.modules, {"truststore": lib}), mock.patch.object(certs.sys, "platform", "win32"), mock.patch("builtins.print"):
+                    self.assertFalse(certs.use_system())
+                c = ssl.create_default_context()
+                self.assertEqual((ssl.CERT_REQUIRED, True), (c.verify_mode, c.check_hostname))
+
+    @unittest.skipUnless(shutil.which("openssl"), "这台机器没有 openssl，造不出假证书")
+    def test_a_self_made_certificate_is_refused(self):
+        """三个系统都真连一次：换了核对的办法以后，来路不明的证书照样不认。"""
+        with tempfile.TemporaryDirectory() as d:
+            pem = Path(d) / "a.pem"
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                            "-keyout", str(pem), "-out", str(Path(d) / "c.pem")], check=True, capture_output=True, timeout=60)
+            c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            c.load_cert_chain(Path(d) / "c.pem", pem)
+            web = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+            web.handle_error = lambda *a: None
+            web.socket = c.wrap_socket(web.socket, server_side=True)
+            threading.Thread(target=web.serve_forever, daemon=True).start()
+            try:
+                go = ("import certs, ssl, sys, urllib.request, urllib.error\nprint('system', certs.use_system())\n"
+                      "try: urllib.request.build_opener(urllib.request.ProxyHandler({})).open(sys.argv[1], timeout=20); print('LET IN')\n"
+                      "except urllib.error.URLError as e: print('refused', isinstance(e.reason, ssl.SSLCertVerificationError))")
+                out = subprocess.run([sys.executable, "-c", go, f"https://localhost:{web.server_port}/"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+            finally:
+                web.shutdown()
+                web.server_close()
+        self.assertIn("refused True", out.stdout, out.stderr)
+        if sys.platform == "win32" and importlib.util.find_spec("truststore"):
+            self.assertIn("system True", out.stdout)
+
+    def test_every_process_that_goes_online_does_it(self):
+        for f in ("server.py", "fast_chat.py", "desktop/cli.py"):
+            self.assertRegex((ROOT / f).read_text("utf-8"), r"def main\([^\n]*\n(?:    (?!ap |args).*\n){0,4}?.*certs.*\n?.*use_system\(\)", f)
+        self.assertIn("truststore", (ROOT / "requirements.txt").read_text("utf-8"))
+
+    def test_nobody_turns_checking_off(self):
+        for f in [*ROOT.glob("*.py"), *(ROOT / "desktop").glob("*.py"), *(ROOT / "packaging").rglob("*.py")]:
+            self.assertNotRegex(f.read_text("utf-8"), r"CERT_NONE|_create_unverified|check_hostname\s*=\s*False", f.name)
 
 
 class WhereItIsTests(unittest.TestCase):

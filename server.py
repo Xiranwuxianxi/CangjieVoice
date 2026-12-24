@@ -76,6 +76,7 @@ import asr_context
 import engine
 from history import HistoryStore
 from housekeeper import Housekeeper
+import certs
 import first_run
 import voices
 import heard as names
@@ -2550,6 +2551,7 @@ class LocalServer(ThreadingHTTPServer):
 
 
 def main():
+    certs.use_system()
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--tts", default=engine.default_tts(), choices=["auto"] + engine.TTS_NAMES)

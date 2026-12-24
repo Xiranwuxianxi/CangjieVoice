@@ -3047,6 +3047,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
 
 
 def main(argv: Optional[List[str]] = None) -> None:
+    import certs
+    certs.use_system()
     ap = argparse.ArgumentParser(description="CangjieVoice 极速无思考流式语音直连")
     ap.add_argument("--model", default=None)
     ap.add_argument("--base-url", default=None)
