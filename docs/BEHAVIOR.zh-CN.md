@@ -192,3 +192,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 45. 装这个，不等于全都装
 “安装这个播放器，捆绑的都别装”是两件事：要的照装，不要的不碰，按“安装”之前先核对勾都去掉了。只说“别装”“先别装，我看看”，就是不装。
 测试：`test_spot.CartTests.test_each_clause_counts_on_its_own` `test_spot.CartTests.test_what_he_left_out_stays_out` `test_spot.CartTests.test_ticks_are_checked_before_a_bundle_is_installed`
+
+### 45. 不来回点
+点上、取消、又要点上，照这样永远办不完：先想清楚再点，再犯就停下来问他一句，不闷着花几十秒。一直点“下一步”、加五份、他自己说了来回点几遍的，照做到底。
+测试：`test_circles.Stops.test_on_off_on_again_is_told_to_think_then_asked` `test_circles.Stops.test_thinking_it_over_still_gets_it_done` `test_circles.LetsThrough.test_next_many_times` `test_circles.LetsThrough.test_adding_five` `test_circles.LetsThrough.test_he_asked_for_back_and_forth`

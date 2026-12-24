@@ -195,4 +195,9 @@ def same_place(seen: np.ndarray, now: np.ndarray, x: int, y: int, half: Tuple[in
     return bool(other.mean() < 0.02 or other.sum() < 0.35 * ink.sum())
 
 
-__all__ = ["ScreenWatch", "Shot", "glance", "same_place", "shrink"]
+def same_picture(a: np.ndarray, b: np.ndarray) -> bool:
+    """两张隔点抽的灰度图是不是一模一样：数字从 1 变成 2 就算变了，所以几乎一个点都不许差。"""
+    return a.shape == b.shape and int((np.abs(a.astype(np.int16) - b) > 24).sum()) <= 3
+
+
+__all__ = ["ScreenWatch", "Shot", "glance", "same_picture", "same_place", "shrink"]

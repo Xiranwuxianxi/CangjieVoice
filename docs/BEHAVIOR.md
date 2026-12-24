@@ -192,3 +192,7 @@ Tests: `test_loopback.VideoTests.test_video_goes_and_the_person_stays` `test_loo
 ### 45. Installing one thing is not installing everything
 “安装这个播放器，捆绑的都别装” (install this player, none of the bundled things) says two things: install the one, leave the others, and check that the ticks are gone before pressing install. A plain “别装” (don't install) or “先别装，我看看” (not yet, let me look) means nothing gets installed.
 Tests: `test_spot.CartTests.test_each_clause_counts_on_its_own` `test_spot.CartTests.test_what_he_left_out_stays_out` `test_spot.CartTests.test_ticks_are_checked_before_a_bundle_is_installed`
+
+### 45. No clicking back and forth
+On, off, and on again never finishes: think it through first, and if it happens once more, stop and ask one short question instead of silently spending most of a minute. Clicking “下一步” (next) many times, adding five of something, or going back and forth because the user said so is carried through to the end.
+Tests: `test_circles.Stops.test_on_off_on_again_is_told_to_think_then_asked` `test_circles.Stops.test_thinking_it_over_still_gets_it_done` `test_circles.LetsThrough.test_next_many_times` `test_circles.LetsThrough.test_adding_five` `test_circles.LetsThrough.test_he_asked_for_back_and_forth`
