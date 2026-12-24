@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -335,6 +336,22 @@ class Page(Case):
         page = (ROOT / "app" / "ui" / "settings.html").read_text("utf-8")
         self.assertRegex(page, r"派给 Claude Code、Codex 这些 agent 的活不算在里面")
         self.assertIn('id="tWipe"', page)
+
+
+class SlowModel(unittest.TestCase):
+    """型号又大又慢就在设置页提一句，不替他换。"""
+
+    def test_only_names_that_are_plainly_big(self):
+        page = (ROOT / "app" / "ui" / "settings.html").read_text("utf-8")
+        rule = re.search(r"const slowModel = .*", page)[0]
+        big = ["qwen3.8-max", "qwen4-max", "deepseek-v4-pro-0813", "claude-opus-5", "gemini-2.5-pro", "openai/o3", "deepseek-r1", "deepseek-reasoner"]
+        rest = ["qwen3.8-flash", "deepseek-v4.1-flash-1214", "o3-mini", "claude-haiku-5-5", "gpt-4.1-mini", "MiniMax-M3", "qwen3.7-plus", "glm-5.3", "my-provider-model", "claude-sonnet-5", ""]
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("没装 node")
+        got = json.loads(subprocess.run([node, "-e", rule + f"console.log(JSON.stringify({json.dumps(big + rest)}.map(slowModel)))"], capture_output=True, text=True, encoding="utf-8", timeout=20, check=True).stdout)
+        self.assertEqual(got, [True] * len(big) + [False] * len(rest))
+        self.assertIn("不换也照样能用", page)
 
 
 if __name__ == "__main__":

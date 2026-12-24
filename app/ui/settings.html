@@ -357,6 +357,7 @@
             <button class="btn blue sm" id="cFetchModels" type="button">看看有哪些</button>
           </div>
           <datalist id="cModelDatalist"></datalist>
+          <div class="hint hidden" id="cModelSlow" role="status">看名字，这个型号偏大、偏慢：看一次屏幕可能要好几秒，平时点按钮、翻页用不着这么大的。可以点“看看有哪些”，换个名字里带 flash 或 mini 的试试；不换也照样能用。</div>
           <div class="model-panel hidden" id="cModelPanel">
             <div class="mp-status" data-role="status"></div>
             <div class="mp-search hidden" data-role="searchwrap"><input type="text" data-role="search" placeholder="按关键词筛选模型…" autocomplete="off" spellcheck="false"></div>
@@ -637,7 +638,7 @@ function applyPreset(id) {
   chatPreset = id;
   if (id !== "custom") {
     $("cBase").value = p.base_url || "";
-    $("cModel").value = p.model || "";
+    $("cModel").value = p.model || ""; hintModel();
   }
   $("cWire").value = p.wire_format || "openai_chat";
   $("cAuth").value = id === "ollama" ? "none" : "";
@@ -803,7 +804,7 @@ function render() {
   renderPresets();
   $("cBase").value = s.chat.base_url || "";
   $("cKey").value = "";
-  $("cModel").value = s.chat.model || "";
+  $("cModel").value = s.chat.model || ""; hintModel();
   $("cThink").checked = s.chat.thinking === "on";
   fillSelect($("cWire"), wires, s.chat.wire_format || "openai_chat");
   $("cAuth").value = s.chat.auth || "";
@@ -948,6 +949,11 @@ $("mWipe").addEventListener("click", () => {
   wipeArmed = Date.now(); $("mWipe").textContent = "再点一次，全部清掉";
   setTimeout(() => { $("mWipe").textContent = "全部清掉"; }, 4000);
 });
+
+// 名字一看就是又大又慢的才提一句；拿不准的不说，也绝不替他换
+const slowModel = (name) => /(?:^|[^a-z])(?:max|pro|opus|ultra|large|reasoner|reasoning|thinking|r1|o[13])(?![a-z])/i.test(name) && !/flash|(?<!ge)mini(?!max)|lite|nano|haiku|turbo|fast|air|small/i.test(name);
+const hintModel = () => $("cModelSlow").classList.toggle("hidden", !slowModel($("cModel").value.trim()));
+$("cModel").addEventListener("input", hintModel); $("cModel").addEventListener("change", hintModel);
 
 // 花了多少 token：数来自服务商；它没给的，单独标成估的
 let spent = null, spentWhen = "today", spentArmed = 0;
@@ -1260,7 +1266,7 @@ function renderModelPanel(which) {
 
 function chooseModel(which, m) {
   const p = modelPrefix(which);
-  $(p + "Model").value = m;
+  $(p + "Model").value = m; hintModel();
   const cache = modelCache[which];
   if (cache) cache.warned = false;
   renderModelPanel(which);
