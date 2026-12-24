@@ -137,8 +137,8 @@ def hear(a) -> None:
     if more:
         import wordbook
         rec.set_more(more, wordbook.command)
-    if own:
-        rec.set_words(own, own=own)
+    if own or a.screen:      # screen：这些词正显示在屏幕上
+        rec.set_words((*own, *read(a.screen)), own=own)
     rows = [json.loads(ln) for p in sorted(d.glob("list-*.jsonl")) for ln in p.read_text(encoding="utf-8").splitlines()]
     rows = [r for r in rows if (not a.packs or r["pack"] in a.packs.split(","))]
     k, n = map(int, a.part.split("/"))
@@ -174,6 +174,7 @@ if __name__ == "__main__":
     ap.add_argument("--part", default="0/1")
     ap.add_argument("--more", default="")
     ap.add_argument("--own", default="")
+    ap.add_argument("--screen", help="屏幕上的词，一行一个")
     ap.add_argument("--packs", default="")
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--out", default="out.jsonl")

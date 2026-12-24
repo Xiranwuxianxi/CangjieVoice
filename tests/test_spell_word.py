@@ -49,7 +49,9 @@ class TeachTests(unittest.TestCase):
             got = spell_word.teach(s, T)
             self.assertTrue(got.word and got.sure, s)
         self.assertEqual(spell_word.teach("记住，图鸭是图画的图、鸭子的鸭", T).how, "图画的图、鸭子的鸭")
-        for s, draft in (("记住，韩家宁是韩国的韩，家人的家，宁静的宁", "韩家宁"), ("记住，涂鸦是图画的图，压制的压", "图压"), ("记住，苏彦州是苏州的苏，海晏河清的燕，新州的州", "苏晏州"), ("记住，图鸭的图是图画的图", "图鸭"),
+        for s, draft in (("记住，韩家宁是韩国的韩，家人的家，宁静的宁", "韩家宁"), ("记住，涂鸦是图画的图，压制的压", "图压"),
+                         ("记住，罗星河是罗列的罗，星空的星，河流的河", "罗星河"),      # 河流、合流一个音：写对了也先请他看一眼
+                         ("记住，苏彦州是苏州的苏，海晏河清的燕，新州的州", "苏晏州"), ("记住，图鸭的图是图画的图", "图鸭"),
                          ("第一种，图鸭是图画的图，鸭子的鸭", "图鸭"), ("记住，塔比特是 T A 两个 B I T", "Tabbit"), ("记住，李沐是木子里，沐浴的沐", "李沐")):
             got = spell_word.teach(s, T)
             self.assertEqual((got.draft, got.sure), (draft, False), s)
