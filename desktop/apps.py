@@ -2,7 +2,7 @@
 
 解决只硬编码 8 个系统别名导致“打开 VS Code / 微信 / 浏览器 / 指尖时光 / 滴答清单”等打不开的问题：
 - 统一规范化查询词（去空白、大小写、常见中英文别名与常用网站直达）
-- Windows：开始菜单 / 桌面 `.lnk` + 注册表 `App Paths` + `PATH`（`shutil.which`）+ 按需懒加载 UWP（`Get-StartApps`）
+- Windows：开始菜单 / 桌面 `.lnk` + 注册表 `App Paths` + `PATH`（`shutil.which`）+ 后台读好的 UWP（`Get-StartApps`）
 - macOS：`/Applications`、`~/Applications`、`/System/Applications` 的 `.app` 扫描 + 别名
 - Linux：`/usr/share/applications` 与 `~/.local/share/applications` 的 `.desktop` 解析 + `shutil.which` + 别名
 
@@ -10,21 +10,25 @@
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import sites
 
 CACHE_TTL_S = 300.0
+STORE_READ_S = 40.0      # 在后台问系统装了哪些商店应用，最多等这么久（刚开机、慢电脑上要六秒以上）
+STORE_WAIT_S = 10.0      # 他明说要打开、别处又都找不到：最多等名单这么久
 
-_URL_RE = re.compile(r"^(?:https?://|ms-settings:|ms-windows-store:|shell:)", re.I)
+_URL_RE = re.compile(r"^(?:https?://|ms-settings:|ms-windows-store:|shell:|trash:)", re.I)
 _DOMAIN_RE = re.compile(r"^(?:[\w-]+\.)+(?:com|cn|org|net|io|ai|dev|app|edu|gov|co|me|tv|cc|gg|xyz|top)(?:/\S*)?$", re.I)
 
 
@@ -97,13 +101,14 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
     "命令行": {"win32": ("wt", "cmd"), "darwin": ("Terminal",), "linux": ("x-terminal-emulator", "gnome-terminal")},
     "记事本": {"win32": ("notepad",), "darwin": ("TextEdit",), "linux": ("gedit", "kate", "mousepad")},
     "notepad": {"win32": ("notepad",), "darwin": ("TextEdit",), "linux": ("gedit", "kate")},
+    "文本编辑": {"win32": ("notepad",), "darwin": ("TextEdit",), "linux": ("gnome-text-editor", "gedit", "kate", "mousepad")},
     "计算器": {"win32": ("calc",), "darwin": ("Calculator",), "linux": ("gnome-calculator", "kcalc")},
     "calc": {"win32": ("calc",), "darwin": ("Calculator",), "linux": ("gnome-calculator",)},
     "画图": {"win32": ("mspaint",), "darwin": ("Preview",), "linux": ("gimp", "kolourpaint")},
     "资源管理器": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")},
     "文件管理器": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")},
     **{k: {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin", "thunar")}
-       for k in ("文件资源管理器", "windows资源管理器", "我的电脑", "此电脑", "这台电脑", "fileexplorer", "explorer")},
+       for k in ("访达", "文件资源管理器", "windows资源管理器", "我的电脑", "此电脑", "这台电脑", "fileexplorer", "explorer")},
     **{k: {"win32": (v,)} for ks, v in (
         ("蓝牙 蓝牙设置", "ms-settings:bluetooth"), ("wifi wifi设置 无线网络 网络设置 无线设置", "ms-settings:network-wifi"),
         ("显示设置 屏幕设置 分辨率设置", "ms-settings:display"), ("声音设置 音量设置", "ms-settings:sound"),
@@ -112,17 +117,18 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
         ("系统更新 windows更新", "ms-settings:windowsupdate"), ("电源设置 睡眠设置", "ms-settings:powersleep"),
         ("存储设置", "ms-settings:storagesense"), ("通知设置", "ms-settings:notifications"), ("输入法设置 语言设置", "ms-settings:regionlanguage"),
         ("时间设置 日期设置", "ms-settings:dateandtime"), ("应用商店 微软商店 windows商店", "ms-windows-store:")) for k in ks.split()},
+    **{k: {"win32": ("ms-windows-store:",), "darwin": ("App Store",), "linux": ("org.gnome.Software", "gnome-software", "snap-store", "plasma-discover")} for k in ("应用商店", "软件商店", "appstore")},
     **{k: {"win32": v} for ks, v in (
         ("ps photoshop", ("Adobe Photoshop", "Photoshop")), ("pr premiere", ("Adobe Premiere Pro", "Premiere")), ("ae aftereffects", ("Adobe After Effects", "After Effects")),
-        ("闹钟 时钟 秒表 计时器", ("时钟", "闹钟和时钟", "Clock")), ("表格软件 表格", ("Excel", "excel", "WPS Office")), ("文档软件 写字软件", ("Word", "winword", "WPS Office")),
+        ("秒表 计时器", ("时钟", "闹钟和时钟", "Clock")), ("表格软件 表格", ("Excel", "excel", "WPS Office")), ("文档软件 写字软件", ("Word", "winword", "WPS Office")),
         ("飞行模式", ("ms-settings:network-airplanemode",)), ("夜间模式 护眼模式 夜灯", ("ms-settings:nightlight",))) for k in ks.split()},
-    "便笺": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺")},
-    "便签": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺")},
-    "回收站": {"win32": ("shell:RecycleBinFolder",)},
+    "便笺": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺"), "darwin": ("Stickies",)},
+    "便签": {"win32": ("Sticky Notes (new)", "Sticky Notes", "便笺"), "darwin": ("Stickies",)},
     "控制面板": {"win32": ("control",)},
-    "截图工具": {"win32": ("SnippingTool", "截图工具")},
+    **{k: {"win32": ("时钟", "闹钟和时钟", "Clock"), "darwin": ("Clock",), "linux": ("gnome-clocks", "org.gnome.clocks")} for k in ("闹钟", "时钟")},
+    "截图工具": {"win32": ("SnippingTool", "截图工具"), "darwin": ("Screenshot",), "linux": ("org.gnome.Screenshot", "gnome-screenshot", "spectacle")},
     "文件夹": {"win32": ("explorer",), "darwin": ("Finder",), "linux": ("nautilus", "dolphin")},
-    "finder": {"darwin": ("Finder",), "win32": ("explorer",)},
+    **{k: {"darwin": ("Finder",), "win32": ("explorer",), "linux": ("nautilus",)} for k in ("finder", "访达")},
     "arke": {"win32": ("Arke", "arke")},
     "arke文件管理器": {"win32": ("Arke", "arke")},
     "任务管理器": {"win32": ("taskmgr",), "darwin": ("Activity Monitor",), "linux": ("gnome-system-monitor", "ksysguard")},
@@ -137,10 +143,10 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
     "网易云音乐": {"any": ("网易云音乐", "cloudmusic", "NeteaseMusic")},
     "qq音乐": {"any": ("QQ音乐", "QQMusic")},
     "wps": {"any": ("WPS Office", "wps")},
-    "word": {"win32": ("Word", "winword", "WPS Office"), "darwin": ("Microsoft Word",), "linux": ("libreoffice",)},
-    "excel": {"win32": ("Excel", "excel", "WPS Office"), "darwin": ("Microsoft Excel",), "linux": ("libreoffice",)},
-    "ppt": {"win32": ("PowerPoint", "powerpnt", "WPS Office"), "darwin": ("Microsoft PowerPoint",), "linux": ("libreoffice",)},
-    "powerpoint": {"win32": ("PowerPoint", "powerpnt"), "darwin": ("Microsoft PowerPoint",), "linux": ("libreoffice",)},
+    "word": {"win32": ("Word", "winword", "WPS Office"), "darwin": ("Microsoft Word",), "linux": ("WPS 文字", "libreoffice")},
+    "excel": {"win32": ("Excel", "excel", "WPS Office"), "darwin": ("Microsoft Excel",), "linux": ("WPS 表格", "libreoffice")},
+    "ppt": {"win32": ("PowerPoint", "powerpnt", "WPS Office"), "darwin": ("Microsoft PowerPoint",), "linux": ("WPS 演示", "libreoffice")},
+    "powerpoint": {"win32": ("PowerPoint", "powerpnt"), "darwin": ("Microsoft PowerPoint",), "linux": ("WPS 演示", "libreoffice")},
     "obsidian": {"any": ("Obsidian", "obsidian")},
     "notion": {"any": ("Notion", "notion")},
     "指尖时光": {"win32": ("指尖时光", "fingertip_desktop_demo", "Fingertip"), "any": ("指尖时光", "Fingertip")},
@@ -170,6 +176,12 @@ class ResolvedApp:
     kind: str       # url | path | command | app_name | desktop_id | uwp | raw
     target: str     # 传给系统启动器的实际目标
     label: str = "" # 人类可读名称
+    found: bool = False   # 真在这台电脑上找到了（Mac 上装好的和没找到的都是 app_name，靠它分）
+    path: str = ""        # Mac 上装好的那一份在哪：照它打开，不让系统按名字去挑安装盘里的旧版
+
+    @property
+    def known(self) -> bool:
+        return self.found or self.kind not in ("raw", "app_name")
 
 
 def candidate_names(query: str, platform: Optional[str] = None) -> List[str]:
@@ -225,6 +237,29 @@ def parse_desktop_file(path: Path) -> Optional[Tuple[List[str], str, str]]:
     return names, path.stem, exec_cmd
 
 
+@functools.lru_cache(maxsize=2048)
+def _own_zh_name(app: str) -> str:
+    """软件自己写着的中文名（“访达”“备忘录”）。不能只问系统：装好的仓颉里跑的 Python 没有中文界面，问到的全是英文名。"""
+    import plistlib
+    res, got = Path(app) / "Contents" / "Resources", {}
+    try:
+        table = plistlib.loads((res / "InfoPlist.loctable").read_bytes())
+        got = table.get("zh_CN") or table.get("zh-Hans") or {}
+    except Exception:  # noqa: BLE001 —— 多数软件没有这个文件，写坏了的也有：看下一种
+        for lang in ("zh-Hans", "zh_CN", "zh-CN"):
+            try:
+                raw = (res / f"{lang}.lproj" / "InfoPlist.strings").read_bytes()
+            except OSError:
+                continue
+            try:
+                got = plistlib.loads(raw)
+            except Exception:  # noqa: BLE001 —— 老写法是一行行的 "名字" = "值";
+                text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace")
+                got = dict(re.findall(r'"?(CFBundle(?:Display)?Name)"?\s*=\s*"([^"]+)"', text))
+            break
+    return str(got.get("CFBundleDisplayName") or got.get("CFBundleName") or "").strip() if isinstance(got, dict) else ""
+
+
 class AppIndex:
     """带缓存的三端应用索引：支持精确/前缀/包含匹配，离线测试可注入扫描目录。"""
 
@@ -237,9 +272,42 @@ class AppIndex:
         self._reg_reader = reg_reader
         self._uwp_reader = uwp_reader
         self._entries: List[Tuple[str, ResolvedApp]] = []
+        self._scanned: List[Tuple[str, ResolvedApp]] = []      # 其中除了商店应用的那些
         self._built_at = 0.0
         self._uwp_loaded = False
         self._uwp_pairs: List[Tuple[str, str]] = []
+        self._uwp_began = 0.0
+        self._uwp_retry = 0.0           # 没读成的话，过了这个时刻再试
+        self._lock = threading.RLock()
+        self._jobs: Dict[str, threading.Thread] = {}
+
+    def _later(self, name: str, job: Callable[[], None]) -> threading.Thread:
+        """放到后台做；同一件事正做着就不再起一份。"""
+        with self._lock:
+            t = self._jobs.get(name)
+            if t is None or not t.is_alive():
+                if name == "apps-store":
+                    self._uwp_began = time.monotonic()
+                t = self._jobs[name] = threading.Thread(target=job, name=name, daemon=True)
+                t.start()
+            return t
+
+    def _ready(self) -> Optional[threading.Thread]:
+        """有名单就先用着，旧了在后台重扫（返回那个线程）；一次都没扫过才当场扫。"""
+        if not self._built_at:
+            with self._lock:
+                if not self._built_at:      # 启动时那一遍正扫着：等它扫完，不扫两遍
+                    self.refresh()
+            return None
+        return self._later("apps-refresh", self.refresh) if self._stale() else None
+
+    def _store(self, wait: bool = False) -> None:
+        """商店应用的名单还没有：在后台读。wait 才等它。"""
+        if self._uwp_loaded or self.platform != "win32" or time.monotonic() < self._uwp_retry:
+            return
+        job = self._later("apps-store", self._load_windows_uwp)
+        if wait:      # 从开始读算起：读得特别慢时，不让他每句都等这么久
+            job.join(max(0.0, self._uwp_began + STORE_WAIT_S - time.monotonic()))
 
     def _stale(self) -> bool:
         return not self._entries or (time.monotonic() - self._built_at) > self.ttl
@@ -252,9 +320,10 @@ class AppIndex:
             entries.extend(self._scan_macos())
         else:
             entries.extend(self._scan_linux())
-        entries.extend(self._uwp_entries())     # 商店应用读一次要一两秒：重扫开始菜单时别把它们丢了
-        self._entries = entries
-        self._built_at = time.monotonic()
+        with self._lock:
+            self._scanned = entries
+            self._entries = entries + self._uwp_entries()     # 商店应用读一次要好几秒：重扫开始菜单时别把它们丢了
+            self._built_at = time.monotonic()
 
     # -- Windows 扫描：开始菜单/桌面 .lnk + 注册表 App Paths
     def _win_roots(self) -> List[Path]:
@@ -329,7 +398,6 @@ class AppIndex:
     def _load_windows_uwp(self) -> None:
         if self._uwp_loaded or self.platform != "win32":
             return
-        self._uwp_loaded = True
         pairs: Iterable[Tuple[str, str]] = ()
         if self._uwp_reader is not None:
             pairs = self._uwp_reader()
@@ -339,7 +407,7 @@ class AppIndex:
                     ["powershell", "-NoProfile", "-Command",
                      "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "   # 中文系统默认按 GBK 输出，“照片”“时钟”会变成乱码
                      "Get-StartApps | ForEach-Object { \"$($_.Name)`t$($_.AppID)\" }"],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6.0,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=STORE_READ_S,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 tmp = []
@@ -351,19 +419,22 @@ class AppIndex:
                 pairs = tmp
             except (OSError, subprocess.SubprocessError):
                 pairs = ()
-        self._uwp_pairs = list(pairs)
-        self._entries.extend(self._uwp_entries())
+            if not pairs:      # 没读成：不能当成一个都没装
+                self._uwp_retry = time.monotonic() + self.ttl
+                return
+        with self._lock:
+            self._uwp_pairs = list(pairs)
+            self._entries = self._scanned + self._uwp_entries()
+            self._uwp_loaded = True
 
     def _uwp_entries(self) -> List[Tuple[str, ResolvedApp]]:
         return [(norm_key(name), ResolvedApp("uwp", f"shell:AppsFolder\\{aid}", name)) for name, aid in self._uwp_pairs
                 if norm_key(name) and not re.match(r"(?:uninstall|卸载)", name.strip(), re.I)]
 
     def warm(self) -> None:
-        """启动时先把装了哪些软件读好，第一次说“打开 XX”就不用等。"""
-        if self._stale():
-            self.refresh()
-        if self.platform == "win32":
-            self._load_windows_uwp()
+        """启动时先把装了哪些软件读好，第一次说“打开 XX”就不用等。商店应用那份慢，在后台接着读。"""
+        self._ready()
+        self._store()
 
     def installed(self, names: Sequence[str]) -> Optional[ResolvedApp]:
         """这几个叫法里，电脑上真装了的那个软件；名字得对得上（“哔哩哔哩直播姬”不算“哔哩哔哩”）。"""
@@ -381,7 +452,17 @@ class AppIndex:
     def _mac_roots(self) -> List[Path]:
         if self._roots is not None:
             return self._roots
-        return [p for p in (Path("/Applications"), Path.home() / "Applications", Path("/System/Applications")) if p.is_dir()]
+        return [p for p in (Path("/Applications"), Path.home() / "Applications", Path("/System/Applications"), Path("/System/Applications/Utilities"),
+                            Path("/Applications/Utilities"), Path("/System/Cryptexes/App/System/Applications"), Path("/System/Library/CoreServices")) if p.is_dir()]
+
+    @staticmethod
+    def _shown_name(p: Path) -> str:
+        """访达里显示的名字：“Calendar.app” 在中文系统里叫“日历”。"""
+        try:
+            from Foundation import NSFileManager
+            return re.sub(r"\.app$", "", str(NSFileManager.defaultManager().displayNameAtPath_(str(p)) or ""))
+        except Exception:  # noqa: BLE001 —— 不是 Mac，或没装 PyObjC
+            return ""
 
     def _scan_macos(self) -> List[Tuple[str, ResolvedApp]]:
         out: List[Tuple[str, ResolvedApp]] = []
@@ -390,9 +471,10 @@ class AppIndex:
                 continue
             for p in root.iterdir():
                 if p.suffix.lower() == ".app":
-                    k = norm_key(p.stem)
-                    if k:
-                        out.append((k, ResolvedApp("app_name", p.stem, p.stem)))
+                    names = (p.stem, _own_zh_name(str(p)), self._shown_name(p) if self._roots is None else "")
+                    for k, n in {norm_key(n): n for n in reversed(names)}.items():
+                        if k:
+                            out.append((k, ResolvedApp("app_name", p.stem, n, True, str(p))))
         return out
 
     # -- Linux 扫描
@@ -417,6 +499,10 @@ class AppIndex:
                     if k:
                         out.append((k, res))
         return out
+
+    def goes_by(self, name: str, app: ResolvedApp) -> bool:
+        """系统里就管这个软件叫这个名字：“日历”是 Calendar.app 显示出来的名字，光看 label 认不出。"""
+        return any(k == norm_key(name) and a == app for k, a in self._entries)
 
     # -- 统一匹配
     def _match_exact(self, candidates: Sequence[str]) -> Optional[ResolvedApp]:
@@ -448,8 +534,10 @@ class AppIndex:
                 return hits[0][1]
         return None
 
-    def resolve(self, query: str) -> ResolvedApp:
-        """把口语目标（网址 / 路径 / 应用中英文名）解析为可直接启动的 ResolvedApp。"""
+    def resolve(self, query: str, wait: bool = True) -> ResolvedApp:
+        """把口语目标（网址 / 路径 / 应用中英文名）解析为可直接启动的 ResolvedApp。
+
+        真要去打开时用 wait=True：哪儿都找不到，才等一等还没读完的名单。只是想知道“这是不是个软件”的一律 wait=False，用手头有的马上答。"""
         raw = (query or "").strip().strip("“”\"'「」")
         if not raw:
             return ResolvedApp("raw", "")
@@ -460,10 +548,18 @@ class AppIndex:
             domain = "x.com"
         if _DOMAIN_RE.match(domain):
             return ResolvedApp("url", "https://" + domain, raw)
+        from . import explorer as _exp
+        at = _exp.place(raw, self.platform)
+        if at:
+            return ResolvedApp("url" if _URL_RE.match(at) else "path", at, raw)
         name, kind = sites.split(raw)
         site = sites.find(name)
         if site is not None:       # 先软件后网页；点名要网页就直接开网页
-            app = None if kind == "web" else self.installed([c for n in (name, *site.names) for c in candidate_names(n, self.platform)])
+            names = [c for n in (name, *site.names) for c in candidate_names(n, self.platform)]
+            app = None if kind == "web" else self.installed(names)
+            if app is None and kind == "app" and wait:      # 点名要软件，手头没有：等商店应用那份名单
+                self._store(True)
+                app = self.installed(names)
             if app is not None:
                 return app
             if kind != "app":
@@ -478,7 +574,6 @@ class AppIndex:
             raw += "\\"   # “D:” 会打开程序当前所在的目录，不是盘根目录
         if os.path.exists(raw):
             return ResolvedApp("path", raw, raw)
-        from . import explorer as _exp
         if key in _exp.FOLDER_ALIASES or raw.endswith(("文件夹", "目录")):
             folder = _exp.resolve_folder_path(raw)
             if folder is not None:
@@ -489,12 +584,11 @@ class AppIndex:
             if _URL_RE.match(c):
                 return ResolvedApp("url", c, raw)
 
-        if self._stale():
-            self.refresh()
+        scan = self._ready()
 
         # 1. 本地索引精确匹配优先
         hit = self._match_exact(cands)
-        if hit is not None:
+        if hit is not None and not (wait and scan is not None and hit.kind == "path" and not os.path.exists(hit.target)):      # 旧名单上的，可能已经卸了、搬了
             return hit
 
         # 2. PATH 精确命中可执行文件（code / wt / notepad / chrome / firefox / ...）
@@ -505,12 +599,13 @@ class AppIndex:
             if found:
                 return ResolvedApp("command", found, c)
 
-        # 3. Windows 懒加载 UWP / 商店应用并再试精确匹配（避免“微信”被前缀误匹配到“微信开发者工具”）
-        if self.platform == "win32" and not self._uwp_loaded:
-            self._load_windows_uwp()
-            hit = self._match_exact(cands)
-            if hit is not None:
-                return hit
+        # 3. 把 Windows 商店应用也算上，再试精确匹配（避免“微信”被前缀误匹配到“微信开发者工具”）
+        self._store(wait)
+        if wait and scan is not None:      # 刚装的软件，旧名单上没有
+            scan.join(STORE_WAIT_S)
+        hit = self._match_exact(cands)
+        if hit is not None:
+            return hit
 
         # 4. 前缀 / 包含模糊匹配兜底
         hit = self._match_fuzzy(cands)

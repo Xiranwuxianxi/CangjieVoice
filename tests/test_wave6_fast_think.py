@@ -81,6 +81,7 @@ class TestThinkBackchannelAndRecord(unittest.TestCase):
     def test_prewarm_and_think_ack_fires_only_when_slow(self):
         with tempfile.TemporaryDirectory() as td:
             svc = make_svc(Path(td))
+            svc.settings.update({"brain_mode": "external"})      # 承接的话只有接别的 agent 时才说，直连时不预热它们
             svc._prewarm_cache()
             # 预热后短语直接命中缓存（0ms）
             calls_after_prewarm = len(svc.voice.calls)

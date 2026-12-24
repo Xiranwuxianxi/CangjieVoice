@@ -26,13 +26,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
 from . import model_adapter
 from . import prefs as _prefs
-from .deepseek import (KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
+from .deepseek import (CODE_RULE, CODE_TOKENS, KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
                        frame_image, iter_sse, new_nonce, redact)
 from .protocol import COORD_SPACES, CoordMapper, ExecutionMode, Platform, image_dims, parse_coord_space
 
@@ -347,11 +347,12 @@ def resolve_spec(ref: Union[str, CustomModelSpec, Dict[str, Any]],
 DSL_COMMANDS = """命令（每行一条）：
   click X Y [left|right|middle] | click #N | double X Y | double #N | move X Y | drag X1 Y1 X2 Y2
   scroll up|down|left|right [格数] | scroll X Y up|down|left|right [格数]
+  code "整份代码" | code X Y "整份代码"（把代码框里的内容整份换掉，程序会读回来核对）
   type "文本" | type #N "文本"（先点 #N 再输入） | press 组合键（如 ctrl+f、enter） | focus #N
   wait 秒 | open "应用名或网址" | say "要对用户说的一句话" | done "一句话总结\""""
 
 JSON_ACTIONS = """输出 JSON Lines：每行一个 JSON 对象表示一个动作，不要输出解释、Markdown 或代码围栏。字段：
-  {"action": "click|double|move|drag|scroll|type|press|focus|wait|open|say|done",
+  {"action": "click|double|move|drag|scroll|type|code|press|focus|wait|open|say|done",
    "x": 数, "y": 数, "x2": 数, "y2": 数, "element": 元素编号N, "box": [框四个数],
    "text": "文本", "keys": "ctrl+f", "direction": "up|down|left|right", "amount": 格数,
    "seconds": 秒, "button": "left|right|middle"}
@@ -406,13 +407,15 @@ def build_context_text(req: PlanRequest, mapper: CoordMapper, nonce: str, vision
     parts.append(fence_untrusted("元素表", table, nonce))
     if req.history:
         parts.append(fence_untrusted("历史动作与结果", "\n".join(req.history[-max(1, max_history):]), nonce))
+    if req.code is not None:
+        parts += [fence_untrusted("程序读出来的代码", req.code, nonce, marks=False)] * bool(req.code) + [CODE_RULE]
     parts.append("用户指令（可信，来自用户本人）：" + req.task.strip())
     return "\n\n".join(parts)
 
 
 def action_schema(nested: bool = True) -> Dict[str, Any]:
     props: Dict[str, Any] = {
-        "action": {"type": "string", "description": "click/double/move/drag/scroll/type/press/focus/wait/open/say/done"},
+        "action": {"type": "string", "description": "click/double/move/drag/scroll/type/code（text 是整份代码）/press/focus/wait/open/say/done"},
         "x": {"type": "number"}, "y": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"},
         "element": {"type": "integer", "description": "元素表编号 N"},
         "box": {"type": "array", "items": {"type": "number"}, "description": "目标框四个数"},
@@ -527,6 +530,9 @@ def action_to_dsl(a: Any, space: str = "norm1000") -> List[str]:
         el = _first(a, "element", "element_id")
         target = f"#{int(str(el).lstrip('#'))} " if el is not None else ""
         return [f"type {target}{_q(text)}"]
+    if act == "code":
+        pt = _point(a, space)
+        return [f"code {pt + ' ' if pt else ''}{_q(text)}"] if text else []
     if act == "press":
         k = _keys(_first(a, "keys", "key", "text", "combo"))
         return [f"press {k}"] if k else []
@@ -1210,6 +1216,7 @@ class ProviderPlanner:
         self.adapter = ADAPTERS[self.spec.wire_format]
         self._urlopen = urlopen or urllib.request.urlopen
         self._custom_urlopen = urlopen is not None
+        self.meter: Optional[Callable] = None      # 记用量，见 DeepSeekFlashPlanner.meter
         self.transport = transport or KeepAliveTransport()
         self._log = log
         self.clock = clock
@@ -1272,6 +1279,8 @@ class ProviderPlanner:
 
     def prepare(self, req: PlanRequest, nonce: Optional[str] = None) -> Tuple[Prepared, CoordMapper, bool]:
         spec, f = self.spec, req.frame
+        if req.code is not None and spec.max_tokens < CODE_TOKENS:
+            spec = replace(spec, max_tokens=CODE_TOKENS)
         vision_on = bool(spec.vision) and req.vision is not False
         mapper = CoordMapper(spec.coord_space, max(1, f.width), max(1, f.height), self.image_size(f.width, f.height))
         img = None
@@ -1285,24 +1294,42 @@ class ProviderPlanner:
         body = self.adapter.body(spec, model, system, user, img)
         if spec.extra_body:
             body = _deep_merge(body, spec.extra_body)
-        base = spec.resolve_base_url(self.env)
+        return self._request(spec, body), mapper, img is not None
+
+    def _request(self, spec: CustomModelSpec, body: Dict[str, Any]) -> Prepared:
+        base, model = spec.resolve_base_url(self.env), self.model
         url = (spec.endpoint.replace("{model}", model) if spec.endpoint
                else self.adapter.default_endpoint(spec, base, model))
         headers = {"Content-Type": "application/json", "User-Agent": "agentvoice-desktop/1.0",
                    "Accept": "text/event-stream" if spec.stream else "application/json"}
         headers.update({str(k): str(v) for k, v in (spec.extra_headers or {}).items()})
         url = apply_auth(spec, url, headers, self.key())
-        return Prepared(url, headers, body), mapper, img is not None
+        return Prepared(url, headers, body)
 
     def stream(self, req: PlanRequest) -> PlanStream:
         if not self.available():
             raise PlannerError(f"模型 {self.spec.name} 未设置 API Key（{self.spec.api_key_env or 'api_key'}）")
-        prep, mapper, _ = self.prepare(req)
+        prep, mapper, looks = self.prepare(req)
         self.last_payload = prep.body
         self.last_url = redact(prep.url, [self.key()])
-        timing = PlanTiming(model=self.model)
+        timing = PlanTiming(model=self.model, kind="screen" if looks else "words")
         return PlanStream(self._run(prep, timing, mapper), timing, coordinate_space=mapper.space,
                           image_size=(mapper.image_w, mapper.image_h), planner_name=self.spec.name)
+
+    def ask(self, prompt: str, max_tokens: int = 60) -> str:
+        """问一句、要一句短答（动手前的安全核对用），不带截图、不带动作协议；没答上来抛 PlannerError。"""
+        if not self.available():
+            raise PlannerError(f"模型 {self.spec.name} 未设置 API Key（{self.spec.api_key_env or 'api_key'}）")
+        spec = replace(self.spec, action_protocol="streaming_dsl", max_tokens=max(max_tokens, 256))     # 有的模型先想再答，给够；答完它自己会停
+        body = self.adapter.body(spec, self.model, "只按要求回答，不要解释。", prompt, None)
+        if spec.extra_body:
+            body = _deep_merge(body, spec.extra_body)
+        prep = self._request(spec, body)
+        timing = PlanTiming(model=self.model, kind="guard")
+        text = "".join(t for _, t in self._run(prep, timing, CoordMapper(spec.coord_space, 1, 1, (1, 1)), spec)).strip()
+        if not text or timing.incomplete:
+            raise PlannerError("没答上来")
+        return text
 
     def _open(self, prep: Prepared):
         spec, key = self.spec, self.key()
@@ -1333,10 +1360,12 @@ class ProviderPlanner:
             if line:
                 yield line[5:].strip() if line.startswith("data:") else line
 
-    def _run(self, prep: Prepared, timing: PlanTiming, mapper: CoordMapper) -> Iterator[Tuple[int, str]]:
-        spec, key = self.spec, self.key()
+    def _run(self, prep: Prepared, timing: PlanTiming, mapper: CoordMapper,
+             spec: Optional[CustomModelSpec] = None) -> Iterator[Tuple[int, str]]:
+        asking, spec, key = spec is not None, spec or self.spec, self.key()
         emitter = DslEmitter(spec.action_protocol, mapper.space, repair=self.capability.repair_output)
-        self.last_emitter = emitter
+        if not asking:
+            self.last_emitter = emitter
         tools: Dict[Any, List[str]] = {}       # 槽位 → [名字, 参数缓冲]
         order: List[Any] = []
         st: Dict[str, Any] = {"spec": spec, "streaming": spec.stream}
@@ -1388,7 +1417,12 @@ class ProviderPlanner:
                 timing.truncated = r.finish in spec.truncated_values
             return "".join(pieces)
 
-        resp = self._open(prep)
+        try:
+            resp = self._open(prep)
+        except PlannerError as e:
+            if self.meter is not None:
+                self.meter(timing.kind, prep.body, None, 0, (), e, self.model)
+            raise
         try:
             if spec.stream:
                 source = iter_sse(resp) if (spec.wire_format != "custom_http" or spec.stream_format == "sse") \
@@ -1435,6 +1469,8 @@ class ProviderPlanner:
         finally:
             timing.total_ms = (self.clock() - t0) * 1000
             timing.bad_events += emitter.bad
+            if self.meter is not None:
+                self.meter(timing.kind, prep.body, timing.usage, timing.chars, getattr(resp, "again", ()), None, self.model)
             if not done and timing.finish_reason is None:
                 timing.incomplete = True
             finish = getattr(resp, "finish", None)
@@ -1517,6 +1553,18 @@ class DualModelPlanner:
         fb = getattr(self.fast, "feedback", None)
         if callable(fb):
             fb(progress)
+
+    def ask(self, prompt: str, max_tokens: int = 60) -> str:
+        """安全核对：快的先答，答不上来再问强的。"""
+        error: Optional[PlannerError] = None
+        for p in (self.fast, self.strong):
+            fn = getattr(p, "ask", None)
+            if callable(fn):
+                try:
+                    return fn(prompt, max_tokens=max_tokens)
+                except PlannerError as e:
+                    error = e
+        raise error or PlannerError("这个模型不会答短问题")
 
     def stream(self, req: PlanRequest) -> PlanStream:
         which, why = self.choose(req)

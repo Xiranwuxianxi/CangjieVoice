@@ -7,6 +7,7 @@
   move X Y                        drag X1 Y1 X2 Y2
   scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]
   type "文本"                     type #N "文本"（先聚焦 #N 再输入）
+  code "整份代码"                  code X Y "整份代码"（把代码框里的内容整份换掉，并读回来核对，见 desktop.codebox）
   press ctrl+f                    press #N（按下元素，等同 click #N）
   focus #N                        wait 秒
   click … ctrl|shift              （按住再点：多选、连选）
@@ -42,7 +43,7 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
         return name
     verb, inline = m.group(1).lower(), (m.group(2) or "").strip()
     if inline:
-        if verb not in ("type", "open", "say", "done", "office"):
+        if verb not in ("type", "open", "say", "done", "office", "code"):
             inline = inline.replace('"', " ").strip()
         return f"{verb} {inline}".strip()
     p = {k.lower(): v.strip() for k, v in params.items()}
@@ -55,8 +56,8 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
             eid = "#" + next(iter(p.values()))  # 只有一个数字参数：num="2"
     if verb in SCENE_VERBS:      # go / close / left……：参数名随它怎么叫，认的是 T2、W1 这种编号
         return f"{verb} " + next((v.upper() for v in p.values() if re.fullmatch(r"[TtWw]\d+", v)), "")
-    text = first("text", "content", "message", "value", "summary", "name", "app", "url", "target")
-    if verb in ("type", "open", "say", "done", "office"):
+    text = first("text", "code", "content", "message", "value", "summary", "name", "app", "url", "target")
+    if verb in ("type", "open", "say", "done", "office", "code"):
         if not text and len(p) == 1 and not eid:      # 只有一个参数，名字随它怎么叫：arg="https://…"
             text = next(iter(p.values()))
         q = json.dumps(text, ensure_ascii=False)
@@ -122,9 +123,9 @@ class DSLError(ValueError):
     """DSL 行无法解析。"""
 
 
-def _unquote(s: str) -> str:
+def _unquote(s: str, code: bool = False) -> str:
     s = s.strip()
-    if re.match(r'"\s*(?:[A-Za-z]:|\\\\)', s) and "\\" in s.replace("\\\\", ""):
+    if not code and re.match(r'"\s*(?:[A-Za-z]:|\\\\)', s) and "\\" in s.replace("\\\\", ""):
         # Windows 路径照字面写的（"E:\Opc"、"D:\"、"E:\new"）：不是转义，按原样取
         return re.sub(r"\\{2,}", r"\\", s.strip('"').strip())
     m = _STR.fullmatch(s)
@@ -136,7 +137,7 @@ def _unquote(s: str) -> str:
         body = m.group(1)
     for raw in (body, re.sub(r'\\(?!["\\/bfnrtu])', r"\\\\", body)):   # 第二遍：不认识的 \x 当成普通反斜杠
         try:
-            return json.loads('"' + raw + '"')
+            return json.loads('"' + raw + '"', strict=not code)      # 代码里直接写了制表符也认
         except ValueError:
             continue
     raise DSLError(f"字符串转义无效：{s!r}")
@@ -291,7 +292,7 @@ class LineParser:
             m = re.search(r'\s*"((?:[^"\\]|\\.)*)"?\s*$', rest)
             if m and m.start() > 0:
                 label, rest = m.group(1).strip(), rest[:m.start()].strip()
-        toks = rest.split()
+        toks = re.sub(r"(?<=\d)\s*[,，]\s*(?=-?\d)", " ", rest).split() if verb in ("click", "double", "move", "drag") else rest.split()      # “382,109” 也认
         held: Tuple[str, ...] = ()
         if verb == "click" and len(toks) > 1 and toks[-1].lower() in ("ctrl", "shift", "cmd"):
             held = (toks.pop().lower(),)
@@ -301,6 +302,12 @@ class LineParser:
                 if verb == "move":
                     raise DSLError("move 需要坐标")
                 return mk(verb=verb)
+            if verb == "click" and len(toks) == 1 and toks[0].lower() in ("right", "middle"):      # 就在指针现在的位置
+                return mk(verb=verb, button=toks[0].lower())
+            if verb != "move" and len(toks) == 1 and toks[0].isdigit() and label:      # 编号漏写了 #：那个编号上写的正是这几个字才认
+                e = self.elements.get(int(toks[0]))
+                if e is not None and e.name.strip() == label:
+                    toks = ["#" + toks[0]]
             eid = _elem_ref(toks[0])
             if eid is not None:
                 side = toks.pop().lower() if verb == "click" and len(toks) == 2 and toks[-1].lower() in ("left", "right", "middle") else "left"
@@ -345,7 +352,7 @@ class LineParser:
 
         if verb == "type":
             eid = None
-            m = re.match(r"#(\d+)\s+", rest)
+            m = re.match(r"#(\d+)\s+", rest) or re.match(r'"#?(\d+)"\s+(?="[^"]*"$)', rest)      # 编号也加了引号：type "18" "你好"，不能连编号一起打进去
             if m:
                 eid = int(m.group(1))
                 rest = rest[m.end():]
@@ -354,6 +361,18 @@ class LineParser:
                 x, y = self._element_center(eid, line)
                 return mk(verb="type", text=text, element_id=eid, x=x, y=y)
             return mk(verb="type", text=text)
+
+        if verb == "code":       # 整份代码：code "…" / code X Y "…" / code #N "…"
+            m = re.match(rf'(?:#(\d+)|({_NUM})[\s,，]+({_NUM}))\s+(?=")', rest)
+            body = rest[m.end():] if m else rest
+            if not (len(body) >= 2 and body[0] == body[-1] == '"'):
+                raise DSLError('整份代码写在一行里：换行写 \\n，引号写 \\"，前后各一个双引号')
+            text = _unquote(body, code=True)
+            if not text.strip():
+                raise DSLError("code 后面要有代码")
+            eid = int(m.group(1)) if m and m.group(1) else None
+            x, y = (None, None) if m is None else self._element_center(eid, line) if eid is not None else self._pt(float(m.group(2)), float(m.group(3)))
+            return mk(verb="code", x=x, y=y, element_id=eid, text=text, label="代码")
 
         if verb == "pick":       # 选下拉框里的一项：pick #7 "14:00" / pick 560 270 "14:00"
             m = re.fullmatch(rf'(?:#(\d+)|({_NUM})[\s,，]+({_NUM}))\s*(?:"[^"]*"\s*)??"([^"]+)"', rest)
@@ -413,13 +432,17 @@ class LineParser:
                 raise DSLError(f"{verb} 只能用于窗口：{line!r}")
             item = self.scene.get(ref) if self.scene is not None else None
             if item is None:
-                raise DSLError(f"清单里没有 {ref}：{line!r}")
+                have = len(self.scene.tabs if ref[0] == "T" else self.scene.windows) if self.scene is not None else 0
+                kind = "标签页" if ref[0] == "T" else "窗口"
+                raise DSLError(f"清单里没有 {ref}，" + (f"{kind}只有 {ref[0]}1 到 {ref[0]}{have}" if have else f"这次没有{kind}清单，别再用 {verb} {ref[0]}…，照着截图点") + f"：{line!r}")
             return mk(verb=verb, text=ref, label=item.name[:60])
 
         if verb in ("say", "think", "office"):
             return mk(verb=verb, text=_unquote(rest) if rest.startswith('"') else rest)
 
-        if verb in ("talk", "look"):
+        if verb == "talk":      # 后面写的话不念，只用来看它是不是光说打算、没动手
+            return mk(verb=verb, text=_unquote(rest) if rest.startswith('"') else rest)
+        if verb == "look":
             return mk(verb=verb)
 
         if verb == "done":

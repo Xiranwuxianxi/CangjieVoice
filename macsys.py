@@ -173,8 +173,8 @@ class _Addr(ctypes.Structure):
     _fields_ = [("selector", ctypes.c_uint32), ("scope", ctypes.c_uint32), ("element", ctypes.c_uint32)]
 
 
-def audio_processes() -> List[Tuple[int, bool]]:
-    """[(进程号, 是不是正在往扬声器送声音)]。要 macOS 14.2 以上。"""
+def audio_processes(playing: bool = False) -> List[Tuple[int, bool]]:
+    """[(进程号, 是不是正在往扬声器送声音)]。要 macOS 14.2 以上。playing：只要正在送的（少问系统一半的话）。"""
     ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
     glob = _fourcc("glob")
 
@@ -192,17 +192,68 @@ def audio_processes() -> List[Tuple[int, bool]]:
     for i in range(0, len(raw), 4):
         obj = int.from_bytes(raw[i:i + 4], "little")
         try:
-            out.append((int.from_bytes(read(obj, "ppid", 4), "little"), read(obj, "piro", 4) != b"\0\0\0\0"))
+            on = read(obj, "piro", 4) != b"\0\0\0\0"
+            if on or not playing:
+                out.append((int.from_bytes(read(obj, "ppid", 4), "little"), on))
         except OSError:
             continue
     return out
 
 
+def _owner(pid: int) -> str:
+    """这个辅助进程是替哪个软件干活的 → 那个软件的程序文件；没有就是空的。"""
+    import psutil
+    try:
+        ask = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid
+        ask.argtypes, ask.restype = [ctypes.c_int], ctypes.c_int
+        own = ask(pid)
+        return psutil.Process(own).exe() if own > 0 and own != pid else ""
+    except (AttributeError, psutil.Error, OSError):
+        return ""
+
+
+_PLAYS = re.compile(r"HTMLMediaElement playback|Playing (?:audio|video)|Video Wake Lock", re.I)
+
+
+def videos() -> set:
+    """正在放视频的软件（名字小写）。放视频时浏览器会请系统别让屏幕睡，一停就撤回：比听声音、看画面都准，不到 1 毫秒。
+    只能证明“在放”；不在里面不等于没放（静音的、藏在后面的标签页可能不请）。"""
+    import objc
+    import psutil
+    io, ref = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit"), ctypes.c_void_p()
+    io.IOPMCopyAssertionsByProcess.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    if io.IOPMCopyAssertionsByProcess(ctypes.byref(ref)) or not ref.value:
+        return set()
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    try:
+        pids = [int(p) for p, held in objc.objc_object(c_void_p=ref.value).items() if any(_PLAYS.search(str(h.get("AssertName") or "")) for h in held)]
+    finally:
+        cf.CFRelease(ref)
+    out = set()
+    for pid in pids:
+        try:
+            m = re.match(r".*?/([^/]+)\.app/", psutil.Process(pid).exe())
+        except (psutil.Error, OSError):
+            continue
+        out |= {m[1].lower()} if m else set()
+    return out
+
+
+def play_key() -> None:
+    """按一下键盘上的 播放/暂停 键：系统交给最近在放的那个软件，不用把它切到前面。"""
+    import Quartz
+    from AppKit import NSEvent
+    for state in (0xA, 0xB):
+        e = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(14, (0, 0), state << 8, 0, 0, None, 8, 16 << 16 | state << 8, -1)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, e.CGEvent())
+
+
 def audio_levels() -> Dict[str, Tuple[bool, float]]:
     """{软件名小写: (是否在出声, 1.0 / 0.0)}。浏览器的声音出自辅助进程，算到浏览器头上。"""
     import psutil
-    from AppKit import NSWorkspace
-    names = {str(r.bundleURL().path()): str(r.localizedName() or "") for r in NSWorkspace.sharedWorkspace().runningApplications() if r.bundleURL()}
+    from desktop.backends.macnative import running_apps
+    names = {str(r.bundleURL().path()): str(r.localizedName() or "") for r in running_apps() if r.bundleURL()}
     out: Dict[str, Tuple[bool, float]] = {}
     for pid, on in audio_processes():
         if pid == os.getpid():
@@ -212,6 +263,8 @@ def audio_levels() -> Dict[str, Tuple[bool, float]]:
         except (psutil.Error, OSError):
             continue
         m = re.match(r"(.*?/([^/]+)\.app)/", exe)
+        if m is None and (exe := _owner(pid)):      # Safari 的声音是 com.apple.WebKit.GPU 放的，那个文件不在 Safari 里
+            m = re.match(r"(.*?/([^/]+)\.app)/", exe)
         for name in {names.get(m.group(1), ""), m.group(2)} if m else {os.path.basename(exe)}:
             if name:
                 was = out.get(name.lower(), (False, 0.0))
@@ -225,12 +278,11 @@ PLAYERS = ("Music", "Spotify")
 
 
 def players() -> List[dict]:
-    from AppKit import NSWorkspace
+    from AppKit import NSRunningApplication
     ids = {"com.apple.Music": "Music", "com.spotify.client": "Spotify"}
     out = []
-    for r in NSWorkspace.sharedWorkspace().runningApplications():
-        app = ids.get(str(r.bundleIdentifier() or ""))
-        if not app:
+    for bid, app in ids.items():
+        if not NSRunningApplication.runningApplicationsWithBundleIdentifier_(bid):
             continue
         got = script(f'tell application "{app}"\nset s to player state as text\nif s is "stopped" then return s\n'
                      'return s & tab & (name of current track) & tab & (player position as text) & tab & (duration of current track as text)\nend tell').split("\t")

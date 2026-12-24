@@ -30,7 +30,7 @@ class GitHub:
     def __init__(self, answer, body=DMG):
         self.answer, self.body, self.asked = answer, body, []
 
-    def __call__(self, url, timeout=20):
+    def __call__(self, url, timeout=20, have=0):
         self.asked.append(url)
         if "api.github.com" not in url:
             return io.BytesIO(self.body)
@@ -43,7 +43,7 @@ class UpdateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        p = mock.patch.object(first_run, "app_path", return_value=Path(self.tmp.name) / "CangjieVoice.app")
+        p = mock.patch.object(updates, "place", return_value=Path(self.tmp.name) / "CangjieVoice.app")
         p.start()
         self.addCleanup(p.stop)
         self.told = []
@@ -96,6 +96,88 @@ class UpdateTests(unittest.TestCase):
         for version, repo in (("", ""), ("1.0.0", ""), ("", REPO)):
             self.assertFalse(self.up(hub, version, repo).check()["can"])
         self.assertEqual(hub.asked, [])
+
+    def ready(self, platform, mode="auto", quiet=9999.0, signed=False):
+        """在某个系统上、按某种更新方式，看它一轮下来做了什么。"""
+        for p in (mock.patch.object(updates.sys, "platform", platform), mock.patch.object(updates.Updater, "_signed", return_value=signed)):
+            p.start()
+            self.addCleanup(p.stop)
+        hub = GitHub(release())
+        up = self.up(hub)
+        up.mode, up.quiet_for = lambda: mode, lambda: quiet
+        up.install = mock.Mock(return_value={"ok": True})
+        up.tick(1e9)
+        return up, hub
+
+    def test_automatic_waits_until_nobody_is_using_it(self):
+        up, _ = self.ready("win32", quiet=30.0)
+        up.install.assert_not_called()
+        self.assertEqual(self.told, [])      # 会自己换，不用打扰
+        up.quiet_for = lambda: 601.0
+        up.tick(1e9 + 60)
+        up.install.assert_called_once_with()
+
+    def test_failed_automatic_update_turns_into_a_reminder(self):
+        up, _ = self.ready("win32", quiet=0.0)
+        up.quiet_for, up.install.return_value = lambda: 9999.0, {"ok": False, "error": "x"}
+        for i in range(3):
+            up.tick(1e9 + 60 * i)
+        up.install.assert_called_once_with()      # 不反复试
+        self.assertEqual(self.told, [("update", {"version": "1.2.0"})])
+
+    def test_asks_where_it_cannot_do_it_alone(self):
+        for platform, signed, alone in (("linux", False, False), ("darwin", False, False), ("darwin", True, True), ("win32", False, True)):
+            self.told.clear()
+            up, _ = self.ready(platform, signed=signed)
+            self.assertEqual((up.install.called, bool(self.told), bool(up.status()["why"])), (alone, not alone, not alone), platform)
+            for f in up.folder.iterdir():
+                f.unlink()
+
+    def test_ask_never_installs_and_off_never_looks(self):
+        up, hub = self.ready("win32", "ask")
+        up.install.assert_not_called()
+        self.assertEqual([t for t, _ in self.told], ["update"])
+        up, hub = self.ready("win32", "off")
+        self.assertEqual(hub.asked, [])
+        self.assertTrue(up.check(tell=False)["ready"])      # 自己点“检查更新”还是能查
+        self.assertEqual(len(self.told), 1)
+
+    def test_looks_every_six_hours(self):
+        up, hub = self.ready("win32", "ask")
+        n = len(hub.asked)
+        up.tick(1e9 + 3600)
+        self.assertEqual(len(hub.asked), n)
+        up.tick(1e9 + 6 * 3600)
+        self.assertGreater(len(hub.asked), n)
+
+    def test_only_linux_needs_the_browser(self):
+        """新版本下好了：Mac 和 Windows 的悬浮窗自己开小窗口问，再开一个浏览器就是问两遍。"""
+        import server
+        for system, opened in (("darwin", []), ("win32", []), ("linux", ["update"])):
+            svc = mock.Mock(open_page=mock.Mock())
+            with self.subTest(system=system), mock.patch.object(server.sys, "platform", system):
+                server.VoiceService.tell_update(svc, "update", version="1.2.0")
+            svc.emit.assert_called_once_with("update", version="1.2.0")
+            self.assertEqual(opened, [c.args[0] for c in svc.open_page.call_args_list])
+
+    def test_windows_installer_outlives_us(self):
+        with mock.patch.object(updates.sys, "platform", "win32"), mock.patch.object(updates.subprocess, "Popen") as popen:
+            up = self.up(GitHub(release()))
+            up.check()
+            self.assertTrue(up.install()["ok"])
+        self.assertEqual(popen.call_args.args[0], f'cmd.exe /d /c start "" "{up.file()}" /S /RELAUNCH')
+
+    def test_linux_says_so_when_no_password_is_given(self):
+        good = subprocess.CompletedProcess([], 0, "Package: cangjievoice\nVersion: 1.2.0\n", "")
+        for out, code, says in ((good, 126, "没有输密码"), (good, 100, "sudo apt install"), (subprocess.CompletedProcess([], 0, "Package: other\nVersion: 1.2.0\n", ""), 0, "不是这个版本")):
+            with mock.patch.object(updates.sys, "platform", "linux"), mock.patch.object(updates, "_run", return_value=out), \
+                    mock.patch.object(updates.shutil, "which", return_value="/usr/bin/pkexec"), mock.patch.object(updates.subprocess, "Popen") as popen:
+                popen.return_value.wait.return_value = code
+                up = self.up(GitHub(release()))
+                up.check()
+                r = up.install()
+            self.assertFalse(r["ok"])
+            self.assertIn(says, r["error"])
 
     @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有")
     def test_wrong_app_is_refused(self):

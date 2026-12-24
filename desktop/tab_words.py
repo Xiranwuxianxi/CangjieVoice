@@ -5,7 +5,9 @@
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
+
+from . import spoken
 
 _DUP = re.compile(r"重复|重样|一样的|一模一样|同样|相同|多余|多出来|(?<![太很好最更么])多的")
 _TAB = re.compile(r"标签|网页|页面|浏览器|\btabs?\b", re.I)
@@ -44,3 +46,21 @@ def groups(tabs) -> List[Tuple[object, List[object]]]:
             keep = next((t for t in same if t.selected), same[0])
             out.append((keep, [t for t in same if t is not keep]))
     return out
+
+
+_NTH = re.compile(rf"(?:请|麻烦|帮我|给我|我|你|就|再|那|想要?|要|\s)*(?P<do>看看?|打开|点开|点|切换?到|切|跳到|回到|去|到|换到|关掉|关闭|关了|关|叉掉|把)?(?:一下)?(?:浏览器)?(?:里|上|中)?(?:的)?(?:从?左边?(?:起|数)?|从?右边?(?:起|数)?)?(?:的)?"
+                  rf"(?:(?P<back>倒数)?第?(?P<n>{spoken.NUM})个?|(?P<last>最后)(?:一个|那个)?)(?:浏览器)?(?:的)?(?:标签页?|选项卡|tab页?)(?:给我)?(?P<end>关掉|关闭|关了|关上|打开|切过去)?(?:看看|看一下|看一看|一下)?(?:吧|呀|啊|了|呗)?", re.I)
+
+
+def nth(text: str) -> Optional[Tuple[int, bool]]:
+    """“我要看第四个标签页”→ (4, False)；“关掉倒数第二个标签页”→ (-2, True)；不是在说第几个标签页返回 None。"""
+    s = re.sub(r"^(?:(?:呃|嗯|额|啊|哦|那个|然后)[\s，,。]*)+|[\s。.!！?？~～]+$", "", str(text or "").strip())
+    m = _NTH.fullmatch(s)
+    if m is None or "右" in s[:m.start("n") if m["n"] else len(s)]:
+        return None
+    if not m["last"] and "第" not in s:      # “三个标签页”说的是数量
+        return None
+    n = 1 if m["last"] else spoken.number(m["n"])
+    if not n or n != int(n) or n > 99:
+        return None
+    return (-int(n) if m["last"] or m["back"] else int(n)), (m["do"] or "").startswith(("关", "叉")) or (m["end"] or "").startswith("关")

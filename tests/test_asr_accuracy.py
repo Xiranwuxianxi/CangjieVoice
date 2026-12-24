@@ -147,6 +147,33 @@ class HomophoneTests(unittest.TestCase):
         self.h.set_names(["智谱清言"])
         self.assertEqual(self.h.fix("打开质朴轻言"), "打开智谱清言")
 
+    def test_names_on_screen_are_kept_but_never_swapped_in(self):
+        """屏幕上的名字：听成了它就别动，但不拿它去换听成别的的。这一步不知道哪个字没听准。"""
+        self.h.set_names([], keep=["智谱清言", "吃妹王两"])
+        self.assertEqual(self.h.fix("打开质朴轻言"), "打开质朴轻言")
+        self.assertEqual(self.h.fix("打开吃妹王两"), "打开吃妹王两")      # 真有人叫这个，不换成词典里的“魑魅魍魉”
+        self.h.set_names(["智谱清言"], keep=["智谱清言"])                  # 他自己登记过的，照旧
+        self.assertEqual(self.h.fix("打开质朴轻言"), "打开智谱清言")
+
+    def test_heard_clearly_stays_through_the_whole_chain(self):
+        """屏幕上有“王清言”：听清楚的“王轻言”是另一个人；没听准的才换；他登记过的照旧换。"""
+        x = engine.XAsr.__new__(engine.XAsr)
+        x._words, x._own, x._vocab, x._homo = (), (), (), self.h
+        table = {"王": "wang", "清": "qing", "轻": "qing", "言": "yan", "给": "gei", "打": "da", "字": "zi"}
+
+        def hear(sure, **own):
+            t = "给王轻言打字"
+            res = mock.Mock(text=t, tokens=list(t) if sure is not None else [], ys_log_probs=[sure if c == "轻" else -0.05 for c in t] if sure is not None else [])
+            x.rec = mock.Mock(create_stream=lambda hotwords: mock.Mock(result=res))
+            x.set_words(["王清言"], **own)
+            with mock.patch.object(engine.heard, "pinyin", lambda: table):
+                return x.transcribe_raw(np.zeros(16000, np.float32))
+        self.assertEqual(hear(-0.05), "给王轻言打字")
+        self.assertEqual(hear(None), "给王轻言打字")                       # 没给把握：不猜
+        self.assertEqual(hear(-2.0), "给王清言打字")
+        self.assertEqual(hear(-0.05, own=["王清言"]), "给王清言打字")
+        self.assertEqual(hear(-0.05), "给王轻言打字")                      # 忘掉以后，不再换
+
     def test_accent_only_for_longer_listed_names(self):
         self.h.set_names(["知乎", "知乎热榜"])
         self.assertEqual(self.h.fix("打开资户热榜"), "打开知乎热榜")
@@ -409,7 +436,7 @@ class ScreenWordTests(unittest.TestCase):
         s.settings.get.return_value = {"廖云": "药灵"}
         with mock.patch.object(engine, "transcribe", return_value="好"):
             s.recognize(np.zeros(10, np.float32))
-        s.rec.set_words.assert_called_once_with(("药灵", "稚晖君"))
+        s.rec.set_words.assert_called_once_with(("药灵", "稚晖君"), own=("药灵",))
 
     def reporter(self):
         from desktop.protocol import UIElement

@@ -7,10 +7,11 @@ import importlib
 import io
 import shutil
 import struct
+import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 import numpy as np
 
@@ -220,6 +221,33 @@ def which(name: str) -> Optional[str]:
 OBSERVE_MAX_SIDE = 1280   # desktop_observe(image=true) 默认长边上限：2560 宽屏像素量缩到 1/4，编码与视觉模型首字都更快
 
 
+def _block_mean(px: np.ndarray, f: int) -> np.ndarray:
+    """每 f×f 个点取平均。横着分几条同时算，每条里先竖着加再横着加，中间结果留在 CPU 缓存里。"""
+    th, tw = px.shape[0] // f, px.shape[1] // f
+    out = np.empty((th, tw, 3), np.uint8)
+    kind = np.uint16 if f <= 16 else np.uint32
+
+    def part(lo: int, hi: int) -> None:
+        for i in range(lo, hi, 16):
+            j = min(i + 16, hi)
+            rows = px[i * f:j * f:f].astype(kind)
+            for k in range(1, f):
+                rows += px[i * f + k:j * f:f]
+            acc = rows[:, ::f].copy()
+            for k in range(1, f):
+                acc += rows[:, k::f]
+            acc //= f * f
+            out[i:j] = acc
+
+    if th < 200:
+        part(0, th)
+    else:
+        cut = [th * k // 3 for k in range(4)]
+        with ThreadPoolExecutor(3) as pool:
+            list(pool.map(part, cut[:-1], cut[1:]))
+    return out
+
+
 def downscale_rgb(pixels, max_side: int = OBSERVE_MAX_SIDE) -> Tuple[np.ndarray, float]:
     """长边等比缩到 ≤ max_side → (新数组, 缩放比例)。永远返回独立副本，调用方可放心在上面画标注（原帧不受污染）。
 
@@ -235,8 +263,7 @@ def downscale_rgb(pixels, max_side: int = OBSERVE_MAX_SIDE) -> Tuple[np.ndarray,
     src = px
     if f >= 2:
         hh, ww = (h // f) * f, (w // f) * f
-        blk = px[:hh, :ww].reshape(hh // f, f, ww // f, f, 3)
-        src = (blk.sum(axis=(1, 3), dtype=np.uint32) // (f * f)).astype(np.uint8)
+        src = _block_mean(px[:hh, :ww], f)
     sh, sw = src.shape[:2]
     if (sh, sw) == (th, tw):
         return np.ascontiguousarray(src), tw / float(w)
@@ -442,6 +469,54 @@ class DoubleTapDetector:
         return self.triggered
 
 
+class EscWatch:
+    """动手时盯着 Esc 键。闲下来 IDLE 秒就歇着，不然动过一次手，往后一整天都在每秒看六十几次。
+    下次动手、或者有哪一步来问“喊停了没有”，就接着盯。"""
+
+    POLL, IDLE = 0.015, 120.0
+
+    def __init__(self, esc: DoubleTapDetector, clock: Callable[[], float] = time.monotonic):
+        self.esc, self.clock = esc, clock
+        self._lock = threading.Lock()
+        self._thread: Optional[threading.Thread] = None
+        self._down: Optional[Callable[[], bool]] = None      # 看一眼 Esc 按着没有
+        self._used, self._closed = 0.0, False
+
+    def on(self, down: Callable[[], bool]) -> None:
+        """要动手了：开始盯，或者接着盯。"""
+        self._down, self._closed = down, False
+        self.asked()
+
+    def asked(self) -> None:
+        """有人来问喊停了没有。还没动过手的，用不着盯。"""
+        if self._down is None or self._closed:
+            return
+        with self._lock:
+            self._used = self.clock()
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._loop, name="desktop-esc-watch", daemon=True)
+                self._thread.start()
+
+    def off(self) -> None:
+        self._closed = True
+
+    def watching(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _loop(self) -> None:
+        while True:
+            with self._lock:
+                if self._closed or self.clock() - self._used > self.IDLE:
+                    self._thread = None
+                    return
+            try:
+                self.esc.feed(self._down(), time.monotonic())
+            except OSError:
+                self._down = None      # 看不了：等下次动手再试
+                return
+            time.sleep(self.POLL)
+
+
 # ---------------------------------------------------------------- 后端抽象
 
 class BackendUnavailable(RuntimeError):
@@ -494,6 +569,26 @@ class DesktopBackend(abc.ABC):
         默认回退到 foreground()；子类可以覆盖成更快的实现（如带进程名缓存）。"""
         return self.foreground()
 
+    def typed_text(self) -> Optional[str]:
+        """光标所在的地方现在写着什么；读不了返回 None。"""
+        return None
+
+    def focus_kind(self) -> str:
+        """光标在什么里面："code" 写代码的框 / "text" 能整个读回来的多行文字框 / "field" 单行框、密码框、终端 / "page" 网页本身，没在哪个框里 / "" 看不出来。"""
+        return ""
+
+    def clipboard(self):
+        """借剪贴板用：with 进去先记下他原来复制的，出来原样放回。put(字) 放上去；mark() 之后按复制，got(最多等几秒) 拿到复制出来的字，没复制到是 None。
+        这个系统上借不了就返回 None。"""
+        return None
+
+    def new_page_keys(self) -> Tuple[str, ...]:
+        """眼前这个写字的软件，新建一份不能按平常的 ctrl+n 时该按什么；平常的就是空的。"""
+        return ()
+
+    def drop_last(self, text: str) -> Optional[bool]:
+        return None
+
     def scene(self):
         """全部窗口和浏览器标签页的清单（desktop.scene.Scene）；不支持时返回 None。"""
         return None
@@ -515,8 +610,33 @@ class DesktopBackend(abc.ABC):
         return ""
 
     def window_op(self, win, op: str) -> bool:
-        """op = go / minimize / maximize / restore / left / right / close；返回是否真的生效。"""
+        """op = go / minimize / maximize / restore / left / right / close，和 window_words 里摆窗口的那些；返回是否真的生效。"""
         raise BackendUnavailable(f"{self.name} 后端不支持窗口切换")
+
+    def quit_app(self, names) -> str:
+        """没有窗口、只在菜单栏里待着的软件：按名字（规范化过的一组）正常退出，没保存的它自己会问。
+        "done" 退了 / "still" 说了还没退 / "off" 没开着 / "" 不支持或分不清是哪个。"""
+        return ""
+
+    def shut_out(self) -> str:
+        """系统还不让按键、点鼠标时（权限没开），这里返回该跟用户说的一句话；能用就是空串。"""
+        return ""
+
+    def at_desktop(self) -> bool:
+        """桌面已经露在外面、没有窗口挡着；说不准就是 False。“显示桌面”的快捷键按第二次会翻回来的系统才用得着。"""
+        return False
+
+    def desks(self) -> Optional[Tuple[int, List[bool]]]:
+        """虚拟桌面：(现在是第几个，从 0 数；从左到右每一个是不是普通桌面，全屏软件自己占的那种是 False)。数不出来返回 None。"""
+        return None
+
+    def desk_to(self, index: int) -> bool:
+        """不靠快捷键，直接去第 index 个虚拟桌面（跟 desks() 一样从 0 数），核对过真到了才返回 True。做不到返回 False，换按键去切。"""
+        return False
+
+    def can_overview(self) -> bool:
+        """有没有一个快捷键能把开着的窗口全摊开来看（调度中心、任务视图）。没有就别按：按了会切到别的软件去。"""
+        return True
 
     def pull_into_view(self) -> bool:
         """最前面的窗口有一大截在屏幕外时把它挪进来；挪了返回 True。"""

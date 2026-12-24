@@ -88,10 +88,13 @@ class ServerTests(unittest.TestCase):
             self.assertIn("error", svc.control("learn", {"heard": "a", "word": "甲=乙"}))
             self.assertEqual(svc.control("learn", {"forget": "青茶山if"})["words"], {})
 
-    def test_screen_name_needs_exact_sound(self):
+    def test_screen_name_never_replaces_finished_text(self):
+        """到这一步只剩文字，不知道哪个字没听准：光在屏幕上的不换，他登记过的才换。"""
         svc = self.service()
         svc.screen_words = ("智谱清言", "青茶山")
         with mock.patch.object(heard, "pinyin", lambda: T), mock.patch.object(heard, "common_word", ORD):
+            self.assertEqual(svc.known_names("打开质朴轻言"), "打开质朴轻言")
+            svc.control("learn", {"word": "智谱清言"})
             self.assertEqual(svc.known_names("打开质朴轻言"), "打开智谱清言")
             self.assertEqual(svc.known_names("我要看微信"), "我要看微信")
 
@@ -150,6 +153,12 @@ class LearnTests(unittest.TestCase):
         self.assertTrue(any("记住了" in s for s in self.said))
         self.assertIn("青茶山IF", self.brain._known())
         self.assertIn("绝不要切到", self.brain._desktop_runner.run.call_args.kwargs["initial_history"][0])      # 没有就是没有，不拿别的顶替
+
+    def test_a_loose_de_is_not_part_of_the_name(self):
+        """真出过：“打开可二的。”，他打字说是 claude，结果去开一个叫“claude的”的软件。"""
+        self.assertIn("你打字告诉我", self.turn("打开可二的。", self.report("「可二」这个名字我没听准。")))
+        self.turn("claude", self.report("打开了。"), typed=True)
+        self.assertRegex(self.tasks[-1], r"打开claude。?$")
 
     def test_offer_first_then_ask(self):
         self.assertNotIn("打字", self.turn("我要看青茶山爱抚的视频", self.report("没看到青茶山爱抚的视频，要我去B站搜一下吗？")))

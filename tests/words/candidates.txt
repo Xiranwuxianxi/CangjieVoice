@@ -1,0 +1,34 @@
+# 候选词：凭常识列的，没有抄哪一家的词表，也没用任何人的对话记录。收不收由 scripts/words_eval.py 逐个考：现在听错、加进去能听对、又不害别的话，才进 wordbook.py。
+# == common app
+携程、去哪儿、飞猪、同程旅行、马蜂窝、大众点评、盒马、叮咚买菜、朴朴超市、京东、唯品会、苏宁易购、当当、转转、什么值得买、山姆、瑞幸咖啡、蜜雪冰城、喜茶、奈雪的茶、霸王茶姬、茶百道、古茗、库迪咖啡、海底捞、必胜客、名创优品、泡泡玛特、优衣库、宜家
+哈啰、曹操出行、交管12123、航旅纵横、菜鸟裹裹、顺丰、中通、韵达、圆通、申通、极兔、德邦、丰巢、腾讯视频、西瓜视频、咪咕视频、番茄小说、起点读书、七猫、晋江、红果短剧、全民K歌、酷狗、酷我、荔枝、小宇宙、斗鱼、虎牙、猫眼、淘票票、大麦
+美图秀秀、醒图、轻颜、黄油相机、稿定设计、创客贴、即刻、陌陌、探探、向日葵、搜狗输入法、讯飞输入法、豆包输入法、火绒、鲁大师、驱动精灵、格式工厂、坚果云、天翼云盘、福昕阅读器、幕布、有道云笔记、滴答清单、扇贝单词、百词斩、墨墨背单词、不背单词、多邻国、作业帮、小猿搜题、学习强国、超星学习通、智慧树、粉笔公考
+智谱、百川智能、商汤、天工、讯飞星火、文小言、纳米搜索、海螺AI、通义灵码、硅基流动、火山引擎、火山方舟、阿里云百炼、宇树科技、英伟达、台积电、寒武纪、昇腾、鸿蒙、麒麟、骁龙、天玑
+罗技、雷蛇、华硕、微星、技嘉、七彩虹、影驰、铭瑄、戴尔、惠普、红米、魅族、大疆、影石、徕卡、任天堂、群晖、威联通、树莓派、比亚迪、蔚来、小鹏、问界、极氪、五菱宏光、哈弗、奇瑞、赛力斯
+星露谷物语、塞尔达传说、艾尔登法环、博德之门、鸣潮、燕云十六声、永劫无间、三角洲行动、无畏契约、金铲铲之战、第五人格、逆水寒、恋与深空、光遇、泰拉瑞亚、杀戮尖塔、空洞骑士
+# == common app
+Kimi、MiniMax、Manus、Lovart、Trae、Qoder、CodeBuddy、Monica、Poe、ElevenLabs、HeyGen、Pika、Luma、Vidu、ComfyUI、LoRA、ControlNet、NotebookLM、Devin、Lovable、Replit、Seedance、Seedream、OpenRouter、OpenClaw、Hermes、Sonnet、Opus、Haiku、ChatGLM、Character AI、Google AI Studio、Nano Banana
+WPS、XMind、flomo、Cubox、Typora、Logseq、Roam Research、Todoist、TickTick、ClickUp、Basecamp、Miro、Raycast、Alfred、Homebrew、Parallels、VMware、VirtualBox、Tailscale、WireGuard、Home Assistant、Arduino、Raspberry Pi
+ToDesk、TeamViewer、AnyDesk、Bandizip、WinRAR、Everything、Snipaste、PotPlayer、VLC、OBS、OBS Studio、Arc、Brave、Vivaldi、Clash、Sublime Text、Notepad++、Foxmail、Thunderbird、uTools、PixPin、Listary、PowerToys
+iCloud、FaceTime、AirDrop、AirPods、Apple Watch、Apple Music、App Store、Google Play、Google Drive、Google Maps、Google Meet、Google Docs、Google Translate、Teams、Skype、Signal、WeChat、Snapchat、Tumblr、Threads、Bluesky、Hulu、Disney、eBay、Etsy、Temu、SHEIN、AliExpress、Booking、Airbnb、Uber、Duolingo、Quizlet、Kahoot、Khan Academy、TED、Goodreads、Kindle、IMDb、Shazam、SoundCloud、Eventbrite
+Lightroom、Illustrator、InDesign、After Effects、Final Cut、DaVinci Resolve、CapCut、Procreate、SketchUp、Rhino、Houdini、Cinema 4D、Maya、Revit、KeyShot、ZBrush、Substance Painter、Sketch、Framer、Dribbble、Behance
+Switch、Xbox、PlayStation、Nintendo、Roblox、Minecraft、Epic Games、Genshin、Valorant、ThinkPad、GoPro、Insta360、Tesla、Starbucks、vivo、OPPO、realme、iQOO、Surface、Sony、Nikon、Canon
+# == office term
+会议纪要、述职报告、复盘、数据透视表、条件格式、冻结窗格、幻灯片母版、页眉页脚、批注、修订模式、邮件合并、甘特图、审批流、报销单、差旅费、增值税发票、专票、普票、进项税、销项税、台账、公文、请示、抄送、密送、骑缝章、招投标、标书、投标保证金、框架协议、补充协议、甲方、乙方、尽调、对公账户、公积金、个税汇算、绩效考核、竞业协议、离职证明、考勤、调休、排班表、金蝶、用友、泛微、致远
+OKR、KPI、SOP、VLOOKUP、XLOOKUP、SUMIF、COUNTIF、ERP、CRM、OA系统、SAP、B端、C端、GMV、ROI、DAU、PRD、BP、HR、HRBP、CEO、CFO、NDA、PMO、Power BI、Power Query、Power Automate、SharePoint、Visio、OneNote、Tableau、DocuSign、Salesforce、deck、brief、follow up、sync、offer、onboarding、Q1、Q2、roadmap、milestone、stakeholder、action item、kickoff
+供应链、应收账款、预付款、折旧、摊销、资产负债表、利润表、现金流量表、审计、合规、法务、行政、采购单、入库单、对账单、盘点、周报、月报、立项、结项、甩锅、对齐、颗粒度、抓手、赋能、闭环、沉淀、拉通、复用
+# == teaching term
+学情分析、核心素养、逐字稿、说课稿、听评课、教研组、备课组、公开课、微课、翻转课堂、形成性评价、人教版、外研版、译林版、北师大版、苏教版、新课标、双减、跨学科、项目式学习、思维导图、最近发展区、布鲁姆、建构主义、导学案、错题本、作业单、默写、听写、自然拼读、音标、现在完成时、过去分词、定语从句、状语从句、名词性从句、虚拟语气、动名词、不定式、教学法、文言文、通假字、完形填空、因式分解、一元二次方程、二次函数、全等三角形、希沃白板、学科网、菁优网、组卷网、班级优化大师、雨课堂、晓黑板、班主任、教案、板书、课件、学案、分层作业、课后服务、期中考、期末考、月考、摸底考、押题、真题卷、答题卡、批改、阅卷
+多元智能、皮亚杰、维果茨基、苏霍姆林斯基、陶行知、支架式教学、情境教学、任务型教学、小组合作、导入环节、新授、巩固练习、当堂检测、板书设计、教学反思、教学重难点
+PEP、PBL、STEAM、phonics、CELTA、TKT、IELTS、TOEFL、KET、PET、FCE、CLIL、ClassIn、CCQ、ICQ、worksheet、flashcard、warm up、lead in、wrap up、role play、pair work、grammar、vocabulary、pronunciation、IB、AP、A Level、GRE、GMAT、SAT、syllabus、quiz、homework、essay、rubric、feedback、lesson plan
+# == programming term
+前端、后端、全栈、微服务、中间件、消息队列、负载均衡、反向代理、灰度发布、回滚、热更新、脚手架、依赖注入、闭包、协程、线程池、死锁、乐观锁、悲观锁、幂等、缓存穿透、缓存雪崩、缓存击穿、布隆过滤器、跳表、递归、回溯、贪心、滑动窗口、双指针、单调栈、并查集、线段树、拓扑排序、时间复杂度、前缀和、埋点、鉴权、序列化、反序列化、垃圾回收、内存泄漏、空指针、栈溢出、面向对象、设计模式、单例模式、观察者模式、钩子函数、异步、同步锁、断点、单元测试、集成测试、压测、限流、熔断、降级、容器化、编排、镜像、网关、分库分表、主从复制、读写分离、事务、索引、联合索引、慢查询、哈希冲突、位运算、动态数组、链表、堆排序、归并排序
+pnpm、yarn、Bun、Deno、Rust、Golang、Kotlin、Swift、Flutter、Dart、Ruby、Laravel、PHP、Spring Boot、Spring Cloud、MyBatis、Maven、Gradle、IntelliJ IDEA、WebStorm、GoLand、Vim、Neovim、Emacs、tmux、Zsh、bash、curl、JSON、YAML、XML、Protobuf、gRPC、GraphQL、RESTful、WebSocket、OAuth、JWT、ORM、Prisma、Pinia、Vuex、Redux、Zustand、Nuxt、Astro、Electron、Tauri、ESLint、Prettier、Jest、Vitest、Cypress、pytest、Celery、RabbitMQ、RocketMQ、Elasticsearch、Prometheus、Kibana、Logstash、Helm、Istio、etcd、Zookeeper、Hadoop、Spark、Flink、Hive、ClickHouse、MinIO、Ansible、GitHub Actions、CI CD、DevOps、Pull Request、rebase、cherry pick、stash、diff、git push、git pull、hotfix、regex、localhost、frontend、backend、middleware、vLLM、CUDA、ONNX、Keras、scikit-learn、Matplotlib、Seaborn、embedding、fine-tune、checkpoint、tokenizer、benchmark、latency、refactor、deploy、production、staging、sandbox、endpoint、callback、payload、schema、boolean、string、array、async、await、console log、null、undefined、NaN、DOM、CSS、HTML、SDK、IDE、CLI、SSH、FTP、TCP、UDP、DNS、CDN、HTTP、HTTPS、Vercel、Cloudflare Workers
+# == video term
+口播、空镜、转场、蒙版、关键帧、调色、花字、分镜、运镜、混剪、卡点、变速、抠像、绿幕、片头片尾、封面图、完播率、播放量、涨粉、掉粉、投流、选题、爆款、直播间、带货、小黄车、橱窗、达人、甲方爸爸、补光灯、收音麦、稳定器、云台、码率、帧率、升格、降格、素材库、贴纸、画中画、字幕条、背景音乐、配音、原声、混响、降噪、响度、母带
+vlog、B-roll、LUT、BGM、UP主、MCN、KOL、KOC、SOP、CTA、hook、ASMR、4K、1080P、H265、Log、RAW、HDR、podcast、thumbnail、Shorts、Reels
+# == medical term
+布地奈德、氯雷他定、蒙脱石散、奥司他韦、对乙酰氨基酚、头孢克肟、左氧氟沙星、二甲双胍、阿托伐他汀、硝苯地平、缬沙坦、奥美拉唑、雷贝拉唑、司美格鲁肽、替尔泊肽、孟鲁司特钠、西替利嗪、氨溴索、甲硝唑、罗红霉素、阿奇霉素、莫匹罗星、胃镜、肠镜、核磁共振、甲功五项、血常规、肌酐、尿酸、房颤、早搏、心肌酶、窦性心律不齐、偏头痛、腱鞘炎、足底筋膜炎、半月板、髌骨、滑膜炎、湿疹、荨麻疹、带状疱疹、过敏性鼻炎、鼻窦炎、支原体肺炎、合胞病毒、诺如病毒、益生菌、褪黑素、糖化血红蛋白、低密度脂蛋白、转氨酶、脂肪肝、胆囊息肉、肾结石、前列腺、子宫肌瘤、多囊卵巢、乳腺结节、肺结节、磨玻璃结节、颈动脉斑块、骨质疏松、痛风、心电图、幽门螺旋杆菌、阑尾炎、中耳炎、干眼症、飞蚊症、散光、近视、龋齿、智齿、根管治疗、牙周炎
+# == money term
+市盈率、市净率、沪深三百、创业板、科创板、北向资金、国债逆回购、可转债、做空、做多、对冲、港股通、纳斯达克、标普五百、美联储、降准、降息、货币基金、指数基金、定投、止盈、止损、回撤、净值、申购、赎回、募集、除权除息、分红、涨停板、跌停板、龙虎榜、换手率、量比、均线、金叉、死叉、箱体、支点、公积金贷款、等额本息、等额本金、提前还贷、征信、年化收益率、复利、茅台、宁德时代、中芯国际、贵州茅台、东方财富、同花顺、雪球、天天基金、蚂蚁财富
+ETF、LPR、IPO、MACD、KDJ、GDP、CPI、PMI、REITs、QDII

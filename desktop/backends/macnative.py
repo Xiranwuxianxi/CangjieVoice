@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -15,6 +16,14 @@ import ApplicationServices as AX
 import Quartz
 from AppKit import NSRunningApplication, NSScreen, NSWorkspace  # noqa: F401
 from Foundation import NSData, NSMutableData
+
+from .. import codebox
+
+# 这些名字第一次用到时才去系统里取，好几个线程同时取会出错（截屏、压图、读控件是同时做的）：先挨个取好
+for _name in ("CGColorSpaceCreateDeviceGray", "CGColorSpaceCreateDeviceRGB", "CGDataProviderCreateWithCFData", "CGImageCreate", "CGImageDestinationAddImage",
+              "CGImageDestinationCreateWithData", "CGImageDestinationFinalize", "CGPointMake", "CGSizeMake", "CGWindowListCopyWindowInfo", "kCGImageAlphaNoneSkipLast",
+              "kCGImageDestinationLossyCompressionQuality", "kCGNullWindowID", "kCGWindowListExcludeDesktopElements", "kCGWindowListOptionOnScreenOnly"):
+    getattr(Quartz, _name)
 
 Box = Tuple[float, float, float, float]      # 左 上 宽 高（点）
 SELF_NAMES = ("cangjievoice",)
@@ -119,6 +128,13 @@ def app_name(pid: int, shown: str = "") -> str:
 
 def is_self(name: str, pid: int = 0) -> bool:
     return pid == os.getpid() or any(n in (name or "").lower() for n in SELF_NAMES)
+
+
+def running_apps() -> list:
+    """现在开着的软件。每次现查：NSWorkspace 的软件表和“谁在最前面”，在没有事件循环的进程里停在启动那一刻，不会更新。"""
+    raw = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionAll, Quartz.kCGNullWindowID) or []
+    pids = dict.fromkeys(int(w.get("kCGWindowOwnerPID", 0)) for w in raw)
+    return [r for r in (NSRunningApplication.runningApplicationWithProcessIdentifier_(p) for p in pids if p) if r is not None and not r.isTerminated()]
 
 
 def onscreen_windows() -> List[dict]:
@@ -263,11 +279,55 @@ class Handles:
 HANDLES = Handles()
 
 
+def _app_windows(app) -> list:
+    """一个软件的窗口。全屏的窗口在另一个桌面上时系统给的是空清单，再问一下它的主窗口。"""
+    got = list(attr(app, "AXWindows") or [])
+    for k in ("AXMainWindow", "AXFocusedWindow") if not got else ():
+        el = attr(app, k)
+        if el is not None and el not in got:
+            got.append(el)
+    return got
+
+
+_SPACES: dict = {}
+
+
+def spaces() -> Optional[Tuple[int, List[bool]]]:
+    """调度中心里从左到右有哪些桌面、现在在哪个：(第几个，每个是不是普通桌面)。系统没有公开的接口，读不到就返回 None。"""
+    if not _SPACES:
+        import objc
+        from Foundation import NSBundle      # 不用 objc.loadBundle：它会把全部类翻一遍，第一次要等一秒
+        kit, got = NSBundle.bundleWithPath_("/System/Library/PrivateFrameworks/SkyLight.framework"), {}
+        if kit is None or not kit.load():
+            return None
+        objc.loadBundleFunctions(kit, got, [("CGSMainConnectionID", b"i"), ("CGSGetActiveSpace", b"Qi"),
+                                            ("CGSCopyManagedDisplaySpaces", b"@i", "", {"retval": {"already_retained": True}})])      # Copy 来的归我们放，不说明就一直漏
+        _SPACES.update(got)
+    if len(_SPACES) < 3:
+        return None
+    from . import tidy
+    with tidy():      # 切一次要连着看好多眼，临时对象看完就还
+        me = _SPACES["CGSMainConnectionID"]()
+        now = int(_SPACES["CGSGetActiveSpace"](me))
+        for screen in _SPACES["CGSCopyManagedDisplaySpaces"](me) or ():      # 每块屏幕各有一排
+            row = [(int(s.get("ManagedSpaceID") or 0), int(s.get("type") or 0) == 0) for s in screen.get("Spaces") or ()]
+            if now in [i for i, _ in row]:
+                return [i for i, _ in row].index(now), [plain for _, plain in row]
+    return None
+
+
+def desk_keys_on() -> bool:
+    """系统设置里“向左 / 向右移动一个空间”的快捷键是不是开着（没动过就是开着）。"""
+    from Foundation import NSUserDefaults
+    keys = (NSUserDefaults.standardUserDefaults().persistentDomainForName_("com.apple.symbolichotkeys") or {}).get("AppleSymbolicHotKeys") or {}
+    return all(bool((keys.get(k) or {}).get("enabled", True)) for k in ("79", "81"))
+
+
 def windows(limit: int = 24) -> List[Win]:
     """全部软件的窗口，最上面的在前，收进程序坞的在后。"""
     order = onscreen_windows()
     pids = list(dict.fromkeys(w["pid"] for w in order))
-    for r in NSWorkspace.sharedWorkspace().runningApplications():
+    for r in running_apps():
         if r.activationPolicy() == 0 and int(r.processIdentifier()) not in pids and not is_self(str(r.localizedName() or ""), int(r.processIdentifier())):
             pids.append(int(r.processIdentifier()))
     found: List[Win] = []
@@ -275,7 +335,7 @@ def windows(limit: int = 24) -> List[Win]:
         app = app_name(pid)
         ref = AX.AXUIElementCreateApplication(pid)
         AX.AXUIElementSetMessagingTimeout(ref, 0.25)
-        for el in attr(ref, "AXWindows") or []:
+        for el in _app_windows(ref):
             if _text(attr(el, "AXSubrole")) not in ("AXStandardWindow", "AXDialog", "AXFloatingWindow"):
                 continue
             title = window_title(el) or app
@@ -302,10 +362,11 @@ def tab_strip(win) -> List[Tuple[object, str, bool]]:
         if err != 0 or v is None:
             continue
         role, kids, tabs = v
-        if role == "AXWebArea":
+        if role in ("AXWebArea", "AXOutline", "AXTable"):      # 网页正文、Safari 边栏：又大又没有标签栏
             continue
         kids = list(kids) if hasattr(kids, "__iter__") and not isinstance(kids, str) else []
-        if role == "AXTabGroup":
+        # 新版 Safari 的标签栏不再是 AXTabGroup：一个普通的组，里面一排“标签按钮”
+        if role == "AXTabGroup" or role == "AXOpaqueProviderGroup" and any(_text(attr(k, "AXSubrole")) == "AXTabButton" for k in kids[:3]):
             items = list(tabs) if hasattr(tabs, "__iter__") and not isinstance(tabs, str) else kids
             out = []
             for t in items:
@@ -320,7 +381,16 @@ def tab_strip(win) -> List[Tuple[object, str, bool]]:
     return []
 
 
+def _close_action(tab) -> str:
+    """新版 Safari 的标签上没有关闭按钮，只登记了一个叫“关闭标签页”的动作。"""
+    err, names = AX.AXUIElementCopyActionNames(tab, None)
+    return next((str(n) for n in names or [] if re.match(r"Name:\s*(?:关闭|關閉|Close)", str(n), re.I)), "") if err == 0 else ""
+
+
 def close_tab(tab) -> bool:
+    act = _close_action(tab)
+    if act and press(tab, act):
+        return True
     return any(press(k) for k in attr(tab, "AXChildren") or [] if _text(attr(k, "AXRole")) == "AXButton") or press(tab, "AXClose")
 
 
@@ -360,6 +430,64 @@ def raise_window(pid: int, el, wait: float = 0.8) -> bool:
     return False
 
 
+def _pids_of(app: str) -> List[int]:
+    """这个软件（名字或 .app 路径）现在的进程号。每次现问系统：NSWorkspace 那张表在没有事件循环的进程里是旧的。"""
+    from AppKit import NSBundle, NSWorkspace
+    path = app if app.startswith("/") else NSWorkspace.sharedWorkspace().fullPathForApplication_(app)
+    bid = NSBundle.bundleWithPath_(str(path)).bundleIdentifier() if path and NSBundle.bundleWithPath_(str(path)) is not None else None
+    if not bid:
+        return []
+    return [int(a.processIdentifier()) for a in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bid) if not a.isTerminated()]
+
+
+def copies(path: str) -> List[Tuple[int, str]]:
+    """跟这一份是同一个软件、正开着的：[(进程号, 从哪开的)]。装好的和安装盘里的旧版算同一个软件。"""
+    rs = [(p, NSRunningApplication.runningApplicationWithProcessIdentifier_(p)) for p in _pids_of(path)]
+    return [(p, str(r.bundleURL().path())) for p, r in rs if r is not None and r.bundleURL() is not None]
+
+
+def gone(pid: int) -> bool:
+    """这个进程真没了。不看 isTerminated：没有事件循环的进程里它不会更新。"""
+    try:
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+
+
+def quit_app(pid: int, wait: float = 3.0) -> bool:
+    """跟点菜单里的“退出”一样，绝不强制：没保存的它自己会问。真退了才返回 True。"""
+    r = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if r is None or not r.terminate():
+        return gone(pid)
+    end = time.monotonic() + wait
+    while not gone(pid):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.03)
+    return True
+
+
+def bring_app(app: str, wait: float = 3.0, stop=None) -> bool:
+    """把刚打开的软件拿到最前面，并且真看得见它的窗口才算数。
+
+    不用 AppleScript 的 activate：第一次碰一个软件时系统会弹窗问“允许控制吗”，没人点就一直卡着。"""
+    end = time.monotonic() + wait
+    while True:
+        for pid in _pids_of(app):
+            win = front_window(pid)
+            if win is None:
+                continue
+            raise_window(pid, win, 0.4)
+            if front_app()[0] == pid and any(w["pid"] == pid for w in onscreen_windows()):
+                return True
+        if time.monotonic() >= end or stop is not None and stop():
+            return False
+        time.sleep(0.08)
+
+
 def work_area(box: Optional[Box]) -> Box:
     """窗口所在屏幕去掉菜单栏和程序坞后的范围（左上角为原点）。"""
     screens = list(NSScreen.screens())
@@ -376,12 +504,94 @@ def work_area(box: Optional[Box]) -> Box:
     return area(screens[0])
 
 
+def areas() -> List[Box]:
+    """每块屏幕去掉菜单栏和程序坞后的范围。"""
+    return [work_area((f.origin.x + f.size.width / 2, NSScreen.screens()[0].frame().size.height - f.origin.y - f.size.height / 2, 0, 0)) for f in (s.frame() for s in NSScreen.screens())]
+
+
 def put_window(el, x: float, y: float, w: float, h: float) -> None:
     pos = AX.AXValueCreate(AX.kAXValueCGPointType, Quartz.CGPointMake(x, y))
     size = AX.AXValueCreate(AX.kAXValueCGSizeType, Quartz.CGSizeMake(w, h))
-    set_attr(el, "AXPosition", pos)
-    set_attr(el, "AXSize", size)
-    set_attr(el, "AXPosition", pos)      # 有的软件先认大小再认位置
+    err, pid = AX.AXUIElementGetPid(el, None)
+    app = AX.AXUIElementCreateApplication(pid) if err == 0 else None
+    slow = app is not None and bool(attr(app, "AXEnhancedUserInterface"))      # 开着它，窗口是带动画挪的，后一条会把前一条盖掉：大小就没变
+    if slow:
+        set_attr(app, "AXEnhancedUserInterface", False)
+    try:
+        set_attr(el, "AXSize", size)
+        set_attr(el, "AXPosition", pos)
+        set_attr(el, "AXSize", size)      # 原来的位置放不下这么大时，第一次会被截短
+    finally:
+        if slow:
+            set_attr(app, "AXEnhancedUserInterface", True)
+
+
+# ---------------------------------------------------------------- 访达里选中了什么
+
+def _path_of(el, depth: int = 0) -> Optional[str]:
+    url = attr(el, "AXURL")
+    if url is not None and url.isFileURL():
+        real = url.filePathURL()
+        return str(real.path()) if real is not None else None
+    for kid in (attr(el, "AXChildren") or [])[:4] if depth < 3 else []:
+        got = _path_of(kid, depth + 1)
+        if got:
+            return got
+    return None
+
+
+def finder_pid() -> int:
+    runs = NSRunningApplication.runningApplicationsWithBundleIdentifier_("com.apple.finder")
+    return int(runs[0].processIdentifier()) if runs else 0
+
+
+def finder_selection(pid: int) -> Optional[Tuple[Optional[str], List[str]]]:
+    """(眼前这个文件夹, 选中的)。从窗口上读，不用另外要“控制访达”的权限；看不出来返回 None。"""
+    app = AX.AXUIElementCreateApplication(int(pid))
+    el = attr(app, "AXFocusedUIElement")
+    for _ in range(4):
+        if el is None:
+            break
+        chosen = attr(el, "AXSelectedRows") or attr(el, "AXSelectedChildren") or []
+        paths = [p for p in (_path_of(x) for x in list(chosen)[:200]) if p]
+        if paths:
+            return paths[0].rstrip("/").rpartition("/")[0] or "/", list(dict.fromkeys(paths))
+        el = attr(el, "AXParent")
+    win = attr(app, "AXFocusedWindow")
+    here = _folder_of(win) if win is not None else None
+    return (here, []) if here else None
+
+
+def _folder_of(win) -> Optional[str]:
+    """这个访达窗口开着哪个文件夹：看里面随便一样东西在哪。空文件夹看不出来，返回 None。"""
+    from Foundation import NSFileManager
+    title = window_title(win)
+    todo = [(win, 0)]
+    while todo and title:
+        el, d = todo.pop(0)
+        if el is None or attr(el, "AXIdentifier") == "sidebar" or attr(el, "AXRole") in ("AXToolbar", "AXMenuButton", "AXButton"):
+            continue
+        rows = attr(el, "AXRows") or (attr(el, "AXChildren") if attr(el, "AXRole") == "AXList" else None)
+        first = next((p for p in (_path_of(x) for x in list(rows or [])[:3]) if p), None)
+        here = first.rstrip("/").rpartition("/")[0] if first else ""
+        if here and title in (here.rpartition("/")[2], str(NSFileManager.defaultManager().displayNameAtPath_(here))):      # 边栏里也有带地址的，名字对得上窗口标题才算
+            return here
+        todo += [(k, d + 1) for k in (attr(el, "AXChildren") or [])[:12]] if d < 7 and not first else []
+    return None
+
+
+def finder_folders() -> List[dict]:
+    """访达开着的文件夹，最前面的排第一；front 是访达正在最前面。"""
+    pid = finder_pid()
+    if not pid:
+        return []
+    is_top = front_app()[0] == pid
+    out: List[dict] = []
+    for win in list(attr(AX.AXUIElementCreateApplication(pid), "AXWindows") or [])[:8]:
+        path = _folder_of(win)
+        if path:
+            out.append({"title": window_title(win), "path": path, "selected": [], "hwnd": 0, "z": len(out), "front": is_top and not out})
+    return out
 
 
 # ---------------------------------------------------------------- 焦点里的字、粘贴
@@ -398,6 +608,132 @@ def focused_value() -> Optional[str]:
         return None
     v = attr(el, "AXValue")
     return str(v) if isinstance(v, str) else None
+
+
+def in_a_box() -> bool:
+    """光标是不是在一个能打字的框里：是的话，按空格是往里打字。"""
+    return _text(attr(focused(), "AXRole")) in ("AXTextArea", "AXTextField", "AXComboBox", "AXSearchField")
+
+
+def focus_kind() -> str:
+    """光标在什么里面（见 backends/base.py）。网页里的看它的类名，类名常写在外面一两层上。"""
+    el = focused()
+    role = _text(attr(el, "AXRole")) if el is not None else ""
+    if secure_focus() or role in ("AXTextField", "AXComboBox", "AXSearchField"):
+        return "field"
+    if role == "AXWebArea":
+        return "page"
+    marks, up = _text(attr(el, "AXDescription")) if el is not None else "", el
+    for _ in range(4):
+        if up is None:
+            break
+        marks += " " + " ".join(str(c) for c in attr(up, "AXDOMClassList") or [])
+        up = attr(up, "AXParent")
+    if codebox.TERMINAL.search(marks):
+        return "field"
+    if codebox.EDITOR.search(marks) or codebox.NAMED.search(marks):
+        return "code"
+    err, all_names = AX.AXUIElementCopyAttributeNames(el, None) if el is not None else (1, None)
+    return "text" if role == "AXTextArea" and err == 0 and not any(str(n).startswith("AXDOM") for n in all_names or []) else ""
+
+
+def secure_focus() -> bool:
+    el = focused()
+    return el is not None and "AXSecureTextField" in (_text(attr(el, "AXSubrole")), _text(attr(el, "AXRole")))
+
+
+def insert_text(text: str) -> bool:
+    """把字直接放到光标处，不经过键盘和输入法（微信输入法这类开着拼音时，会把发过去的字截走）。
+    读回来确实多了才算；网页里的框不这么写：网页自己收不到“有人打字了”的消息。"""
+    el = focused()
+    if el is None or _text(attr(el, "AXRole")) not in ("AXTextArea", "AXTextField", "AXComboBox", "AXSearchField"):
+        return False
+    err, names = AX.AXUIElementCopyAttributeNames(el, None)
+    if err != 0 or any(str(n).startswith("AXDOM") for n in names or []):
+        return False
+    before = attr(el, "AXValue")
+    if not isinstance(before, str) or not set_attr(el, "AXSelectedText", text):
+        return False
+    end = time.perf_counter() + 0.4
+    while time.perf_counter() < end:
+        now = attr(el, "AXValue")
+        if isinstance(now, str) and now != before:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def drop_last(text: str) -> Optional[bool]:
+    el = focused()
+    now = focused_value()
+    if el is None or now is None or not now.endswith(text) or any(str(n).startswith("AXDOM") for n in AX.AXUIElementCopyAttributeNames(el, None)[1] or []):
+        return None
+    size = lambda s: len(s.encode("utf-16-le")) // 2      # noqa: E731
+    at = AX.AXValueCreate(AX.kAXValueCFRangeType, (size(now) - size(text), size(text)))
+    if at is None or not set_attr(el, "AXSelectedTextRange", at) or not set_attr(el, "AXSelectedText", ""):
+        return None
+    return focused_value() == now[:-len(text)]
+
+
+class Clipboard:
+    """借剪贴板用一下，用完把他原来复制的东西原样放回去；中途他自己又复制了别的就不动。"""
+
+    def __init__(self, pb=None):
+        from AppKit import NSPasteboard
+        self.pb = pb if pb is not None else NSPasteboard.generalPasteboard()
+
+    def __enter__(self) -> "Clipboard":
+        from AppKit import NSPasteboardItem
+        self.kept = []
+        for it in self.pb.pasteboardItems() or []:
+            new = NSPasteboardItem.alloc().init()
+            for t in it.types() or []:
+                data = it.dataForType_(t)
+                if data is not None:
+                    new.setData_forType_(data, t)
+            self.kept.append(new)
+        self.mine = None      # 还没动过它
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        if self.mine is not None and self.pb.changeCount() == self.mine:
+            self.pb.clearContents()
+            if self.kept:
+                self.pb.writeObjects_(self.kept)
+
+    def put(self, text: str) -> bool:
+        from AppKit import NSPasteboardItem
+        item = NSPasteboardItem.alloc().init()
+        item.setString_forType_(text, "public.utf8-plain-text")
+        item.setString_forType_("", "org.nspasteboard.TransientType")      # 剪贴板历史一类的软件看到它就不记
+        self.pb.clearContents()
+        ok = bool(self.pb.writeObjects_([item]))
+        self.mine = self.pb.changeCount()
+        return ok
+
+    def mark(self) -> None:
+        self.was = self.pb.changeCount()
+
+    def got(self, most_s: float) -> Optional[str]:
+        end, s = time.monotonic() + most_s, None
+        while s is None and time.monotonic() < end:
+            time.sleep(0.02)
+            if self.pb.changeCount() != self.was:      # 先清空、再放上来，中间差一小会儿
+                s = self.pb.stringForType_("public.utf8-plain-text")
+        if self.pb.changeCount() == self.was:
+            return None
+        self.mine = self.pb.changeCount()
+        return str(s or "")
+
+
+def with_clipboard(text: str, paste) -> bool:
+    """借剪贴板贴一下。"""
+    with Clipboard() as clip:
+        if not clip.put(text):
+            return False
+        paste()
+        time.sleep(0.3)      # 有的软件收到按键后过一会儿才来取
+    return True
 
 
 # ---------------------------------------------------------------- 图：压缩、认字

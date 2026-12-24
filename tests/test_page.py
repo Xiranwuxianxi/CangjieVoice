@@ -147,6 +147,26 @@ class RunTests(unittest.TestCase):
             rep = r.run("哪个卖得好一点")
             self.assertEqual((rep.done, [q.vision for q in p.requests], s.log), ("是左边那个。", [False, None], []), first)
 
+    def test_giving_up_in_a_chatty_tone_still_needs_the_picture(self):
+        """真出过：“挑两件，加起来正好两百，加进去”，它光看字就说“我算了一下，凑不出来”，其实有。"""
+        for first in ('talk "我算了一下，加起来不够，页面上没有正好的"\n', 'talk "这两样凑不出两百"\n'):
+            r, p = runner(Screen(), first, 'done "加好了。"\n')
+            r.can_talk = True
+            r.run("帮我挑两件放进去")
+            self.assertEqual([q.vision for q in p.requests], [False, None], first)
+
+    def test_chatting_about_the_page_is_left_alone(self):
+        for said, reply in (("你觉得哪个好", "没有特别好的"), ("这里面有没有便宜的", "没有便宜的"), ("帮我挑两件放进去", "这两件都挺好的，你想要哪种颜色")):
+            r, p = runner(Screen(), f'talk "{reply}"\n', 'done "不该再问"\n')
+            r.can_talk = True
+            rep = r.run(said)
+            self.assertEqual((len(p.requests), rep.extra.get("talk")), (1, True), said)
+
+    def test_unread_is_seen_not_read(self):
+        """没读过的只是字粗一点、前面有个点：光看字分不出来，别先白问一趟。"""
+        for t in ("把没读过的那封标上星", "打开最早的未读邮件"):
+            self.assertTrue(page.VISUAL.search(t), t)
+
     def test_visual_questions_and_corrections_get_the_picture_at_once(self):
         r, p = runner(Screen(), 'done "左边那张。"\n')
         r.run("哪张图片好看")
@@ -165,9 +185,29 @@ class RunTests(unittest.TestCase):
         self.assertIsNone(p.requests[0].vision)
 
     def test_opening_what_he_said_ends_there(self):
+        for said, asked, told in (("看看洗洁精", 0, "打开了「雕牌超效洗洁精」。"), ("给我看看洗洁精", 1, "打开了。")):      # 光念名字，屏幕上只有一处：本机点；模型点开的，也不再问第二遍
+            s = Screen()
+            r, p = runner(s, f'click {90 * 1000 // W} {750 * 1000 // H} "雕牌超效洗洁精"\n')
+            self.assertEqual((r.run(said).done, len(p.requests), len(s.log)), (told, asked, 1), said)
+
+    def test_trouble_after_the_click_is_not_success(self):
+        """点完换了页，可换来的是报错、登录框：不说打开了，交给看着屏幕的。"""
+        for came in ([line("页面不存在", 500, 300)], [line("扫码登录", 500, 300), line("忘记密码", 500, 360)]):
+            s = Screen()
+            r, p = runner(s, 'done "没打开，页面不在了。"\n')
+            first, s.read = s.read, lambda px, box=None, scale=1, s=s, came=came: came if s.window_title == "商品详情" else first(px, box, scale)
+            self.assertEqual((r.run("洗洁精").done, len(s.log), len(p.requests)), ("没打开，页面不在了。", 1, 1))
+
+    def test_a_bare_name_does_not_wait_for_slow_reading(self):
+        """只念了个名字，页面还没认完、认得又慢：等一小会儿就往下走。"""
         s = Screen()
-        r, p = runner(s, f'click {90 * 1000 // W} {750 * 1000 // H} "雕牌超效洗洁精"\n')
-        self.assertEqual((r.run("看看洗洁精").done, len(p.requests)), ("打开了。", 1))
+        r, p = runner(s, 'done "好。"\n')
+        r.page, first = None, s.read
+        s.read = lambda *a: time.sleep(5.0) or first(*a)
+        t = time.perf_counter()
+        r.run("观看历史")
+        self.assertLess(time.perf_counter() - t, 3.5)      # 平时 1.3 秒；机器忙时慢一点，也远不到读完的 5 秒
+        self.assertEqual((s.log, len(p.requests)), ([], 1))
 
     def test_touching_the_mouse_keeps_the_picture(self):
         s = Screen()
@@ -215,7 +255,7 @@ class ForeseeTests(unittest.TestCase):
     def test_brain_only_foresees_plain_requests(self):
         seen = []
         b = fast_chat.FastVoiceBrain.__new__(fast_chat.FastVoiceBrain)
-        b.__dict__.update(clock=lambda: 100.0, busy=False, memory=None, _ask=None, _sure=None, _sure_pc=None, _asked=None, _attempts=[], _dialogue=[], _talked=(-1e9, ""),
+        b.__dict__.update(clock=lambda: 100.0, busy=False, notes=SimpleNamespace(on=False), memory=None, _ask=None, _sure=None, _sure_pc=None, _asked=None, _attempts=[], _dialogue=[], _talked=(-1e9, ""),
                           config=SimpleNamespace(desktop_enabled=True, desktop_always=True, base_url="x", api_key="x"),
                           _get_desktop_runner=lambda: SimpleNamespace(foresee=lambda *a: seen.append(a[0]) or True))
         b.foresee("点一下销量")

@@ -40,7 +40,35 @@ FOLDER_ALIASES: Dict[str, Sequence[str]] = {
     "视频": ("Videos", "Movies"), "视频文件夹": ("Videos", "Movies"), "videos": ("Videos", "Movies"),
     "音乐": ("Music",), "音乐文件夹": ("Music",), "music": ("Music",),
     "主目录": ("",), "用户目录": ("",), "home": ("",),
+    **{k: ("",) for k in ("个人文件夹", "我的个人文件夹", "用户文件夹", "主文件夹", "个人目录", "家目录")},
+    **{k: ("Documents",) for k in ("文稿", "文稿文件夹", "我的文稿")}, **{k: ("Videos", "Movies") for k in ("影片", "影片文件夹")},
+    "照片文件夹": ("Pictures",),
 }
+
+# 系统自己的几处，位置是固定的：直接开，不去硬盘里找
+_PLACES = {"apps": ("/Applications", "shell:AppsFolder", "/usr/share/applications"), "bin": ("~/.Trash", "shell:RecycleBinFolder", "trash:///")}
+_PLACE_NAMES = {**{k: "apps" for k in ("应用程序", "应用程序文件夹", "应用文件夹", "应用程序目录", "applications")},
+                **{k: "bin" for k in ("废纸篓", "回收站", "垃圾桶", "垃圾箱", "废纸篓文件夹", "回收站文件夹", "trash", "recyclebin")}}
+_OPENS = re.compile(r"^(?:请|麻烦|你|帮我|给我|直接|再)*(?:打开|开一?下|进入?|切到|去)(?:一下)?(?:我的)?(.{2,14}?)(?:吧|呗|啊|呀|看看|一下)*$")
+
+
+def place(name: str, platform: Optional[str] = None) -> str:
+    """“应用程序”“废纸篓”在这种系统上的地址；不是这几处就是空串。"""
+    kind = _PLACE_NAMES.get(re.sub(r"\s", "", str(name or "")).lower())
+    plat = platform or sys.platform
+    return "" if kind is None else os.path.expanduser(_PLACES[kind][0 if plat == "darwin" else 1 if plat.startswith("win") else 2])
+
+
+def names_place(name: str) -> bool:
+    """说的是不是系统里人人都有的那几处：应用程序、下载、桌面、文稿、废纸篓……"""
+    key = re.sub(r"\s", "", str(name or "")).lower()
+    return key in FOLDER_ALIASES or key in _PLACE_NAMES
+
+
+def opens_place(text: str) -> bool:
+    """整句就是要打开其中一处。"""
+    m = _OPENS.match(re.sub(r"[\s。.!！~～]+", "", str(text or "")))
+    return m is not None and names_place(m[1])
 
 _WIN_OPEN_EXPLORER_PS = r"""
 $shell = New-Object -ComObject Shell.Application
@@ -79,9 +107,25 @@ _SHELL_FOLDERS = {"Desktop": "Desktop", "Documents": "Personal", "Pictures": "My
 _known: Dict[str, Optional[Path]] = {}
 
 
+def _xdg_folder(name: str, conf: Optional[Path] = None) -> Optional[Path]:
+    """Linux 登记在 user-dirs.dirs 里：中文系统上是“~/下载”，不是“~/Downloads”。"""
+    key = {"Downloads": "DOWNLOAD"}.get(name, name.upper())
+    try:
+        text = (conf or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "user-dirs.dirs").read_text("utf-8", "replace")
+    except OSError:
+        return None
+    m = re.search(rf'^\s*XDG_{key}_DIR="(.+?)"', text, re.M)
+    p = Path(m[1].replace("$HOME", str(Path.home()))) if m else None
+    return p if p is not None and p.is_dir() else None
+
+
 def known_folder(name: str) -> Optional[Path]:
     """系统里登记的真实位置：很多人把桌面、下载、文档搬到了 D 盘，用户目录下的只是空壳。"""
-    if name not in _SHELL_FOLDERS or not sys.platform.startswith("win"):
+    if name not in _SHELL_FOLDERS:
+        return None
+    if sys.platform.startswith("linux"):
+        return _xdg_folder(name)
+    if not sys.platform.startswith("win"):
         return None
     if name not in _known:
         try:
@@ -104,6 +148,9 @@ def resolve_folder_path(query: str, home: Optional[Path] = None) -> Optional[Pat
     for suffix in ("目录",):
         if key.endswith(suffix) and key not in FOLDER_ALIASES:
             key = key[:-len(suffix)]
+    at = place(key) if home is None else ""
+    if at.startswith("/"):
+        return Path(at)
     if key in FOLDER_ALIASES:
         real = known_folder(FOLDER_ALIASES[key][0]) if home is None else None
         if real is not None:
@@ -436,7 +483,7 @@ def list_open_folders(
     """列出当前屏幕已打开的文件管理器窗口路径与选中项（Win / macOS / Linux 通用）。
 
     Windows：ctypes 枚举顶层窗口拿真实 Z 序 → 可见 Arke 窗口按标题 + settings.json 会话补齐完整路径与标签（app=arke）；
-    只有存在 Explorer 窗口（CabinetWClass）时才跑 Shell.Application 查询（app=explorer），只用 Arke 时 <50ms。
+    只有存在 Explorer 窗口（CabinetWClass）时才去问它（app=explorer）：直接问，几毫秒；问不出来才开 PowerShell。
     窗口枚举不可用（如注入了 runner 的离线测试）时退回原来的 Explorer 查询。"""
     plat = (platform_name or sys.platform).lower()
 
@@ -461,11 +508,21 @@ def list_open_folders(
             settings = arke_settings if arke_settings is not None else load_arke_settings()
             arke = arke_open_folders(windows, settings)
         need_shell = (not windows) or any(is_explorer_window(w) for w in windows)
-        explorer_wins = parse_windows_explorer_json(
-            _run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _WIN_OPEN_EXPLORER_PS])
-        ) if need_shell else []
+        explorer_wins = None
+        if need_shell and runner is None:
+            from .backends import winshell
+            explorer_wins = winshell.folders()
+        if need_shell and explorer_wins is None:
+            explorer_wins = parse_windows_explorer_json(
+                _run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _WIN_OPEN_EXPLORER_PS]))
+        explorer_wins = explorer_wins or []
         return merge_open_folders(arke, explorer_wins, windows)
     if plat == "darwin":
+        if runner is None:      # 直接看窗口：几十毫秒，也不用另要“控制访达”的权限（没给时脚本会一直卡着）
+            from .backends.macos import native
+            n = native()
+            if n is not None:
+                return n.finder_folders()
         return parse_macos_finder_lines(_run(["osascript", "-e", _MAC_OPEN_FINDER_AS]))
     # Linux：尝试读取活动窗口标题中可能带有的路径（无侵入）
     out = _run(["xdotool", "getactivewindow", "getwindowname"]) if runner is not None else ""

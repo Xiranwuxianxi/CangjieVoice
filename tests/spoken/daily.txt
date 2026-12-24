@@ -1,0 +1,387 @@
+# 平常一天里说的话，三种电脑都走一遍（没装的软件打不开）。每行：哪一类|最前面是什么|说的话，几轮用 => 隔开|该发生什么，几轮用 ; 隔开
+apps|none|帮我装一下CC Switch|M
+apps|none|把Notion更新一下|M
+apps|none|CC Switch升级到最新版|M
+apps|none|把百度网盘删了|M / ask:
+apps|none|我不想要Steam了，给我卸了|M / ask:
+apps|none|微信有没有新版本|M
+apps|none|打开CC Switch|open:CC ?Switch
+apps|none|打开西西switch|open:CC / M
+apps|none|打开VS Code|open:VS ?Code
+apps|none|打开obs studio|open:obs
+apps|none|给我开个steam|open:steam / M
+apps|none|打开七zip|open:7 / M
+apps|none|打开7-Zip|open:7-Zip
+apps|web|把微信退出登录|M
+apps|web|退出微信|win:quit 微信
+apps|web|重启一下微信|M / win:quit 微信.*open:微信
+apps|word|把没用的软件都关了|M / ask:
+apps|web|关掉所有窗口|M / ask:
+apps|none|现在开着哪些软件|pc:running / say:
+apps|none|打开应用商店|open:.*(?:商店|store)
+apps|none|打开软件列表|M / open:应用
+apps|web|切到QQ音乐|open:QQ音乐
+apps|web|微信卡死了，强制退出|ask:kill 微信
+apps|none|把微信设成开机自动启动|M / pc:page
+apps|none|关掉开机自启动|pc:page / M
+apps|none|微信多大啊|M
+files|none|打开下载文件夹|open:.*下载 / file:.*下载 / open:.*[Dd]ownload
+files|none|我的简历在哪|file:.*简历 / find:简历 / M
+files|none|找一下预算那个表格|file:.*预算
+files|none|把最新下载的那个打开|pc:open \('recent
+files|none|打开刚下载的文件|pc:open \('recent
+files|files|把这个重命名成合同终稿|pc:rename \('this', '合同终稿'\)
+files|files|这个文件名改成2024报表|pc:rename \('this', '2024报表'\)
+files|files|把这几个复制到文档里|pc:move / pc:copy
+files|files|复制这个文件|key:ctrl\+c / pc:copy / M
+files|files|解压这个|pc:unzip
+files|files|把这个压缩包解开|pc:unzip / M
+files|files|把这些打包成一个压缩包|pc:zip
+files|files|删掉这个|pc:trash
+files|files|彻底删除这个文件|M / ask:
+files|files|删错了，恢复一下|pc:undo / pc:file-undo / M / key:ctrl\+z
+files|none|把垃圾清一下|ask:empty-bin / M
+files|none|清空一下回收站吧|ask:empty-bin
+files|none|打开废纸篓看看|open:.*(?:回收站|废纸篓) / M
+files|none|在桌面建个文件夹叫作业|pc:folder.*作业 / pc:.*作业
+files|files|新建个文件夹叫照片备份|pc:.*照片备份
+files|files|按时间排一下|M / key:
+files|files|选中所有图片|M
+files|files|这个文件夹有多大|key:alt\+enter / pc:
+files|files|退回去|key:alt\+left
+files|none|C盘还剩多少|pc:disk C
+files|none|把桌面上的截图都删了|M / ask: / pc:.*截图
+files|none|把桌面整理一下|ask:tidy
+files|files|把这个发给小陈|M / msg:
+files|none|打开D盘|file:D / open:D / say:.*不分盘
+files|none|打开旅行照片那个文件夹|file:.*旅行照片
+files|none|打开OPC|file:.*OPC / open:OPC
+files|none|打开会议记要|file:.*会议纪要 / M
+files|none|打开工作文件夹里的预算|file:.*预算 / M
+browser|web|新开个标签页|key:ctrl\+t
+browser|web|开个新标签|key:ctrl\+t
+browser|web|这个标签不要了|M / key:ctrl\+w / tab:close
+browser|web|把其他标签页都关了|M / ask: / tab:close
+browser|web|切到上一个标签|key:ctrl\+shift\+tab
+browser|web|第二个标签|tab:go / key:ctrl\+2 / M / say:一共只有 1 个
+browser|web|返回|key:alt\+left
+browser|web|回上一页|key:alt\+left
+browser|web|刷新下|key:f5
+browser|web|这个网页刷新一下|key:f5
+browser|web|字太小了|key:ctrl\+= / M
+browser|web|放大到百分之一百五|M / key:ctrl\+=
+browser|web|往下滚|key:scroll down
+browser|web|往下一点|key:scroll down
+browser|web|回到顶部|key:ctrl\+home
+browser|web|搜一下明天天气|open:https / M / talk:
+browser|none|在淘宝搜无线耳机|open:https://s\.taobao
+browser|none|去B站搜猫|open:https://search\.bilibili
+browser|none|打开知乎|open:.*知乎
+browser|none|打开github.com|open:https://github.com
+browser|none|上淘宝|open:淘宝
+browser|web|把这个页面存成书签|key:ctrl\+d
+browser|web|下载这个|M
+browser|web|下载好了没|M / key:ctrl\+j
+browser|web|复制链接|key:ctrl\+l / M
+browser|web|在页面里找价格|key:ctrl\+f / M
+browser|web|把这一页打印成PDF|M / key:ctrl\+p
+browser|web|开个无痕|key:ctrl\+shift\+n
+browser|web|点第一个|M / say:
+browser|web|打开第二个链接|M
+browser|taobao|加入购物车|M
+browser|taobao|按价格排一下|M / say:
+browser|web|上一页|key:pageup / key:alt\+left / M
+browser|web|关掉这个广告|M
+docs|word|保存一下|key:ctrl\+s
+docs|word|存一下吧|key:ctrl\+s
+docs|word|另存到桌面|M / key:f12
+docs|word|打印两份|M / key:ctrl\+p
+docs|word|撤销|key:ctrl\+z
+docs|word|撤销两步|key:ctrl\+z.*key:ctrl\+z / M
+docs|word|恢复刚才那步|key:ctrl\+y / M
+docs|word|把标题改大一点|M / key:ctrl\+\] / office:
+docs|word|把第二段删了|M / office:
+docs|word|字体改成宋体|office:.*宋体
+docs|word|标成红色|office:
+docs|word|把所有的张三换成李四|office:.*张三.*李四 / M
+docs|word|往下翻一页|key:pagedown
+docs|word|上一页|key:pageup
+docs|word|翻到第五页|office: / M
+docs|word|插入一张图片|M / office:
+docs|word|统计一下字数|office: / M
+docs|word|关掉这个文档|M / win:close 论文
+docs|word|新建一个文档|key:ctrl\+n
+docs|word|把这个文档关了，不用保存|M / ask:
+docs|ppt|全屏播放|key:f5
+docs|ppt|从这页开始放|key:shift\+f5
+docs|ppt|上一张|key:pageup / office: / M
+docs|ppt|退出放映|key:esc
+docs|ppt|把这一页删了|office: / M / ask:
+docs|ppt|翻到第三页|office: / M
+docs|excel|这一列求个和|key:alt\+= / office: / M
+docs|excel|按成绩从高到低排|office: / M
+docs|excel|切到第二个表|office: / M
+docs|note|保存|key:ctrl\+s
+docs|note|清空|M
+docs|none|新建一个Word文档|M / open:.*[Ww]ord / pc: / office:
+media|music|切歌|media:next
+media|music|上一首|media:prev
+media|music|暂停一下|media:pause
+media|music|接着放|media:play / say:在播了
+media|none|放点音乐|M / open:.*音乐
+media|none|放一首晴天|M / open:
+media|music|这首歌叫什么|M / say:
+media|music|歌词打开|M
+media|bili|暂停|media:pause
+media|bili|继续|media:play
+media|bili|倒回去十秒|media:seek 50
+media|bili|跳到五分钟|media:seek 300
+media|bili|全屏|key:f
+media|bili|退出全屏|key:esc / key:f
+media|bili|一点五倍速播放|M / key:
+media|bili|把弹幕关了|M
+media|bili|这个视频讲了什么|M
+media|bili|下一集|M / key:shift\+n
+media|music|声音关小点|vol: / pc:volume-by
+windows|word|最小化|win:minimize 论文
+windows|word|窗口最大化|win:maximize 论文 / key:win\+up
+windows|word|把微信放左边Word放右边|win:right 论文.*win:left 微信
+windows|word|回到桌面|key:win\+d
+windows|word|把窗口都收起来|key:win\+d
+windows|word|切回去|M / key:alt\+tab / win:go / say:
+windows|word|下一个桌面|key:win\+ctrl\+right / key:ctrl\+right / @linux key:ctrl\+alt\+right
+windows|word|关掉这个窗口|win:close 论文
+windows|word|关了吧|M
+windows|word|微信窗口关一下|win:(?:close|quit) 微信
+windows|word|把浏览器最大化|win:maximize 新标签页
+windows|word|把Word全屏|win:fullscreen 论文 / win:maximize 论文
+settings|none|连一下WiFi|pc:page wifi / pc:wifi True
+settings|none|WiFi密码是多少|pc:page wifi / M
+settings|none|打开蓝牙|pc:bluetooth True
+settings|none|连我的AirPods|pc:link
+settings|none|声音从耳机出来|pc:output 耳机
+settings|none|屏幕亮一点|pc:brightness-by 20
+settings|none|太亮了|pc:brightness-by -20 / M
+settings|none|分辨率怎么调|M / pc:page 分辨率
+settings|none|字体调大点|M / pc:page
+settings|none|打开护眼模式|pc:night True
+settings|none|开一下勿扰|pc:dnd True
+settings|web|切换输入法|key:win\+space
+settings|web|切到英文|key:shift / M
+settings|none|电脑静音|pc:mute True
+settings|none|电脑声音调到三十|pc:volume 30
+settings|none|打开声音设置|pc:page 声音
+settings|none|换个壁纸|pc:page 壁纸
+settings|none|把屏幕关了|pc:screen-off
+settings|none|锁屏|power:lock
+settings|none|打开显示器设置|pc:page 显示器
+settings|none|弹出U盘|pc:eject
+shots|none|截个图|key:shift\+win\+s / @linux key:printscreen
+shots|none|截一下全屏|key:win\+printscreen / @linux key:shift\+printscreen
+shots|none|看看刚才的截图|pc:open \('shot'
+shots|wechat|截图发给小陈|M
+shots|none|停止录屏|M / key:win\+shift\+r
+remind|none|十分钟后提醒我关火|remind:好
+remind|none|倒计时五分钟|remind:好
+remind|none|明天早上七点叫我起床|remind:好
+remind|none|每天晚上十点提醒我吃药|remind:
+remind|none|我有哪些提醒|remind:
+remind|none|半小时后叫我|remind:好
+remind|none|周五上午提醒我交报告|remind:
+facts|none|三百六乘以十二|say:4320
+facts|none|一百二打八折是多少|say:96 / M / talk:
+facts|none|十五的平方|say:225 / M
+facts|none|今天星期几|pc:date
+facts|none|三英里是多少公里|say:.*4\.8
+facts|none|几点了|pc:time
+facts|none|北京现在几点|M / pc:time / say:
+facts|none|下午会不会下雨|M
+dict|web|输入123456|type:123456$
+dict|web|帮我打上收到谢谢|type:收到谢谢$
+dict|note|换行|key:shift\+enter / key:enter
+dict|note|逗号|type:， / key:type "，"
+dict|web|输入你好世界=>改成你好中国|type:你好世界$;type:你好中国$
+dict|web|输入你好世界=>不对，是你好师姐|type:你好世界$;type:你好师姐 / M / type:.*师姐
+dict|none|打开记事本=>买鸡蛋=>把鸡蛋改成鸭蛋|*;type:买鸡蛋;type:.*鸭蛋 / M / erase:
+dict|none|打开记事本=>买鸡蛋=>删掉重说|*;type:买鸡蛋;erase:买鸡蛋 / M / key:
+steps|none|打开浏览器搜红烧肉|M / open:https
+steps|none|先把微信关了再打开QQ|M / win:.*微信.*open:QQ
+steps|none|打开记事本写上明天开会|M / open:记事本.*type:明天开会
+steps|web|复制网址发给小陈|M
+steps|word|全选然后复制|key:ctrl\+a.*key:ctrl\+c / M
+steps|none|打开网易云放首歌|M / open:.*网易云
+follow|none|打开微信=>不是，打开QQ|*;open:QQ
+follow|none|打开微信=>不是这个，是企业微信|*;open:企业微信 / M
+follow|none|打开微信=>怎么没反应|*;M / open:微信 / win:go / say:
+follow|none|打开计算器=>再打开QQ=>切回计算器|*;open:QQ;win:go 计算器 / open:计算器
+follow|web|往下滚=>再往下点|key:scroll down;key:scroll down
+follow|web|往下滚=>过头了|key:scroll down;key:scroll up / M
+follow|web|新开个标签页=>关了吧|key:ctrl\+t;key:ctrl\+w / tab:close / M
+follow|music|下一首=>再下一首|media:next;media:next
+follow|music|下一首=>再来一次|media:next;media:next / M
+follow|word|撤销=>再撤一步|key:ctrl\+z;key:ctrl\+z
+follow|none|屏幕亮一点=>再亮点|*;pc:brightness-by 20
+follow|none|电脑声音调到三十=>还是五十吧|*;pc:volume 50
+follow|none|关机=>算了|say:.*关机;N
+follow|none|清空回收站=>好|ask:empty-bin;pc:empty-bin
+follow|none|十分钟后提醒我关火=>改成十五分钟|remind:好;remind:
+follow|none|十分钟后提醒我关火=>不用提醒了|remind:好;remind:.*取消 / remind:
+follow|none|打开毕业论文=>不是这个|file:.*毕业论文;say: / M
+follow|files|把这个重命名成合同=>改回来|pc:rename;pc:undo / M / pc:file-undo
+follow|word|把微信关了=>我说的是QQ|win:.*微信;M / say: / win:.*QQ
+follow|none|三百六乘以十二=>再减二百|say:4320;say:4120
+aside|none|我昨天把电脑重启了|N
+aside|none|他说要把文件都删了|N
+aside|none|打印店几点关门|N / open:https
+aside|word|这一页写得不错|N
+aside|none|下载要多久啊|N
+aside|none|不要打开微信|N
+aside|none|微信是不是退出了|N / say:
+aside|none|清空回收站会怎么样|N
+# 下面这些是留着最后才量的
+apps|files|安装刚下载的那个|M
+apps|none|卸载Steam|M / ask:
+apps|none|检查一下系统更新|pc:page 系统更新
+apps|none|开一下cc switch|open:CC ?Switch / M
+apps|none|启动OBS|open:OBS
+apps|none|把Notion打开|open:Notion
+apps|word|退出CC Switch|win:quit CC / M / say:.*没
+apps|web|微信别开着了|win:(?:quit|close) 微信 / M
+apps|word|除了Word都关掉|M / ask:
+apps|web|刚才那个软件再打开|M
+apps|none|打开任务管理器|open:.*(?:任务管理器|taskmgr|活动监视器|监视器)
+apps|none|打开微信和QQ|open:微信.*open:QQ
+apps|none|打开设置|open:.*设置
+files|none|打开桌面上那个毕业论文|file:.*毕业论文 / open:.*毕业论文
+files|none|打开考研资料|file:.*考研资料
+files|none|看看我下载了什么|pc:list / open:.*下载 / M
+files|files|把这个挪到桌面|pc:move
+files|files|粘贴到这里|key:ctrl\+v
+files|files|解压到桌面|M / pc:unzip
+files|files|这个不要了|M / pc:trash
+files|none|清空废纸篓|ask:empty-bin
+files|none|打开回收站|open:.*(?:回收站|废纸篓)
+files|none|桌面新建一个文件夹|pc:.*folder.*桌面 / pc:.*桌面
+files|files|全选|key:ctrl\+a
+files|files|返回上一层|key:alt\+up
+files|none|硬盘快满了，看看什么占地方|pc:
+files|files|用Word打开这个|M
+files|none|打开我的文档|open:.*文档 / open:.*[Dd]ocuments
+files|none|打开autoPost|file:.*autoPost / open:autoPost
+files|files|搜一下发票|M / key:
+browser|web|关掉这个标签页|key:ctrl\+w / tab:close
+browser|web|刚关的那个再打开|key:ctrl\+shift\+t / M
+browser|web|切到第一个标签页|tab:go / key:ctrl\+1 / say:.*第一 / say:已经在这页
+browser|web|前进一页|key:alt\+right
+browser|web|网页放大点|key:ctrl\+=
+browser|web|恢复原来大小|key:ctrl\+0 / M
+browser|web|到最底下|key:ctrl\+end
+browser|none|百度一下红烧肉怎么做|open:https://www\.baidu
+browser|none|搜一下iPhone 17多少钱|open:https / talk:
+browser|none|打开youtube|open:youtube
+browser|web|收藏一下|key:ctrl\+d / M
+browser|web|打开下载内容|key:ctrl\+j
+browser|web|翻译一下这个网页|M
+browser|web|清除浏览记录|M / ask:
+browser|web|登录|M
+browser|web|下一页|key:pagedown / M
+browser|web|把网页全屏|key:f11
+docs|word|另存为PDF|M / key:f12 / office:
+docs|word|打印出来|key:ctrl\+p
+docs|word|退回上一步|key:ctrl\+z
+docs|word|这段加粗|key:ctrl\+b / office:
+docs|word|字号改成小四|office:
+docs|word|全文两倍行距|office: / key:ctrl\+2 / M
+docs|word|翻到最后|key:ctrl\+end
+docs|word|插个三行四列的表格|office: / M
+docs|word|不保存直接关|M / ask:
+docs|ppt|开始放映|key:f5
+docs|ppt|下一页|key:pagedown / office:
+docs|ppt|加一页|key:ctrl\+m / office:
+docs|excel|求和|key:alt\+= / office:
+docs|excel|插入一行|office: / M
+docs|note|全选复制|key:ctrl\+a.*key:ctrl\+c
+media|music|下一首|media:next
+media|music|放首歌|media:play / M
+media|music|单曲循环|M
+media|none|播放周杰伦的歌|M / open:
+media|music|音乐关了|media:pause / win:close 网易云 / win:quit 网易云 / M
+media|bili|快进一分钟|media:seek 120
+media|bili|从头放|media:seek 0
+media|bili|两倍速|M / key:
+media|bili|声音大点|vol: / pc:volume-by / key:up / M
+media|bili|静音|key:m / vol: / pc:mute
+windows|word|把窗口缩小|win:(?:smaller|minimize) 论文 / M
+windows|word|把微信放到最前面|win:go 微信 / open:微信
+windows|word|切换窗口|key:alt\+tab / win:go
+windows|word|回刚才那个桌面|say: / key: / M
+windows|word|看看都开着什么窗口|say: / key:win\+tab / pc:running
+windows|word|窗口放到另一个屏幕|win:screen 论文
+settings|none|把WiFi关了|ask:wifi
+settings|none|蓝牙关一下|pc:bluetooth False
+settings|none|换成音箱放|pc:output 音箱
+settings|none|亮度调到一半|pc:brightness 50
+settings|none|切成深色模式|pc:dark True
+settings|none|通知都关了|M / pc:dnd True / pc:page 通知
+settings|web|输入法切成拼音|M / key:
+settings|none|声音调到最大|vol:volume 1|pc:volume 100
+settings|none|别让电脑睡着|pc:awake
+settings|none|电脑还有多少电|pc:battery
+settings|none|网怎么这么慢|M / pc:speed / pc:net
+shots|web|把这个窗口截下来|M / key:alt\+printscreen / key:win\+shift\+s
+shots|none|开始录屏|key:win\+shift\+r / key:shift\+win\+r / @linux key:ctrl\+shift\+alt\+r
+remind|none|定个二十分钟的闹钟|remind:好
+remind|none|下午三点提醒我开会|remind:好
+remind|none|把闹钟都取消了|remind:
+remind|none|计时|M / remind:
+facts|none|一百美元是多少人民币|M / open:https
+facts|none|离过年还有几天|say: / M
+facts|none|明天是几号|say:
+dict|note|记一下明天买牛奶|type:.*明天买牛奶 / remind: / M
+dict|note|删掉最后三个字|key:backspace.*key:backspace.*key:backspace / erase:
+dict|web|按一下回车|key:enter
+dict|none|打开记事本=>今天开会讨论预算=>逗号=>下周三交|*;type:今天开会讨论预算;*;type:.*下周三交
+steps|none|打开微信然后最大化|M / open:微信.*win:maximize
+steps|word|保存一下然后关掉|M / key:ctrl\+s
+steps|none|打开计算器算一下三加五|M / say:8 / open:
+follow|none|打开微信=>算了|*;N
+follow|none|打开微信=>关了它|*;win:(?:close|quit) 微信
+follow|web|往下滚=>再来一次|key:scroll down;key:scroll down
+follow|web|新开个标签页=>再开一个|key:ctrl\+t;key:ctrl\+t
+follow|music|下一首=>还是上一首吧|media:next;media:prev
+follow|word|这段加粗=>算了取消|key:ctrl\+b / office:;M / key:ctrl\+z / N / office:
+follow|none|关机=>不是，重启|say:.*关机;say:.*重启
+follow|none|清空回收站=>等等先别|ask:empty-bin;N
+follow|none|在淘宝搜无线耳机=>不是，在京东搜|open:https://s\.taobao;open:https://search\.jd / M
+follow|files|删掉这个=>点错了，还原|pc:trash;pc:undo / M / pc:file-undo
+aside|none|这软件怎么老更新啊|N
+aside|none|你看这个窗口关了没|N
+aside|bili|他刚才说暂停一下|N
+aside|files|先别删|N
+# 找毛病时补的，一半是听着像、其实不能动的
+more|web|新建标签页=>新建标签页|key:ctrl\+t;key:ctrl\+t
+more|none|关机=>不是，打开微信|say:.*关机;open:微信
+more|none|关机=>不是|say:.*关机;N
+more|none|关机=>不是，重启=>好|say:.*关机;say:.*重启;power:restart
+more|bili|暂停=>好了继续|media:pause;media:play
+more|none|打开微信=>继续|*;M
+more|bili|暂停是什么意思|N
+more|none|打开记事本=>今天开会=>逗号|*;type:今天开会;type:，
+more|none|打开微信=>不是，打开QQ之后就这样了|*;M
+more|none|三加五=>打开微信=>再加二|say:8;*;M
+more|none|三加五=>再来一次|say:8;M
+more|files|删掉这个=>再来一次|pc:trash;M
+more|web|清空|M
+more|web|清空购物车|M
+more|web|清空输入框|key:ctrl\+a key:backspace
+more|meeting|退出会议|M
+more|files|关闭这个程序|win:close 下载
+more|music|下一个|media:next
+more|music|你的声音大一点|vol:volume_up
+more|music|声音调到最小|pc:volume 10
+ask|none|今天花了多少 token|pc:tokens \('today', False\)
+ask|web|这个月用了多少token|pc:tokens \('month', False\)
+ask|word|你今天一共用了多少个 token 啊=>这个月呢|pc:tokens \('today', False\);pc:tokens \('month', False\)
+ask|none|token 花了多少钱|pc:tokens \('today', True\)
+ask|none|token 是什么|M
+ask|none|一个 token 多少钱|M

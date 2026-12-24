@@ -4,9 +4,10 @@
 
 This page lists the things people do on a computer every day, grouped by type: what to say, how the assistant does it, and how far it has been verified. The assistant understands Chinese speech, so commands are shown in Chinese with an English meaning.
 
-There are four levels of verification. Each section says which one applies:
+There are five levels of verification. Each section says which one applies:
 
 - **Real machine**: done on a real Windows 11 computer, with the result checked.
+- **Cloud machine**: the phrase was really spoken to it and really carried out on GitHub's Windows Server 2022 / 2025 and Ubuntu 22.04 machines, then checked against the windows, the files and screenshots. Those machines have no sound card, monitor or Bluetooth.
 - **Offline**: automated tests cover understanding the phrase and choosing the right key. The keys have not been pressed one by one on a real machine.
 - **Simulated**: we built mock app screens, had a real vision model look at them and click, and checked whether it clicked the right thing. The screens are drawn to resemble the real apps and are not exactly the same.
 - **By looking at the screen**: there is no fixed method. The vision model looks at the screen and clicks step by step. App interfaces vary enormously, so it is not guaranteed to work every time. If it fails, it says so.
@@ -19,12 +20,27 @@ There are four levels of verification. Each section says which one applies:
 | “打开B站网页版” (open the web version of Bilibili), “在浏览器打开B站” (open Bilibili in the browser), “打开B站官网” (open the Bilibili website) | Opens the website directly |
 | “打开B站客户端” (open the Bilibili desktop app) | Looks for the app only |
 | “打开 E 盘的 OPC 文件夹” (open the OPC folder on drive E), “打开毕业论文” (open my thesis) | Searches the hard drive directly, and asks if it is not sure |
+| With a folder window in front: “打开四上” (open 四上), “打开人教课本封面这个文件” (open the file 人教课本封面) | If it can see the name and only one thing has it, double-clicks it directly |
 | “打开打印机设置” (open printer settings), “打开显示设置” (open display settings) | Goes straight to that page in system settings |
 
 The same rule applies to all of the roughly 140 services registered in `desktop/sites.py` (video, music, shopping, office, chat, AI and so on). The reply makes clear whether it opened a “网页” (web page) or an app.
 Common apps that are not installed all have a web page to go to. Word, Excel and PPT go to Microsoft's web versions, and WPS goes to Kingsoft Docs (金山文档). WeChat, QQ, WeCom, Tencent Meeting, NetEase Cloud Music, QQ Music, iQIYI, Youku, Tencent Video, Jianying (剪映), Dida (滴答清单), Youdao Dictionary, Ele.me, 1688 and others go to their own official sites (some of these only offer a download or require you to log in).
 Short names work too: “PS”, “PR”, “AE”, “闹钟” (alarm clock). “打开第三页” (open page three), “打开考研群” (open the postgraduate exam group chat) and “切到二班那个表” (switch to the Class 2 sheet) refer to things in the app in front of you, so they are not treated as app names to look up.
 Verified: the choice between app and website was checked on a real machine with the apps installed there; the tests include offline cases.
+
+## Saying less is fine
+
+| You can say | How it works |
+|---|---|
+| “观看历史” (watch history), “作业本那个” (the homework one) | Just the name, no “点击” (click) needed. If only one button or title in front of you has that name, it clicks it; in a folder window it opens it |
+| “微信” (WeChat), “浏览器” (browser) | An installed app, an open window or tab, or a known website: switches to it or opens it |
+| “蓝牙设置” (Bluetooth settings) | Goes straight to that page in system settings |
+| “滑到旁边那个桌子上” (slide to that table next door), “声音有点吵” (the sound is a bit loud) | A short phrase the local rules do not understand is first turned into one clear command by the model, then done locally |
+
+If several places carry the name, it does not just click one: it looks more closely first, and asks if it cannot tell them apart. Names that cannot be undone, such as 删除 (delete), 发送 (send), 确认 (confirm), 退出登录 (log out) and 付款 (pay), are not clicked from the name alone; say “点击某某” (click …) in full.
+For a minute and a half after you last used it, the name of an app, a website or something in front of you needs no wake word.
+It asks you only when the model is unsure too. If the model thinks it has to look at the screen, or has not answered within 1.6 seconds, it works by looking at the screen instead. The model may not add closing, deleting, sending or paying that you did not say. This step sends your phrase, the last few exchanges and the names of the windows and buttons in front of you to the model you connected.
+Verified: Offline, not yet tried on a real machine. On 2026-12-24, 46 made-up phrases were tried with qwen3.8-flash and 42 were understood correctly, with a median of about 0.8 seconds. That covers only turning the phrase into a command, not carrying it out.
 
 ## Searching
 
@@ -40,7 +56,7 @@ If you say “搜一下某某” (search for something) when you are not in a br
 
 | You can say | How it works |
 |---|---|
-| “暂停” (pause), “继续播放” (resume playing) | Reads the real playback state before acting, so it never toggles the wrong way |
+| “暂停” (pause), “播放” (play), “继续播放” (resume playing) | Finds out whether it is playing before acting, so it never toggles the wrong way. If it is already paused and you say “暂停” again, it presses nothing |
 | “不看了” (I'm done watching), “不想听了” (I don't want to listen any more), “别放了” (stop playing) | Pauses if something is playing. If it is already paused and you say it again, closes the web page |
 | “不看了关掉” (I'm done watching, close it) | Closes the web page directly |
 | “第十六分钟” (minute sixteen), “跳到两分三十” (jump to 2:30), “快进三十秒” (forward thirty seconds), “快退一分钟” (back one minute), “从头放” (play from the start) | Tells the player to jump there, then reads the position to check |
@@ -50,6 +66,7 @@ If you say “搜一下某某” (search for something) when you are not in a br
 
 If the page title looks like writing a document, writing an email, a meeting or answering a quiz, “不看了” (I'm done watching) will not close it.
 Verified: pause, resume, jump and next song were done in Chrome on a real machine. “点一次等结果” (click once and wait for the result) is Offline and has not been retested on Bilibili.
+For a video in a browser on a Mac, it judges by whether there is sound and whether the picture moves, and presses Space at most once. It does not press it while the cursor is in a text box. If nothing seems to change, it looks at the screen and clicks once. Verified: Offline.
 
 ## Windows and tabs
 
@@ -58,28 +75,83 @@ Verified: pause, resume, jump and next song were done in Chrome on a real machin
 | “把当前窗口最小化” (minimize this window), “关掉记事本” (close Notepad), “把计算器放到右边” (put Calculator on the right) | Moves or closes the window directly and checks the result |
 | “切到我的队伍那个标签” (switch to the "My Team" tab), “关掉这个标签页” (close this tab), “把重复的标签页关掉” (close duplicate tabs) | Works directly on the tab bar and checks the result |
 | “现在开着哪些窗口” (which windows are open) | Reads out their names |
+| “把窗口居中” (center the window), “窗口挪到左上角” (move it to the top left), “窗口调大一点” (a bit bigger), “窗口全屏” (full screen), “窗口移到另一个屏幕” (move it to the other screen) | Places the window directly and checks it |
+| “左右分屏” (split the screen), “把微信放左边文档放右边” (WeChat on the left, the document on the right) | Puts two windows side by side |
+| “把其他窗口都收起来” (minimize the other windows), “退出微信” (quit WeChat) | Leaves only the current one (say “都放回来”, put them all back, to undo it); quits normally, so an app with unsaved work asks by itself |
+| “滑到左边的桌面” (slide to the desktop on the left), “下一个桌面” (next desktop), “第二个桌面” (the second desktop), “最后一个桌面” (the last desktop) | Switches, then checks that the desktop really changed. At the end of the row it says there is none further that way |
+| “三指左滑” (three-finger swipe left) | Same as the trackpad gesture: fingers go left, so you land on the desktop to the right |
+| Right after switching: “再往左” (further left), “切回来” (switch back) | Moves one more; moves one back |
 
-Verified: Real machine.
+Verified: minimizing, switching and tabs are Real machine. Centering, corners, resizing, side by side and minimizing the others were done on a Cloud machine (Windows and Linux). Full screen, the other screen and switching desktops are Offline.
+It can count the desktops on Mac, on Windows, and on Linux X11 with `wmctrl` installed. Where it cannot, “下一个桌面” just presses the keys once and cannot be checked, and “第二个桌面” is done by looking at the screen.
+On Linux this needs an X11 desktop with `wmctrl` installed. Wayland does not let programs place other windows, so it falls back to looking at the screen.
 
 ## The computer itself
 
 | You can say | How it works |
 |---|---|
-| “电脑音量调到五十” (set the computer volume to fifty), “电脑声音调到最大” (turn the computer sound up to maximum) | Changes the system volume and reads it back to check (if you don't say “电脑” (computer), it adjusts the assistant's own voice) |
+| “电脑音量调到五十” (set the computer volume to fifty), “电脑声音调到最大” (turn the computer sound up to maximum) | Changes the system volume and reads it back to check (if you don't say “电脑” (computer), it adjusts the assistant's own voice, unless a song or video is playing: then the computer volume is meant) |
 | “亮度调到 50” (set brightness to 50), “屏幕亮一点” (make the screen a bit brighter), “屏幕太刺眼” (the screen is too glaring) | Changes the screen brightness and checks it |
 | “打开深色模式” (turn on dark mode), “换成浅色模式” (switch to light mode) | Changes the system theme |
 | “打开蓝牙” (turn on Bluetooth), “关闭 WiFi” (turn off WiFi) | Switches it directly. Turning off WiFi would cut the assistant off from the network, so it asks first |
 | “清空回收站” (empty the recycle bin) | Tells you how many items are in it, and empties it only after you agree |
 | “强制关闭某某” (force quit an app) | Warns that unsaved work will be lost, and ends the app only after you agree |
 | “锁屏” (lock the screen), “睡眠” (sleep), “关机” (shut down), “重启” (restart) | Asks first for shut down and restart, and leaves 20 seconds to change your mind |
+| “半小时后关机” (shut down in half an hour), “晚上十一点半关机” (shut down at 11:30 tonight), “取消定时关机” (cancel the scheduled shutdown) | Asks once before scheduling. The assistant has to stay open for it to happen |
+| “静音” (mute), “取消静音” (unmute) | Mutes the whole computer. In a meeting or a video it means the one in front of you |
+| “别让电脑睡觉” (keep the computer awake), “十分钟内别锁屏” (don't lock for ten minutes), “恢复自动睡眠” (allow sleep again) | Holds sleep off; it is released when the assistant quits |
+| “关掉显示器” (turn the display off), “隐藏桌面图标” (hide desktop icons), “把鼠标调快一点” (make the mouse faster) | Done directly |
+| “打开勿扰” (Do Not Disturb), “关掉夜览” (night light off), “打开省电模式” (low power mode) | Changed directly where the system allows it. Where it does not (Do Not Disturb and Night Shift on a Mac), it opens that page and tells you there is one click left |
+| “声音切到音箱” (send sound to the speakers), “连接我的耳机” (connect my headphones), “弹出U盘” (eject the USB drive) | Finds the device by name, or tells you what is available |
+| “打开声音设置” (sound settings), “打开隐私设置” (privacy settings), “换个壁纸” (change the wallpaper) | Goes straight to that page in system settings |
+
+Applications, Downloads, Desktop, Documents, Pictures, Movies, Music, the Trash (recycle bin) and your home folder open at once, without searching the disk. On a Mac you can eject a disk or an installer image by its name: with two of the same name it asks which, and if an app is running from the disk it says to quit that first. If the running copy of an app comes from an installer disk while another copy is installed, it asks whether to switch over. These have only offline tests.
 
 Verified: the write interfaces for volume, brightness and Bluetooth were tried on a real machine by “改成现在的值” (setting them to their current value). Dark mode, turning off WiFi, emptying the recycle bin and force quitting have only offline tests and have never actually been carried out.
+Mute, dark and light mode, keeping awake and settings pages were done on a Cloud machine. (The Linux one has no login session, so keeping awake failed; the Windows ones have no sound card, so mute failed. It said so both times.) Scheduled shutdown, headphones and speakers, ejecting a drive, Do Not Disturb and night light are Offline.
 
-“把你自己关掉” (shut yourself down) and “退出仓颉” (quit Cangjie) make it say goodbye and then close itself.
+## Telling it to stop listening, or to quit
+
+| You can say | How it works |
+|---|---|
+| “别听了” (stop listening), “把收音关掉” (turn listening off), “收音关一下” (listening off, please), “你自己静音” (mute yourself) | Turns listening off at once, without a reply |
+| “电脑，你先休息吧” (computer, take a rest), “仓颉，休息吧” (Cangjie, take a rest), “电脑，静音一会儿” (computer, mute for a while) | Also turns listening off, but you have to call it first. “休息吧” (take a rest) on its own does not count, because videos often say things like that |
+| “跟你没关系” (nothing to do with you), “你别吵” (be quiet, you), “没跟你说话” (I wasn't talking to you) | Stops talking at once, says one warm line, then stays quiet. Listening stays on, so just speak when you need it. Counts only right after it did or said something, or after its name; the same words on TV do not |
+| “把你自己关掉” (shut yourself down), “自我关闭” (self-close), “退出仓颉” (quit Cangjie) | Says goodbye, then quits completely |
+
+It can also turn listening off by itself: under 「声音和鼠标」 (sound and pointer) on the settings page, set 「多久没叫它，就自己关掉收音」 (turn listening off when not called for) to 10 minutes, 30 minutes or 1 hour. Unless you choose one, it keeps listening.
+Once listening is off it cannot hear you, so calling it does nothing. Click the ring or press Ctrl+Alt+Space to turn it back on. On a Mac the ring goes away, so click the menu bar microphone or press ⌃⌥Space.
+Verified: Offline.
 
 ## Quick questions
 
 “现在几点了” (what time is it), “今天星期几” (what day is it today), “还有多少电” (how much battery is left), “D盘还剩多少空间” (how much space is left on drive D), “内存用了多少” (how much memory is in use), “电脑怎么这么卡” (why is the computer so slow), “连的是哪个 WiFi” (which WiFi am I on), “网络正常吗” (is the network working), “电脑开机多久了” (how long has the computer been on), “电脑音量是多少” (what is the computer volume). All of these read real data from the computer and do not ask a model. Verified: Real machine.
+
+“今天花了多少 token” (how many tokens today), “这个月用了多少 token” (how many this month), “最近七天花了多少 token” (how many in the last seven days), and then just “昨天呢” (and yesterday?). This is what its own questions to the model used; “大约” (about) means the provider gave no number for some calls and those were estimated from their length. Once you have entered a price you can also ask “token 花了多少钱” (what did the tokens cost). Work handed to other agents is not included. Verified: Offline.
+
+Also “我的IP地址是多少” (my IP address), “这台电脑什么配置” (this computer's specs), “系统版本” (system version), “电池健康” (battery health), “哪些软件在运行” (what is running) and “浏览器占多少内存” (how much memory the browser uses): Real machine (Mac) and Cloud machine. “念一下剪贴板” (read the clipboard), “把剪贴板清空” (clear the clipboard) and “生成一个密码” (make a password): Offline. The password only goes to the clipboard; it is not read out or stored.
+
+## Sums, units and dates
+
+“三百二十五乘以十八是多少” (325 times 18), “三百块打八折是多少” (20% off 300), “五公斤是多少斤” (5 kg in jin), “二十五摄氏度是多少华氏度” (25 °C in °F), “离春节还有几天” (days until Spring Festival), “三天后是星期几” (what weekday is it in three days), “今天农历几号” (today's lunar date), “纽约现在几点” (time in New York), “抛个硬币” (flip a coin), “开始秒表” (start a stopwatch). Worked out on the computer, with no network and no model. Exchange rates change daily and are not included. Verified: Offline, with every answer checked.
+
+## Files and folders
+
+| You can say | How it works |
+|---|---|
+| “在桌面建个文件夹叫考研资料” (make a folder on the desktop called …), “在桌面新建一个文本文件” (new text file on the desktop) | Creates it. If the name is taken it adds a 2 and never overwrites |
+| “打开刚下载的那个” (open what I just downloaded), “打开刚才的截图” (open the last screenshot) | Opens the newest one. Installers are only shown in their folder, not run for you |
+| Select files, then say “把这个文件移到桌面” (move this file to the desktop), “把这个文件改名叫总结” (rename this file to …), “压缩这个文件” (zip this), “解压这个文件” (unzip this), “这个文件多大” (how big is this) | Works on what is selected |
+| “删除这个文件” (delete this file), “把桌面上的截图都删掉” (delete all screenshots on the desktop) | Only moves things to the recycle bin. For several at once it says how many and asks |
+| “把桌面整理一下” (tidy the desktop) | Says how many files there are and how it would sort them, and starts after you agree. Your own folders are left alone |
+| “撤销删除” (undo the delete), “撤销移动” (undo the move), “撤销整理” (undo the tidying) | Puts everything back |
+| “看看桌面上有什么” (what is on the desktop), “这个文件夹里有几个文件” (how many files are in this folder), “找出最大的文件” (find the largest files), “有没有重复的文件” (any duplicates) | Only looks |
+
+Verified: making a folder, looking at the desktop, tidying and undoing it were done on a Cloud machine (Windows and Linux). Deleting one file and bringing it back was done on a real Mac. The rest was really carried out in a temporary folder, which counts as Offline.
+
+## Small things while typing
+
+“删三个字” (delete three characters), “删除这一行” (delete this line), “光标往左移两个字” (move the cursor left two), “加个逗号” (add a comma), “加个书名号” (add title marks), “空两行” (two blank lines), “插入今天的日期” (insert today's date), “撤销两次” (undo twice), “按 Command 加 C” (press Command+C), “右键” (right click), “往下滚三下” (scroll down three times). In a spreadsheet or a folder, “删除这一行” means something else, so it does not press keys blindly and looks at the screen instead. Verified: Offline.
 
 ## Reminders and alarms
 
@@ -103,6 +175,23 @@ Reminders are stored in `reminders.json` in the config folder and survive a rest
 | “再加个暂停按钮” (add a pause button too), “打开看看” (open it and let me see) | Keeps editing the same project; opens it |
 
 You need to install Claude Code and log in first, and it uses your own quota. It cannot run commands, so the finished code has not been run, and it tells you so. The code in the folder is sent to Claude. Verified: writing something new and continuing to edit it are Real machine; the rest is Offline.
+
+## Putting other agents to work (the steward)
+
+| You can say | What happens |
+|---|---|
+| “你手下有哪些 agent” (which agents work for you?), “你能不能指挥别的 AI 帮我干活” (can you get other AIs to work for me?) | Lists the agents on this computer that can take work, and those that only have a window and can't |
+| “让 Claude 去查一下最近的显卡行情” (have Claude look up recent graphics card prices) | Hands it over and works in the background, so you can keep talking; reads out a short result when done |
+| “让 Claude 查资料，让 Codex 写一篇介绍” (have Claude do the research and Codex write an introduction) | They work at the same time, and you get one report when both are done |
+| “安排几个 agent，帮我做一份露营攻略” (get a few agents to put together a camping guide) | Splits the work first: independent parts run together, parts that need another's result wait for it |
+| “它们干得怎么样了” (how are they doing?), “让 Claude 停下” (tell Claude to stop), “都停下” (stop them all) | Reports progress or stops them; the floating window also shows who is doing what, and for how long |
+| “再让它加上预算” (have it add a budget), “结果念给我听” (read me the result), “打开看看” (open it) | Continues the same piece of work, reads more of it, or opens it |
+| “让 Claude 看看 autoPost 项目有什么问题” (have Claude look for problems in the autoPost project) | Asks whether this is the right folder, and starts only after you agree |
+
+Work can go to Claude Code, Codex, Gemini CLI and Qwen Code. Install them and sign in first; they use your own quota. At most three work at once, for up to half an hour each. Results are in the “管家派的活” folder on the desktop.
+None of them can run commands, write outside the folder they are given, or send and pay for you. When they look at an existing project they get no web access. The request and the contents of the folder are sent to the company behind that agent.
+Apps that only have a window, such as Doubao and Kimi, can't take background work; it opens them and asks there, as before.
+Verified: Claude Code on a real computer (research, writing, splitting and combining, continuing, being stopped at the boundary). Codex, Gemini CLI and Qwen Code follow their official documentation and have not been tried on a real computer yet.
 
 ## One phrase, one shortcut
 
@@ -306,7 +395,9 @@ If you say “字体改成黑体” (change the font to SimHei) with no text sel
 - Hardware you don't have (no Bluetooth, no battery): it tells you it isn't there.
 - Looking something up online and then explaining it to you: for now it can only open the search results for you.
 - Pop-ups that need administrator approval: Windows does not let ordinary programs click them.
-- Multiple monitors: it can only see the main screen.
+- Multiple monitors: when it looks at the screen it only sees the main one, but it can move windows to the other screen.
+- Switches the system does not let programs change: it opens that page and leaves the last click to you.
+- A Mac without the Accessibility permission: the system blocks clicking and switching desktops. It says so and tells you to turn on CangjieVoice under System Settings › Privacy & Security › Accessibility, instead of trying again and again.
 
 ## Adding a new one
 

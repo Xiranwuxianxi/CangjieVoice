@@ -235,6 +235,10 @@ _VERB = re.compile(r"不是|我说的?是|是(?!否)|帮我|帮忙|给我|麻烦
                    r"看一下|进入|一下|那个|这个|里面|的|吧|呗|啊|呀|了|把|去")
 
 
+# 不算名字的字：“下载这份报告”的“这份”，“导出成 / 导出为”，“自动更新关掉”的“关掉”（按钮上写的是“自动更新开关”）
+_LOOSE = re.compile(r"[这那]一?[份篇张本封项款条首部]|(?<=导出|另存|保存|输出|转换)[成为到]|(?<=.{2})关(?:掉|上|了)")
+
+
 def related(utterance: str, name: str) -> bool:
     """要点的名字跟用户的话有没有关系（字面或读音有一段对得上）。"""
     q, n = syllables(utterance), syllables(name)
@@ -272,8 +276,9 @@ def near_miss(utterance: str, name: str) -> bool:
         return _TOKEN.findall(_ORDINAL.sub(lambda m: _NUM[m.group()], s))
 
     utterance = respell(utterance, name)
-    same_thing = lambda s: re.sub(r"柱状图|条形图", "柱形图", re.sub(r"圆饼图|扇形图", "饼图", re.sub(r"曲线图", "折线图", str(s or ""))))      # 叫法不同，是一样东西
+    same_thing = lambda s: re.sub(r"删(?:掉|了)", "删除", re.sub(r"柱状图|条形图", "柱形图", re.sub(r"圆饼图|扇形图", "饼图", re.sub(r"曲线图", "折线图", str(s or "")))))      # 叫法不同，是一样东西
     utterance, name = same_thing(utterance), same_thing(name)
+    utterance, name = _LOOSE.sub("", utterance), _LOOSE.sub("", re.sub(r"(?<=.{2})(?:的?开关|按钮)$", "", name.strip()))
     n, n_raw = toks(str(name or "").lower())[:40], raw(str(name or "").lower())[:40]
     if len(n) < 3:
         return False

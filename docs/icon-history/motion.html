@@ -1,0 +1,95 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>仓颉 Voice 图标动效</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#17323e;background:#d8e5ef;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;min-height:100vh;padding:24px}
+#now{font-size:30px;font-weight:600;margin:0;text-align:center}#now small{display:block;font-size:16px;font-weight:400;color:#46626f;margin-top:6px}
+#grid{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;width:min(1360px,100%)}
+.c{border:0;background:none;font-size:20px;font-weight:500;font-family:inherit;color:inherit;padding:0;cursor:pointer;text-align:center}.c svg{width:100%;display:block}
+.c:focus-visible,#bar button:focus-visible{outline:3px solid #0a7f9e;outline-offset:2px;border-radius:14px}
+#grid.one{grid-template-columns:min(520px,62vh)}#grid.one .c:not(.on){display:none}#grid.one{justify-content:center}
+#bar{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}#bar button{font-size:16px;font-weight:500;font-family:inherit;border:0;border-radius:999px;padding:9px 18px;background:#ffffffb8;color:#17323e;cursor:pointer}#bar button.on{background:#0b5f78;color:#fff}
+@media(max-width:900px){body{gap:14px;padding:14px}#now{font-size:24px}#grid{grid-template-columns:1fr 1fr;width:min(100%,max(280px,calc((100vh - 300px)*.64)))}.c{font-size:16px}#bar button{padding:7px 13px;font-size:15px}}
+</style></head><body>
+<h1 id="now"></h1><div id="grid"></div><div id="bar"></div>
+<script>
+// 一切都由时间 t 算出来：draw(t) 画哪一刻都行，拍视频、点状态、暂停用同一套
+const ST=[["启动","球长出来，声波弹开",2],["待命","轻轻呼吸，不打扰你",2.6],["听你说","声波跟着你的声音走",3.4],["想一想","一点光绕着走，表示在办",2.8],["回答","向外一圈圈荡开",3.4],["办成了","声波合成一个勾",2.2],["静音","变灰、收平，一眼看出没在听",2.4]];
+const T=[0];ST.forEach(s=>T.push(T.at(-1)+s[2]));const LEN=T.at(-1);
+const cl=(x,a=0,b=1)=>Math.min(b,Math.max(a,x)),ss=x=>{x=cl(x);return x*x*(3-2*x)},mix=(a,b,k)=>a+(b-a)*k;
+const spring=x=>x<=0?0:1-Math.exp(-6.2*x)*Math.cos(9.5*x);
+const F=.36; // 状态之间的过渡
+function weights(t){const w=ST.map(()=>0);let i=ST.findIndex((_,k)=>t<T[k+1]);if(i<0)i=0;const k=i?ss((t-T[i])/F):1;w[i]=k;if(i)w[i-1]=1-k;return[w,i]}
+// 假的说话声：一句一顿，每根声波略有先后
+const voice=(t,b)=>{const e=Math.pow(Math.max(0,Math.sin(t*2.6)*.5+Math.sin(t*4.3+1)*.35+.45),1.1);return cl(e*(.55+.45*Math.sin(t*13+b*1.9)*Math.sin(t*7.3+b*.8+1)),0,1.05)};
+const D=[ // 四款
+ {n:"1 白底玻璃球",bg:["#ffffff","#d3eef4"],lin:1,orb:312,bars:[120,236,340,200,120],w:50,g:34,rip:"#19b3cf",glow:"#0a5a73",ck:1},
+ {n:"2 深底发光球",bg:["#12657f","#083848","#031a25"],orb:286,bars:[110,216,310,184,110],w:46,g:32,rip:"#5fefff",glow:"#38e4ff",hot:1,ck:.92},
+ {n:"3 纯声波",bg:["#5be8f1","#15adc9","#06678a"],lin:1,bars:[170,350,520,300,170],w:72,g:46,rip:"#ffffff",ck:1.5},
+ {n:"4 字母 C",bg:["#12657f","#083848","#031a25"],ring:252,bars:[130,250,130],w:56,g:34,cx:522,rip:"#5fefff",ck:.8},
+ {n:"5 白底字母 C（选定）",bg:["#ffffff","#dcf1f5"],lin:1,ring:252,bars:[130,250,130],w:56,g:34,cx:522,rip:"#19b3cf",ck:.8,ink:"#0b5f78",tone:["#2fd3e6","#067b9c"]}];
+const st=(a)=>a.map((c,i)=>`<stop offset="${i/(a.length-1)}" stop-color="${c}"/>`).join("");
+function svg(d,i){const p="i"+i,X=d.cx||512,r=d.orb;return `<svg viewBox="40 40 944 960" role="img" aria-label="${d.n}"><defs>
+<clipPath id="${p}c"><rect x="100" y="100" width="824" height="824" rx="188"/></clipPath>
+${d.lin?`<linearGradient id="${p}g" x2="${i==2?.25:0}" y2="1">${st(d.bg)}</linearGradient>`:`<radialGradient id="${p}g" cx=".5" cy=".45" r=".75">${st(d.bg)}</radialGradient>`}
+<linearGradient id="${p}o" x2="0" y2="1">${st(["#5fe9f4","#17b6d2","#05708f"])}</linearGradient>
+<radialGradient id="${p}l" cx=".5" cy="1.02" r=".5"><stop stop-color="#7ff5ff" stop-opacity=".75"/><stop offset="1" stop-color="#7ff5ff" stop-opacity="0"/></radialGradient>
+<radialGradient id="${p}h" cx=".32" cy=".14" r=".55"><stop stop-color="#fff" stop-opacity=".75"/><stop offset=".5" stop-color="#fff" stop-opacity=".2"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="${p}r" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".85"/><stop offset=".5" stop-color="#fff" stop-opacity=".1"/><stop offset="1" stop-color="#d2fbff" stop-opacity=".6"/></linearGradient>
+<radialGradient id="${p}w"><stop offset=".55" stop-color="${d.glow||"#38e4ff"}" stop-opacity=".62"/><stop offset="1" stop-color="${d.glow||"#38e4ff"}" stop-opacity="0"/></radialGradient>
+<radialGradient id="${p}s"><stop stop-color="#fff" stop-opacity=".5"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="${p}k" gradientUnits="userSpaceOnUse" x1="0" y1="${512-(d.ring||0)}" x2="0" y2="${512+(d.ring||0)}">${st(d.tone||["#a5f9ff","#17a9ca"])}</linearGradient>
+<linearGradient id="${p}e" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".55"/><stop offset=".35" stop-color="#fff" stop-opacity=".08"/><stop offset="1" stop-color="#fff" stop-opacity=".16"/></linearGradient></defs>
+<g data-k="all"><rect x="112" y="124" width="800" height="816" rx="186" fill="#00202b" opacity=".16"/><rect x="104" y="112" width="816" height="820" rx="186" fill="#00202b" opacity=".14"/>
+<g clip-path="url(#${p}c)"><rect x="100" y="100" width="824" height="824" fill="url(#${p}g)"/>
+${i==2?`<circle data-k="sheen" r="430" fill="url(#${p}s)"/>`:""}
+<g data-k="rips" fill="none" stroke="${d.rip}">${"<circle cx='512' cy='512'/>".repeat(3)}</g>
+${r?`<circle data-k="glow" cx="512" cy="${d.hot?512:548}" r="${r*(d.hot?1.38:1.12)}" fill="url(#${p}w)"/><g data-k="orb"><circle cx="512" cy="512" r="${r}" fill="url(#${p}o)"/><circle cx="512" cy="512" r="${r}" fill="url(#${p}l)"/><circle data-k="hi" cx="512" cy="512" r="${r}" fill="url(#${p}h)"/><circle cx="512" cy="512" r="${r-4}" fill="none" stroke="url(#${p}r)" stroke-width="8"/></g>`:""}
+${d.ring?`<path data-k="ring" fill="none" stroke="url(#${p}k)" stroke-width="92" stroke-linecap="round"/>`:""}
+<g data-k="sh" fill="${d.ink?"none":"#014a60"}" opacity=".28" transform="translate(0 9)">${"<rect/>".repeat(d.bars.length)}</g><g data-k="bars" fill="${d.ink||"#fff"}">${"<rect/>".repeat(d.bars.length)}</g>
+<path data-k="dot" fill="none" stroke="#fff" stroke-linecap="round"/>
+<path data-k="ck" d="M${X-104*d.ck} ${512+8*d.ck}L${X-28*d.ck} ${512+84*d.ck}L${X+112*d.ck} ${512-76*d.ck}" fill="none" stroke="${d.ink||"#fff"}" stroke-width="${54*d.ck}" stroke-linecap="round" stroke-linejoin="round" pathLength="100" stroke-dasharray="100 200"/>
+<path data-k="sl" d="M${X-150*d.ck} ${512-150*d.ck}L${X+150*d.ck} ${512+150*d.ck}" stroke="${d.ink||"#fff"}" stroke-width="${40*d.ck}" stroke-linecap="round" pathLength="100" stroke-dasharray="100 200"/>
+</g><rect x="103" y="103" width="818" height="818" rx="185" fill="none" stroke="url(#${p}e)" stroke-width="6"/></g></svg><span>${d.n}</span>`}
+const grid=document.getElementById("grid"),bar=document.getElementById("bar"),now=document.getElementById("now");
+const els=D.map((d,i)=>{const b=document.createElement("button");b.className="c";b.title="点一下放大 / 缩回";b.innerHTML=svg(d,i);grid.append(b);b.onclick=()=>{const one=grid.classList.toggle("one");[...grid.children].forEach(x=>x.classList.toggle("on",one&&x===b))};const o={};b.querySelectorAll("[data-k]").forEach(e=>o[e.dataset.k]=e);return o});
+const at=(e,o)=>{for(const k in o)e.setAttribute(k,o[k])},about=(s,x=512,y=512,rot=0)=>`translate(${x} ${y}) rotate(${rot}) scale(${s}) translate(${-x} ${-y})`;
+const arc=(r,a0,a1)=>{const p=a=>`${512+r*Math.cos(a)} ${512+r*Math.sin(a)}`;return `M${p(a0)}A${r} ${r} 0 ${a1-a0>Math.PI?1:0} 1 ${p(a1)}`};
+let shown=-1;
+function draw(t){t=((t%LEN)+LEN)%LEN;const[w,cur]=weights(t);
+ // 循环接口：最后半秒从静音回到静止的样子，接上启动
+ const out=ss((t-(LEN-.32))/.3),b0=cl((t)/.01);
+ const boot=t<T[1]?t:9,pop=boot>8?1:spring(boot*1.05),orbIn=boot>8?1:spring((boot-.28)*1.05),barIn=k=>boot>8?1:spring((boot-.62-k*.07)*1.1);
+ const lv=voice(t,2);
+ D.forEach((d,i)=>{const e=els[i],N=d.bars.length,mid=(N-1)/2,X=d.cx||512,tk=t-T[3],ts=t-T[4],tc=t-T[5],tm=t-T[6];
+  e.all.setAttribute("transform",about(mix(.72,1,pop)*(1-out*.28)));e.all.setAttribute("opacity",cl(boot*5)*(1-out));
+  const gray=w[6];e.all.ownerSVGElement.style.filter=gray>.004?`saturate(${1-gray*.82}) brightness(${1-gray*.06})`:"none";
+  const okPop=tc>0&&tc<1.4?Math.sin(cl(tc/.42)*Math.PI)*.07:0;
+  const body=orbIn*(1+w[1]*.018*Math.sin(t*2.4)+w[2]*.05*lv+w[4]*.035*Math.sin(ts*5.2)+okPop-w[6]*.05-w[3]*.03);
+  if(e.orb){e.orb.setAttribute("transform",about(Math.max(0,body)));e.glow.setAttribute("transform",about(Math.max(0,orbIn)*(1+(d.hot?.16:.05)*(w[2]*lv+w[4]*(.5+.5*Math.sin(ts*5.2))+okPop*8))));e.glow.setAttribute("opacity",cl(orbIn)*(d.hot?mix(1,.25,gray):mix(.85,.5,gray)));
+   e.hi.setAttribute("transform",`rotate(${8*Math.sin(t*.9)+w[3]*30*Math.sin(tk*2)} 512 512)`)}
+  if(e.sheen)at(e.sheen,{cx:330+130*Math.sin(t*.8)+w[4]*160*Math.sin(ts*2.6),cy:190+40*Math.cos(t*.7),opacity:.75*(1-gray*.6)});
+  if(e.ring){const sp=w[3]*0+ (cur===3||cur===4&&w[3]>0? 360*ss(tk/ (ST[3][2]-.05))*2:0),open=(40+w[2]*9*(lv-.4)+w[4]*(15*Math.sin(ts*8.4)*Math.sin(ts*2.3)-4)-w[5]*39.2*ss(tc/.45)+w[6]*8+w[3]*6)*Math.PI/180;
+   e.ring.setAttribute("d",arc(d.ring,Math.max(.012,open)+ (1-cl(orbIn))*4.4,Math.PI*2-Math.max(.012,open)));e.ring.setAttribute("transform",about(Math.max(.01,mix(.7,1,orbIn)+w[2]*.02*lv+okPop*.7),512,512,sp));e.ring.setAttribute("opacity",cl(orbIn*2))}
+  // 声波
+  const hide=w[5]*ss(tc/.22),x0=X-(N*d.w+(N-1)*d.g)/2;
+  for(let k=0;k<N;k++){const H=d.bars[k],m=Math.abs(k-mid);
+   const idle=H*(.80+.09*Math.sin(t*2.4-k*.7)),hear=mix(d.w,Math.min(H*1.5,d.orb?d.orb*1.28:d.ring?330:600),cl(voice(t,k)*1.75,0,1)*(1-m*.13)),think=d.w*(1+.9*Math.pow(Math.max(0,Math.sin(tk*5.4-k*.95)),3)),say=H*(.72+.36*Math.sin(ts*8.2-k*1.05)),mute=d.w;
+   let h=w[0]*H+w[1]*idle+w[2]*hear+w[3]*think+w[4]*say+w[5]*mix(H,d.w,ss(tc/.2))+w[6]*mute;h=Math.max(d.w*.02,h*barIn(k));
+   const lift=w[3]*-22*Math.pow(Math.max(0,Math.sin(tk*5.4-k*.95)),3),wd=Math.min(d.w,d.w*cl(barIn(k)*1.6));
+   const o={x:x0+k*(d.w+d.g)+(d.w-wd)/2,y:512-h/2+lift,width:wd,height:h,rx:wd/2};at(e.bars.children[k],o);at(e.sh.children[k],o)}
+  e.bars.setAttribute("opacity",(1-hide)*(1-.45*w[6]));e.sh.setAttribute("opacity",.28*(1-hide));
+  // 勾、斜杠
+  const c=ss((tc-.16)/.42);at(e.ck,{"stroke-dashoffset":100*(1-c),opacity:(c>.01?1:0)*w[5]*(cur===6?1:1),transform:about(1+okPop*1.6,X)});
+  const s=ss((tm-.18)/.36);at(e.sl,{"stroke-dashoffset":100*(1-s),opacity:(s>.01?1:0)*w[6]});
+  // 想一想：一点光绕边走
+  const R=d.orb?d.orb+30:d.ring?0:0;if(R){const a=tk*4.6-Math.PI/2;at(e.dot,{d:arc(R,a-1.0-.35*Math.sin(tk*3),a),"stroke-width":18,stroke:d.rip,opacity:w[3]})}
+  else if(i===2)at(e.dot,{d:arc(330,tk*4.6-2.4,tk*4.6-1.1),"stroke-width":26,opacity:w[3]*.85});
+  // 涟漪：听的时候往里收，回答和办成往外荡
+  const base=d.orb||(d.ring?d.ring+46:250);[...e.rips.children].forEach((c,k)=>{const q=(((w[2]>.5?-(t-T[2])*.75:(t-T[4])*.75)+k/3)%1+1)%1,on=w[2]*(.25+.6*lv)+w[4]*.8+w[5]*.7*(1-ss(tc/1.1));at(c,{r:base+q*(560-base),"stroke-width":mix(20,5,q),opacity:Math.sin(q*Math.PI)*.62*on*(i===2?.6:1)})});
+ });
+ if(cur!==shown){shown=cur;now.innerHTML=`${ST[cur][0]}<small>${ST[cur][1]}</small>`;[...bar.children].forEach((b,k)=>b.classList.toggle("on",k===(hold<0?0:hold+1)))}}
+let hold=-1,t0=performance.now();
+["连着播",...ST.map(s=>s[0])].forEach((n,k)=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>{hold=k-1;t0=performance.now()-(k?T[k-1]*1000:0);shown=-1};bar.append(b)});
+function loop(){let t=(performance.now()-t0)/1000;if(hold>=0){const a=T[hold],b=T[hold+1]-(hold===6?.34:.02),lead=hold?0:0;if(t>=b){t0=performance.now()-(a+lead)*1000;t=a}}draw(t);requestAnimationFrame(loop)}
+if(location.hash!=="#film")loop();else{bar.style.display="none";draw(0)}
+</script></body></html>

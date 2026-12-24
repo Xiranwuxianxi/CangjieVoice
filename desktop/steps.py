@@ -15,6 +15,18 @@ def _name(text: str, limit: int = 10) -> str:
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
+def effect(cmd: ActionCommand) -> str:
+    """这一步会不会影响他手上的事：要切窗口、要改眼前的文档。不影响的返回空串。"""
+    v = cmd.verb
+    if v in ("open", "go", "minimize", "restore"):
+        return "会切换窗口"
+    if v == "close":
+        return "会关掉它"
+    if v in ("type", "office", "code") or v == "press" and cmd.keys and cmd.keys[-1] in ("backspace", "delete", "v", "x", "z") and (len(cmd.keys) > 1 or cmd.keys[-1] in ("backspace", "delete")):
+        return "会改动眼前的内容"
+    return ""
+
+
 def words(cmd: ActionCommand) -> str:
     """认不出或不值得说的返回空串。"""
     v, name = cmd.verb, _name(cmd.label)
@@ -32,4 +44,4 @@ def words(cmd: ActionCommand) -> str:
         return "打开网页" if re.match(r"https?:|www\.", str(cmd.text or "")) else f"打开{_name(cmd.text)}"
     if v in _WINDOW:
         return _WINDOW[v] + (name or "窗口")
-    return {"office": "改文档", "drag": "拖动", "find": "在硬盘里找"}.get(v, "")
+    return {"office": "改文档", "code": "写代码", "drag": "拖动", "find": "在硬盘里找"}.get(v, "")

@@ -1,6 +1,7 @@
 """重新训练“是不是对电脑说的”那个小分类器：python attention_data/train.py
 
 commands.txt / chatter.txt 是训练用的句子（类别|句子），都是编的，没有真人对话。exam_*.txt 是考卷，训练时不看，只在最后报分。
+video.txt 是视频、直播、电视剧里会冒出来的话（也是编的），beside.txt 是跟它们用词像、但真是口令的：只拿来训练第二个小模型 video.json，专挑出“在讲故事”的。
 想让它更懂你：把它听漏的、听错的句子加进前两个文件，再跑一遍。只用 numpy，十几秒。
 """
 import collections
@@ -65,5 +66,7 @@ if __name__ == "__main__":
     model = fit(yes, no)
     (HERE / "model.json").write_text(json.dumps(model, ensure_ascii=False, separators=(",", ":")), "utf-8")
     print("词条", len(model))
+    video = fit(yes + load("beside.txt"), no + load("video.txt"))
+    (HERE / "video.json").write_text(json.dumps(video, ensure_ascii=False, separators=(",", ":")), "utf-8")
     if "--exam" in sys.argv:
         report("考卷", model, load("exam_commands.txt"), load("exam_chatter.txt"))

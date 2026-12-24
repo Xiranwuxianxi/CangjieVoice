@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import List, Optional, Sequence, Tuple
 
-from . import ocr
+from . import heavy, ocr
 
 BUY_TEXT = re.compile(r"购买|立即买|马上买|去买单|下单|结算|付款|支付|提交订单|确认订单|buynow|checkout|placeorder|paynow", re.I)
 _NOT_BUTTON = re.compile(r"人付款|人购买|人下单|已付款|已购买|购买过|购买记录|购买须知|支付宝|付款方式|支付方式|货到付款|购买数量|购买力")
@@ -16,7 +16,8 @@ _WANT_BUY = re.compile(r"买单|下单|结算|结账|付款|付钱|支付|提交
 _NO_BUY = re.compile(r"(?:不是|不要|没让|没叫|没说|别|不用|不想|先不|谁让|不|没).{0,5}(?:买|购买|下单|付款|结算|支付)|这(?:个)?(?:是|叫).{0,4}(?:买单|下单|购买|结算)")
 _CART = re.compile(r"(?:[加家佳嘉放丢扔]|加入|加到|加进|放到|放进|添加到?)(?:一下|个)?购物车|加购(?!买)")
 _CART_ONLY = re.compile(r"(?:帮我|给我|请|你|那就|那|就|把?(?:这个|它)|我要|我想|直接|再|，|,|\s)*(?:[加家佳嘉]入?|加到|加进|放到|放进|添加到?)(?:一下|个)?购物车(?:里面?|吧|啊|呀|了|。|\.|！|!)*|(?:帮我|给我|请|直接)*加购(?:一下|吧|。)*")
-_PRESS = re.compile(r"(?:帮我|给我|请|你|那就|就|直接|，|,|\s)*(?:点击|点一下|按一下|选一下|点下|按下|勾选|选择|点|按|选)(?:一下|这个|那个)?[「“\"]?([\u4e00-\u9fff]{2,10}|[A-Za-z][A-Za-z ]{1,18})[」”\"]?(?:这个|那个)?(?:按钮|选项)?(?:吧|啊|呀|。|\.|！|!|\s)*")
+_PRESS = re.compile(r"(?:帮我|给我|请|你|那就|就|直接|，|,|\s)*(?:双击|点击|点一下|按一下|选一下|点下|按下|勾选|选择|点|按|选)(?:一下|这个|那个)?\s*[「“\"]?([\u4e00-\u9fff]{2,10}|[A-Za-z][A-Za-z ]{1,18}(?: \d{1,2})?)[」”\"]?(?:这个|那个)?(?:按钮|选项)?(?:吧|啊|呀|。|\.|！|!|\s)*")
+DOUBLE = re.compile(r"双击|double[ -]?click", re.I)
 _VAGUE = re.compile(r"第|这|那|它|上面|下面|左|右|旁边|中间|最|一个|视频|刚才|开|错|击|赞|歌|餐|外卖|钟|时|分|播|暂停|关|退|删|发|下一|上一|确[认定]|照|住|回|名|菜|到")
 ADDED = re.compile(r"(?:成功(?:加入|添加)|(?:加入|添加|加购)(?:购物车)?成功|已(?:成功)?(?:加入|添加)(?:到)?(?:购物车|您)|商品已(?:成功)?加)")
 ORDER_PAGE = re.compile(r"确认订单|提交订单|确认收货地址")
@@ -59,8 +60,63 @@ def is_install(text: str) -> bool:
     return bool(INSTALL_TEXT.search(ocr._norm(text)))
 
 
-def wants_install(said: str) -> bool:
-    return bool(_WANT_INSTALL.search(said)) and not _NO_INSTALL.search(said)
+# 三种事分开算：“更新微信，别重启电脑”，更新能按，重启不能按
+_INSTALL_KINDS = (re.compile(r"装|install", re.I), re.compile(r"更新|升级|update|upgrade", re.I), re.compile(r"重启|重新启动|重开|restart|reboot|relaunch", re.I))
+_CLAUSE = re.compile(r"[，,。；;！!？?、\n]|但是?|不过|然后|\bbut\b|\bthen\b", re.I)
+_INSTALL_PAGE = re.compile(r"(?:安装|更新|升级)(?:的?(?:那一?)?页面?|界面|包|教程|目录|位置|路径|说明|步骤|方法|日志|记录|内容)")      # 说的是一页、一个文件，不是要装
+_THE_REST = re.compile(r"别的|其[他它余]|剩下的|\b(?:others?|rest)\b", re.I)
+_POLITE = re.compile(r"能不能|可不可以|可以不可以|行不行|好不好|是不是")      # “能不能帮我装上微信”：里面的“不”不是不要
+_HOW_TO = re.compile(r"(?:怎么|怎样|如何|咋)[^，。,.]{0,6}(?:安装|装|更新|升级|重启)(?!好|上了|不)|(?:要不要|该不该|用不用)(?:安装|装|更新|升级|重启)[^，。,.]{0,8}[吗呢？?]?$")      # 是在问，不是要装
+_VERB = re.compile(r"(?:不是|不要|没让你?|没叫你?|没说要?|别|不用|不想|先不|谁让你?|不|没|don'?t|do not|never)|(?:立即|马上)?(?:安装|装|更新|升级|重启|重新启动|重开)|\b(?:install|update|upgrade|restart|reboot)\b", re.I)
+_NOBODY = re.compile(r"[\s了啊呀吧呢哦嗯的都也又先还就再给我你咱们]|(?<=再)说|算了|现在|马上|暂时|千万|等[一]?[下会]儿?|过[一]?会儿?|[一]会儿|回头|改天|[今明后]天|今晚|晚点|待会儿?|吧|这个|那个|这些|那些|它|他|一下|任何|东西|软件|\b(?:it|this|that|please|yet|now|anything|the|any)\b", re.I)
+
+
+def _install_clauses(said: str) -> Tuple[List[Tuple[set, str]], List[Tuple[set, str]]]:
+    """一小句一小句看：(要的, 不要的)，每条是 (哪几种事, 说的是哪样东西)。没说是哪样的，东西是空的。"""
+    yes, no = [], []
+    for c in _CLAUSE.split(_POLITE.sub("", str(said or ""))):
+        kinds = {i for i, k in enumerate(_INSTALL_KINDS) if k.search(c)}
+        if not kinds or not _WANT_INSTALL.search(c):
+            continue
+        m = _NO_INSTALL.search(c)
+        if m is None and _INSTALL_PAGE.search(c):
+            continue
+        rest = c if m is None else c[:m.start()] + _VERB.sub(" ", c[m.start():])
+        what = "别的那些" if _THE_REST.search(c) else re.sub(r"^(?:上|好|掉|帮|把|请|将|点)+|(?:上|好|掉)$", "", _NOBODY.sub("", _VERB.sub(" ", rest)))
+        (yes if m is None else no).append((kinds, what))
+    return yes, no
+
+
+def left_out(said: str) -> str:
+    """要装一样，又点了名不要另一样（“捆绑的那些都别装”）→ 不要的是什么；没有就是空的。"""
+    yes, no = _install_clauses(said)
+    return "、".join(w for _, w in no if w)[:24] if yes else ""
+
+
+def wants_install(said: str, button: str = "", about: str = "") -> bool:
+    """他要不要装（更新、重启）。一句里又有要的、又有不要的，分开算：“装这个播放器，捆绑的都别装”是要装的；光说“别装”，前面说过什么都不算数。
+
+    button 是要按的那个按钮上的字，about 是它在哪（窗口标题、按钮旁边写的）：正好是他不要的那一样，就是不要。"""
+    said = _POLITE.sub("", said or "")
+    if not _WANT_INSTALL.search(said) or _HOW_TO.search(said):
+        return False
+    if not _NO_INSTALL.search(said):
+        return True
+    yes, no = _install_clauses(said)
+    mine = {i for i, k in enumerate(_INSTALL_KINDS) if k.search(button)}
+    wanted = {w for _, w in yes if w}
+    if not yes:
+        return False
+    for kinds, what in no:
+        hit = kinds & mine if mine else kinds
+        if not hit:
+            continue
+        if not what or any(what in w or w in what for w in wanted) or not any(hit & k for k, _ in yes):
+            return False
+        near = lambda w: any(w[i:i + 2] in about for i in range(max(1, len(w) - 1)))      # noqa: E731
+        if about and near(what[-3:]) and not any(near(w[-3:]) for w in wanted):
+            return False
+    return True
 
 
 def segments(lines: Sequence[ocr.Line]) -> List[Tuple[str, ocr.Box]]:
@@ -104,12 +160,59 @@ def named_button(text: str) -> Optional[str]:
     return m.group(1).strip()
 
 
+_TALK = re.compile(r"^(?:你好|您好|谢谢|多谢|好的?|好了|对|对的|是的?|不是|不对|不用|不要|可以|行|没事|没有|哈哈+|嗯+|哦+|啊+|喂|在吗|再见|拜拜|晚安|早上好|真的|当然|算了|随便|等等|等一下|继续|停|停下|加油|辛苦了|知道了|明白了?|ok|okay|yes|no|hi|hello|thanks?|thank you|bye|yeah|well|right|sure|please|sorry)$", re.I)
+_ASKS = re.compile(r"[吗呢吧嘛么？?]$|什么|怎么|为什么|哪|谁|多少|几[点个号]|是不是|有没有|能不能|要不要")
+_AROUND = re.compile(r"^(?:(?:那个|这个|就是|就|看看?|我要看?|我想看?|来个?|去|到|进)[，,\s]*)+(?=.{2})|(?:那个|这个|这里|那里|这边|那边)?(?:按钮|选项|图标|这个|那个|那栏|这栏|那一?[栏项条页])?[吧啊呀哦呗，,。.！!\s]*$")
+
+_CHAT = re.compile(r"^(?:你|那|来|先|再|就)*(?:([说讲聊谈想试听看问猜])(?:一|了)?\1看|([讲聊谈想试听看问猜])(?:一|了)?\2)$")      # “说说看”“试试”：是在聊，不是名字
+_DO = (r"(?:下载|收藏|保存|复制|粘贴|剪切|打印|翻译|播放|分享|转发|编辑|修改|上传|安装|搜索|查找|解释|总结|概括|分析|朗读|关注|点赞|评论|回复|添加|截图|放大|缩小|download|save|copy|print|translate|play|share|edit|open|like|follow)")
+_DO_THIS = re.compile(rf"^{_DO}\s*(?:这个|那个)$|^这个{_DO}$", re.I)      # “下载这个”：是要对眼前这个动手，不是有样东西叫“下载”。“下载那个按钮”才是
+
+
 def bare_label(text: str) -> Optional[str]:
-    """只念了名字没说“点”：“观看历史。”。屏幕上恰好有一个就写着这几个字才会去点。"""
-    m = re.fullmatch(r"([\u4e00-\u9fff]{3,8})[。.\s]*", str(text or "").strip())
-    if m is None or re.search(r"[的了吗呢吧啊呀嘛我你他她]|什么|怎么|没|不|好|谢|可以|知道|感觉|觉得", m[1]) or _VAGUE.search(m[1]) or BUY_TEXT.search(m[1]):
+    """只念了名字没说“点”：“观看历史”“Problems”“五年级上册那个”。是不是真有这么个东西由调用的人去对，对上了才点。"""
+    s = str(text or "").rsplit("当前用户要求：", 1)[-1].strip()
+    said = re.sub(r"[吧啊呀哦呗，,。.！!\s]+$", "", s)
+    if _CHAT.match(said) or _DO_THIS.match(said):
         return None
-    return m[1]
+    s = _AROUND.sub("", _AROUND.sub("", s)).strip(" “”\"'「」《》")
+    n = ocr._norm(s)
+    if not 2 <= len(n) <= 24 or re.search(r"[，,。；;！!？?\n]", s) or n.isdigit() or _TALK.fullmatch(s) or _ASKS.search(s) or heavy.kinds(s):      # 点错了收不回来的，光念名字不算让它点
+        return None
+    if re.search(r"把|帮我|给我|让|留着|然后|一下|关了|关掉|打开|切到|不要", s):      # 是一句吩咐，不是名字
+        return None
+    if re.match(r"^(?:我|你|他|她|它|咱|大家|帮|把|给|让|请|别|不|没|再|往|向|第[一二两三四五六七八九十\d])", s) and len(n) < 6:
+        return None
+    return s
+
+
+def called(segs, name: str, box: Optional[ocr.Box] = None, elements=()) -> Tuple[Optional[Tuple[int, int, str]], int]:
+    """屏幕上叫这个名字的那一处 → ((x, y, 上面写的字) 或 None, 有几处像)。先要一模一样的，再要唯一一条标题里带着这几个字的，
+    最后要唯一一处读音一样的。分不出是哪一处就不点。"""
+    from . import phonetic
+    n = ocr._norm(name)
+    inside = lambda x, y: box is None or box[0] <= x < box[2] and box[1] <= y < box[3]      # noqa: E731
+    own = [e for e in elements if e.enabled and e.role.lower() in _PRESSED and ocr._norm(e.name) == n and inside(*e.center)]
+    if len(own) == 1:
+        return (*own[0].center, own[0].name), 1
+    here = [s for s in segs if inside(*s.center)]
+    same = [s for s in here if ocr._norm(s.text) == n]
+    if len(same) != 1 and own:      # 有好几个：系统说得清哪些能点，落在上面的唯一一处才算
+        same = [s for s in same if any(e.contains(*s.center) for e in own)]
+    if same:
+        return ((*same[0].center, same[0].text), 1) if len(same) == 1 else (None, len(same))
+    if len(own) > 1:
+        return None, len(own)
+    if len(n) >= (3 if _HAN.search(n) else 4):
+        for ok in (lambda t: n in ocr._norm(t), lambda t: len(ocr._norm(t)) <= 2 * len(n) + 2 and phonetic.score(n, ocr._norm(t)) >= 0.95):
+            some = [s for s in here if ok(s.text)]
+            if some:
+                return ((*some[0].center, some[0].text), 1) if len(some) == 1 else (None, len(some))
+    return None, 0
+
+
+_HAN = re.compile(r"[\u4e00-\u9fff]")
+_PRESSED = frozenset(("button", "link", "hyperlink", "menuitem", "tab", "tabitem", "radio", "radiobutton", "checkbox", "listitem", "treeitem", "splitbutton"))
 
 
 _SORT = re.compile(r"(?:帮我|给我|请|你|就|那|再|，|,|\s)*(?:把|按照?|以|用|根据)?(?:商品|它们|这些)?(?:的)?(销量|价格|价钱|综合|最新|时间|评分|好评|人气|热度|播放量?|信用|距离)(?:来)?"

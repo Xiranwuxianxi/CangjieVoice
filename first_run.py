@@ -1,18 +1,24 @@
 """第一次用：下载语音模型、要系统权限、接一个模型。三件事都做完了就不再出现。
 
 页面是 app/ui/welcome.html，接口是 /api/setup。模型没下好时语音服务还起不来，由这里的小服务先顶着同一个端口。
-语音模型不随安装包分发，从 sherpa-onnx 官方发布页下载；AV_MODEL_BASE 可以换成镜像地址。
+语音模型不随安装包分发，一打开就自己下：先用 sherpa-onnx 官方发布页，不行自己换镜像（mirrors.py）；AV_MODEL_BASE 可以换成别的地址。
 """
 from __future__ import annotations
 
 import base64
+import collections
+import errno
+import functools
 import hashlib
 import http.client
 import json
+import math
 import os
 import random
 import re
 import shutil
+import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -20,15 +26,18 @@ import tarfile
 import threading
 import time
 import urllib.request
+import webbrowser
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
+import mirrors
 import settings_store
 import where
 
-BASE = (os.environ.get("AV_MODEL_BASE") or "https://github.com/k2-fsa/sherpa-onnx/releases/download").rstrip("/")
+OFFICIAL = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+BASE = (os.environ.get("AV_MODEL_BASE") or OFFICIAL).rstrip("/")
 XASR = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
 # (发布页路径, 解开后的名字, 有了这个文件才算下好, 字节数, 发布页给的 SHA-256)
 NEEDED = (
@@ -43,15 +52,49 @@ NEEDED = (
 )
 
 
-class Models:
-    """缺哪个下哪个。先下到临时文件，下完、解开了才放到位；断了接着下。"""
+RETRY_S = (5.0, 15.0, 30.0, 60.0)      # 一圈都没下成，隔多久自己再来一圈
+SAY_S = 60.0      # 一直没进展这么久，才在引导页上说一声
 
-    def __init__(self, folder: Optional[Path] = None):
+
+def trouble(e: BaseException) -> str:
+    """下不下来时说人话：是没网、网站连不上、磁盘满了，还是写不进去。"""
+    e = getattr(e, "reason", None) if isinstance(getattr(e, "reason", None), OSError) else e
+    if getattr(e, "errno", None) == errno.ENOSPC or getattr(e, "winerror", None) == 112:
+        return "磁盘满了。腾出 1 GB，它会自己接着下。"
+    if isinstance(e, PermissionError):
+        return "文件存不进去，可能是杀毒软件拦了一下。看看它有没有弹出提示，允许 CangjieVoice 就行。"
+    if isinstance(e, mirrors.WrongFile):
+        return "下来的文件核对不上，没有用。它会自己接着试。"
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return "对方网站的证书不对，没有下。看看电脑的日期对不对；它会自己接着试。"
+    if isinstance(e, socket.gaierror):
+        return "没连上网。网好了，它会自己接着下。"
+    return "几个下载地址现在都连不上，它会自己接着试。"
+
+
+class Models:
+    """缺哪个下哪个。先下到临时文件，下完、解开了才放到位；断了接着下，没下成过一分钟自己再试。"""
+
+    def __init__(self, folder: Optional[Path] = None, pick: Callable[[], str] = lambda: "auto"):
         self.folder = Path(folder or where.MODELS)
         self.got = self.total = 0
-        self.name = self.error = ""
+        self.name = self._why = ""
+        self._stuck = 0.0      # 从什么时候起一点没进展
         self.busy = False
-        self._lock = threading.Lock()
+        self._have: Dict[str, int] = {}
+        self._pace: collections.deque = collections.deque(maxlen=60)      # (什么时候, 那时下了多少)，算还要多久
+        self._lock, self._poke, self._waiting = threading.Lock(), threading.Event(), False
+        self.route = mirrors.Route(pick, only=BASE != OFFICIAL)
+
+    @property
+    def error(self) -> str:
+        """要不要说一声。磁盘满了、写不进去得他来办，马上说；连不上的先自己换着地址试，一直不行才说。"""
+        mine = self._why.startswith(("磁盘", "文件存不进去"))
+        return self._why if self._why and (mine or time.monotonic() - self._stuck >= SAY_S) else ""
+
+    def _failed(self, e: BaseException) -> None:
+        self._stuck = self._stuck or time.monotonic()
+        self._why = trouble(e)
 
     def missing(self) -> List[tuple]:
         return [n for n in NEEDED if not (self.folder / n[2]).is_file()]
@@ -61,64 +104,87 @@ class Models:
         if not (self.folder / "silero_vad.onnx").is_file():
             return False
         have = {p.name for p in self.folder.iterdir()}
-        asr = XASR in have and not any(n[1] == XASR for n in self.missing()) or any("sense-voice" in n or "whisper" in n for n in have)
+        asr = XASR in have and not any(n[1] == XASR for n in self.missing()) or any("sense-voice" in n or "whisper" in n for n in have) or bool(self.older())
         tts = not any("matcha-icefall-zh-en" in n[1] or "vocos-16" in n[1] for n in self.missing()) or any("kokoro" in n or "zh-baker" in n for n in have)
         return asr and tts
 
+    def older(self) -> List[Path]:
+        """上一版软件用的识别模型还在：先用着它，新的在后面悄悄下。"""
+        return [p for p in self.folder.glob("sherpa-onnx-x-asr-*") if p.name != XASR and (p / "tokens.txt").is_file() and len(list(p.glob("*.onnx"))) >= 3] if self.folder.is_dir() else []
+
+    def left(self) -> Optional[int]:
+        """照最近半分钟的快慢，大约还要几秒；还看不出来就是 None。"""
+        now, pace = time.monotonic(), [p for p in list(self._pace) if time.monotonic() - p[0] < 30]
+        if len(pace) < 2 or now - pace[0][0] < 3 or self.got <= pace[0][1]:
+            return None
+        return round((self.total - self.got) * (now - pace[0][0]) / (self.got - pace[0][1]))
+
     def status(self) -> Dict[str, Any]:
-        return {"ready": self.ready(), "busy": self.busy, "got": self.got, "total": self.total, "name": self.name, "error": self.error}
+        return {"ready": self.ready(), "busy": self.busy, "got": self.got, "total": self.total, "name": self.name, "error": self.error,
+                "left": self.left(), "unpacking": self.busy and 0 < self.total <= self.got, "folder": str(self.folder), "files": [n[0].split("/")[-1] for n in self.missing()]}
 
     def start(self) -> None:
         with self._lock:
             if self.busy:
                 return
-            self.busy, self.error = True, ""
-        threading.Thread(target=self._run, name="models", daemon=True).start()
+            self.busy = True
+            if self._waiting:      # 正等着自己再试：不等了
+                return self._poke.set()
+            self._waiting = True
+        threading.Thread(target=self._keep, name="models", daemon=True).start()
+
+    def _keep(self) -> None:
+        n = 0
+        while True:
+            had = self.got
+            self._run()
+            if not self._why:
+                self._waiting = False
+                return
+            n = 0 if self.got > had else n + 1
+            self._poke.wait(RETRY_S[min(n, len(RETRY_S) - 1)])
+            self._poke.clear()
+            self.busy = True      # 上次为什么没成先留着，真下起来了再收掉
+
+    def _count(self, name: str, have: int) -> None:
+        if have > self._have.get(name, 0):
+            self._why, self._stuck = "", 0.0
+        self._have[name] = have
+        self.got = sum(self._have.values())
+        if not self._pace or time.monotonic() - self._pace[-1][0] >= 0.5:
+            self._pace.append((time.monotonic(), self.got))
 
     def _run(self) -> None:
+        self.busy = True
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
             todo = self.missing()
+            for path, *_ in todo:      # 他自己拷进来的压缩包：认下来，核对过才用
+                mine, part = self.folder / Path(path).name, self.folder / (Path(path).name + ".part")
+                if mine.is_file():
+                    mine.replace(part)
             self.total, self._have = sum(n[3] for n in todo), {}
-            if shutil.disk_usage(self.folder).free < self.total * 2.5 + 200e6:
-                raise OSError("磁盘空间不够，至少留出 1 GB")
+            self._pace.clear()
+            for path, name, _mark, want, _sha in todo:
+                part = self.folder / (Path(path).name + ".part")
+                self._count(name, min(want, part.stat().st_size) if part.is_file() else 0)
+            if shutil.disk_usage(self.folder).free < (self.total - self.got) + self.total * 1.5 + 200e6:
+                raise OSError(errno.ENOSPC, "磁盘空间不够")
+            if todo:
+                self.route.begin(f"{BASE}/{todo[0][0]}", todo[0][3])
             with ThreadPoolExecutor(3) as pool:
                 for job in [pool.submit(self._fetch, *n) for n in todo]:
                     job.result()
+            self._why, self._stuck = "", 0.0
         except Exception as e:  # noqa: BLE001
-            self.error = str(e) if "磁盘" in str(e) else "没下下来，多半是连 GitHub 不太顺。检查一下网络，点“重试”会接着下。"
+            self._failed(e)
             print(f"下载模型出错：{e!r}", flush=True)
         finally:
             self.busy = False
 
     def _fetch(self, path: str, name: str, _mark: str, want: int, sha: str) -> None:
         part = self.folder / (Path(path).name + ".part")
-        for attempt in range(8):      # GitHub 时不时回个 504，等一下就好
-            have = part.stat().st_size if part.is_file() else 0
-            if have < want:
-                try:
-                    ask = urllib.request.Request(f"{BASE}/{path}", headers={"User-Agent": "CangjieVoice", **({"Range": f"bytes={have}-"} if have else {})})
-                    with urllib.request.urlopen(ask, timeout=30) as r, open(part, "ab" if have and r.status == 206 else "wb") as f:
-                        have = f.tell()
-                        while chunk := r.read(1 << 18):
-                            f.write(chunk)
-                            have += len(chunk)
-                            self._have[name] = have
-                            self.got = sum(self._have.values())
-                except (OSError, http.client.HTTPException) as e:
-                    print(f"{name} 第 {attempt + 1} 次没下完：{e!r}", flush=True)
-                    if attempt == 7:
-                        raise
-                    time.sleep(min(10, 1.5 * (attempt + 1)))
-                    continue
-            if have < want:
-                continue
-            with open(part, "rb") as f:
-                if hashlib.file_digest(f, "sha256").hexdigest() == sha:
-                    break
-            part.unlink()             # 内容不对：重下
-        else:
-            raise OSError(f"{name} 下载不完整")
+        self.route.pull(f"{BASE}/{path}", part, want, sha, lambda have: self._count(name, have))
         if path.endswith(".tar.bz2"):
             tmp = self.folder / (name + ".new")
             shutil.rmtree(tmp, ignore_errors=True)
@@ -139,7 +205,10 @@ _ASK_FRESH = """import ctypes
 f = lambda lib, name: getattr(ctypes.CDLL('/System/Library/Frameworks/%s.framework/%s' % (lib, lib)), name)
 a, s = f('ApplicationServices', 'AXIsProcessTrusted'), f('CoreGraphics', 'CGPreflightScreenCaptureAccess')
 a.restype = s.restype = ctypes.c_bool
-print(int(a()), int(s()))"""
+v, o, p = ctypes.CDLL('/System/Library/Frameworks/AVFoundation.framework/AVFoundation'), ctypes.CDLL('/usr/lib/libobjc.A.dylib'), ctypes.c_void_p
+o.objc_getClass.restype = o.sel_registerName.restype = p
+m = ctypes.CFUNCTYPE(ctypes.c_long, p, p, p)(('objc_msgSend', o))(o.objc_getClass(b'AVCaptureDevice'), o.sel_registerName(b'authorizationStatusForMediaType:'), p.in_dll(v, 'AVMediaTypeAudio'))
+print(int(a()), int(s()), int(m == 3))"""
 
 
 def app_path() -> Optional[Path]:
@@ -150,8 +219,8 @@ def app_path() -> Optional[Path]:
 def fresh() -> Dict[str, bool]:
     """另起一个小进程去问系统。已经在跑的进程会一直记着刚打开时的答案，用户后来开了开关它也不知道。"""
     try:
-        a, s = subprocess.run([sys.executable, "-S", "-c", _ASK_FRESH], capture_output=True, text=True, timeout=5).stdout.split()
-        return {"ax": a == "1", "screen": s == "1"}
+        a, s, m = subprocess.run([sys.executable, "-S", "-c", _ASK_FRESH], capture_output=True, text=True, timeout=5).stdout.split()
+        return {"ax": a == "1", "screen": s == "1", "mic": m == "1"}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
 
@@ -189,6 +258,14 @@ def restart() -> bool:
     return True
 
 
+_WANT_SCREEN = "import ctypes; ctypes.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics').CGRequestScreenCaptureAccess()"
+
+
+def _ask_screen() -> None:
+    """另起一个小进程去要。同一个进程要过一次，系统就不再理它：清掉旧开关以后再要，列表里还是没有这个软件，“重来一次”也是白点。"""
+    subprocess.run([sys.executable, "-S", "-c", _WANT_SCREEN], check=False, timeout=10, capture_output=True)
+
+
 def permissions(ask: str = "") -> Dict[str, bool]:
     """现在有哪些权限；ask 指定一个就请系统弹窗要。用户自己点允许。"""
     if sys.platform != "darwin":
@@ -196,27 +273,105 @@ def permissions(ask: str = "") -> Dict[str, bool]:
     out: Dict[str, bool] = {}
     try:
         from desktop.backends import macnative
-        out["ax"], out["screen"] = macnative.trusted(ask == "ax"), macnative.screen_allowed(ask == "screen")
+        if ask == "screen":
+            _ask_screen()
+        out["ax"], out["screen"] = macnative.trusted(ask == "ax"), macnative.screen_allowed(False)
     except Exception as e:  # noqa: BLE001
         print(f"查权限失败：{e!r}", flush=True)
     out["mic"] = _mic(ask == "mic")
     return out
 
 
+@functools.lru_cache(maxsize=1)
+def _capture():
+    """只载入一次：每载入一次要占 50 毫秒 CPU，引导开着时一秒要查好几回，收音会跟着卡。"""
+    import objc
+    ns: Dict[str, Any] = {}
+    objc.loadBundle("AVFoundation", ns, "/System/Library/Frameworks/AVFoundation.framework")
+    return ns["AVCaptureDevice"]
+
+
+def _mic_state() -> int:
+    """0 还没问过，2 不允许，3 允许；-1 查不出来。"""
+    try:
+        return int(_capture().authorizationStatusForMediaType_("soun"))
+    except Exception as e:  # noqa: BLE001
+        print(f"查麦克风权限失败：{e!r}", flush=True)
+        return -1
+
+
+def _no_mic() -> bool:
+    """一个麦克风都没接（Mac mini 常见）：系统不会弹窗问，让他点“允许”是白等。"""
+    try:
+        return _mic_state() == 0 and _capture().defaultDeviceWithMediaType_("soun") is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_OPEN_MIC = "import sounddevice as sd, time\nwith sd.InputStream(samplerate=16000, channels=1): time.sleep(0.2)"
+
+
 def _mic(ask: bool) -> bool:
     try:
-        import objc
-        ns: Dict[str, Any] = {}
-        objc.loadBundle("AVFoundation", ns, "/System/Library/Frameworks/AVFoundation.framework")
-        state = int(ns["AVCaptureDevice"].authorizationStatusForMediaType_("soun"))
+        state = _mic_state()
         if ask and state == 0:            # 还没问过：打开一下麦克风，系统就会弹窗问
-            import sounddevice as sd
-            with sd.InputStream(samplerate=16000, channels=1):
-                time.sleep(0.2)
+            try:
+                import sounddevice as sd
+                with sd.InputStream(samplerate=16000, channels=1):
+                    time.sleep(0.2)
+            except Exception:  # noqa: BLE001 开着以后才插上的麦克风，这个进程看不见：另起一个去开
+                subprocess.run([sys.executable, "-c", _OPEN_MIC], check=False, timeout=20, capture_output=True)
         return state == 3
     except Exception as e:  # noqa: BLE001
         print(f"查麦克风权限失败：{e!r}", flush=True)
         return False
+
+
+_mic_seen: list = [-1e9, ""]      # 上次什么时候查的、查出什么
+
+
+def mic_problem() -> str:
+    """Windows 和 Linux 上收不了音，多半是这两样：none 没接麦克风，off 系统里不许软件用。查不出来就是空串。"""
+    if sys.platform == "darwin" or time.monotonic() - _mic_seen[0] < 4:      # 引导页一秒多来问一次
+        return "" if sys.platform == "darwin" else _mic_seen[1]
+    try:
+        got = _mic_windows() if sys.platform == "win32" else _mic_linux()
+    except Exception as e:  # noqa: BLE001
+        print(f"查麦克风失败：{e!r}", flush=True)
+        got = ""
+    _mic_seen[:] = time.monotonic(), got
+    return got
+
+
+def _mic_windows() -> str:
+    import ctypes
+    import winreg
+    if ctypes.windll.winmm.waveInGetNumDevs() == 0:
+        return "none"
+    spot = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    for root, key in ((winreg.HKEY_LOCAL_MACHINE, spot), (winreg.HKEY_CURRENT_USER, spot), (winreg.HKEY_CURRENT_USER, spot + r"\NonPackaged")):
+        try:
+            with winreg.OpenKey(root, key) as k:
+                if winreg.QueryValueEx(k, "Value")[0] == "Deny":
+                    return "off"
+        except OSError:      # 没动过这个开关：没有这一条，就是允许
+            pass
+    return ""
+
+
+def _mic_linux() -> str:
+    if not shutil.which("pactl"):
+        return ""
+    r = subprocess.run(["pactl", "list", "short", "sources"], capture_output=True, text=True, timeout=3)
+    return "none" if r.returncode == 0 and not [x for x in r.stdout.splitlines() if x.strip() and ".monitor" not in x] else ""
+
+
+def hands_off() -> bool:
+    """Linux 的 Wayland 桌面不许软件替人点击、打字；自己装好了 ydotool 的除外。"""
+    if not sys.platform.startswith("linux") or shutil.which("ydotool"):
+        return False
+    from desktop.backends.linux import detect_session
+    return detect_session() == "wayland"
 
 
 PANES = {"mic": "Privacy_Microphone", "ax": "Privacy_Accessibility", "screen": "Privacy_ScreenCapture"}
@@ -225,6 +380,162 @@ PANES = {"mic": "Privacy_Microphone", "ax": "Privacy_Accessibility", "screen": "
 def open_pane(which: str) -> None:
     if sys.platform == "darwin" and which in PANES:
         subprocess.run(["/usr/bin/open", f"x-apple.systempreferences:com.apple.preference.security?{PANES[which]}"], check=False, timeout=10)
+    elif sys.platform == "win32" and which == "mic":
+        os.startfile("ms-settings:privacy-microphone")
+
+
+def misplaced() -> str:
+    """Mac 上直接在安装窗口里、或者在“下载”里就打开了：disk / loose。这样开着不能更新，权限也留不住。"""
+    app = app_path()
+    if app is None:
+        return ""
+    at = app.as_posix()
+    return "disk" if at.startswith("/Volumes/") else "loose" if "/AppTranslocation/" in at or app.parent == Path.home() / "Downloads" else ""
+
+
+def show_folder(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        os.startfile(folder)
+    else:
+        subprocess.Popen(["/usr/bin/open" if sys.platform == "darwin" else "xdg-open", str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def ask_for(which: str) -> Dict[str, bool]:
+    """要一个权限：先清掉不算数的旧开关，再请系统弹窗，还没有就打开系统设置的那一页。"""
+    if which in ("ax", "screen") and not permissions().get(which) and fresh().get(which) is False:
+        forget_old(which)
+    popup = which == "mic" and _mic_state() == 0      # 还没问过：系统自己会弹窗，这时别再开系统设置去挡着
+    got = permissions(which)
+    if not got.get(which) and not popup:
+        open_pane(which)
+    return got
+
+
+ORDER = ("mic", "ax", "screen")
+_linking: set = set()      # 正在接模型的那几次：这时重开，刚贴的密钥就白贴了
+
+
+def _lack() -> tuple:
+    """(还没开的, 开了但要重开一次才生效的)"""
+    perm = permissions()
+    off = [k for k in ORDER if perm.get(k) is False]
+    now = fresh() if off else {}
+    return [k for k in off if not now.get(k)], [k for k in off if now.get(k)]
+
+
+def _mark(step: str) -> None:
+    """在记号里写下走到哪一步：系统自己把软件退出再打开、模型下好后服务重来一遍，都能接着走。"""
+    try:
+        if step or _going().exists():
+            _going().write_text(step, "utf-8")
+    except OSError:
+        pass
+
+
+class Flow:
+    """一口气开完三个权限：开好一个就把引导叫到前面，接着要下一个，都开了自己重开。
+    由服务来盯：引导页被系统设置盖住时会慢下来，靠不住。窗口由悬浮窗那边（shell.rs）隔一会儿来问一次 window()。"""
+
+    TICK, LEAVE = 1.2, 2.0      # 打上勾给人看多久；说了“要重开”再等多久
+
+    def __init__(self, clock=time.monotonic, watch: bool = True):
+        self.clock, self.watch = clock, watch
+        self.on, self.step, self.at, self.due = False, "", 0.0, 0.0
+        self.pin = ""                   # 没走一口气，只单独点了某一个“去允许”
+        self.trying = False             # 引导页正带着他试：别让他刚打开的窗口把引导盖住
+        self.front = self.over = 0      # 该把引导叫到前面、该收起引导：各数到第几次了
+        self._lock, self._watching = threading.RLock(), False
+
+    def view(self) -> Dict[str, Any]:
+        return {"on": self.on, "step": self.step if self.on else "", "since": round(self.clock() - self.at, 1) if self.on else 0}
+
+    def start(self, kept: str = "") -> bool:
+        """kept：重开之前就在等的那一步，已经要过了，不再弹一遍。"""
+        if app_path() is None:
+            return False
+        with self._lock:
+            if self.on and self.due == math.inf:      # 已经在重开了
+                return True
+            self.on, self.pin, self.due = True, "", 0.0
+            self._next(kept)
+            if self.on and self.watch and not self._watching:
+                self._watching = True
+                threading.Thread(target=self._run, name="setup-flow", daemon=True).start()
+        return True
+
+    def stop(self) -> None:
+        self.on, self.pin, self.step = False, "", ""
+        _mark("")
+
+    def finish(self) -> None:
+        """点了“开始用”：收起引导，换小窗出来。"""
+        self.stop()
+        self.trying = False
+        going(False)
+        self.over += 1
+
+    def resume(self) -> None:
+        try:
+            step, old = _going().read_text("utf-8"), time.time() - _going().stat().st_mtime
+        except (OSError, ValueError):
+            return
+        if step and old < 1800:
+            self.start(step)
+
+    def _next(self, kept: str = "") -> None:
+        left, late = _lack()
+        if not self.on:      # 问系统的工夫里点了“以后再说”
+            return
+        self.step, self.at = left[0] if left else "restart" if late else "", self.clock()
+        if not self.step:
+            return self.stop()
+        _mark(self.step)
+        if self.step == "restart":
+            self.front += 1
+            self.due = self.clock() + self.LEAVE
+        elif self.step != kept:
+            ask_for(self.step)
+
+    def tick(self) -> None:
+        if not self.on:
+            return
+        if not self.due:
+            if self.step not in _lack()[0]:
+                self.front += 1
+                self.due = self.clock() + self.TICK
+        elif self.clock() >= self.due:
+            if self.step != "restart":
+                self.due = 0.0
+                self._next()
+            elif not _linking:
+                self.due = math.inf
+                _mark("")      # 重开回来只开引导，不再接着要、更不会又重开一次
+                if not restart():
+                    self.stop()
+
+    def _run(self) -> None:
+        while True:
+            time.sleep(0.6 if self.clock() - self.at < 120 else 3.0)      # 他走开了、关了引导：每查一次要另起一个小进程，慢点查
+            with self._lock:
+                if not self.on:
+                    self._watching = False
+                    return
+                try:
+                    self.tick()
+                except Exception as e:  # noqa: BLE001 一次没查成，下次再查
+                    print(f"盯权限出错：{e!r}", flush=True)
+
+    def window(self, store, models: Optional[Models] = None) -> Dict[str, Any]:
+        """引导窗口现在该怎么摆：要不要叫到前面、要不要一直在最上面，还差不差东西（差着，小窗就先不出来）。"""
+        if self.pin and self.pin not in _lack()[0]:
+            self.pin = ""
+            self.front += 1
+        return {"on": self.on, "front": self.front, "over": self.over, "top": bool(self.on or self.pin or self.trying),
+                "left": not _done(store, models, permissions())}
+
+
+FLOW = Flow()
 
 
 # ---------------------------------------------------------------- 接模型：选一家、贴密钥，型号自己挑
@@ -379,16 +690,34 @@ def connect(store, preset: str, key: str, base_url: str = "", model: str = "", t
 
 # ---------------------------------------------------------------- 合起来
 
+# 各家建密钥的那一页
+SITES = {"bailian": "https://bailian.console.aliyun.com/?tab=model#/api-key", "deepseek": "https://platform.deepseek.com/api_keys", "openai": "https://platform.openai.com/api-keys",
+         "anthropic": "https://console.anthropic.com/settings/keys", "gemini": "https://aistudio.google.com/apikey", "openrouter": "https://openrouter.ai/keys"}
+
+
+def _key(ep: Dict[str, Any]) -> bool:
+    return bool(ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none"))
+
+
+def _brain(store) -> bool:
+    """有没有能想事的：接了模型，或者他选了用外面的大脑（那就不用再贴密钥）。"""
+    return store.get("brain_mode") == "external" or _key(store.endpoint_for("chat"))
+
+
+def _done(store, models: Optional[Models], perm: Dict[str, bool]) -> bool:
+    return bool((models is None or models.ready()) and _brain(store) and all(perm.values()))
+
+
 def status(store, models: Optional[Models] = None) -> Dict[str, Any]:
     ep = store.endpoint_for("chat")
     perm = permissions()
-    now = fresh() if not all(perm.get(k, True) for k in ("ax", "screen")) else {}
+    now = fresh() if not all(perm.values()) else {}
     late = [k for k in now if now[k] and not perm.get(k)]      # 开关已经开了，重开一次才生效
     m = models.status() if models is not None else {"ready": True}
-    key = bool(ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none"))
-    return {"models": m, "permissions": perm, "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
-            "presets": {k: {"label": v["label"], "needs_url": not v["base_url"], "no_key": v["auth"] == "none"} for k, v in settings_store.PROVIDER_PRESETS.items()},
-            "again": _going().exists(),
+    key = _brain(store)
+    return {"models": m, "permissions": perm, "no_mic": perm.get("mic") is False and _no_mic(), "mic": mic_problem(), "misplaced": misplaced(), "hands_off": hands_off(), "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
+            "presets": {k: {"label": v["label"], "needs_url": not v["base_url"], "no_key": v["auth"] == "none", "site": k in SITES} for k, v in settings_store.PROVIDER_PRESETS.items()},
+            "again": _going().exists(), "flow": FLOW.view(),
             "done": bool(m["ready"] and key and all(perm.values()))}
 
 
@@ -401,36 +730,81 @@ def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[st
         return {"ok": True}
     if what == "permission":
         which = str(body.get("which") or "")
-        if which in ("ax", "screen") and not permissions().get(which) and fresh().get(which) is False:
-            forget_old(which)
-        got = permissions(which)
-        if not got.get(which):
-            open_pane(which)
+        got = ask_for(which)
+        if which in ORDER and not got.get(which) and app_path() is not None:
+            FLOW.pin = which
         return {"ok": True, "permissions": got}
+    if what == "trying":
+        FLOW.trying = (app_path() is not None or sys.platform == "win32") and body.get("on") is True
+        return {"ok": True}
+    if what == "flow":
+        if body.get("on") is False:
+            FLOW.stop()
+            return {"ok": True, "flow": FLOW.view()}
+        return {"ok": FLOW.start(), "flow": FLOW.view()}
     if what == "restart":
-        return {"ok": restart()}
+        return {"ok": False, "error": "正在接模型，接好再重开"} if _linking else {"ok": restart()}
     if what == "download" and models is not None:
         models.start()
         return {"ok": True}
+    if what == "site" and body.get("preset") in SITES:
+        webbrowser.open(SITES[body["preset"]])
+        return {"ok": True}
+    if what == "mic":
+        open_pane("mic")
+        return {"ok": True}
+    if what == "folder" and models is not None:      # 网下不动，用别的电脑下好拷进来
+        show_folder(models.folder)
+        return {"ok": True}
+    if what == "get" and models is not None:
+        for path in [n[0] for n in models.missing() if n[0].split("/")[-1] == body.get("file")]:
+            webbrowser.open(models.route.url(models.route.at, f"{BASE}/{path}"))
+        return {"ok": True}
     if what == "connect":
+        me = object()
+        _linking.add(me)
         try:
             return connect(store, str(body.get("preset") or ""), str(body.get("api_key") or ""), str(body.get("base_url") or ""), str(body.get("model") or ""))
         except settings_store.SettingsError as e:
             return {"ok": False, "error": str(e)}
+        finally:
+            _linking.discard(me)
     return {"ok": False, "error": "unknown action"}
+
+
+def installed() -> bool:
+    """是不是安装包装的（自带 Python 就在旁边）；从源码跑的不算。"""
+    return (where.ROOT.parent / "python").is_dir() and where.DATA != where.ROOT
+
+
+def greet(port: int, store, models: Optional[Models] = None) -> bool:
+    """Windows 和 Linux 装好后还差模型或密钥：用浏览器打开引导页，每次启动只开一次。macOS 由悬浮窗自己开窗口。"""
+    if sys.platform == "darwin" or not installed() or os.environ.get("AV_GREETED") or status(store, models)["done"]:
+        return False
+    os.environ["AV_GREETED"] = "1"      # 模型下好后服务会原地重来一遍，那时不再开第二个
+    threading.Thread(target=webbrowser.open, args=(f"http://127.0.0.1:{port}/welcome",), daemon=True).start()
+    return True
+
+
+def _from(store) -> Callable[[], str]:
+    return lambda: store.get("preferences").get("download_from") or "auto"
 
 
 def wait_for_models(port: int, store, make_handler, server_cls) -> bool:
     """模型没下好就先开个小服务，把引导页和进度给出来；下好了把端口让给语音服务。"""
-    models = Models()
+    models = Models(pick=_from(store))
     if models.ready():
+        if models.older() and models.missing():      # 新版本换了识别模型：旧的照用，新的下好了下次打开就换上
+            models.start()
         return False
     print("第一次用：正在下载语音模型", flush=True)
     srv = server_cls(("127.0.0.1", port), make_handler(store, models))
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     models.start()
-    while not models.ready() or models.busy:
+    greet(port, store, models)
+    FLOW.resume()
+    while not models.ready() or models.busy or _linking:      # 正在接模型：这时重来，刚贴的密钥就白贴了
         time.sleep(0.5)
     srv.shutdown()
     srv.server_close()

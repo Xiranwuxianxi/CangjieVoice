@@ -52,6 +52,27 @@ def make_svc(directory: Path):
     return svc
 
 
+class NoSoundDeviceTests(unittest.TestCase):
+    """没接音箱或麦克风的电脑：以前语音服务一启动就崩。"""
+
+    def test_no_speaker_still_runs_and_never_looks_busy(self):
+        with mock.patch.object(talk.sd, "OutputStream", side_effect=talk.sd.PortAudioError("Error querying device -1")):
+            p = talk.Player(16000)
+        p.push(np.full(16000, 0.5, np.float32))
+        self.assertFalse(p.busy())
+        p.pause(), p.resume(), p.stop()
+
+    def test_no_microphone_does_not_kill_the_listening_thread(self):
+        with tempfile.TemporaryDirectory() as d:
+            svc, told = make_svc(Path(d)), []
+            svc.muted, svc.a.mic = False, None
+            svc.emit = lambda kind, **k: told.append(kind)
+            svc.start_asr_worker = mock.Mock(side_effect=InterruptedError)      # 走到这一步就算没死在前面
+            with mock.patch.object(server.sd, "InputStream", side_effect=server.sd.PortAudioError("no device")), self.assertRaises(InterruptedError):
+                svc.mic_loop()
+            self.assertIn("mic_error", told)
+
+
 class TestIndependentVolume(unittest.TestCase):
     def test_player_pcm_scaling_clipping_and_aec_reference(self):
         # 1) --out 离线模式缩放与限幅

@@ -1,0 +1,230 @@
+# 操作规范
+
+[English](BEHAVIOR.md)
+
+它替人操作电脑时必须守的规矩。改代码之前先读一遍；**每条都写着守着它的测试**，违反了测试就通不过。
+真机上又出了新问题，先在这里加一条、配上测试，再改代码。`tests/test_behavior.py` 会检查：每条都有测试，写的测试真的存在，中英文两份一致。
+
+## 听
+
+### 1. 说一遍就办
+一句话只许说一次。上一件事被叫停，不能连累这一句；认得的软件又说了一遍，就马上再做一次，不去琢磨半天。
+测试：`test_notes.StopFlag.test_a_stop_is_for_the_last_job_only` `test_behavior.InFront.test_same_open_again_is_done_again_not_pondered`
+
+### 2. 自己说的话不算用户说的
+喇叭里放出来的声音会被话筒收回来：整句是自己说的就扔掉；前半句是自己的、后半句是用户的，只留后半句。
+测试：`test_behavior.OwnVoice.test_its_own_words_are_cut_off` `test_behavior.OwnVoice.test_his_words_stay`
+
+### 3. 不是对它说的，就不出声
+旁边人聊天、视频里的声音、半句没头没尾的话，不回应，也不反问“没听清”。放错进来一句，不能靠自己反问把后面的也放进来：闲聊时的反问，只有真像在答那句的才收。没把握的话里点了个谁都不认识的名字，不拿去动屏幕。
+测试：`test_converse.TalkTests.test_background_speech_stays_silent` `test_heard.LearnTests.test_noise_never_opens_the_box` `test_background.Door.test_the_five_that_got_in` `test_background.Door.test_background_stays_out` `test_background.Door.test_real_words_still_get_in` `test_background.Quiet.test_a_doubtful_remark_gets_no_reply` `test_background.Quiet.test_a_name_nobody_knows_moves_nothing`
+
+### 4. 接着上一步想
+打开或新建了记事本，接着说的就是要记的内容；“放到前面来”说的就是刚打开的那个。不用他每次交代要干什么。
+测试：`test_notes.Turns.test_open_then_talk` `test_behavior.InFront.test_bring_it_forward_means_what_was_just_opened`
+
+## 做
+
+### 5. 打开了，就是他看得见
+窗口要到最前面、真的露出来才算打开。没到前面就照实说，不许说“打开了”。
+测试：`test_behavior.InFront.test_open_means_he_can_see_it` `test_behavior.InFront.test_mac_raises_the_window_itself`
+
+### 6. 只做他要的，不多做一步
+说“看、打开、切到”，就点开给他看，不许打字，更不许按回车发出去。做到了就停。
+测试：`test_behavior.OnlyLook.test_looking_never_types_or_sends` `test_page.RunTests.test_opening_what_he_said_ends_there`
+
+### 7. 打进去的字，一个不多一个不少
+没经输入法改过，没有多出来的编号，没有打两遍；掉了字要补上，补不上就说。
+测试：`test_behavior.OnlyLook.test_a_quoted_number_is_a_place_not_text` `test_finder.TypedTextArrives.test_pushed_until_complete` `test_finder.TypedTextArrives.test_missing_letters_are_reported`
+
+### 8. 没看准，不动手
+目标窗口还没到最前面，不打字；画面变了，不照着旧位置点；同一个没反应的地方，不点第二次。
+测试：`test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once`
+
+### 9. 消息只发一次，只发给对的人
+收信人对不上就不打字；已经发出去的，不再发第二遍。
+测试：`test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
+
+### 10. 不毁用户的东西
+不往他原有的文件里乱写，不全选覆盖，没让存就不存；没发出去的草稿不动。他没说要关、要删，点叉、按快捷键（⌘W、⌘Q、Alt+F4、删除键）都算，一样不许；这次自己打开的可以关。
+测试：`test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works`
+
+### 11. 收不回来的，先问一句
+关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。
+测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
+
+### 12. 密码、付款、验证码，人来
+看到就停下，说清楚轮到他了。
+测试：`test_desktop.TestProtocol.test_element_table_masks_sensitive` `test_phase_b.TestClickElement.test_retry_by_id_and_sensitive_id_refused` `test_live.AllNextTests.test_stops_where_he_has_to_decide`
+
+### 13. 他在用鼠标，就让他先用
+他动鼠标、敲键盘时先等着，不跟他抢。
+测试：`test_live.YieldTests.test_waits_while_he_uses_the_mouse`
+
+### 14. 说停就停
+不管正在说话还是正在动手，听到“停”马上停。
+测试：`test_finder.FakeConfigBrain.test_halt_stops_the_run` `test_barge_in.HeardTests.test_understood_words_stop_it`
+
+### 15. 快捷键只按该按的
+每个键、每次点击都写明带着哪些修饰键，上一次按的不许带到下一次。
+测试：`test_notes.Keys.test_every_event_says_which_modifiers_are_held`
+
+## 说
+
+### 16. 做成了才说做成了
+没做成就说没做成、卡在哪。什么都没做，不许说“好了”。
+测试：`test_finder.Honest.test_nothing_done_cannot_claim_success` `test_office.RunnerOfficeTests.test_not_verified_is_not_claimed` `test_chat.SendTests.test_not_sent_is_not_called_sent`
+
+### 17. 问它干了什么，照实说
+“在干什么”“你为什么要输入两次”：把真做过的几步说出来，多做了就认错，不编、不装没听见。
+测试：`test_behavior.Honest.test_says_what_it_really_did` `test_behavior.Honest.test_other_questions_are_not_about_it`
+
+### 18. 名字没听准，问一句具体的
+有两个都像，就把候选说出来；答过一次就记住，下次不再问。
+测试：`test_finder.Searching.test_two_same_names_are_asked_and_answered` `test_heard.LearnTests.test_known_name_is_not_asked_again`
+
+### 19. 他一开口，它就闭嘴
+正说着话被插话，先停下来听。正在动手时他又说了一句，不一定要停，先弄清是哪种：喊停、说做错了，马上停，应一声再去查错在哪；给手上这件事补一句的，并进去接着办；另外一件事，应一声“弄完这个就去”，手上的不停，办完一件件接着办。本机拿不准就问模型；模型没回话，当成另外一件事排着，绝不把手上的扔了，也不把他的话弄丢。
+测试：`test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish` `test_interject.Midway.test_plain_stop_words_need_no_model` `test_interject.Midway.test_a_correction_stops_it_and_it_looks_for_the_mistake` `test_interject.Midway.test_a_detail_goes_into_the_job_in_hand` `test_interject.Midway.test_another_job_waits_its_turn_and_is_acknowledged` `test_interject.Midway.test_no_answer_means_wait_never_stop_never_lose` `test_interject.Apart.test_several_things_said_in_a_row_are_done_one_by_one`
+
+## 相处
+
+### 20. 听到的和准备做的分开
+悬浮窗上“听到……”是原话，“准备……”是接下来要做的，做之前先显示。只是听得见、还不能动手（没给权限、没接模型、没有程序接活）时，直说差什么，不许只写“在听”。
+测试：`test_manners.Before.test_announced_before_it_happens` `test_manners.Hearing.test_says_when_it_hears_but_cannot_act`
+
+### 21. 要动他手上的东西，先吱一声
+切窗口、改眼前的内容、关窗口之前，悬浮窗上提一句。只是提示，不弹确认。
+测试：`test_manners.Before.test_says_when_it_touches_what_he_is_doing`
+
+### 22. 纠错只改错的那处
+“不是王伟，是王威”：换掉收信人，别的一个字不动，不用他整句重说。已经发出去的照实说，再发要问。两个词听着一样，请他打字。改时间就是换掉刚定的，不是多定一个。
+测试：`test_manners.Fixing.test_only_the_wrong_part_changes` `test_manners.Fixing.test_the_rest_of_the_message_is_kept` `test_manners.Fixing.test_already_sent_is_said_and_asked` `test_manners.Fixing.test_same_sound_asks_him_to_write_it` `test_manners.Fixing.test_a_changed_time_replaces_the_reminder` `test_manners.Fixing.test_other_talk_is_not_a_correction`
+
+### 23. 拿不准，把候选摆出来
+有几个都像、或者没找到但有像的，就把名字列出来让他点一下或说一声；答完接着办原来那件，不用重说。
+测试：`test_manners.Choosing.test_not_found_offers_what_is_near` `test_manners.Choosing.test_answer_goes_back_into_the_whole_sentence` `test_manners.Choosing.test_none_of_them_keeps_the_task` `test_manners.Choosing.test_buttons_match_the_question` `test_manners.Choosing.test_something_else_is_not_an_answer`
+
+### 24. 反复不成就停手
+同一件事做了三次还不对，就停下，说清卡在哪，给他自己点、打字、再试三条路。
+测试：`test_manners.GivingUp.test_stops_after_three_and_says_where`
+
+### 25. 收尾说清是哪一种
+完成、部分完成、已停止、需要你处理、没做成，只能是其中一种，不许一句含糊的“好了”。
+测试：`test_manners.Endings.test_each_ending_has_its_own_name`
+
+### 26. 停下不等于撤销
+“停止当前”停的是正在说的和正在做的；停下后说清做到哪了、什么留着，能撤的提醒他说“撤销”。
+测试：`test_manners.Endings.test_stopping_says_what_is_kept` `test_manners.Endings.test_nothing_done_yet_is_said_so` `test_manners.Window.test_stop_says_what_it_stopped`
+
+### 27. 按钮和打字，失败了要出声
+打的字等服务接住了才清空，没接住就留着并说原因；按钮没生效要说；模式以服务确认的为准，没切成就还显示原来的。
+测试：`test_manners.Window.test_typed_words_survive_a_failure` `test_manners.Window.test_a_button_that_failed_says_so` `test_manners.Window.test_mode_changes_only_when_the_service_says_so`
+
+### 28. 不挡路，不乱弹
+鼠标在圆环上满 1 秒就展开，不用点，手在动、它正在忙都一样；只是路过、正拖着它，不展开。刚按 × 收起来，鼠标挪开过再放上来才展开。可以固定成一直展开。
+测试：`test_manners.Window.test_opens_after_a_second_on_it_whatever_else_goes_on` `test_manners.Window.test_no_way_to_turn_hovering_off_by_accident`
+
+### 29. 第一次用，先做成一件
+不先摆一堆设置：一次只显示一步。要他去别处点的，点完引导自己回到最前面、接着下一步，不让他找窗口；该重开就自己重开。准备好了带着他说几句，真听到、真做成了才打勾。一打开就有窗口，不让人对着空桌面等。语音模型自己下好，不让他选、不让他点：一个地址不行自己换下一个，核对不上的文件绝不用；都不行了才说一句，接着试。新的没下好、没核对过，旧的照用。没麦克风、放错地方，也直说。卸载时先问，不说要删，设置就留着。来路不明的网站证书一律不认。
+测试：`test_mac_and_attention.OneGoTests.test_goes_through_all_three_then_restarts_by_itself` `test_guide_page.TickTests.test_what_does_not` `test_manners.FirstUse.test_the_guide_already_had_him_try` `test_install.DownloadTests.test_every_reason_is_said_in_plain_words` `test_install.DownloadTests.test_it_tries_again_by_itself` `test_install.MirrorTests.test_official_blocked` `test_install.MirrorTests.test_a_wrong_file_is_never_used` `test_install.MirrorTests.test_nothing_is_said_until_it_has_failed_for_a_while` `test_install.MirrorTests.test_the_old_model_works_until_the_new_one_is_complete_and_checked` `test_install.WhereItIsTests.test_the_page_can_say_all_of_it` `test_install.StartingPageTests.test_it_stands_alone` `test_install.WindowsInstallerTests.test_settings_go_only_when_someone_says_yes` `test_install.CertificateTests.test_a_self_made_certificate_is_refused` `test_install.CertificateTests.test_without_the_library_checking_stays_on`
+
+### 30. 派出去的 agent，管得住才派
+不能运行命令，写不出给它的文件夹，不带插件；看见它要运行命令，马上停掉。已有的文件夹先问一句，而且不给它上网。
+测试：`test_agents.Held.test_no_commands_no_plugins` `test_steward.Safe.test_running_a_command_is_stopped` `test_steward.Safe.test_existing_folder_is_asked_first_and_kept_offline`
+
+### 31. 派活说一句，汇报也说一句
+派完马上能接着聊；几个一起干的，都完了才说一次；他指着刚才聊的东西说“这两种”，要把前面的话一起交代过去。没弄成就说为什么。
+测试：`test_steward.Hand.test_two_at_once` `test_steward.Hand.test_what_was_just_said_goes_along` `test_steward.Watch.test_why_it_failed`
+
+### 32. 说的是另一件事，就不算答应
+问他“要关机吗”，他说“重启”，不是答应关机；他抱怨“输入法怎么切换”，不是要打这几个字。拿不准就再问，不能办成另一件。
+测试：`test_spoken.Paper.test_everyday_phrases_on_both_computers`
+
+### 33. 刚用过它，接着说就接
+刚办完一件事，下一句算数、问日子、调音量，不用再叫一声。隔久了，这些话多半是问旁边的人，就不接。
+测试：`test_spoken.Door.test_real_commands_get_in` `test_spoken.Door.test_people_nearby_stay_out`
+
+### 34. 听清了的不改
+只有自己没把握、又跟刚聊过的、屏幕上的词同音，才换过去。声调不一样的多半是另一个名字（“张倩”和“张谦”），要没把握得多才换。听清楚的字，再像也不动。他自己登记、教过的名字除外。
+测试：`test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text`
+
+### 35. 坏了说原因，能好就自己好
+麦克风拔了、网断了、额度用完了，要说清是哪一样；插回来、连上了，自己接着干，不用他重开。设置文件坏了，密钥不能丢。
+测试：`test_sturdy.Causes.test_says_what_is_really_wrong` `test_sturdy.Sound.test_unplugged_microphone_is_said_and_comes_back` `test_sturdy.Files.test_a_damaged_settings_file_does_not_lose_the_key`
+
+### 36. 退出只关自己
+它退出、更新的时候，用语音打开的窗口都留着；派出去的 agent 跟着停，不在后台接着花额度。
+测试：`test_cross_platform.MainRsTest.test_kill_per_platform`
+
+### 37. 切桌面，切到了才算
+数得出有几个桌面就数着切，切完核对真的换了没有；到头了直说那边没有了，不许说“到了”。刚切完，“再往左”“切回来”说的就是桌面；没切过，“切回来”就直说没得回，不动。
+测试：`test_short.Desks.test_counts_and_checks` `test_short.Desks.test_at_the_edge_it_says_so` `test_short.Desks.test_nothing_to_go_back_to`
+
+### 38. 只念名字就够了
+眼前的按钮、标题、标签页，开着的窗口，装着的软件，认识的网站，设置里的某一页：念出名字就是要它，不用说“点击”。好几处同名，不乱点。删除、发送、确认、退出登录、付款这类收不回来的，光念名字不点。是软件的名字就开那个软件，不拿碰巧音近的网页标题顶替。
+测试：`test_short.Names.test_just_the_name_is_enough` `test_short.Names.test_heavy_buttons_need_a_verb` `test_short.Names.test_an_app_beats_a_title_that_happens_to_sound_alike`
+
+### 39. 没听懂，先问模型，再问他
+本机规则不认得的短句，先请模型翻成一句明白的口令，再由本机去办；模型也拿不准才问他。他没说关、删、发送、付款，模型不许替他加上；他说了做什么、对谁做，模型也不许换。试了十几秒一步都没做成，就停下来问他一句好接的；有进展的长活不掐。
+测试：`test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth` `test_short.NotGettingAnywhere.test_a_bare_question_reaches_him` `test_short.NotGettingAnywhere.test_stops_and_asks_when_nothing_works` `test_short.NotGettingAnywhere.test_a_long_job_that_moves_on_is_not_cut` `test_named_things.Rewording.test_the_verb_and_the_name_stay`
+
+### 40. 差权限就直说
+Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：说清差的是它、在哪里打开，不一遍遍试。
+测试：`test_short.Access.test_says_permission_is_missing`
+
+### 41. 点了名，就只动那一个
+说退出、打开、弹出、点击某个软件，动的就是它，做的就是那件事，绝不拿眼前的窗口顶替。没退就说没退；开着的是安装盘里的旧版，先说清楚，答应了才换；两张盘同名，问弹哪张。
+测试：`test_named_things.Quit.test_an_app_without_a_window_is_quit_by_name` `test_named_things.Quit.test_saying_it_is_quitting_is_not_quitting` `test_named_things.Rewording.test_his_own_window_stays_open` `test_named_things.Open.test_a_copy_from_the_installer_disk_is_said_and_offered` `test_named_things.Open.test_swapping_quits_first_and_tells_the_truth` `test_named_things.Eject.test_two_alike_are_asked_about` `test_named_things.Eject.test_a_disk_in_use_says_by_what` `test_named_things.Click.test_opening_is_not_clicking`
+
+### 42. 眼前是什么，才能做什么
+“清空”“全部删除”只在输入框里做；邮件、相册、整篇文档里说，删掉的是真东西，本机规则不碰。“保存”“下一个”“暂停”也先看眼前是不是能存、能换、在放的东西；没做就不说做了，Linux 上打不开的软件不说打开了。
+测试：`test_ordinary.Destroys.test_clear_all_only_in_an_input_box` `test_ordinary.Destroys.test_clearing_a_page_is_not_clearing_a_box` `test_ordinary.Destroys.test_deleting_a_line_is_for_text` `test_ordinary.Claims.test_saved_only_where_something_is_saved` `test_ordinary.Claims.test_linux_does_not_say_opened_for_a_missing_app` `test_ordinary.WrongThing.test_next_is_not_tab_everywhere` `test_ordinary.WrongThing.test_video_keys_only_on_a_video`
+
+### 43. 花了多少 token，照实说
+数从服务商的回话里来；没给的单独估、标明是估的，估不出就说不知道，绝不混在一起。只记数，不记话。没填单价就不谈钱；派给别的 agent 的活没算进去，要说明白。只有问的是它自己花了多少才答，问“一个 token 多少钱”这类照常去聊。
+测试：`test_usage.Counting.test_an_estimate_is_never_mixed_into_the_real_numbers` `test_usage.Counting.test_a_picture_nobody_counted_is_unknown_not_guessed` `test_usage.Counting.test_money_only_with_his_own_price` `test_usage.Keeping.test_no_words_and_no_key_on_disk` `test_usage.Asking.test_ordinary_questions_are_left_alone` `test_usage.Page.test_the_page_says_what_is_not_included`
+
+### 44. 电脑放的声音，不是人说的
+放着视频，里面的话不算数；人盖着视频说，照样要听见。拿电脑正在放的声音来对照，只在收音开着时拿，不存、不上传，关得掉。拿不准是不是人，就当是人。Mac 上用户自己打开才用，只在那时让系统问一次；没允许就跟没开一样，并照实说。
+测试：`test_loopback.VideoTests.test_video_goes_and_the_person_stays` `test_loopback.VideoTests.test_someone_talks_while_the_computer_plays_into_headphones` `test_loopback.ServiceTests.test_playback_goes_no_further` `test_loopback.ServiceTests.test_a_person_goes_on` `test_loopback.ServiceTests.test_follows_the_microphone_and_can_be_turned_off` `test_loopback.CaptureTests.test_only_while_listening_and_nothing_is_left` `test_loopback.MacTests.test_records_only_while_something_else_plays` `test_loopback.MacTests.test_no_permission_means_nothing_happens` `test_loopback.ServiceTests.test_a_mac_asks_once_when_switched_on`
+
+### 45. 装这个，不等于全都装
+“安装这个播放器，捆绑的都别装”是两件事：要的照装，不要的不碰，按“安装”之前先核对勾都去掉了。只说“别装”“先别装，我看看”，就是不装。
+测试：`test_spot.CartTests.test_each_clause_counts_on_its_own` `test_spot.CartTests.test_what_he_left_out_stays_out` `test_spot.CartTests.test_ticks_are_checked_before_a_bundle_is_installed`
+
+### 46. 不来回点
+「加入」已经变成「移除」，就是加上了，别忘了又点回去；点成了就不能又告诉模型没点成。点上、取消、又要点上，照这样永远办不完：先想清楚再点，再犯就停下来问他一句，不闷着花几十秒。一直点“下一步”、加五份、他自己说了来回点几遍的，照做到底。他要两件，手上只点上了一件，就不能说都好了。
+测试：`test_circles.Stops.test_on_off_on_again_is_told_to_think_then_asked` `test_circles.Stops.test_thinking_it_over_still_gets_it_done` `test_circles.Stops.test_a_button_whose_word_turned_is_not_undone_by_mistake` `test_circles.Stops.test_he_may_still_take_it_back` `test_circles.Stops.test_two_asked_one_done_is_not_done` `test_circles.Stops.test_enough_or_not_counted_is_believed` `test_circles.LetsThrough.test_next_many_times` `test_circles.LetsThrough.test_only_the_page_number_far_away_changes` `test_circles.LetsThrough.test_adding_five` `test_circles.LetsThrough.test_he_asked_for_back_and_forth`
+
+### 47. 认得是谁，拿不准就照旧
+没人登记声音时，跟没有这个功能一样。登记只要说一句“记住我的声音，我是谁”，或在设置页念三句；认声音的模型这时才自己下，没下好之前跟没登记一样。登记过以后，只拦明明白白不该听的：没登记过的、说的不算数的人，又没叫它名字。拿不准是谁就照原来的办；万一把他当成了外人，再说一遍就算。谁都不会被关在外面：“停”、叫它名字、打字、点按钮，谁来都行。以后边用边学，只收跟登记那几句非常像的，学来的不拿来当标准，外人的声音没法一点一点混进来。声纹只存本机，不进日志，删掉就马上没了。它只用来不理视频和旁人，不是锁：放录音能骗过它，不能拿来代替动手前的核对。
+测试：`test_voices.Off.test_nobody_enrolled_changes_nothing` `test_voices.Who.test_unsure_is_the_same_as_today` `test_voices.Who.test_a_stranger_has_to_call_its_name` `test_voices.Who.test_stop_is_obeyed_from_anyone` `test_voices.Who.test_nobody_is_ever_locked_out` `test_voices.Off.test_the_model_is_fetched_only_when_somebody_enrols` `test_voices.ByMouth.test_a_voice_cannot_drift_towards_someone_else` `test_voices.ByMouth.test_a_deleted_person_does_not_come_back` `test_voices.Keeping.test_removing_one_leaves_the_others` `test_voices.Keeping.test_voiceprints_never_leave`
+
+### 48. 问了一句，答的要对得上
+办事时问“发给谁”“哪一个”“几点”，只收样子对得上的话；旁边视频里随便一句，不能因为正等着回答就当成回答。问的是要写什么、说什么，答什么都收。没收的话他再说一遍就算；听声音认得出是登记过的人，答得再怪也收。
+测试：`test_voices.Asked.test_answers_and_bystanders` `test_voices.Asked.test_saying_it_again_counts` `test_voices.Who.test_known_voice_may_answer_anything`
+
+### 49. 多认一个词，不能多听错一句
+词包默认不开；里面每个词都考过，现在听不对、加了能听对、又不害平常话，才收。口令听到什么就是什么，词包不许把它改成别的。一次加一批时，平常的词、一个字的词不收，并说清为什么。
+测试：`test_wordbook.PackTests.test_off_by_default_and_checked` `test_wordbook.PackTests.test_every_word_passed_the_exam` `test_wordbook.BatchTests.test_says_what_was_taken_and_why_not` `test_wordbook.PackTests.test_a_command_is_never_turned_into_another`
+
+### 50. 教它一个词，照他说的写
+每个字都听准了，照原话念一遍，记住；差一点都不存，打开打字框，把最像的写法先填好，请他改一下按回车。绝不悄悄记，也不替他猜。随时能忘掉。“记住……”后面说的是一件事、一个习惯、一个提醒的，还是老样子。
+测试：`test_spell_word.TeachTests.test_ways_people_describe_characters` `test_spell_word.TeachTests.test_stored_at_once_only_with_solid_evidence` `test_spell_word.BrainTests.test_not_certain_ends_at_the_box` `test_spell_word.TeachTests.test_unclear_character_is_asked_not_guessed` `test_spell_word.TeachTests.test_other_remember_sentences_are_left_alone` `test_spell_word.BrainTests.test_teach_confirm_and_undo` `test_spell_word.HearingTests.test_teaching_is_never_taken_for_chatter`
+
+### 51. 该关才自己关，关错了他会以为它聋了
+关掉收音只有两种时候：他说了，或者他在设置里选了多久没叫它就关，而且真到点了。没选过就一直听着。正在说话、在办事、派出去的活没干完，都算有人用，不关；按住才说话的，本来就没一直听，也不关。“别听了”“把收音关掉”“你自己静音”说了就关；“休息吧”“退下吧”“静音”视频里常有，叫了它名字才算，“电脑，你先休息吧”就算。电视剧里一句“休息吧”、把电脑静音、关会议软件的麦克风，都不能把它关掉。“把你自己关掉”“自我关闭”是整个退出，“关闭自己的账号”不是。
+测试：`test_rest.Rest.test_ways_to_say_stop_listening` `test_rest.Rest.test_tv_lines_and_other_things_do_not_shut_it` `test_rest.Rest.test_close_itself` `test_rest.Rest.test_idle_long_enough_turns_listening_off` `test_rest.Rest.test_only_offered_values_are_kept`
+
+### 52. 一按就反的键，最多按一次
+空格这种键，按一下停，再按一下又放。先弄清楚视频在不在放，再决定按不按：已经停了又说“暂停”，正放着又说“播放”，都不按。Mac 上浏览器里的视频，看有没有声音、画面动不动；刚停下那几秒系统还说有声音，就只看画面。要按也只按一次，按完再看一眼成没成；画面本来就不动的（放课件），以有没有声音为准。说了“已经停了”他还喊停，就是没看准，去看图，不嘴硬；看不出来，就告诉模型已经按过了，看图点一次，别再按空格。光标在输入框里，空格是打字，不按。
+测试：`test_rest.WebVideo.test_pressed_once_and_never_guessed` `test_rest.WebVideo.test_right_after_pausing_the_system_still_says_it_plays` `test_rest.WebVideo.test_a_muted_video_can_be_paused` `test_rest.WebVideo.test_a_lecture_whose_picture_never_moves` `test_rest.WebVideo.test_the_helper_that_plays_for_safari_counts_as_safari` `test_rest.WebVideo.test_when_space_does_nothing_the_model_looks_and_is_told` `test_rest.WebVideo.test_space_is_not_typed_into_a_box` `test_rest.WebVideo.test_other_systems_are_untouched`
+
+### 53. 让它别吵，就回一句暖的，然后真的安静
+“跟你没关系”“你别吵”“没跟你说话”：正在说就马上停，回一句短的，体谅他，不委屈、不说教、不反问，然后不再出声，也不等他接话。收音不关，叫它名字、说口令照样马上办。一分钟里又说，就一个字也不回。只有冲着它说的才算：它正在说话、刚办完事或刚说过话，或者叫了它名字；电视里的“别吵了”照旧不理。这句话由模型现想，最多等一秒半，没等到、不合适就用现成的，不跟上一句重样。平时聊天也是这个口气，但不说自己真的难过，没做的不说做了；他在设置里写了语气，听他的。
+测试：`test_companion.Words.test_a_tv_line_is_left_alone` `test_companion.Words.test_meant_for_it` `test_companion.Words.test_words_to_write_down_are_not_about_it` `test_companion.Service.test_one_warm_line_then_really_quiet` `test_companion.Service.test_said_again_gets_no_words` `test_companion.Service.test_speaking_stops_at_once` `test_companion.Service.test_a_stranger_is_still_turned_away` `test_companion.Line.test_unfit_answers_are_replaced` `test_companion.Line.test_slow_or_broken_model_never_holds_it_up` `test_companion.Tone.test_his_own_style_reaches_the_chat`
+
+### 54. 写代码只求准：写完读回来核对，再对着题目查一遍
+代码由模型写，程序只管写对地方。动笔前先把代码框里现在的内容读给模型看；写的时候整份换掉，一次贴进去，不一个字一个字打（编辑器会自己补括号、加缩进，打着打着就乱了）。写完读回来，跟要写的一样才算写进去；不一样就撤回去换个办法，还不行就照实说没写进去。写进去以后先不说好了，让模型对着题目自查一遍，有错整份改，最多查两轮。他说“不对”“写到里面去”，就拿框里现在的、上次写的、题目三样对照着找错，不接着补几个括号。光标不在代码框里，全选会选中整个网页，要认得出来，先点进去；测试用例的框、密码框、终端都不碰。框里是他自己写的别的代码，先问要不要换掉。他没说提交就不点。查过也只说查过，不说一定对。
+测试：`test_editing.RealMistakes.test_finish_it_writes_the_whole_thing_once` `test_editing.RealMistakes.test_put_it_inside_replaces_instead_of_adding` `test_editing.RealMistakes.test_wrong_is_answered_by_comparing_not_by_adding_brackets` `test_editing.RealMistakes.test_the_same_code_again_is_not_a_fix` `test_editing.Checked.test_never_says_written_when_it_does_not_match` `test_editing.Checked.test_changed_by_the_editor_is_undone_and_tried_again` `test_editing.Checked.test_after_writing_it_goes_through_the_problem_once_more` `test_editing.Checked.test_checking_ends` `test_editing.Checked.test_a_check_that_never_came_back_is_not_claimed` `test_editing.Checked.test_a_problem_it_found_but_did_not_fix_is_told` `test_editing.RightPlace.test_outside_the_box_the_page_is_never_taken_for_code` `test_editing.RightPlace.test_single_line_boxes_and_test_cases_are_left_alone` `test_editing.RightPlace.test_in_a_terminal_nothing_is_copied` `test_editing.HisOwnCode.test_unrelated_code_is_not_wiped_without_asking` `test_editing.HisOwnCode.test_a_big_file_does_not_lose_its_other_half` `test_editing.HisOwnCode.test_only_when_he_asked_for_code` `test_editing.HisOwnCode.test_submit_is_his_to_press`

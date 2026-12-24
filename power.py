@@ -10,10 +10,10 @@ import sys
 from typing import Optional
 
 DELAY_S = 20
-_LEAD = r"(?:(?:那|好|嗯|行|你|请|麻烦|给我|帮我|帮忙|现在|马上|直接|就|可以|，|,|\s)*(?:把|将)?(?:我的|这台|这个|我)?(?:电脑|机器|系统|屏幕|主机)?\s*(?:给我|给)?)"
+_LEAD = r"(?:(?:那|好|嗯|行|你|请|麻烦|给我|帮我|帮忙|让|我要|现在|马上|直接|就|可以|，|,|\s)*(?:把|将)?(?:我的|这台|这个|我)?(?:电脑|机器|系统|屏幕|主机)?\s*(?:给我|给)?)"
 _TAIL = r"(?:一下|起来|掉|了|吧|啊|呀|电脑|屏幕?|\s)*"
-_WHAT = (("cancel", r"(?:取消|不要?|别|先别|停止)(?:关机|重启|注销|关电脑|重启电脑)"), ("lock", r"锁屏|锁定?(?:电脑|屏幕?)?|锁上"), ("sleep", r"睡眠|休眠|进入睡眠|待机"),
-         ("off", r"关机|关电脑"), ("restart", r"重启|重新启动"), ("logout", r"注销"))
+_WHAT = (("cancel", r"(?:取消|不要?|别|先别|停止)(?:关机|重启|注销|关电脑|重启电脑)"), ("lock", r"锁(?:个|一?下)?屏|锁定?(?:电脑|屏幕?)?|锁上"), ("sleep", r"睡眠|休眠|进入睡眠|待机"),
+         ("off", r"关(?:一下|个)?机|关电脑"), ("restart", r"重启|重新启动"), ("logout", r"注销"))
 NAMES = {"off": "关机", "restart": "重启", "logout": "注销"}
 
 
@@ -32,7 +32,7 @@ def run(what: str, call=None) -> Optional[str]:
     if sys.platform == "darwin":
         return _mac(what)
     if not sys.platform.startswith("win"):
-        return None
+        return _linux(what)
     if what == "lock":
         import ctypes
         return "锁上了。" if ctypes.windll.user32.LockWorkStation() else None
@@ -45,6 +45,34 @@ def run(what: str, call=None) -> Optional[str]:
         return "" if call(["shutdown", "/l"]) == 0 else None
     ok = call(["shutdown", "/s" if what == "off" else "/r", "/t", str(DELAY_S)]) == 0
     return f"{DELAY_S} 秒后{NAMES[what]}，反悔就说取消{NAMES[what]}。" if ok else None
+
+
+_leaving: list = []      # Linux：等着关机的那个定时器
+
+
+def _linux(what: str) -> Optional[str]:
+    import threading
+
+    import linuxsys
+    if what == "cancel":
+        had = any(t.is_alive() for t in _leaving)
+        while _leaving:
+            _leaving.pop().cancel()
+        return "取消了，不关了。" if had else "本来就没有要关机。"
+    if what == "lock":
+        linuxsys.lock()
+        return "锁上了。"
+    if what == "sleep":
+        linuxsys.leave("sleep")
+        return ""
+    if what == "logout":
+        linuxsys.leave("logout")
+        return ""
+    t = threading.Timer(DELAY_S, linuxsys.leave, (what,))
+    t.daemon = True
+    _leaving.append(t)
+    t.start()
+    return f"{DELAY_S} 秒后{NAMES[what]}，反悔就说取消{NAMES[what]}。"
 
 
 def _mac(what: str) -> Optional[str]:

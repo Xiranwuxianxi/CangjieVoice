@@ -298,7 +298,7 @@ class BrainStaysWithItsServerTests(unittest.TestCase):
             svc.set_brain_mode("direct")
         cmd, env = popen.call_args.args[0], popen.call_args.kwargs["env"]
         self.assertEqual((cmd[cmd.index("--url") + 1], env["AV_CHILD"]), ("http://127.0.0.1:8799", "1"))
-        with mock.patch.dict(os.environ, {"AV_CHILD": "1"}), mock.patch.object(fast_chat.time, "sleep"), mock.patch("av.ensure_server") as another:
+        with mock.patch.dict(os.environ, {"AV_CHILD": "1"}), mock.patch.object(fast_chat.time, "sleep"), mock.patch.object(fast_chat, "DOOR_S", 1.0), mock.patch("av.ensure_server") as another:
             with self.assertRaises(OSError):
                 fast_chat.run_loop(fast_chat.FastChatConfig(), av_url="http://127.0.0.1:9")
         another.assert_not_called()
@@ -343,6 +343,25 @@ class MacNativeTests(unittest.TestCase):
         self.assertEqual([m.call_args.args for m in (ax, screen, mic)], [(False,)] * 3)
 
 
+    def test_screen_recording_is_asked_from_a_new_process_every_time(self):
+        """真出过：清掉旧开关后，同一个进程再要，系统不理，列表里没有这个软件。"""
+        from unittest import mock
+
+        from desktop.backends import macnative
+        with mock.patch.object(macnative, "trusted", return_value=False), mock.patch.object(macnative, "screen_allowed", return_value=False) as here, \
+                mock.patch.object(first_run, "_mic", return_value=False), mock.patch.object(first_run.subprocess, "run") as run:
+            first_run.permissions("screen")
+            first_run.permissions("screen")
+            first_run.permissions("ax")
+        self.assertEqual([c.args for c in here.call_args_list], [(False,)] * 3)
+        self.assertEqual(sum("CGRequestScreenCaptureAccess" in c.args[0][-1] for c in run.call_args_list), 2)
+
+    def test_guide_never_says_it_flips_the_switch(self):
+        """开关只能他自己拨：不说“替你打开”；列表里没有它，也要说怎么加。"""
+        page = (Path(first_run.__file__).parent / "app/ui/welcome.html").read_text("utf-8")
+        self.assertNotRegex(page, "正在替你|帮我打开|替你打开")
+        self.assertIn("从“应用程序”里选 CangjieVoice", page)
+
     def test_switch_turned_on_after_launch_is_noticed(self):
         """跑着的进程只记得刚打开时的答案：另问一次系统，开了就请用户重开，不说“没开”。"""
         from unittest import mock
@@ -372,7 +391,7 @@ class MacNativeTests(unittest.TestCase):
         popen.assert_not_called()
 
     def test_fresh_answer_can_be_read(self):
-        self.assertEqual(set(first_run.fresh()), {"ax", "screen"})
+        self.assertEqual(set(first_run.fresh()), {"ax", "screen", "mic"})
 
 
 class AimingTests(unittest.TestCase):
@@ -448,6 +467,250 @@ class GuideComesBackTests(unittest.TestCase):
         page = (Path(__file__).resolve().parents[1] / "app/ui/welcome.html").read_text("utf-8")
         self.assertIn('<div id="form" hidden>', page)
         self.assertIn('$("form").hidden = r.key.ok && !changing', page)
+
+
+class GuideCostTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin", "只在 macOS 上有")
+    def test_asking_about_the_microphone_is_cheap(self):
+        """引导开着时一秒要查好几回：系统的那个库只载入一次，不然每回占 50 毫秒，收音跟着卡。"""
+        import objc
+        first_run._capture.cache_clear()
+        with mock.patch.object(objc, "loadBundle", side_effect=objc.loadBundle) as load:
+            for _ in range(3):
+                self.assertIn(first_run._mic_state(), (0, 1, 2, 3))
+        self.assertEqual(load.call_count, 1)
+
+    def test_no_microphone_is_said_out_loud(self):
+        """没接麦克风时系统不会弹窗：引导直说没接，不叫人干等着点“允许”；接上了就照常。"""
+        store = settings_store.SettingsStore.memory()
+        for state, device, says in ((0, None, True), (0, object(), False), (2, None, False)):
+            lib = mock.Mock(authorizationStatusForMediaType_=lambda _, s=state: s, defaultDeviceWithMediaType_=lambda _, d=device: d)
+            with self.subTest(state=state, says=says), mock.patch.object(first_run, "_capture", return_value=lib), mock.patch.object(first_run, "fresh", return_value={}), \
+                    mock.patch.object(first_run, "permissions", return_value={"mic": False, "ax": True, "screen": True}):
+                self.assertIs(first_run.status(store)["no_mic"], says)
+        self.assertIn("没接麦克风", (Path(__file__).resolve().parents[1] / "app/ui/welcome.html").read_text("utf-8"))
+
+    def test_microphone_plugged_in_later_is_asked_for(self):
+        """开着以后才插的麦克风，这个进程看不见：另起一个小进程去开，系统才会弹窗。"""
+        with mock.patch.object(first_run, "_mic_state", return_value=0), mock.patch.dict(sys.modules, {"sounddevice": mock.Mock(InputStream=mock.Mock(side_effect=RuntimeError("no device")))}), \
+                mock.patch.object(first_run.subprocess, "run") as run:
+            self.assertFalse(first_run._mic(True))
+            self.assertFalse(first_run._mic(False))
+        run.assert_called_once()
+
+    def test_outside_brain_needs_no_key(self):
+        """选了用外面的大脑：不用贴密钥也算弄好了，不会每次都把引导翻出来。"""
+        store = settings_store.SettingsStore.memory()
+        with mock.patch.object(first_run, "permissions", return_value={"mic": True}):
+            self.assertFalse(first_run.status(store)["done"])
+            store.update({"brain_mode": "external"})
+            self.assertTrue(first_run.status(store)["done"])
+
+    def test_models_wait_for_the_key_being_connected(self):
+        """语音模型下好时他正在接模型：等接完再重来，刚贴的密钥不能白贴。"""
+        me, ended = object(), []
+        models = mock.Mock(busy=False, ready=mock.Mock(side_effect=[False] + [True] * 99))
+        server = mock.Mock()
+        first_run._linking.add(me)
+        self.addCleanup(first_run._linking.discard, me)
+        with mock.patch.object(first_run, "Models", return_value=models), mock.patch.object(first_run, "greet"), mock.patch.object(first_run.FLOW, "resume"), \
+                mock.patch.object(first_run.time, "sleep", lambda s: ended.append(server.shutdown.called) or len(ended) > 2 and first_run._linking.discard(me)):
+            self.assertTrue(first_run.wait_for_models(1, None, mock.Mock(), mock.Mock(return_value=server)))
+        self.assertEqual(ended, [False] * 3)
+        server.shutdown.assert_called_once()
+
+
+class OneGoTests(unittest.TestCase):
+    """真实出过的错：在系统设置里开了开关，引导没再出来，人找不到它。现在由服务盯着，一口气带到底。"""
+
+    def setUp(self):
+        self.perm = {"mic": False, "ax": False, "screen": False}      # 这个进程自己看到的
+        self.real = dict(self.perm)                                   # 系统里实际的
+        self.asked, self.cleared, self.restarts, self.app = [], [], [], Path("/Applications/X.app")
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = Path(d.name)
+        self.clock = Clock()
+        self.flow = first_run.Flow(self.clock, watch=False)
+
+        def permissions(ask=""):
+            if ask:
+                self.asked.append(ask)
+            return dict(self.perm)
+        for name, new in (("permissions", permissions), ("fresh", lambda: dict(self.real)), ("app_path", lambda: self.app), ("open_pane", lambda _w: None),
+                          ("forget_old", self.cleared.append), ("restart", lambda: self.restarts.append(self.clock.t) or True), ("FLOW", self.flow)):
+            p = mock.patch.object(first_run, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(first_run.where, "DATA", self.dir)
+        p.start()
+        self.addCleanup(p.stop)
+        self.store = settings_store.SettingsStore.memory()
+
+    def act(self, **body):
+        return first_run.act(self.store, body)
+
+    def turn_on(self, which, live=True):
+        self.real[which] = True
+        self.perm[which] = live
+
+    def wait(self, seconds):
+        self.clock.t += seconds
+        self.flow.tick()
+
+    def test_guide_stays_on_top_while_he_tries(self):
+        top = lambda: self.flow.window(self.store)["top"]      # noqa: E731
+        self.act(action="trying", on=True)
+        self.assertTrue(top())
+        self.act(action="trying", on=False)
+        self.assertFalse(top())
+        self.act(action="trying", on=True)
+        self.flow.finish()
+        self.assertFalse(top())
+
+    def test_guide_stays_on_top_on_windows_too(self):
+        self.app = None
+        for system, top in (("win32", True), ("linux", False)):
+            with self.subTest(system=system), mock.patch.object(first_run.sys, "platform", system):
+                self.act(action="trying", on=True)
+                self.assertEqual(top, self.flow.trying)
+
+    def test_first_time_the_microphone_only_pops_up(self):
+        """第一次要麦克风，系统自己弹窗：不再打开系统设置去挡着。不允许过，才带他去系统设置里开。"""
+        for state, opened in ((0, []), (2, ["mic"])):
+            seen = []
+            with mock.patch.object(first_run, "_mic_state", return_value=state), mock.patch.object(first_run, "open_pane", seen.append):
+                first_run.ask_for("mic")
+            self.assertEqual(seen, opened)
+
+    def test_goes_through_all_three_then_restarts_by_itself(self):
+        self.assertTrue(self.act(action="flow")["ok"])
+        self.wait(5)
+        self.assertEqual((["mic"], {"on": True, "step": "mic", "since": 5.0}), (self.asked, first_run.status(self.store)["flow"]))
+        for n, (now, then) in enumerate((("mic", "ax"), ("ax", "screen")), 1):
+            self.turn_on(now)
+            self.wait(1)
+            self.assertEqual((n, now), (self.flow.front, self.flow.step))      # 叫到前面，勾先给人看一眼
+            self.wait(1)
+            self.assertEqual(now, self.flow.step)
+            self.wait(0.3)
+            self.assertEqual((then, then), (self.flow.step, self.asked[-1]))
+        self.turn_on("screen", live=False)      # 屏幕录制：开了，这个进程还用不上
+        self.wait(1)
+        self.wait(1.3)
+        self.assertEqual("restart", self.flow.step)
+        self.assertEqual([], self.restarts)
+        self.wait(2.1)
+        self.assertEqual(1, len(self.restarts))
+        self.wait(60)
+        self.act(action="flow")      # 正在退出：再点也只重开一次
+        self.assertEqual(1, len(self.restarts))
+        self.assertEqual(["mic", "ax", "screen"], self.asked)
+        self.assertEqual(["ax", "screen"], self.cleared)      # 只清读出来确实没开的，刚开好的不动
+        self.assertTrue(first_run.status(self.store)["again"])      # 重开回来还有记号，引导自己会出来
+        again = first_run.Flow(self.clock, watch=False)
+        again.resume()
+        self.assertFalse(again.on)      # 不会又重开一次
+
+    def test_already_open_ones_are_skipped_and_nothing_to_restart_for(self):
+        self.turn_on("mic"), self.turn_on("screen")
+        self.act(action="flow")
+        self.assertEqual("ax", self.flow.step)
+        self.turn_on("ax")
+        self.wait(1)
+        self.wait(1.3)
+        self.assertEqual((False, [], ["ax"]), (self.flow.on, self.restarts, self.asked))
+        self.assertFalse(self.flow.window(self.store)["top"])
+
+    def test_later_means_later(self):
+        self.act(action="flow")
+        self.assertTrue(self.flow.window(self.store)["top"])
+        self.act(action="flow", on=False)
+        self.turn_on("mic")
+        self.wait(9)
+        self.assertEqual({"on": False, "step": "", "since": 0}, self.flow.view())
+        self.assertEqual((["mic"], 0, False), (self.asked, self.flow.front, self.flow.window(self.store)["top"]))
+
+    def test_never_restarts_while_a_model_is_being_connected(self):
+        for k in self.perm:
+            self.turn_on(k, live=False)
+        self.act(action="flow")
+        self.assertEqual("restart", self.flow.step)
+
+        def connect(*_a):
+            self.wait(30)
+            self.assertFalse(self.act(action="restart")["ok"])
+            self.assertEqual([], self.restarts)
+            return {"ok": True}
+        with mock.patch.object(first_run, "connect", connect):
+            self.act(action="connect")
+        self.wait(1)
+        self.assertEqual(1, len(self.restarts))
+
+    def test_system_quits_and_reopens_the_app_halfway(self):
+        self.turn_on("mic")
+        self.act(action="flow")
+        for done, step in ((False, "ax"), (True, "screen")):      # 没开完：接着等，不重复弹；开完了：接着要下一个
+            self.asked.clear()
+            if done:
+                self.turn_on("ax")
+            again = first_run.Flow(self.clock, watch=False)
+            again.resume()
+            self.assertEqual((True, step, ["screen"] if done else []), (again.on, again.step, self.asked))
+        self.turn_on("screen")
+        again = first_run.Flow(self.clock, watch=False)
+        again.resume()
+        self.assertFalse(again.on)
+        self.assertTrue(first_run.status(self.store)["again"])
+
+    def test_old_mark_does_not_pop_up_questions(self):
+        (self.dir / "setup-going").write_text("ax", "utf-8")
+        os.utime(self.dir / "setup-going", (1, 1))
+        self.flow.resume()
+        self.assertEqual((False, []), (self.flow.on, self.asked))
+
+    def test_failed_restart_gives_the_button_back(self):
+        self.turn_on("mic"), self.turn_on("ax"), self.turn_on("screen", live=False)
+        with mock.patch.object(first_run, "restart", lambda: False):
+            self.act(action="flow")
+            self.wait(2.1)
+        self.assertFalse(self.flow.on)
+        self.assertEqual(["screen"], first_run.status(self.store)["restart"])
+
+    def test_nothing_runs_without_an_app(self):
+        self.app = None
+        self.assertFalse(self.act(action="flow")["ok"])
+        self.act(action="permission", which="ax")
+        self.assertEqual({"on": False, "step": "", "since": 0}, first_run.status(self.store)["flow"])
+        self.assertFalse(self.flow.window(self.store)["top"])
+        self.assertFalse((self.dir / "setup-going").exists())
+
+    def test_single_switch_brings_the_guide_back_too(self):
+        self.act(action="permission", which="ax")
+        self.assertEqual((True, 0), tuple(self.flow.window(self.store)[k] for k in ("top", "front")))
+        self.turn_on("ax", live=False)
+        self.assertEqual((False, 1), tuple(self.flow.window(self.store)[k] for k in ("top", "front")))
+        self.assertEqual(["ax"], self.asked)
+
+    def test_small_window_waits_until_everything_is_there(self):
+        self.assertTrue(self.flow.window(self.store)["left"])
+        for k in self.perm:
+            self.turn_on(k)
+        self.assertTrue(self.flow.window(self.store)["left"])      # 还没接模型
+        self.store.update({"chat": {"base_url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k"}})
+        self.assertFalse(self.flow.window(self.store)["left"])
+        self.assertTrue(self.flow.window(self.store, SimpleNamespace(ready=lambda: False))["left"])
+        self.flow.finish()
+        self.assertEqual(1, self.flow.window(self.store)["over"])
+
+    def test_shell_can_ask_even_before_the_voice_models_are_there(self):
+        svc = server.Starting(0, self.store, SimpleNamespace(ready=lambda: False))
+        web = server.ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(svc))
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        self.addCleanup(web.server_close)
+        self.addCleanup(web.shutdown)
+        r = json.load(urllib.request.urlopen(f"http://127.0.0.1:{web.server_port}/api/setup/window", timeout=5))
+        self.assertEqual({"on": False, "front": 0, "over": 0, "top": False, "left": True}, r)
 
 
 class SpeaksEnglishTests(unittest.TestCase):
@@ -528,6 +791,44 @@ class OneClickTests(unittest.TestCase):
         self.assertFalse(phonetic.near_miss("点开讲装修的那个视频", "小户型装修避坑"))
         self.assertTrue(phonetic.near_miss("打开冬季度报表", "雪季度报表"))
 
+
+class InstalledGuideTests(unittest.TestCase):
+    """Windows、Linux 的安装包：第一次打开时用浏览器打开引导页。"""
+
+    def greet(self, platform, done, installed=True, env=None):
+        with mock.patch.object(first_run.sys, "platform", platform), mock.patch.object(first_run, "installed", return_value=installed), \
+                mock.patch.object(first_run, "status", return_value={"done": done}), mock.patch.dict(first_run.os.environ, env or {}), \
+                mock.patch.object(first_run.webbrowser, "open") as opened, mock.patch.object(first_run.threading, "Thread") as thread:
+            if not env:
+                first_run.os.environ.pop("AV_GREETED", None)
+            thread.side_effect = lambda target, args, daemon: mock.Mock(start=lambda: target(*args))
+            got = first_run.greet(8765, None)
+            self.assertEqual(got, opened.called)
+            return [c.args[0] for c in opened.call_args_list]
+
+    def test_opens_once_until_set_up(self):
+        for platform in ("win32", "linux"):
+            self.assertEqual(self.greet(platform, False), ["http://127.0.0.1:8765/welcome"])
+            self.assertEqual(self.greet(platform, True), [])
+            self.assertEqual(self.greet(platform, False, env={"AV_GREETED": "1"}), [])
+
+    def test_stays_quiet_on_mac_and_from_source(self):
+        self.assertEqual(self.greet("darwin", False), [])
+        self.assertEqual(self.greet("win32", False, installed=False), [])
+
+    def test_source_checkout_is_not_installed(self):
+        self.assertFalse(first_run.installed())
+
+    def test_every_package_is_built_tried_and_published(self):
+        root = Path(first_run.__file__).resolve().parent
+        flow = (root / ".github" / "workflows" / "release.yml").read_text("utf-8")
+        import updates
+        for system in ("macos", "windows", "linux"):
+            text = (root / "packaging" / system / "build.sh").read_text("utf-8")
+            name = next(f for f in updates.ASSETS.values() if system in f.lower())      # 名字对不上，自动更新就找不到新版本
+            self.assertIn(name, text)
+            self.assertIn(name, flow)
+        self.assertNotIn("push:", flow)      # 提交代码不打包，只认正式发布
 
 if __name__ == "__main__":
     unittest.main()

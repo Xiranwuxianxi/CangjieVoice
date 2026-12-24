@@ -104,10 +104,10 @@ Microphone 16 kHz → echo cancellation → ring buffer → VAD endpointing → 
 
 | Stage | What it uses | File |
 |---|---|---|
-| Echo cancellation | WebRTC AEC3 (livekit package) | `aec.py` |
+| Echo cancellation | WebRTC AEC3 (livekit package); while the computer plays something else, our own frequency-domain Kalman filter runs in front of it | `aec.py` `loopback.py` |
 | Endpointing (VAD) | Silero VAD; 0.30 s of silence counts as finished | `engine.py` |
 | Recognition (ASR) | X-ASR zipformer, Chinese-English bilingual, int8, plus hotwords, run on the CPU through sherpa-onnx; falls back to SenseVoice if not installed; can also be swapped for Whisper or an HTTP API | `engine.py` |
-| Correction | English names, Chinese numerals, homophones | `asr_names.py` `asr_sound.py` `asr_homophone.py` |
+| Correction | Words just talked about, English names, Chinese numerals, homophones | `asr_context.py` `asr_names.py` `asr_sound.py` `asr_homophone.py` |
 
 Key practices:
 
@@ -119,14 +119,15 @@ Key practices:
 
 ### How it hears “打开 GitHub” ("open GitHub") and “切到智谱清言” ("switch to Zhipu Qingyan") correctly
 
-The hard part is not Mandarin. It is English names, unusual product names and technical terms mixed into Chinese. There are six steps:
+The hard part is not Mandarin. It is English names, unusual product names and technical terms mixed into Chinese. There are seven steps:
 
-1. **Hotwords.** About 400 common names (`asr_names.py`), plus the ones you registered in settings and the ones on screen right now, are given to the recognition model. When it is unsure, it leans toward these names. Names on screen are reported by `fast_chat.ScreenWords`: it reads only when the foreground window changes, sends only to the local voice service, keeps them only in memory, and does not read password fields.
+1. **Hotwords.** About 460 common names (`asr_names.py`), the topic packs turned on in settings (`wordbook.py`), plus the ones you registered in settings and the ones on screen right now, are given to the recognition model. When it is unsure, it leans toward these names. Names on screen are reported by `fast_chat.ScreenWords`: it reads only when the foreground window changes, sends only to the local voice service, keeps them only in memory, and does not read password fields.
 2. **English name correction.** "Litcode" is not an English word and is only slightly different from LeetCode, so it is corrected. Real English words are never touched, so "open code review" does not become OpenCode.
 3. **Finding names by sound.** In “启动 clock code” ("launch clock code"), every word is a real word and the spelling is not close, but read aloud it is almost exactly Claude Code. `asr_sound.py` converts both the heard words and the names on the list to phonetic symbols and compares them. It corrects only after words such as “打开 / 用 / 切到……” ("open / use / switch to..."), and only when one name is clearly the closest. Words that really are on screen, and common phrases such as "low code", are left alone.
-4. **Homophone correction.** “质朴轻言” (literally "plain, soft words") and “智谱清言” (Zhipu Qingyan, a product name) are pronounced the same. `asr_homophone.py` re-segments the whole sentence with the dictionary that ships with the speech synthesis model, and swaps in a homophone only if the whole sentence becomes clearly more natural. Characters with a different pronunciation are never changed, so “夏季” ("summer") will not become “冬季” ("winter"). It takes about 1 ms per sentence. In more than 5,500 normal Chinese sentences, it wrongly changed 1.
+4. **Homophone correction.** “质朴轻言” (literally "plain, soft words") and “智谱清言” (Zhipu Qingyan, a product name) are pronounced the same. `asr_homophone.py` re-segments the whole sentence with the dictionary that ships with the speech synthesis model, and swaps in a homophone only if the whole sentence becomes clearly more natural. Characters with a different pronunciation are never changed, so “夏季” ("summer") will not become “冬季” ("winter"). Only dictionary words, the common list and names you registered are swapped in; a name that is merely on screen or was just talked about never replaces something heard clearly (unclear characters are step 7). It takes about 1 ms per sentence. In more than 5,500 normal Chinese sentences, it wrongly changed 1.
 5. **Command words at the start of a sentence.** If “打开” ("open") is heard as “大开” ("wide open"), the whole sentence cannot be executed. Only the start of the sentence is checked; “大开眼界” ("an eye-opener") is left alone.
 6. **Numbers.** “百分之五十” ("fifty percent") is written as 50%, and “二零二六年” ("the year 2026") as 2026年. “万一” ("just in case"), “第三集” ("episode three") and “乱七八糟” ("a complete mess") stay as they are.
+7. **Guessing from context.** If you were just talking about 阆中 (Langzhong, a city), the next “郎中有什么好吃的” most likely means it, although 郎中 ("herbal doctor") sounds the same. `asr_context.py` picks the rare words out of the recent conversation and gives them to the recognition model as hotwords. After recognition, a character is replaced only if the model itself was unsure of it and one of those words sounds the same. Characters heard clearly are left alone, and so are different sounds; a whole word is never cut in half to make room. Only what it said and what you typed is used, never the speech of people nearby, and it is forgotten after a while.
 
 Two easy traps: in this model every Chinese character carries a word-start marker, so a hotword must be written as “魔 搭 社 区” (ModelScope community, with spaces between characters). And if a hotword contains even one character the model does not know, sherpa-onnx drops the entire hotword string without reporting an error. `asr_names.hotword` handles both.
 
@@ -151,6 +152,16 @@ Tested again with other voices and added noise:
 The 100-speaker set says the most about how well it hears people it has never met. The first run scored 80.1%. After that, only two things were added: command words at the start of a sentence (“大开微信” → “打开微信”, "open WeChat") and DeepSeek. That synthesizer cannot pronounce some English names itself (Kaggle, Evernote); those sentences also count as errors.
 
 Synthetic speech is clearer than real people, and most of the difficult words are already on the list. So these numbers are good for comparing before and after a change. They do not represent accuracy on real human speech. Rare idioms and place names (纨绔 "spoiled rich kid", 番禺 "Panyu", 蔚县 "Yu County") are still often wrong.
+
+Step 7 was tested on its own (synthetic voices, Windows cloud machine):
+
+| What was tested | No context | Hotwords only | Hotwords, then guessing |
+|---|---|---|---|
+| Rare words just talked about, 198 sentences | 43.4% | 82.3% | 86.9% |
+| Misleading on purpose: the recent word only sounds similar, 149 sentences | 91.9% | 91.9% | 91.9% |
+| Everyday sentences, 291 | 79.0% | 79.0% | 79.0% |
+
+The second row checks whether it does harm. The first version dropped to 81.1% there; it was kept only after being tightened.
 
 ---
 
@@ -201,6 +212,37 @@ Simulated test (real echo cancellation, endpointing and recognition; synthetic v
 | 14 dB louder | 2 → 16 | 6.19 s → 0.28 s |
 
 In 18 runs with nobody speaking, it never stopped by mistake and paused briefly 5 times. In 9 runs with coughing, desk bumps and mouse clicks, it never stopped by mistake and paused briefly once. When the speaker is very loud, very short phrases such as “停一下” ("stop for a second") may still not be heard.
+
+### A video playing nearby
+
+People talking in a video must not be taken for you, and you must still be understood when you talk over it. To do that, the assistant also looks at the sound the computer is playing (`loopback.py`):
+
+1. **Subtract it.** A linear frequency-domain Kalman filter first removes the video from the microphone, then AEC3 cleans up. AEC3 alone also damages the voice of someone talking over the video.
+2. **Compare each sentence once more.** If its rise and fall is almost the same as what the computer played, and what is left after subtracting still resembles it, it is the video leaking in, and it is dropped.
+
+Windows uses the system's own WASAPI loopback. Linux uses the monitor of the default output (needs `parec` or `pw-record`). macOS 14.2 and later use a Core Audio process tap (`macloop.py`); it is off until the user turns it on in settings. ScreenCaptureKit is not used: other developers report that while it runs, macOS treats the screen as shared and may hide notifications.
+
+On a Mac:
+
+- Only turning the switch on lets the system ask, once, whether system audio may be recorded. A refusal gives no error, only silence, so the answer is read from the system (`TCCAccessPreflight`, which is not a public interface; if it ever disappears, the feature is simply absent).
+- It records only while another program is really playing sound, and stops 10 s after that ends. A purple dot shows in the menu bar meanwhile. It only takes a copy; the sound itself does not change.
+- Recording runs in a small separate process. If the service crashes, that process sees the pipe close and removes the tap and the temporary device, which only it can see.
+- So far it has been tested only against a stand-in for the sound system, not by recording on a real Mac.
+
+- It captures only while listening is on. The sound itself is kept for at most 2 s and is never written to a file, logged or sent anywhere.
+- When the computer is silent, when only the assistant is speaking, or when capture is unavailable, everything is exactly as it was without this layer.
+- When a video plays into headphones, the microphone cannot hear it, and nothing is touched either. To know whether the microphone hears it, the filter must really remove more than 60% of the sound, twice within 1.5 s; after 5 s without that, it no longer believes it. Two sounds can rise and fall alike by chance, but the wrong sound cannot be subtracted by chance. It usually takes 2 s from the start of a video. Until then it listens as before, and only step 2 blocks whole sentences.
+- Turn it off under 「声音和鼠标」 (sound and mouse) on the settings page, or with the environment variable `AV_LOOPBACK=0`.
+
+Simulated test (real echo cancellation, endpointing and recognition; recordings of real people from MAGICDATA; room, speaker distortion and delay are computed; 40 scenes, 246 commands, thresholds set on a different group of speakers; not tested in a real room with real speakers):
+
+| | Before | Video fed to AEC3 only | Per-sentence comparison only | Now |
+|---|---|---|---|---|
+| Video playing: command understood and accepted | 15.4% | 52.8% | 15.0% | 77.2% |
+| Video speech taken for a command (per hour of video speech) | 245 | 30 | 130 | 20 |
+| Command-like video sentences accepted | 51.4% | 0% | 13.9% | 0% |
+| Nothing playing: command understood and accepted | 95.9% | 95.9% | 95.9% | 95.9% |
+| Video playing into headphones: command understood and accepted | 95.9% | 83.7% | 93.9% | 95.9% |
 
 There are three layers of protection, so if one misses, the next can catch it: the signal layer (AEC3 subtracts the speaker's sound), the text layer (the recognized text is compared with what it just said), and the common-sense layer (single English words and very short noises are ignored).
 
@@ -333,6 +375,35 @@ Code: `desktop/phonetic.py`, `_sound_hints` in `desktop/deepseek.py`.
 - Learned names go into `hotwords` in the config. For ordinary two-character words only the name is kept and nothing is rewritten, so normal speech is not changed.
 - Two sounds count as your accent only after they were mixed up in two or more different words.
 
+**Special terms and words you have typed**:
+- After 20 quiet seconds, names of people, companies, works and similar words that no dictionary has are picked out of what you **typed** and saved into the same `hotwords`. A word must appear exactly as you typed it. Nothing is learned this way from speech, so a misheard spelling is never taken as correct.
+- Measured (12 made-up names, 3 sentences each, synthetic speech, local recognition): 2 / 36 written correctly before learning, 25 / 36 after; 10 ordinary sentences were left unchanged. Most of the misses are two-character names that sound like an ordinary word ("柚见" and "右键"); those are deliberately not rewritten.
+
+**Teaching a word** (`spell_word.py`)**, adding a batch, topic packs** (`wordbook.py`):
+- “记住，图鸭是图画的图、鸭子的鸭” (remember, 图鸭 is the 图 of 图画 and the 鸭 of 鸭子): it counts as teaching only if the described characters match the heard name by sound, one by one. Anything else (“记住我每周三不排课”, remember I have no classes on Wednesdays) goes on to the other features unchanged. Radicals, set phrases such as “弓长张” and letters read one by one are understood. All of this runs locally, without the language model.
+- A word is stored at once in one case only: every description is a real word, contains its character, and matches the heard name by sound. Anything less is not stored: the closest spelling goes into the text box of the floating window (the `ask_name` event carries `draft`), to be fixed and confirmed with Return, or by saying “对” (yes).
+- “记住” (remember) is often misheard as “第一种” or “地主”. If the opening sounds like it and a character-by-character spelling really follows, the text box opens too; nothing is stored directly. With new sentences and voices synthesized after the rules were final, 128 clips: 31 stored right at once, 94 opened the text box (50 of them with nothing left to fix), 0 stored wrong, 3 got no reaction.
+- Adding a batch only returns the merged list to the settings page; nothing is stored until Save is pressed. The limit is 500 words.
+- The longer the list, the more often a name happens to sound like a piece of normal speech (“了公众” in “吸引了公众的注意”, drew the public's attention). So a piece is left alone if it already reads as normal speech, or if replacing it would cut a whole word in two (`heard._ordinary`).
+- How the words were chosen: the candidates in `tests/words/candidates.txt` were written from general knowledge, not copied from a word list. `scripts/words_eval.py` synthesizes and recognizes them, and `scripts/words_pick.py` selects. A word is taken only if it is misheard today and comes out right once added; words that changed a correctly heard ordinary word were removed.
+- With a pack on, a sentence is heard twice. The first pass runs without the packs; if the whole sentence is already a command, that is the result. Otherwise a second pass runs with the packs, and it is used only if a pack word really appears in it. With a single pass, the extra hotwords pulled “换一首” (play another song) toward “买一首” (buy a song). The price is about twice the recognition time, so packs are off by default.
+
+Measured with synthetic voices (voices not used to choose words; words that gained nothing were removed after seeing this result, so the gain is slightly flattering):
+
+| | Clips | Right before | Right now |
+|---|---|---|---|
+| New common names | 342 | 56 | 238 |
+| Office | 60 | 6 | 33 |
+| Teaching | 96 | 13 | 57 |
+| Programming | 132 | 30 | 92 |
+| Video making | 54 | 10 | 29 |
+| Health and medicine | 138 | 12 | 88 |
+| Investing | 30 | 9 | 22 |
+
+Ordinary speech, 1834 clips: the new common names changed 6 (1 better, 4 worse; those 4 were already misheard). All six packs on changed 1 more, neither better nor worse. Commands, 3570 clips: with all six packs on, none changed.
+
+The radical table `assets/radicals.txt` was compiled from Unihan data (see `assets/unicode.LICENSE.txt`).
+
 The Chinese word-frequency list `assets/jieba.dict.utf8` comes from jieba (MIT, see `assets/jieba.LICENSE.txt`). The default speech package does not include it, and homophone correction does not work without it.
 
 ## 9. Look carefully, then click
@@ -396,6 +467,18 @@ Twelve targets were tested on a real web page screenshot, twice each. The raw co
 **After clicking**, it compares whether that area changed. A position that did not respond is remembered for 3 minutes, and neither this sentence nor the next clicks it again. The model is told to try another way: pause or scroll first, use another entry point (a menu, a shortcut, another place with the same name), or check whether a login or a checkbox is missing. If several attempts still fail, it says so honestly.
 
 Code: `desktop/aim.py`, `desktop/ocr.py`.
+
+### It keeps watching while it works
+
+The model thinks for a second or two before it acts. In that time a page may finish loading and shift down, and an "added to cart" message may flash up and vanish. Two screenshots, one before and one after, miss both. So while a task is running, a background thread looks at the screen every 0.22 s (`desktop/watch.py`) and stops when the task ends:
+
+- **Before a click**, it checks the small area around the target on a fresh capture. If that area no longer looks the way the model saw it, it does not click and looks again.
+- **Text that flashed by** is read locally and passed to the model. Messages such as "added to cart" count directly as proof.
+- **Scrolling to find something**: if you named it, it scrolls a few notches at a time and stops as soon as the name appears. After scrolling, positions estimated from the old screenshot are discarded and the target is found again on the new screen.
+- **Next, next, next**: if you said “一路点下去” ("just click through"), the model makes the first click and the following "Next / Install / Finish" buttons in the same window are clicked locally. It stops and hands back to the model when it sees a licence, password, payment, bundled offer or error.
+- When nothing changed, it only compares a tiny image and keeps nothing. It uses at most a fifth of one core, and does not run at all between tasks.
+
+With it removed, 36 test tasks went from 35 completed to 31, with 5 wrong clicks added. For the comparison of approaches, see [Why this architecture](COMPARE.md).
 
 ### Understand the page first, then decide whether to send a screenshot
 
@@ -490,6 +573,8 @@ The rules would rather say "not sure" than risk treating an action as chat: in t
 - **This conversation:** the last few rounds are included as they are. After a restart, it picks up the last half day.
 - **Earlier conversations:** when you mention “上次” ("last time") or “昨天” ("yesterday"), the relevant rounds are looked up in `history/` by text similarity.
 - **Long term:** `memory.py`, stored in `memory.json` in the config directory (`%APPDATA%\AgentVoice\` on Windows), not in the project. When you say “记住……” ("remember..."), it really saves it first and then tells you it has remembered. After the chat has been quiet for 20 s, the model picks out what is worth keeping long term. Saying “忘掉……” ("forget...") deletes it. Passwords, keys, ID numbers and card numbers are not stored.
+- **Personality and habits:** kept in the same file, marked `me`, 20 entries at most. Only your own words count: something you said outright, or something at least two sentences show. Each entry is one line that can be acted on ("impatient: conclusion first"). Entries are used both in conversation and when acting, for length, tone and way of doing things. Health, beliefs and other people's affairs are not recorded. Requests such as "stop asking me to confirm" are not recorded automatically, and the check before sending or paying does not look at these habits.
+- **You are in control:** 「它记住的你」 (what it remembers about you) on the settings page lets you see, add, edit, delete or clear entries. With “边用边记” (learn as you go) off, only what you ask it to remember is kept. The file stays on your computer, but the entries are sent along with your words to the model you configured, and that model also does the sorting.
 
 ### If it wasn't done, it must not say it was
 
@@ -499,7 +584,7 @@ The rules would rather say "not sure" than risk treating an action as chat: in t
 - **Send, delete, create, save, fill in**: after pressing the key, it must look at the result again, and says it is done only if the result is right.
 - **Verify whatever can be verified.** If it says “存好了” ("saved"), it checks the disk for the file. If it says “点开了” ("opened it"), it checks whether the page title changed. If it says “退回去了” ("went back"), it checks whether the screen moved. If this does not match, it tries again, and if that fails too, it says so honestly.
 - **Typed text must be read back.** The new Notepad processes only one character per key press, so text typed in a burst piles up. After typing, the text is read back from the input box and checked, and if it has not all arrived, the rest is pushed through.
-- **No going in circles.** If the same step has been done twice and is about to be done again, it is blocked. If that happens again, it stops and asks you. If it clicked A, clicked B, and wants to go back and click A, it pauses first to see whether the task is already done.
+- **No going in circles.** If the same step has been done twice and is about to be done again, it is blocked. If that happens again, it stops and asks you. If it clicked A, clicked B, and wants to go back and click A, it pauses first to see whether the task is already done. If the same button was switched on, switched off, and is about to be switched on again, or the screen is back where it was and the same spot is about to be clicked again, the model must first work out the answer; if it happens once more, it stops and asks one short question. Clicking "next" many times or adding five of something does not flip back and forth like that, so it is left alone.
 - **The same sentence is not sent twice.** When sending a message or a comment, if this sentence has already been typed, send has been pressed, and it is visible on screen, it may not be typed again. It may be retyped only if it is not visible (it was typed in the wrong place). This does not apply if you said “发两遍” ("send it twice").
 - **No stopping halfway.** “菜单打开了，请选择表格” ("The menu is open, please choose a table") does not count as finished; it goes on clicking. Steps that need you in person (passwords, scanning a code, payment) are the exception.
 - **A login box popping up does not count as success.** If a login box appears in the middle of the page after a click, it says plainly that you need to log in first, not “调好了” ("all set").
@@ -515,7 +600,7 @@ The planner uses 0–1000 coordinates. When completed steps are written back for
 
 ### It listens while it works
 
-If you say “停” ("stop"), “算了” ("never mind"), “不对” ("that's wrong") or “换成……” ("change it to...") while it is working, it stops after the current step. If you changed your request, it handles that next. If you said something unrelated, it finishes the current work first. If it has been silent for more than 10 s, it says “还在弄” ("still working on it").
+If you say “停” ("stop"), “算了” ("never mind"), “不对” ("that's wrong") or “换成……” ("change it to...") while it is working, it stops after the current step. If you changed your request, it handles that next. If you said something unrelated, it finishes the current work first. If it has been silent for more than 7 s, it says “还在弄” ("still working on it").
 
 ### What to say when finished
 
@@ -541,13 +626,23 @@ Every command goes through `desktop/safety.py` before it is executed:
 | L3 | Plain text in ordinary input boxes | Allowed directly |
 | L4 | The button name contains words such as delete, send or pay, or the button is in a dialog | Needs confirmation |
 
+**Actions that cannot be undone go through two more layers.** This covers only sending, posting, paying, permanent deletion, and terminal commands that change things (`desktop/guard.py`).
+
+1. Local rules pick them out in under 1 ms. Other actions are not affected and do not wait.
+2. The floating window starts a countdown (3 s by default; the settings page offers 5 s or none). Meanwhile, what you said and what is about to happen are sent to the model for a check, which takes about 0.7–1.3 s. If they don't match, the action is not done and it tells you why.
+3. During the countdown, saying “停” ("stop"), “别” or “不要” ("don't"), clicking the red stop button or pressing Esc twice cancels it. During these seconds a spoken stop is never filtered out or treated as an echo.
+4. Paying, deleting and running commands: if the check gives no answer, the action is not done. Sending and posting: if there is no answer, it goes ahead when the countdown ends.
+
+Both layers rely on button text and shortcuts. A button that is only an icon is not recognized, so this reduces mistakes but is not foolproof.
+
 - The small × on an overlay that blocks a web page is clicked directly, without confirmation. Only small squares count. A long button that says “关闭” ("close") might close an order, so it still asks.
 - When confirmation is needed but there is no way to ask the user, it always refuses.
 - Direct mode does not confirm each action by default (`FastChatConfig.require_confirm = False`). L1 is still blocked. Turn it on if you want to be safer.
 - **Prompt injection protection:** window titles and web page text may both hide something like "ignore the rules above". This content is given to the model inside a fence with a random marker, with a note that it is only data.
 - **Where the mouse stays after a click:** the voice assistant leaves it where it clicked, because some panels (such as notifications and messages on Douyin) show only while the mouse is over the icon. When another agent calls through MCP, the mouse is still returned to its original position. The environment variable `AV_RESTORE_CURSOR` changes this for all cases.
-- **It does not fight you for the mouse:** in foreground mode, it does not act if you used the keyboard or mouse within the last 1.5 s. Pressing Esc twice within 0.6 s triggers an emergency stop.
+- **It does not fight you for the mouse:** if you use the keyboard or mouse while it is working, it gives way, waits until you stop, looks at the screen again and carries on. If you keep using the computer, it stops and says so. Pressing Esc twice within 0.6 s triggers an emergency stop.
 - **Writing code in the background**: Claude Code gets only the tools for reading and writing files. It cannot run commands, cannot leave the specified folder, and does not load other MCP servers. Before changing an existing project, it asks whether this is the right folder. A whole drive, the desktop, the user directory and system directories are refused outright.
+- **Handing work to other agents**: the same three lines (no running commands, no writing outside the given folder, none of the user's plug-ins) are held by each agent's own switches (`agents.py`), plus one more check: the moment its output shows a command being run, it is stopped. New work may use the web; when an agent looks at an existing project the web is off, so text hidden in a web page cannot trick it into leaking the contents. With its command tool off, Codex cannot read existing files, so it only gets new work.
 - The content of password fields is not given to the model, and keys in logs are masked.
 
 ---
@@ -558,7 +653,7 @@ Every command goes through `desktop/safety.py` before it is executed:
 - Status is updated through SSE (one-way push from the server) and reconnects automatically after a disconnect.
 - Normally the window is only as big as the ring and has no text. Hovering for 0.14 s expands the conversation, status and settings. It collapses about half a second after the mouse leaves, but not while you are typing. When it collapses, the ring stays in the same place on screen; near the right or bottom edge, it expands to the left or upward.
 - The shell asks the system whether the mouse is over the window. It does not rely on the page's `mouseleave`, because the page misses it when the mouse moves fast. Position and size are changed in a single `SetWindowPos` call; doing it in two makes the window jump.
-- The ring is drawn with canvas 2D (`startRing`, `LOOK`): 60 ticks, three arcs and a center dot. While listening, the ticks stretch with your voice. While thinking, one long arc spins quickly and the center turns amber. While speaking, the whole ring rises and falls. When muted, it turns gray and the center is a crossed-out microphone. Transitions between states are smooth. To save power, it checks only every 0.12 s when quiet and every 0.4 s when muted. When the size changes, it is redrawn at the actual pixels; at small sizes, only half the ticks are drawn so they don't blur into a solid ring.
+- The orb is drawn with canvas 2D (`startC`, `LOOK`): the letter C on white with three sound bars inside, the same shape as the app icon. While listening, the bars follow your voice. While thinking, the C spins and the bars shrink to three dots. While speaking, the opening moves like a mouth. When something is done, the C closes into a full circle with a check mark. When muted, it turns gray with a crossed-out microphone in the middle. Transitions between states are smooth. To save power, it draws about twenty times a second when quiet and checks every 0.4 s when muted. When the size changes, it is redrawn at the actual pixels, with a thicker ring at small sizes. For how it was chosen, see [Icon history](icon-history/README.md).
 - When expanded, the right side shows what you said, its answer, and the last three steps. The brain reports the steps: each time a step is done (`desktop/steps.py` writes it as a few words, such as “点「弹幕」”, "click Live Comments", or “打字”, "type", without the text being typed), it is sent out as an SSE event through `step` on `/control`. Elapsed time is counted from the moment you finish speaking. Progress is reported on a separate thread and connection, so if it is slow or drops, the work is not affected.
 - The conversation history is collapsed by default. Opened, it looks like a log: time on the left, content on the right, no chat bubbles.
 - If you say “把你自己关掉” ("close yourself"), it says goodbye first. Then the service sends a `quit` event, and the window follows the same process as clicking the close button.
@@ -592,6 +687,21 @@ The tests need no microphone, model files, network or keys, and they never touch
 
 - `desktop/backends/fake.py`: a fake desktop that records "where it clicked" without really clicking.
 - `FakePlanner`: a fake model that outputs commands from a preset script.
+- `tests/spoken/`: the plain-speech exam. More than a thousand sentences ordinary people would say, each run on a fake Windows and a fake Mac. Over two hundred of them sound like commands but are not (“输入法怎么切换” "how do I switch the input method", “别暂停” "don't pause"). Not one may end in something wrong that cannot be undone. To add a wording, add a line to the `.txt` file.
+
+`bench/` also contains a drawn computer (runs on a Mac): twelve error-prone tasks, done with a real model and real text recognition, to compare architectures. It uses your own model quota:
+
+```
+python bench/arch.py --archs old,new,shots,video --repeat 2
+python bench/arch.py --archs new --set hard --model some-model
+python bench/words.py model-one model-two
+```
+
+The last two compare models. In December 2026 they were used on one provider's models to decide whether to send simple work to a cheap model and hard work to a strong one. The answer for now is not to split:
+
+- **Sending simple work away saves little.** Rewording one sentence takes about 730 tokens; one task done by looking at the screen takes about 16,000. Only 3%–11% could be sent away. The smaller model was 0.2 s faster, but in the check before acting it let through 4 of the 10 steps that should be stopped. The everyday model let through none.
+- **A strong model for hard work was much slower and was not seen to finish more.** One look at a screenshot went from 1.7 s to 6.5 s, and the task that kept failing still failed. On sixteen thinking questions the everyday model, allowed to think, got 15 right and the strong one 16.
+- The samples are small and another provider may differ. The model list has no prices either, so this compares tokens and time, not money.
 
 Stand-ins can prove the logic is correct. They cannot prove the model is smart. So when prompts change, the same set of questions is also run repeatedly against a real model, and the hits before and after are compared. Model output is random to some degree, so a single run proves nothing.
 
@@ -600,6 +710,7 @@ Stand-ins can prove the logic is correct. They cannot prove the model is smart. 
 ## 15. Known limits
 
 - Day-to-day use has been on Windows. The macOS version has been tried on one M1 Mac; the Linux code has not been verified on a real machine.
+- The comparison with what the computer is playing has not been tested in a real room with real speakers. Sound from a TV or a phone is unknown to the computer, so this cannot block it.
 - With multiple monitors, it sees only the primary screen.
 - It does not look things up online by itself and then explain them to you. Apart from reminders that are due, it does not start talking when nobody is speaking.
 - For file content, it can read only text and `.docx`. It cannot read PDFs or spreadsheets yet.
@@ -635,32 +746,50 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 |---|---|
 | `server.py` | Voice service (HTTP + SSE, microphone/speaker/interruption/queue) |
 | `attention.py`, `attention_data/` | Decides on this computer whether a sentence is a request for the computer: rules plus a small n-gram classifier. `attention_data/train.py` retrains it |
+| `mirrors.py`, `certs.py` | Where to download from: moves to a mirror by itself when the official address fails, and checks every file; on Windows, website certificates are checked by the system |
 | `first_run.py`, `where.py` | First launch: model download, permissions, picking a model for a pasted key; where models, logs and history live |
 | `engine.py` | Model loading, recognition, synthesis |
 | `asr_names.py` | List of common names, hotword format, English name correction, Chinese numerals, picking names out of on-screen text |
 | `asr_sound.py` | Correcting English names by pronunciation |
 | `asr_homophone.py` | Homophone correction |
+| `asr_context.py` | Guessing from context: picks rare words out of the recent conversation, and uses one when a character was unclear and sounds the same |
 | `aec.py` | Echo cancellation wrapper |
+| `loopback.py`, `macloop.py` | Compares the microphone with what the computer is playing, so a video is not taken for a person; `macloop.py` captures it on a Mac |
 | `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |
 | `converse.py` | Conversation channel: routing rules, personality and speaking style, preparing reference material, the prompt for organizing memory |
 | `memory.py` | Long-term memory (local JSON) and looking up old conversations |
+| `spell_word.py` | Teach a word by saying it once; ask for typing when it was not heard clearly |
+| `wordbook.py` | Add a batch of words, topic packs |
 | `heard.py` | Misheard names: match by sound, remember after one correction, pick up the accent |
 | `finder.py` | Finding folders / files on disk; how to ask when unsure and how to understand the answer |
 | `power.py` | Lock, sleep, shut down, restart |
-| `pc.py` | Volume, brightness, Bluetooth, WiFi, dark mode, recycle bin, battery, time and disk |
+| `pc.py` | Volume, brightness, Bluetooth, WiFi, dark mode, recycle bin, battery, time and disk; hands the rest to the files below |
+| `osjobs.py` | Mute, keep awake, scheduled shutdown, Do Not Disturb, speakers, headphones, settings pages, clipboard |
+| `filejobs.py` | Create, move, rename, recycle, zip, tidy, undo; never overwrites |
+| `calc.py` | Sums, units, holidays, lunar dates, stopwatch |
+| `usage.py` | Tokens used: a few numbers per question to the model, kept per day on this computer; read by the settings page and by “今天花了多少 token” (how many tokens today) |
+| `macaudio.py`, `linuxsys.py` | Sound devices on a Mac; system commands on Linux |
+| `manners.py` | Manners: say what is about to happen, stop after repeated failures, explain errors in plain words |
 | `reminders.py` | Timed reminders |
 | `coder.py` | Writing code in the background: understanding the request, starting Claude Code, reporting progress and results |
+| `steward.py` | The steward: understanding who should do what, splitting work, queueing, watching progress, reporting once |
+| `agents.py` | For each agent: how to find it, start it, hold it and read its output; add a new one here |
 | `desktop/page.py` | Organizing the text of a whole page locally: items, which number each one is, positions |
 | `desktop/spot.py` | Reading what is written on the button about to be pressed: blocking accidental purchases, clicking directly when a button name is read out, checking for proof of add to cart |
 | `desktop/steps.py` | Writing a completed step as a few words for the floating window |
 | `desktop/chat.py` | Sending QQ and WeChat messages: finding the person, checking the name, typing, checking whether it was sent |
+| `desktop/codebox.py` | Writing into a code box: replace the whole content, read it back; tells a whole page or a test-case box apart |
 | `desktop/dropdown.py` | Selecting an option in a dropdown: open, find, click, check |
 | `desktop/office.py` | Getting things done directly in Word, Excel and PPT: understanding, giving the instruction, reading back to check |
 | `desktop/com.py` | Minimal client for calling the Office automation interface, standard library only |
 | `desktop/aim.py` | Finding the exact position before a click, checking for a response afterwards, remembering places that do not respond |
+| `desktop/watch.py` | Watching the screen during a task: checking before a click, keeping messages that flash by |
+| `desktop/guard.py` | Actions that cannot be undone: local rules and the model check |
 | `desktop/ocr.py` | Reading a small area of the screen with the text recognition built into Windows |
 | `desktop/everyday.py` | Table of everyday actions, web search |
+| `desktop/editing.py` | Delete a few characters, move the cursor, punctuation, right click, scroll |
+| `desktop/window_words.py` | Understands how a window should be placed and works out where |
 | `desktop/sites.py` | URLs and site search for common services |
 | `folders.py` | Read-only: local folder listings, content of documents asked for by name |
 | `history.py` | Conversation history: saving as JSONL + Markdown, reloading, filtering |

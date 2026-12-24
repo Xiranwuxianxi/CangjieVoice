@@ -11,6 +11,7 @@ import argparse
 import http.client
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -154,6 +155,52 @@ class TestAppIndexAndInstant(unittest.TestCase):
             self.assertTrue(idx.resolve("Microsoft Store").target.startswith("shell:AppsFolder\\"))
             self.assertEqual(idx.resolve("B站").target, "https://www.bilibili.com")
             self.assertEqual(idx.resolve("example.com").target, "https://example.com")
+
+    def test_a_slow_store_list_holds_nobody_up(self):
+        """Windows 商店应用的名单读一次要好几秒：没读完时，问“是不是软件”马上答；明说要打开、别处又没有，才等它。"""
+        ready, reads = threading.Event(), []
+        self.addCleanup(ready.set)
+        idx = apps.AppIndex(platform="win32", roots=[], which_fn=lambda _: None, reg_reader=lambda: [("微信", "C:/微信.exe")],
+                            uwp_reader=lambda: (reads.append(1), ready.wait(20), [("照片", "Photos!App")])[2])
+        t = time.monotonic()
+        idx.warm()
+        self.assertFalse(idx.resolve("照片", wait=False).known)
+        self.assertEqual(idx.resolve("微信").target, "C:/微信.exe")      # 说了打开，手头就有：不等
+        self.assertEqual(idx.resolve("B站").kind, "url")
+        self.assertLess(time.monotonic() - t, 5)
+        threading.Timer(0.2, ready.set).start()
+        self.assertEqual(idx.resolve("照片").target, "shell:AppsFolder\\Photos!App")
+        self.assertTrue(idx.resolve("照片", wait=False).known)
+        self.assertEqual(len(reads), 1)
+
+    def test_old_list_is_used_while_it_is_read_again(self):
+        """名单旧了在后台重扫，这句话照旧的答；刚装的软件，明说要打开就等扫完。"""
+        gate, scans, have = threading.Event(), [], [("微信", "C:/微信.exe")]
+        self.addCleanup(gate.set)
+        idx = apps.AppIndex(platform="win32", roots=[], which_fn=lambda _: None, uwp_reader=lambda: [("照片", "Photos!App")],
+                            reg_reader=lambda: (scans.append(1), len(scans) == 1 or gate.wait(20), list(have))[2])
+        self.assertTrue(idx.resolve("照片").known)
+        idx._built_at = time.monotonic() - idx.ttl - 1
+        have.append(("新装的那个", "C:/新装的那个.exe"))
+        t = time.monotonic()
+        self.assertTrue(idx.resolve("微信", wait=False).known)
+        self.assertFalse(idx.resolve("新装的那个", wait=False).known)
+        self.assertLess(time.monotonic() - t, 5)
+        threading.Timer(0.2, gate.set).start()
+        self.assertEqual(idx.resolve("新装的那个").target, "C:/新装的那个.exe")
+        self.assertTrue(idx.resolve("照片", wait=False).known)      # 重扫没把商店应用丢了
+        self.assertEqual(len(scans), 2)
+
+    def test_store_list_that_failed_is_read_again_later(self):
+        """刚开机太慢、没读成：不能从此当成一个商店应用都没有。"""
+        out = [subprocess.TimeoutExpired("powershell", 1), mock.Mock(stdout="照片\tPhotos!App\n")]
+        idx = apps.AppIndex(platform="win32", roots=[], which_fn=lambda _: None, reg_reader=lambda: [("微信", "C:/微信.exe")])
+        with mock.patch.object(apps.sys, "platform", "win32"), mock.patch.object(apps.subprocess, "run", side_effect=out) as run:
+            self.assertFalse(idx.resolve("照片").known)
+            self.assertFalse(idx.resolve("照片").known)
+            self.assertEqual(run.call_count, 1)      # 也不句句都去试
+            idx._uwp_retry = 0.0
+            self.assertEqual(idx.resolve("照片").kind, "uwp")
 
     def test_macos_and_linux_index(self):
         with tempfile.TemporaryDirectory() as td:

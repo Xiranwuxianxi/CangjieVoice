@@ -4,16 +4,21 @@
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import threading
 from pathlib import Path
 
 import numpy as np
 import sherpa_onnx
 
+import asr_context
 import asr_homophone
 import asr_names
 import asr_sound
+import heard
+import warmcopy
 import where
 
 ROOT = Path(__file__).resolve().parent
@@ -41,6 +46,51 @@ def _p(*parts) -> str:
     return str(p)
 
 
+_standing = threading.Lock()      # 站在哪个文件夹是整个进程一起的：识别和出声同时载入时，一个一个来
+
+
+@contextlib.contextmanager
+def _inside(folder: Path):
+    """Windows 用户名是中文时，识别库里有几处打不开带中文的路径（词表、念数字日期的规则、发音数据），整个服务起不来。
+    先站到那个文件夹里，只报文件名。"""
+    if os.name != "nt" or str(folder).isascii():
+        yield lambda name: str(folder / name)
+        return
+    with _standing:
+        was = os.getcwd()
+        os.chdir(folder)
+        try:
+            yield lambda name: name
+        finally:
+            os.chdir(was)
+
+
+def one_by_one() -> bool:
+    """模型的路径里有中文的 Windows：_inside 要换“当前文件夹”，整个程序只有一个，两个模型只能一个一个载。"""
+    return os.name == "nt" and not str(M).isascii()
+
+
+def _cpu() -> str:
+    """识别和合成用的 provider：带上 assets/onnxruntime.conf。文件读不到时 sherpa-onnx 会让整个进程退出，所以先确认读得到。"""
+    conf = ROOT / "assets" / "onnxruntime.conf"
+    try:
+        conf.read_bytes()
+    except OSError:
+        return "cpu"
+    return f"cpu:{conf}"
+
+
+def threads(cores: "int | None" = None) -> int:
+    """模型用几个线程：有几个真核用几个，最多四个。只有两个真核的旧电脑硬开四个，反而更慢，CPU 还多用三成。"""
+    if cores is None:
+        try:
+            import psutil
+            cores = psutil.cpu_count(logical=False)
+        except Exception:  # noqa: BLE001 查不出来就按四个核算
+            cores = None
+    return max(1, min(4, cores or 4))
+
+
 def make_vad(min_silence: float = MIN_SILENCE, min_speech: float = 0.25, threshold: float = 0.5) -> sherpa_onnx.VoiceActivityDetector:
     cfg = sherpa_onnx.VadModelConfig()
     cfg.silero_vad.model = _p("silero_vad.onnx")
@@ -64,8 +114,17 @@ def make_vad(min_silence: float = MIN_SILENCE, min_speech: float = 0.25, thresho
 # http_asr:       AV_ASR_URL（OpenAI 兼容，…/v1 或完整 …/audio/transcriptions）、AV_ASR_KEY、AV_ASR_MODEL
 
 ASR_ENGINES = ("local_xasr", "local_sensevoice", "local_whisper", "http_asr")
-XASR_DIR = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03"
 XASR_FILES = ("encoder-epoch-99-avg-1.int8.onnx", "decoder-epoch-99-avg-1.onnx", "joiner-epoch-99-avg-1.int8.onnx", "tokens.txt", "bpe.model")
+
+
+def _xasr_dir(models: Path, want: str = "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03") -> str:
+    """要的那一版还没下好，就先用上一版留下的。"""
+    whole = lambda d: all((d / f).is_file() for f in XASR_FILES)  # noqa: E731
+    old = [] if whole(models / want) or not models.is_dir() else sorted(d.name for d in models.glob("sherpa-onnx-x-asr-*") if whole(d))
+    return old[-1] if old else want
+
+
+XASR_DIR = _xasr_dir(M)
 SENSEVOICE_DIR = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 
 
@@ -111,48 +170,93 @@ class SenseVoiceAsr(_SherpaOffline):
         return {"engine": self.name, "lang": self.lang}
 
 
+def _english(words) -> tuple:
+    return tuple(w for w in dict.fromkeys(words) if re.search("[A-Za-z]{3}", w))
+
+
+def _new_word(before: str, after: str, words) -> bool:
+    """after 里有没有 before 里没有的、这份名单里的词。"""
+    a, b = heard.plain(before), heard.plain(after)
+    return a != b and any(w in b and w not in a for w in map(heard.plain, words))
+
+
 class XAsr(_SherpaOffline):
     """X-ASR zipformer（中英）+ 热词。实测同一批中英混说录音：英文词 155/179，SenseVoice 105/179；中文持平，单句约快三成。"""
 
     name = "local_xasr"
+    THREADS_MAX = 2       # 再多几乎不快（四个真核上 99 → 91 毫秒），电脑正忙时最慢的那几句反而慢一大截；把握分偶尔有出入，错字总数一样
     HOTWORDS_SCORE = 2.0  # 再高会把普通中文硬听成名单里的英文名
+    _more: tuple = ()                                   # 设置里打开的词包
+    _hot_more, _homo_more, _keep = "", None, None
+    _names: tuple = asr_names.COMMON_NAMES              # 听歪的英文名往哪些名字上改：常用的，加上他自己登记的
 
     def __init__(self, threads: int = 2, lang: str = "auto"):
         self.lang = lang
         enc, dec, join, tok, _ = (_p(XASR_DIR, f) for f in XASR_FILES)
-        super().__init__(sherpa_onnx.OfflineRecognizer.from_transducer(
-            encoder=enc, decoder=dec, joiner=join, tokens=tok, num_threads=threads,
-            decoding_method="modified_beam_search", max_active_paths=8, modeling_unit="bpe",
-            bpe_vocab=str(asr_names.ensure_vocab(M / XASR_DIR)), hotwords_score=self.HOTWORDS_SCORE))
+        vocab = asr_names.ensure_vocab(M / XASR_DIR)
+        with _inside(vocab.parent) as at:
+            super().__init__(warmcopy.load(lambda enc: sherpa_onnx.OfflineRecognizer.from_transducer(
+                encoder=enc, decoder=dec, joiner=join, tokens=tok, num_threads=min(self.THREADS_MAX, threads),
+                decoding_method="modified_beam_search", max_active_paths=8, modeling_unit="bpe",
+                bpe_vocab=at(vocab.name), hotwords_score=self.HOTWORDS_SCORE,
+                provider=_cpu()), enc))
         with open(tok, encoding="utf-8") as f:
             self._vocab = {ln.split(" ")[0] for ln in f}
         self._homo = asr_homophone.shared()
         self._words: tuple = ()
-        self._set(())
+        self._own: tuple = ()
+        self._set((), ())
         asr_sound.fix("打开 x y z", asr_names.COMMON_NAMES)  # 先把音标表载好
 
     @staticmethod
     def available() -> bool:
         return all((M / XASR_DIR / f).is_file() for f in XASR_FILES)
 
-    def _set(self, words: tuple) -> None:
-        self._words, self._hot = words, asr_names.hotwords(words, self._vocab)
-        self._homo.set_names((*words, *asr_names.COMMON_ZH))
+    def _set(self, words: tuple, own: tuple) -> None:
+        self._words, self._own, self._hot = words, own, asr_names.hotwords(words, self._vocab)
+        self._homo.set_names((*own, *asr_names.COMMON_ZH), keep=words)
+        self._names = (*asr_names.COMMON_NAMES, *_english(own))
+        if self._more:
+            self._hot_more = asr_names.hotwords((*words, *self._more), self._vocab)
+            self._homo_more = self._homo_more or self._homo.twin()
+            self._homo_more.set_names((*own, *self._more, *asr_names.COMMON_ZH), keep=words)
 
-    def set_words(self, words) -> None:
-        """这一刻特别可能说到的名字（用户登记的热词、屏幕上的名字）；没变化时不重新拼。"""
-        words = tuple(words or ())
-        if words != self._words:
-            self._set(words)
+    def set_words(self, words, own=()) -> None:
+        """这一刻特别可能说到的词（用户登记的热词、刚聊过的、屏幕上的）；没变化时不重新拼。
+        own：其中用户自己登记、教过的，同音就换；别的只在没听准时才换。"""
+        words, own = tuple(words or ()), tuple(own or ())
+        if (words, own) != (self._words, self._own):
+            self._set(words, own)
+
+    def set_more(self, more, keep=None) -> None:
+        """设置里打开的词包。keep(文字)：这句是不是一条完整的口令；是就不许词包改它。"""
+        more, self._keep = tuple(more or ()), keep
+        if more != self._more:
+            self._more = more
+            self._set(self._words, self._own)
 
     def transcribe_raw(self, samples: np.ndarray, sr: int = SR) -> str:
         if len(samples) < 0.1 * sr:  # 模型至少要 0.1 秒，更短的只可能是杂音
             return ""
-        s = self.rec.create_stream(hotwords=self._hot)
-        s.accept_waveform(sr, np.asarray(samples, np.float32))
+        x = np.asarray(samples, np.float32)
+        text = self._fixed(self._hear(x, sr, self._hot), self._homo, self._names)
+        if not self._more or self._keep and self._keep(text):
+            return text
+        # 多几百个热词，会把不相干的字也带偏（“换一首”成了“买一首”）：真听到了词包里的词，才用带词包的那一遍。
+        # 两遍分开听：放在一批里，量化的取值范围是一起算的，第一遍的结果也会跟着变
+        more = self._fixed(self._hear(x, sr, self._hot_more), self._homo_more, (*self._names, *_english(self._more)))
+        return more if _new_word(text, more, self._more) else text
+
+    def _hear(self, x: np.ndarray, sr: int, hot: str):
+        s = self.rec.create_stream(hotwords=hot)
+        s.accept_waveform(sr, x)
         self.rec.decode_stream(s)
-        text = asr_sound.fix(asr_names.fix_names(asr_names.fix_commands(s.result.text.strip())), asr_names.COMMON_NAMES, leave=self._words)
-        return asr_names.digits(self._homo.fix(text))
+        return s.result
+
+    def _fixed(self, r, homo, names: tuple) -> str:
+        text = asr_context.settle(r.text.strip(), asr_context.doubts(r.tokens, r.ys_log_probs), self._words, heard.pinyin()) if self._words else r.text.strip()
+        text = asr_sound.fix(asr_names.fix_names(asr_names.fix_commands(text), names[len(asr_names.COMMON_NAMES):]), names, leave=self._words)
+        return asr_names.digits(homo.fix(text))
 
     def describe(self) -> dict:
         return {"engine": self.name, "lang": self.lang}
@@ -434,11 +538,13 @@ def transcribe(rec, samples: np.ndarray, sr: int = SR, clean: bool = True) -> st
 
 
 # ---------------- TTS ----------------
-def _fsts(d: str) -> str:
-    return ",".join(str(f) for f in sorted((M / d).glob("*.fst")) if "heteronym" not in f.name)
+def _fsts(d: str, at) -> str:
+    return ",".join(at(f.name) for f in sorted((M / d).glob("*.fst")) if "heteronym" not in f.name)
 
 
-TTS_NAMES = ["matcha-zh-en", "matcha", "melo", "kokoro", "kokoro-int8"]
+TTS_DIR = {"matcha-zh-en": "matcha-icefall-zh-en", "matcha": "matcha-icefall-zh-baker", "melo": "vits-melo-tts-zh_en", "kokoro": "kokoro-multi-lang-v1_1",
+           "kokoro-int8": "kokoro-int8-multi-lang-v1_1"}
+TTS_NAMES = list(TTS_DIR)
 
 
 def default_tts(env=None, models_dir: Path = None) -> str:
@@ -459,6 +565,11 @@ def default_tts(env=None, models_dir: Path = None) -> str:
 
 
 def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.OfflineTts:
+    with _inside(M / TTS_DIR.get(name, "")) as at:
+        return _make_tts(name, threads, at)
+
+
+def _make_tts(name: str, threads: int, at) -> sherpa_onnx.OfflineTts:
     if name in ("kokoro", "kokoro-int8"):
         d, f = ("kokoro-multi-lang-v1_1", "model.onnx") if name == "kokoro" else ("kokoro-int8-multi-lang-v1_1", "model.int8.onnx")
         model = sherpa_onnx.OfflineTtsModelConfig(
@@ -491,16 +602,17 @@ def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.Offlin
             lex = lex + "," + str(en_lex)
             if NAMES_LEXICON.is_file():  # Kaggle、Microsoft 这些词典里没有的名字：不补上会被直接跳过不念
                 lex = lex + "," + str(NAMES_LEXICON)
-        model = sherpa_onnx.OfflineTtsModelConfig(
+        return warmcopy.load(lambda acoustic: sherpa_onnx.OfflineTts(_tts_config(sherpa_onnx.OfflineTtsModelConfig(
             matcha=sherpa_onnx.OfflineTtsMatchaModelConfig(
-                acoustic_model=_p(d, "model-steps-3.onnx"),
+                acoustic_model=acoustic,
                 vocoder=_p("vocos-16khz-univ.onnx"),
                 lexicon=lex,
                 tokens=_p(d, "tokens.txt"),
-                data_dir=_p(d, "espeak-ng-data"),
+                data_dir=_p(d, "espeak-ng-data") and at("espeak-ng-data"),
             ),
             num_threads=threads,
-        )
+            provider=_cpu(),
+        ), d, at)), _p(d, "model-steps-3.onnx"))
     elif name == "matcha":
         d = "matcha-icefall-zh-baker"
         model = sherpa_onnx.OfflineTtsModelConfig(
@@ -515,8 +627,11 @@ def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.Offlin
         )
     else:
         raise ValueError(name)
-    cfg = sherpa_onnx.OfflineTtsConfig(model=model, rule_fsts=_fsts(d), max_num_sentences=1)
-    return sherpa_onnx.OfflineTts(cfg)
+    return sherpa_onnx.OfflineTts(_tts_config(model, d, at))
+
+
+def _tts_config(model, d: str, at) -> sherpa_onnx.OfflineTtsConfig:
+    return sherpa_onnx.OfflineTtsConfig(model=model, rule_fsts=_fsts(d, at), max_num_sentences=1)
 
 
 # kokoro v1.1 中文女声 zf_001 的 sid（见模型包说明，默认取一个中文音色）

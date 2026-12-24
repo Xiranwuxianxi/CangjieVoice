@@ -23,6 +23,7 @@
   GET  /settings                      → app/ui/settings.html
   GET  /api/settings                  → 脱敏配置 + 预设 + 配置文件路径 + 服务状态
   POST /api/settings                  → 校验并保存，热更新拟人承接 / 媒体避让 / 音量 / 清理策略
+  POST /api/settings/words {"text","words"} → 一次加一批词：收了哪些、没收哪些和为什么（不存盘）
   POST /api/settings/test             → 测试 URL + Key + Model 连通与首响延迟
   POST /api/settings/models           → 检测该地址可用模型列表并校验当前填入的模型
   POST /api/settings/preview_ack      → 试一句 AI 实时承接
@@ -54,9 +55,11 @@ import json
 import os
 import queue
 import re
+import socketserver
 import sys
 import threading
 import time
+import traceback
 import subprocess
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -68,19 +71,29 @@ import numpy as np
 import sounddevice as sd
 
 import attention
+import dictation
+import asr_context
 import engine
 from history import HistoryStore
 from housekeeper import Housekeeper
+import certs
 import first_run
+import voices
 import heard as names
 import settings_store
+import usage
+import agents
 import smart_ack
+import memory as longterm
 from memory import SECRET
+import warmcopy
 import where
+import spell_word
+import wordbook
 from media_duck import MediaDucker, NoopAudioDucker
 from settings_store import SettingsError, SettingsStore
 from smart_ack import SmartAckEngine
-from talk import Player, Voice, wav_source
+from talk import Player, open_voice, wav_source
 
 DIRECT_AGENT = "CangjieVoice"
 MAX_PENDING = 5  # 最多缓存几句话
@@ -102,7 +115,14 @@ _UNFINISHED = re.compile(
     r"能不能|可不可以|(?:把|将)(?:这个|那个|它|他|她)?|打开一?个?|点一?下?那?个?|切换?到|跳到|搜索?一?下?|"
     r"发给|告诉|跟|和|在|从|向|对|的|第)$")
 # “小一点”“快点”“三点”里的“点”不是“点一下”的点：说完了，别等
-_FINISHED = re.compile(r"(?:[一有几早快晚慢大小高低多少差半零两二三四五六七八九十\d]点|点一?下|搜一?下|搜索|是的|好的|对的|真的|目的|有的|打开|不对)$")
+_FINISHED = re.compile(r"(?:[一有几早快晚慢大小高低多少差半零两二三四五六七八九十\d]点|点一?下|搜一?下|搜索|是的|好的|对的|真的|目的|有的|打开|不对|求和)$")
+
+# “打开刚才的”“关掉其他的”：多半已经说完了，少等一会儿。“打开我昨天的”后面还有话，照旧等
+_MAYBE_DONE = re.compile(r"(?:打开|点开?|播放?|关掉?|切到|选|换|看).{0,8}(?:刚才|刚刚|上面|下面|左边|右边|中间|前面|后面|旁边|其[他它]|别|剩下|多余|最新|复制|选中)的$")
+
+
+def unfinished_wait(text: str) -> float:
+    return 0.7 if _MAYBE_DONE.search(re.sub(r"[\s，,。.、…!！]+$", "", str(text or ""))) else UNFINISHED_WAIT_S
 
 
 def looks_unfinished(text: str) -> bool:
@@ -126,6 +146,7 @@ BARGE_WINDOW = env_float("AV_BARGE_WINDOW", 0.22, 0.05, 2.0)
 BARGE_RMS = env_float("AV_BARGE_RMS", 0.004, 0.0, 1.0)
 HUSH_THR = env_float("AV_HUSH_THR", 0.2, 0.05, 0.95)     # 先闭嘴（暂停）：有多像人声才算。比真打断松，因为停错了还能接着说
 HUSH_RMS = env_float("AV_HUSH_RMS", 0.001, 0.0, 1.0)      # 同上：要多大的声音
+ECHO_TAIL_S = 8.0      # 说完这么久之内，还可能把自己刚说的话听回来（一段录音里前半是它、后半是人）
 LEAK_START, LEAK_OVER, LEAK_PCT, LEAK_KEEP = 0.12, 1.2, 90, 250      # 自己的声音漏回来占多少：没量过之前先按这个；要比量到的大这么多倍才算有人开口；记最近多少块（一块 0.032 秒）
 HUSH_AGAIN = 1.5      # 刚停错过一次：这几秒里要有真打断那么大的声音才再停，免得一卡一卡
 YIELD_MAX = 4.0       # 要开口时他正在说：最多等他这么久
@@ -137,6 +158,8 @@ THINK_ACK_S = 0.85  # 默认承接延迟（秒）；实际取 settings.smart_ack
 # 兼容旧名：现在是话题感知兜底的通用短语池（不再是固定套话）
 THINK_ACK_PHRASES = smart_ack.GENERIC_PHRASES
 PREWARM_PHRASES = ("不客气，随时叫我。", "我在，你说。", "好的，回头聊。") + smart_ack.all_fallback_phrases()
+DIRECT_PHRASES = PREWARM_PHRASES[:3] + ("打开了。", "好了。", "弄好了。", "暂停了。", "继续播了。", "在播了。", "关掉了。", "收起来了。", "放大了。", "切过去了。",
+                                        "点开了。", "复制了。", "贴上了。", "存了。", "撤回去了。", "刷新了。")      # 直连模式常说的；它用不上承接的话
 TTS_CACHE_MAX = max(64, len(PREWARM_PHRASES) + 24)  # 短句 TTS 缓存条数（预热短语 + 常用短回复）
 ACK_SYNTH_MARGIN = 0.35  # 承接超时后再给合成留的余量（秒）
 SETTINGS_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost")
@@ -145,6 +168,8 @@ SETTINGS_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://taur
 QUICK_STOP_ZH = frozenset({"停", "停下", "停一下", "停停", "等", "等等", "等下", "等一下", "不对", "别", "别说了",
                            "换", "换一个", "住手", "取消", "打住", "暂停"})
 QUICK_STOP_EN = frozenset({"stop", "wait", "no", "cancel", "pause", "hold"})
+# 倒数的那几秒里，这样开头的短话都算叫停：宁可白停一次
+HOLD_STOP = re.compile(r"(?:啊|哎|诶|欸|哦|嗯|呃|不行)*(?:停|别|不要|不对|不是|不用|不发|不删|不付|先别|先不|等|慢着|住手|算了|取消|打住|暂停|stop|wait|no\b|cancel|hold)", re.I)
 NOISE_EN = frozenset({"the", "a", "an", "i", "oh", "ah", "uh", "um", "hmm", "mm", "er", "en", "and", "to", "is", "it"})
 # 视频/环境低音量漏音常见英文单词：仅当实测 RMS 极低（0 < rms < 0.012）且整句只有这 1 个词时滤除
 LOW_RMS_BLEED_EN = frozenset({"yeah", "okay", "ok", "yes", "opt", "thank", "thanks", "right", "well", "so", "hey"})
@@ -200,6 +225,8 @@ _VOL_DOWN_RE = re.compile(
     r"volume\s*down|quieter|softer|turn\s+(?:your\s+)?volume\s+down)",
     re.I,
 )
+# “声音太大了”“声音有点小”“别那么大声”“声音不够大”是在嫌：往反方向调
+_VOL_TOO_RE = re.compile(r"(?:太|有一?点儿?|这么|那么)(?P<big>大|高|响|吵)|(?:太|有一?点儿?|这么|那么)(?P<small>小|低|轻)|不够(?P<want>大|高|响)|小了|听不[见清到]")
 _VOL_MUTE_RE = re.compile(r"(?:(?:你(?:的)?|语音|播报)(?:声音|音量)?(?:静音|关掉|闭嘴)|mute\s+(?:your\s+)?voice)", re.I)
 _VOL_UNMUTE_RE = re.compile(r"(?:恢复(?:你(?:的)?|语音|播报)?(?:声音|音量)|取消(?:语音|播报)静音|unmute\s+(?:your\s+)?voice)", re.I)
 
@@ -235,6 +262,11 @@ def parse_voice_volume_cmd(text: str) -> tuple[str, float] | None:
     s = re.sub(r"[。.!！?？~～]+$", "", (text or "").strip())
     if not s or len(s) > 32 or _OTHER_AUDIO_RE.search(s):
         return None
+    if re.fullmatch(r"(?:请|麻烦)?你?小点声(?:音)?(?:说)?(?:吧|啊|呀)?", s):
+        return ("delta", -VOLUME_STEP)
+    too = _VOL_TOO_RE.search(s) if re.search(r"声|音量", s) else None
+    if too:
+        return ("delta", -VOLUME_STEP if too["big"] else VOLUME_STEP)
     if _VOL_MUTE_RE.search(s):
         return ("set", 0.0)
     if _VOL_UNMUTE_RE.search(s):
@@ -244,6 +276,8 @@ def parse_voice_volume_cmd(text: str) -> tuple[str, float] | None:
         raw = m.group(1) or m.group(2)
         if raw is not None:
             return ("set", clamp_volume(int(raw) / 100.0))
+    if m := re.search(r"(?:声音|音量).{0,4}最(?:(大|高|响)|小|低|轻)", s):      # “调到最大”是一步到头，不是大一点
+        return ("set", VOLUME_MAX if m[1] else 0.1)
     if _VOL_DOWN_RE.search(s):
         return ("delta", -VOLUME_STEP)
     if _VOL_UP_RE.search(s):
@@ -369,6 +403,26 @@ def offer(q: queue.Queue, item) -> None:
                 pass
 
 
+def change_memory(store, body: dict) -> dict:
+    """设置页对长期记忆的增、改、删、清空。大脑那边下次用到时会看到文件变了。"""
+    what, text, n = body.get("action"), re.sub(r"\s+", " ", str(body.get("text") or "")).strip(), body.get("id")
+    error = ""
+    if what in ("add", "edit"):
+        if SECRET.search(text):
+            error = "像是密码、证件或卡号，这类不存"
+        elif not 3 <= len(text) <= longterm.MAX_FACT_CHARS:
+            error = f"写 3 到 {longterm.MAX_FACT_CHARS} 个字"
+        elif what == "add" and not store.add([text], str(body.get("kind") or "fact")) or what == "edit" and not store.edit(n, text):
+            error = "这条已经有了，或者刚被删掉"
+    elif what == "remove":
+        store.remove([n])
+    elif what == "wipe":
+        store.wipe()
+    else:
+        error = "不认识的操作"
+    return {"ok": not error, "items": store.facts, **({"error": error} if error else {})}
+
+
 def flag(value, default: bool = True) -> bool:
     """宽松解析 JSON 里的布尔开关：false/0/"false"/"no"/"off" 为假，缺省取 default。"""
     if value is None:
@@ -387,19 +441,27 @@ def flag(value, default: bool = True) -> bool:
 
 class VoiceService:
     typed = ""      # 刚打进来、还没交出去的那句
+    talk = None     # 刚聊过的词，帮识别选对字
     def __init__(self, a):
         self.init_state(a, realtime=not a.out)
+        if getattr(a, "brain", False) and self.settings.get("brain_mode") == "direct":      # 大脑和模型一起载入，它会等我开好门
+            try:
+                self.set_brain_mode("direct")
+            except Exception as e:
+                print(f"启动极速直连模式失败（不影响语音服务）：{e!r}", flush=True)
         t = time.perf_counter()
+        threading.Thread(target=dictation.warm, name="warm", daemon=True).start()
         with ThreadPoolExecutor(2) as pool:  # 听和说的模型同时载入：实测 8~10 秒 → 4.5 秒
-            rec, voice = pool.submit(self._load_asr, a.threads), pool.submit(Voice, a.tts, a.threads, None)
+            rec = pool.submit(self._load_asr, a.threads)
+            voice = pool.submit(open_voice, a.tts, a.threads, None, rec)      # 听的先好就先听着，说的随后到
             self.vad = engine.make_vad()
             self.barge_vad = engine.make_vad(0.1, 0.06, HUSH_THR)
             self.early_vad = engine.make_vad(EARLY_SILENCE) if EARLY_SILENCE < engine.MIN_SILENCE else None
             self.rec, self.voice = rec.result(), voice.result()
         self.load_s = time.perf_counter() - t
         if not a.no_aec and not a.out:
-            from aec import EchoCanceller
-            self.aec = EchoCanceller()
+            from loopback import Listener
+            self.aec = Listener()      # 回声消除；收音开着时还对照电脑正在放的声音，放视频不当成有人说话
         self.player = Player(self.voice.sr, a.out, on_played=self._played if self.aec else None, volume=self.volume)
         if not a.out:
             threading.Thread(target=self._prewarm_cache, name="tts-prewarm", daemon=True).start()
@@ -415,7 +477,7 @@ class VoiceService:
         """后台预热礼貌与思考过渡短语缓存，命中时 0ms 即时出声，不拖慢启动时间。"""
         if self.voice is None:
             return
-        for phrase in PREWARM_PHRASES:
+        for phrase in DIRECT_PHRASES if self._is_direct_mode() else PREWARM_PHRASES:
             try:
                 self._synth_piece(phrase)
             except Exception:
@@ -438,14 +500,18 @@ class VoiceService:
         self.listeners: dict[str, int] = {}  # agent → 正在等待的 listen 数
         self.speaking_agent = ""
         self.user_speaking = False
+        self.hold_until = 0.0        # 收不回来的操作正在倒数，到什么时候为止
+        self.used_at = time.monotonic()      # 上次有人用它：说话、打字、办事、回话
         self.muted = self.quiet_turn = False
         self.mic_lock = threading.Lock()
-        self.gate = attention.Gate(in_chat=attention.chat_in_front)      # 听到的话是不是对电脑说的
+        self.gate = attention.Gate(in_chat=attention.chat_in_front, own=parse_voice_volume_cmd, seen=lambda: self.seen,
+                                   talking=lambda: bool(self.speaking_agent))      # 听到的话是不是对电脑说的
         self.mode = "vad"  # vad=自动断句；ptt=按住说话
         self.ptt_buf: list[np.ndarray] | None = None
         self.interrupt = threading.Event()
         self.heard_during_say: str | None = None
         self.last_user_end = 0.0
+        self.crew: list = []      # 派出去的 agent 各在干什么
         self.turn_at = time.perf_counter()      # 他这句话说完的时刻，步骤用时从这儿算
         self.last_listen = 0.0
         self.say_text, self.say_end, self.say_start = "", 0.0, 0.0
@@ -482,6 +548,12 @@ class VoiceService:
         self.early_start = None   # 这句话（主断句还没结束的那句）在环形缓冲里的起点
         self.early_job = None     # 最近一次提前识别 {start, end, text, done}
         self.typed = ""                # 刚打进来、还没交出去的那句
+        self.writing: tuple = ("", 0.0)      # (正往哪个软件里记, 从什么时候起)
+        self.talk = asr_context.Talk()
+        self.chatting = False          # 大脑正在陪他聊，不是在办事
+        self.voices = voices.Voices(persist=realtime, pick=lambda: self.settings.get("preferences").get("download_from") or "auto",
+                                    tell=lambda t: self.say_async("CangjieVoice", t))      # 是谁在说话；没人登记就什么都不做
+        self.seen = attention.Seen()   # 眼前的窗口、标签页、按钮、写着的字：他光念一个名字时用来对，只留在内存里
         self.screen_words: tuple = ()  # 直连大脑报来的屏幕上的名字，帮识别选对字
         self.asr_errors = 0
         self.voice = None
@@ -492,6 +564,8 @@ class VoiceService:
         self.last_courtesy = 0.0
         self.last_hello = 0.0
         self.said_hello = False   # 刚收下的这句只是在试它听不听得到
+        self.sent_off = False     # 刚收下的这句是让它别吵
+        self.away_at, self.away_line = 0.0, ""      # 上次让它别吵的时刻、它回的那句
         self.housekeeper: Housekeeper | None = None
         # 本地配置中心：真实运行时用用户配置目录（AV_CONFIG_PATH / --config 可改）；测试 / --out 离线模式只在内存里，
         # 绝不读写用户真实的 %APPDATA%\AgentVoice\config.json
@@ -594,7 +668,7 @@ class VoiceService:
                     data = json.loads(p.read_text(encoding="utf-8"))
                 except Exception:
                     data = {}
-            data["volume"], data["muted"] = round(self.volume, 2), self.muted
+            data["volume"], data["muted"] = round(self.volume, 2), self.muted and not getattr(self, "rested", False)
             p.parent.mkdir(parents=True, exist_ok=True)
             tmp = p.with_suffix(".tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -666,9 +740,41 @@ class VoiceService:
     def emit(self, type_: str, **kw):
         if type_ == "user":
             self.turn_at = time.perf_counter()
+        elif type_ == "agent" and self.talk:
+            self.talk.note(str(kw.get("text") or ""), time.monotonic())
+        if type_ in ("user", "agent", "step", "ptt", "ask_name", "crew"):
+            self.used_at = time.monotonic()
         ev = {"type": type_, "t": time.time(), **kw}
         for q in list(self.subs):
             offer(q, ev)
+
+    def quiet_for(self) -> float:
+        """多久没人用了（秒）：没说话、没打字、没在办事。正在听、在想、在说、派出去的活没干完，都算有人用。"""
+        if self.user_speaking or self.speaking_agent or self.ptt_buf is not None or self.crew or self._queue_for_active_mode().qsize():
+            return 0.0
+        return time.monotonic() - self.used_at
+
+    def rest_if_idle(self) -> bool:
+        """设置里定了“多久没叫它就自己关掉收音”，到点就关。没设过就一直听着。"""
+        mins = self.settings.get("preferences").get("rest_min") or 0
+        if not mins or self.muted or self.mode != "vad" or self.quiet_for() < mins * 60:
+            return False
+        print(f"{mins} 分钟没叫它，自己关掉收音了", flush=True)
+        self.set_listening(False, rested=True)
+        self.emit_state()
+        return True
+
+    def _rest_loop(self) -> None:
+        while True:
+            time.sleep(15)
+            with contextlib.suppress(Exception):
+                self.rest_if_idle()
+
+    def tell_update(self, type_: str, **kw) -> None:
+        """新版本下好了。macOS 和 Windows 的悬浮窗自己会开小窗口问；Linux 用浏览器打开更新页。"""
+        self.emit(type_, **kw)
+        if sys.platform not in ("darwin", "win32"):
+            self.open_page("update")
 
     def subscribe(self) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=SSE_MAX)
@@ -721,12 +827,36 @@ class VoiceService:
             s = "thinking"
         else:
             s = "idle"
-        return {"brain_mode": self.settings.get("brain_mode"), "state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
+        return {"brain_mode": self.settings.get("brain_mode"), "limit": self.limit(), "state": s, "mode": self.mode, "muted": self.muted, "speaking": self.speaking_agent,
                 "listening": listening, "pending": self._queue_for_active_mode().qsize(), "full_duplex": self.full_duplex,
                 "aec": bool(self.aec), "session_id": self.history.session_id,
                 "media_duck": self.ducker.status(),
                 "tts": getattr(self.voice, "engine_name", getattr(self.a, "tts", "")),
-                "volume": round(self.volume, 2), "volume_pct": round(self.volume * 100)}
+                "volume": round(self.volume, 2), "volume_pct": round(self.volume * 100), "crew": self.crew}
+
+    def limit(self) -> str:
+        """听得见，可是还不能照着做：差在哪。都齐了是空串（“在听”和“会动手”是两回事，得让他看得出来）。"""
+        if self.mic_problem and not self.muted:
+            return self.mic_problem
+        if not self._is_direct_mode():
+            return "" if self.listeners else "听得到，还没有程序来接活"
+        if not self._direct_brain_alive() and not self.listeners.get(DIRECT_AGENT):
+            return "听得到，动手的部分没在运行"
+        at, was = getattr(self, "_limit", (-1e9, ""))
+        if time.monotonic() - at < 5.0:
+            return was
+        why = ""
+        try:
+            ep = self.settings.endpoint_for("chat")
+            if not (ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none")):
+                why = "设置文件坏了，密钥要重新填一下" if getattr(self.settings, "load_error", "") else "听得到，还没接模型：只会做简单的事"
+            elif sys.platform == "darwin" and not getattr(self.a, "no_mic", False):
+                got = first_run.permissions()
+                why = "听得到，还不能替你点和打字：差“辅助功能”" if not got.get("ax", True) else "听得到，还看不见屏幕：差“屏幕录制”" if not got.get("screen", True) else ""
+        except Exception:  # noqa: BLE001 —— 查不出来就不乱说
+            why = ""
+        self._limit = (time.monotonic(), why)
+        return why
 
     def emit_state(self):
         self.emit("state", **self.state())
@@ -770,6 +900,7 @@ class VoiceService:
                     proc.kill()
                     proc.wait()
             self._brain_process = None
+            self.crew = []      # 它派的活跟着它一起停了
         self.settings.update({"brain_mode": value})
         if value == "external":
             while True:
@@ -779,7 +910,61 @@ class VoiceService:
                     break
         self.emit_state()
 
+    def watch_brain(self) -> None:
+        """大脑自己没了（不是我关的，也不是他说了再见）：补开一个，告诉他刚才那件没办完。"""
+        died: list = []
+        while True:
+            time.sleep(1.0)
+            proc = getattr(self, "_brain_process", None)
+            if proc is None or not proc.poll():
+                continue
+            time.sleep(0.5)
+            if self._brain_process is not proc:      # 正在换模型、切模式
+                continue
+            print(f"大脑意外退出：{proc.returncode}", flush=True)
+            self._brain_process = None
+            with self.lock:
+                gone = self.listeners.get(DIRECT_AGENT, 0)
+            for _ in range(gone):      # 它留下的那次“等用户说话”会把下一句吞掉
+                self._direct_utter.put((time.time(), None))
+            self.emit_state()
+            died = [t for t in died if time.monotonic() - t < 60] + [time.monotonic()]
+            if len(died) > 3:
+                self.emit("mic_error", text="动手的部分一直起不来，把我退出再打开试试。")
+                died = []
+                continue      # 不再硬开；换了模型或模式会另开一个，照样接着看着
+            try:
+                self.set_brain_mode("direct")
+            except Exception as e:  # noqa: BLE001
+                print(f"补开大脑没成：{e!r}", flush=True)
+                continue
+            self.say_async(DIRECT_AGENT, "我刚才断了一下，没办完的那件你再说一遍。")
+
     # ---------- 麦克风 ----------
+    mic_problem = ""      # 听不见的原因；空串 = 正常
+    mic_at = 0.0          # 最近一次开麦克风或收到声音
+
+    def _mic_trouble(self, why: str) -> None:
+        if why != self.mic_problem:
+            self.mic_problem = why
+            self.emit("mic_error", text=why or "麦克风好了，说吧。")
+            self.emit_state()
+
+    def _audio_reset(self) -> None:
+        """声音设备拔了、换了：系统的设备表只在启动时读一次，得全关掉重来。"""
+        with self.mic_lock:
+            mic, self.mic_stream = getattr(self, "mic_stream", None), None
+            for s in (mic, getattr(self.player, "stream", None)):
+                with contextlib.suppress(Exception):
+                    if s is not None:
+                        s.close()
+            with contextlib.suppress(Exception):
+                sd._terminate()
+                sd._initialize()
+            if hasattr(self.player, "reopen") and not self.a.out:
+                self.player.reopen()
+        self._mic_on()
+
     def mic_loop(self):
         q: queue.Queue = queue.Queue()
         done = threading.Event()
@@ -787,10 +972,31 @@ class VoiceService:
             threading.Thread(target=wav_source, args=(self.a.wav, q, done), daemon=True).start()
         else:
             self.mic_q = q
-            self._mic_power()
+            self._mic_on()
         self.start_asr_worker()
+        quiet, wait = 0, 4.0
         while True:
-            self.process_chunk(q.get())
+            try:
+                chunk = q.get(timeout=1.0)
+            except queue.Empty:
+                if not self.a.wav and (not self.muted or self.ptt_buf is not None) and time.monotonic() - self.mic_at > wait:
+                    if not self.mic_problem:
+                        self._mic_trouble("麦克风断开了，我在等它接回来。先打字也行。")
+                    if self.player.busy(0):      # 重开要连喇叭一起关：先让它把话说完
+                        continue
+                    self._audio_reset()
+                    self.mic_at, wait = time.monotonic(), min(30.0, wait * 1.5)
+                continue
+            self.mic_at, wait = time.monotonic(), 4.0
+            quiet = 0 if chunk.any() else quiet + len(chunk)      # 没给权限时系统照样来声音，只是全是 0
+            if quiet > engine.SR * 3:
+                self._mic_trouble("麦克风一点声音都没有。看看它是不是静音了，或者系统设置里没允许我用。")
+            elif not quiet:
+                self._mic_trouble("")
+            try:
+                self.process_chunk(chunk)
+            except Exception:  # noqa: BLE001 一块没处理好，不能从此听不见
+                traceback.print_exc()
 
     # ---------- 收音开关 ----------
     def _mic_power(self) -> None:
@@ -805,6 +1011,7 @@ class VoiceService:
             if stream is not None:
                 self.mic_stream = None
                 stream.close()
+                self._hear_computer(False)
                 return
             # 必须保留引用，否则流对象被回收后麦克风会静默停止
             stream = sd.InputStream(samplerate=engine.SR, channels=1, dtype="float32", blocksize=512,
@@ -814,23 +1021,65 @@ class VoiceService:
             except Exception:
                 stream.close()
                 raise
-            self.mic_stream = stream
+            self.mic_stream, self.mic_at = stream, time.monotonic()
+            self._hear_computer(True)
 
-    def set_listening(self, on: bool) -> None:
-        """开 / 关收音。关了以后什么都听不到，也就不会接话；记住这个选择，下次打开还是这样。"""
+    def _hear_computer(self, on: bool) -> None:
+        """跟着麦克风开关：收音关了，电脑放的声音也不拿。"""
+        if hasattr(self.aec, "listen"):
+            self.aec.listen(on and self._wants_computer() and flag(os.environ.get("AV_LOOPBACK"), True))      # 设置里和环境变量，关了哪个都算关
+
+    def _wants_computer(self) -> bool:
+        """设置里的开关。没设过：Mac 上算关着（系统要问一次能不能录），别的系统算开着。"""
+        want = self.settings.get("preferences").get("ignore_playback")
+        return sys.platform != "darwin" if want is None else want
+
+    def _ask_mac_sound(self) -> None:
+        """Mac 上用户刚打开这个开关：系统这时候问他一次。答应了马上用上；没答应就跟没开一样。"""
+        import macloop
+        try:
+            macloop.ask()
+        except Exception as e:  # noqa: BLE001 问不成就当没有
+            print(f"没问成能不能录系统声音：{e!r}", flush=True)
+        finally:
+            self.asking_sound = False
+        with self.mic_lock:
+            self._hear_computer(False)
+            self._hear_computer(getattr(self, "mic_stream", None) is not None)
+
+    def _mac_sound(self) -> str:
+        """给设置页看的：Mac 上开了这个开关以后，录不录得到。别的情况是空的。"""
+        if sys.platform != "darwin" or not self._wants_computer():
+            return ""
+        import macloop
+        return "asking" if getattr(self, "asking_sound", False) else macloop.state()
+
+    def _only_computer(self, start: int, end: int) -> bool:
+        """这一段（ring 里的位置）是不是只有电脑放的声音，没有人在说话。"""
+        return hasattr(self.aec, "only_playback") and self.aec.only_playback(self.ring.total - start, self.ring.total - end)
+
+    def _mic_on(self) -> None:
+        try:
+            self._mic_power()
+        except Exception as e:  # noqa: BLE001 没有麦克风、没给权限
+            print(f"麦克风没打开：{e!r}", flush=True)
+            self._mic_trouble("麦克风没打开。看看插好没有、是不是别的软件占着，或者系统设置里没允许我用。")
+
+    def set_listening(self, on: bool, rested: bool = False) -> None:
+        """开 / 关收音。关了以后什么都听不到，也就不会接话；记住这个选择，下次打开还是这样。
+        rested：没人叫它才自己关的，不是他选的，不记：下次打开照样在听。"""
+        self.rested = rested and not on
         self._cancel_think_ack()
         if on and self.muted:
             self.gate.opened()      # 刚打开：他多半会先试一句“听得到吗”
+        if on:
+            self.used_at = time.monotonic()
         self.muted = not on
         self.voice_hot = self.user_speaking = False
         self.early_start = self.early_job = None
         if getattr(self.player, "paused", False):
             self.player.resume()
-        try:
-            self._mic_power()
-        except Exception as e:  # noqa: BLE001 没有麦克风、没给权限
-            print(f"麦克风没打开：{e!r}", flush=True)
-            self.emit("mic_error", text="麦克风没打开。看看系统设置里有没有允许我用麦克风。")
+        self._mic_on()
         self._save_volume()
 
     def process_chunk(self, chunk: np.ndarray, now: float | None = None):
@@ -893,6 +1142,9 @@ class VoiceService:
             self.vad.pop()
             early, end = self.early_job, start + len(seg)
             self.early_start = self.early_job = None
+            if self._only_computer(start, end):
+                self.emit("ignored", why="playback")
+                continue
             pre_from = max(start - pre, self.ring.oldest)
             if pre_from < start:
                 seg = np.concatenate([self.ring.read(pre_from, start), seg])
@@ -957,7 +1209,7 @@ class VoiceService:
             self.early_vad.pop()
             if self.early_start is None or self.early_start < self.ring.oldest:
                 self.early_start = start
-            if speaking or not self.asr_q.empty():
+            if speaking or not self.asr_q.empty() or self._only_computer(self.early_start, start + n):
                 self.early_job = None  # 正在播报（可能是回声）或识别忙不过来：不抢算力
                 continue
             job = {"start": self.early_start, "end": start + n, "text": None, "done": threading.Event()}
@@ -1008,15 +1260,16 @@ class VoiceService:
                 job[2]["done"].set()
                 heard = self.known_names(job[2]["text"])
                 fresh = job[2] is self.early_job and self.meaningful(heard) and not self.looks_like_noise(heard)
-                if fresh and self.selective():
+                if fresh and self.selective() and not self.taking_notes():
                     v = self.gate.judge(heard, peek=True)
-                    fresh, heard = v.ok and v.why != "hello", v.text      # 打招呼在本机就回了，不用惊动大脑
+                    fresh, heard = v.ok and v.why not in ("hello", "away") and not attention.sent_away(v.text), v.text      # 打招呼、让它别吵，在本机就回了，不用惊动大脑
                     if fresh:                    # 是对电脑说的，大脑这才开始准备
                         if not self.gate.engaged():
                             self.emit("hear", stage="speech")
                         self.emit("hear", stage="pause")
                 if fresh and self._direct_routing_active():
                     self.emit("hear", stage="guess", text=heard)      # 多半就是这句了：大脑可以先算着
+                self.voices.ahead(job[1], job[2]["text"], fresh, self.gate)      # 趁还没断句，先听是谁说的
         else:
             early = job[4] if len(job) > 4 else None
             ready = early["text"] if early is not None and early["done"].is_set() else None
@@ -1025,11 +1278,10 @@ class VoiceService:
     def known_names(self, text: str) -> str:
         """登记过、学到过的名字：听错的写法换回来，字不一样但读音对得上的也换。"""
         words = self.settings.get("hotwords")
-        if not text or not (words or self.screen_words):
+        if not text or not words:
             return text or ""
-        text = names.apply(settings_store.apply_hotwords(text, words), words, names.pinyin(), names.common_word)
-        seen = {w: w for w in self.screen_words if re.fullmatch(r"[\u4e00-\u9fff]{3,12}", w)}      # 屏幕上的名字：每个音都一样才换
-        return names.apply(text, seen, names.pinyin(), names.common_word, least=1.0)
+        # 屏幕上的名字不在这里换：到了这一步只剩文字，不知道哪个字没听准。识别器那边看着把握换过了（asr_context.settle）
+        return names.apply(settings_store.apply_hotwords(text, words), words, names.pinyin(), names.common_word)
 
     def learn_name(self, v: dict) -> dict:
         """大脑学到一个名字：{"heard": 听成的, "word": 正确的}；{"forget": 名字} 是忘掉。存进配置的 hotwords，设置页看得到。"""
@@ -1050,9 +1302,13 @@ class VoiceService:
         return {"ok": True, "words": new, "changed": new != words}
 
     def recognize(self, samples: np.ndarray) -> str:
-        """识别一段声音；用户登记的热词和屏幕上的名字一起交给识别器参考。"""
+        """识别一段声音；用户登记的热词、刚聊过的词和屏幕上的名字一起交给识别器参考。"""
         if hasattr(self.rec, "set_words"):
-            self.rec.set_words((*(self.settings.get("hotwords") or {}).values(), *self.screen_words))
+            said = self.talk.words(time.monotonic()) if self.talk else ()
+            own = tuple((self.settings.get("hotwords") or {}).values())
+            self.rec.set_words((*own, *said, *self.screen_words), own=own)
+            if hasattr(self.rec, "set_more"):
+                self.rec.set_more(wordbook.words(self.settings.get("word_packs")), wordbook.command)
         return engine.transcribe(self.rec, samples)
 
     def handle_probe(self, samples: np.ndarray, say_start: float):
@@ -1167,25 +1423,30 @@ class VoiceService:
             pub["preferences"]["media_duck_level"] = duck.get("level")
         if pub["preferences"].get("history_keep_days") is None and self.housekeeper is not None:
             pub["preferences"]["history_keep_days"] = self.housekeeper.history_keep_days
+        pub["preferences"]["ignore_playback"] = self._wants_computer()
         ep = self.smart_ack.endpoint() or settings_store.resolve_chat_endpoint(
             self.settings, env={}, opencode_cfg=False)
+        found = agents.installed()
         return {
             "settings": pub,
             "presets": copy.deepcopy(settings_store.PROVIDER_PRESETS),
             "wire_formats": list(settings_store.WIRE_FORMATS),
+            "word_packs": wordbook.listed(),
             "config_path": str(self.settings.path) if self.settings.path else "",
             "persist": self.settings.persist,
             "load_error": self.settings.load_error,
+            "agents": [{"name": k.name, "good": k.good, "here": k.id in found} for k in agents.KINDS],
             "status": {**self.state(), "chat_endpoint": settings_store.public_endpoint(ep),
                        "smart_ack": {"ai_available": self.smart_ack.ai_available(),
                                      "last_phrase": self.smart_ack.last_phrase,
                                      "last_source": self.smart_ack.last_source, "stats": dict(self.smart_ack.stats)},
-                       "port": self.port},
+                       "mac_sound": self._mac_sound(), "port": self.port},
         }
 
     def apply_settings(self, patch: dict) -> dict:
         """POST /api/settings：校验落盘后热更新运行状态（拟人承接每次读取最新配置，无需额外处理）。"""
         before = [self.settings.get(k) for k in settings_store.ENDPOINT_SECTIONS]
+        wanted = self._wants_computer()
         self.settings.update(patch)
         if before != [self.settings.get(k) for k in settings_store.ENDPOINT_SECTIONS]:
             self.restart_brain()
@@ -1197,6 +1458,12 @@ class VoiceService:
             duck = self._duck_patch(prefs)
             if duck:
                 self.ducker.configure(duck)
+        if "ignore_playback" in prefs_patch:
+            with self.mic_lock:
+                self._hear_computer(getattr(self, "mic_stream", None) is not None)
+            if sys.platform == "darwin" and self._wants_computer() and not wanted and not getattr(self, "asking_sound", False):
+                self.asking_sound = True
+                threading.Thread(target=self._ask_mac_sound, name="ask-mac-sound", daemon=True).start()
         if "history_keep_days" in prefs_patch and prefs.get("history_keep_days") is not None \
                 and self.housekeeper is not None:
             self.housekeeper.history_keep_days = int(prefs["history_keep_days"])
@@ -1256,13 +1523,16 @@ class VoiceService:
         return out
 
     def open_settings(self) -> str:
-        url = f"http://127.0.0.1:{self.port}/settings"
+        return self.open_page("settings")
+
+    def open_page(self, name: str) -> str:
+        url = f"http://127.0.0.1:{self.port}/{name}"
 
         def _open():
             try:
                 webbrowser.open(url, new=2)
             except Exception as e:  # noqa: BLE001
-                print(f"打开配置页失败：{type(e).__name__}", flush=True)
+                print(f"打开网页失败：{type(e).__name__}", flush=True)
 
         threading.Thread(target=_open, name="open-settings", daemon=True).start()
         return url
@@ -1287,16 +1557,57 @@ class VoiceService:
 
     def for_me(self, text: str) -> str:
         """是对电脑说的就返回要办的话（去掉开头叫它的名字），不是就返回空串：不显示、不记录、不交给大脑。"""
+        self.sent_off = False
         if not self.selective():
+            self.sent_off = self._sends_off(text) and self.gate.meant()
+            return text
+        if self.taking_notes():
+            self.said_hello = False
+            self.writing = (self.writing[0], time.monotonic())
+            self.gate.took(text)
+            self.quiet_turn = False
             return text
         v = self.gate.judge(text)
+        if not v.ok and spell_word.about_words(text, self.settings.get("hotwords")):      # “记住，图鸭是图画的图、鸭子的鸭”“忘掉图鸭”
+            v = attention.Verdict(True, "words", text)
         if not v.ok:
             self.emit("ignored", why=v.why)      # 只说有一句没理，不带内容
             return ""
         self.said_hello = v.why == "hello"
+        self.sent_off = v.why == "away" or v.why == "called" and attention.sent_away(v.text)
         self.gate.took(v.text, v.sure or v.why == "hello")
-        self.quiet_turn = not v.sure      # 没把握：悬浮窗先别出来，真动手了再说
+        self.gate.half = self.gate.half or (text if spell_word.half(text) else "")      # 还差一个字没说，下半句也收
+        self.quiet_turn = not v.sure and v.why != "answer"      # 没把握：悬浮窗先别出来，真动手了再说
         return v.text
+
+    def _sends_off(self, text: str) -> bool:
+        """这句是让它别吵，不是说给外部 agent 的，也不是正要写下来的内容。"""
+        return attention.sent_away(text) and (self._direct_routing_active() or not self._active_listener()) and not self.taking_notes() and not self.gate.wants_words()
+
+    def be_quiet(self, text: str, **seen) -> None:
+        """“跟你没关系”“你别吵”：马上住嘴，回一句暖的，然后真的安静。收音不关；一分钟里又说，就一个字也不回。"""
+        self.trigger_interrupt(text, grace=0.0)
+        self.interrupt_deadline = 0.0      # 刚打断的那句不用再等他说什么了
+        self.words_n += 1                  # 正要开口的那句也作废
+        self.gate.leave()
+        again, self.away_at = time.time() - self.away_at < 60, time.time()
+        self.emit("user", text=text, queued=False, **seen)
+        self.history.add("user", text, agent="CangjieVoice")
+        self.emit_state()
+        if not again and self.voice is not None and self.player is not None:
+            threading.Thread(target=self._warm_word, args=(text, (self.words_n, self.muted)), name="warm-word", daemon=True).start()
+
+    def _warm_word(self, text: str, then: tuple) -> None:
+        line, _ = self.smart_ack.away(text, known=lambda: longterm.Memory().lines(kind="me") if self.settings.persist else "")
+        if then != (self.words_n, self.muted) or self.user_speaking or self.speaking_agent:      # 想的工夫他又说话了：那就不说了
+            return
+        self.away_line = line
+        self.say_async("CangjieVoice", line)
+
+    def taking_notes(self) -> bool:
+        """他开着记事本在记东西：最前面还是那个软件，说的就是要写进去的。"""
+        app, at = self.writing
+        return bool(app) and time.monotonic() - at < dictation.IDLE_S and attention.front_process() == app
 
     def trigger_interrupt(self, probe: str = "", grace: float = INTERRUPT_GRACE):
         """立即停播并开一个归属窗口：grace 秒内落地的用户整句都交给被打断的 agent。"""
@@ -1319,6 +1630,17 @@ class VoiceService:
         if self.interrupt_agent and time.time() < self.interrupt_deadline:
             return self.interrupt_agent
         return ""
+
+    def stops_hold(self, text: str) -> bool:
+        """倒数的时候喊停：不管是不是像回声、是不是在跟电脑说话，先停下来再说。"""
+        if time.monotonic() >= self.hold_until or len(re.sub(r"\W", "", text)) > 12 or not HOLD_STOP.match(text.strip()):
+            return False
+        self.hold_until = 0.0
+        self.trigger_interrupt(text, grace=0.0)
+        self.emit("user", text=text, queued=False)
+        self.emit("halt")
+        self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (self.last_agent or "agent"))
+        return True
 
     def quick_stop_hit(self, text: str) -> bool:
         """快词，并且不是 agent 自己正在说的词的回声（agent 的话里含这个词时不走快通道）。"""
@@ -1343,7 +1665,9 @@ class VoiceService:
             self.settings.reload()
         text = self.recognize(seg) if ready is None else ready
         text = self.known_names(text)
-        if not text or re.fullmatch(r"[\W_]*", text):
+        if not text or re.fullmatch(r"[\W_]*", text) or self.voices.taking(seg, text):      # 正在登记声音：念的不是吩咐
+            return
+        if self.stops_hold(text):
             return
         quick = self.quick_stop_hit(text)  # 快词，且不是 agent 自己话里的词（否则可能是回声）
         if self.speaking_agent and quick and not self.interrupt.is_set():
@@ -1358,20 +1682,34 @@ class VoiceService:
         near_say = self.speaking_agent or time.time() - self.say_end < 1.5
         if near_say and not (quick or owner) and not self.meaningful(text):
             return  # agent 说话时冒出的单字/单词，多半是残留回声或杂音
-        if near_say and not quick and self.is_echo(text):
-            self.emit("echo", text=text)  # 识别结果几乎都是 agent 自己刚说的话：残留回声，丢弃
+        mine, text = text, text if quick else self.without_echo(text)
+        if not text or near_say and not quick and self.is_echo(text):
+            self.emit("echo", text=mine)  # 识别结果几乎都是 agent 自己刚说的话：残留回声，丢弃
             return
         if self.speaking_agent and not self.interrupt.is_set():
             self.trigger_interrupt(text)      # 前面没赶上停（短、或被回声盖住），现在听懂了他在说话：马上停
             owner = self.interrupt_owner()
+        self.sent_off = False
         if sure:
-            self.quiet_turn = False
+            self.quiet_turn, self.sent_off = False, self._sends_off(text)
             self.gate.took(text)
         elif not (quick and owner):
+            if not self.voices.allows(seg, text, self.gate, ready, self.taking_notes() or not self.selective()):
+                self.emit("ignored", why="voice")      # 听得出不是该听的人
+                return
             text = self.for_me(text)
             if not text:
                 return
-        if attention.wants_quiet(text):      # “别听了”“把收音关掉”：马上关，不用回话
+        if self.sent_off:
+            self.be_quiet(text, asr_ms=asr_ms, rms=rms)
+            return
+        known = self.voices.hello(seg, text)      # “记住我的声音，我是小王”
+        if known:
+            self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
+            self.history.add("user", text, agent="CangjieVoice", asr_ms=asr_ms)
+            self.say_async("CangjieVoice", known)
+            return
+        if attention.wants_quiet(text) or attention.wants_quiet(mine):      # “别听了”“电脑，你先休息吧”（名字在 mine 里）“把收音关掉”：马上关，不用回话
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=False)
             self.set_listening(False)
             self.emit_state()
@@ -1441,6 +1779,11 @@ class VoiceService:
         if not text:
             return {"ok": False, "error": "text 不能为空"}
         self.quiet_turn = False
+        if self.talk:
+            self.talk.note(text, time.monotonic())
+        if self._sends_off(text):
+            self.be_quiet(text, asr_ms=0, rms=0.0, source="text")
+            return {"ok": True, "queued": False, "interrupted": True}
         self.typed = text      # 打出来的字是准的：大脑拿它对照刚才听错的那句
         self.gate.took(text)
         if interrupt and self.speaking_agent:
@@ -1510,6 +1853,21 @@ class VoiceService:
         hits = sum(t[i:i + 2] in grams for i in range(len(t) - 1))
         return len(t) < 2 or hits / max(len(t) - 1, 1) >= 0.6
 
+    def without_echo(self, text: str) -> str:
+        """它自己刚说的话又被话筒收了回来，后面还接着用户的话：去掉前面那句。整句都是它自己说的，返回空串。
+        真实出过的错：它说“有什么需要帮忙的吗？”，记下来的是用户在说“有什么需要帮忙的吗？ 你为什么要输入两次？”。"""
+        if time.time() - self.say_end > ECHO_TAIL_S and not self.speaking_agent:
+            return text
+        norm = lambda t: re.sub(r"[\W_]", "", t).lower()
+        said, rest = norm(self.say_text), text
+        while said:
+            m = re.match(r"[^。！？!?；;，,]*[。！？!?；;，,]*\s*", rest)
+            head = norm(m.group(0)) if m else ""
+            if len(head) < 5 or head not in said:
+                break
+            rest = rest[m.end():]
+        return rest if norm(rest) or rest == text else ""
+
     # ---------- 对 agent 的接口 ----------
     def listen(self, agent: str, timeout: float) -> str | None:
         with self.lock:
@@ -1544,15 +1902,15 @@ class VoiceService:
                     q.put((ts2, text2))
                     break
             # 只说了半句（停顿 0.3 秒就会断句）：等一等下半句再交付；用户还在说就继续等，最多多等 6 秒
-            wait_until = min(deadline, time.time() + UNFINISHED_WAIT_S)
+            wait_until = min(deadline, time.time() + unfinished_wait(parts[-1]))
             hard_stop = min(deadline, time.time() + 6.0)
-            while looks_unfinished(parts[-1]):
+            while looks_unfinished(parts[-1]) or spell_word.half(" ".join(parts)):
                 now = time.time()
                 if now >= hard_stop or (now >= wait_until and not getattr(self, "user_speaking", False)):
                     break
                 try:
                     parts.append(q.get(timeout=0.1)[1] or "")
-                    wait_until = min(deadline, time.time() + UNFINISHED_WAIT_S)
+                    wait_until = min(deadline, time.time() + unfinished_wait(parts[-1]))
                 except queue.Empty:
                     continue
             text = " ".join(parts)
@@ -1623,6 +1981,8 @@ class VoiceService:
         raw = text
         text = self.speakable(text)
         pieces = split_speech(text)
+        if hasattr(self.voice, "ready"):      # 刚打开，嗓子还在载入：先等它，别占着“正在说”
+            self.voice.ready()
         with self.say_lock:
             if not self._yield_to_user(raw):      # 他又说了新的：这句不念了，窗口和记录里还看得到
                 self.emit("agent", agent=agent, text=text)
@@ -1689,7 +2049,16 @@ class VoiceService:
                     first = False
                     self.player.push(x)
                     self.played_s += len(x) / self.voice.sr
+                again = False
                 while self.player.busy(0) and not self.interrupt.is_set() and not self.a.out:
+                    if getattr(self.player, "stuck", bool)():
+                        if again:      # 重开了还是没人来取：这句只看字
+                            self.player.stop()
+                            break
+                        again = True
+                        self._audio_reset()
+                        if getattr(self.player, "mute_only", False):
+                            self.emit("mic_error", text="没有能出声的设备了，先看字。接上音箱或耳机，再把我退出重开。")
                     time.sleep(0.03)
             finally:
                 if self.interrupt.is_set():
@@ -1697,7 +2066,8 @@ class VoiceService:
                 self.ducker.release("agent_say")
                 self.speaking_agent = ""
                 self.say_end = time.time()
-                self.gate.replied(raw)
+                if self.say_start >= self.away_at and raw != self.away_line:      # 他让它别吵：被打断的那句、回他的那句，都不开“接着说”的口子
+                    self.gate.replied(raw, chat=self.chatting)
                 self._said_end = text.strip()[-1:] or " "
                 self.emit_state()
                 prod.join(timeout=0.5)
@@ -1767,12 +2137,22 @@ class VoiceService:
         if action == "learn":
             return self.learn_name(value if isinstance(value, dict) else {})
         if action == "ask_name":      # 名字没听准：让悬浮窗把打字框打开，等他写
-            self.emit("ask_name", heard=str(value or "")[:names.MAX_WORD])
+            v = value if isinstance(value, dict) else {"heard": value}
+            self.emit("ask_name", heard=str(v.get("heard") or "")[:names.MAX_WORD], **({"draft": str(v["draft"] or "")[:names.MAX_WORD]} if "draft" in v else {}))
+            return {"ok": True}
+        if action == "writing":      # 记事本开着，大脑在替他记：说的都算数
+            self.writing = (str(value or "")[:80], time.monotonic())
+            return {"ok": True}
+        if action == "chat":      # 接下来说的是聊天还是办事：聊天里的反问，不能让旁边随便一句话都成了回答
+            self.chatting = value is True
             return {"ok": True}
         if action == "words":  # 直连大脑在前台窗口变化时报来：屏幕上的名字（只留在内存里）
             words = value if isinstance(value, list) else []
             self.screen_words = tuple(w.strip() for w in words[:200] if isinstance(w, str) and 2 <= len(w.strip()) <= 40)
             return {"ok": True, "words": len(self.screen_words)}
+        if action == "seen":
+            self.seen = attention.Seen(value, words=lambda: self.screen_words)
+            return {"ok": True}
         if action == "mute":
             self.set_listening(False)
         elif action == "unmute":
@@ -1780,7 +2160,13 @@ class VoiceService:
         elif action == "toggle_listen":
             self.set_listening(self.muted)
         elif action == "stop":
+            talking = bool(self.speaking_agent)
+            doing = self._is_direct_mode() and self._direct_brain_alive() and not self.listeners.get(DIRECT_AGENT)
+            waiting = self._queue_for_active_mode().qsize()
             self.trigger_interrupt("", grace=0.0)  # 按钮急停：不等用户接着说话
+            self.emit("halt")                      # 正在动手的也停
+            self.emit_state()
+            return {**self.state(), "ok": True, "stopped": {"talking": talking, "doing": doing, "waiting": waiting}}
         elif action == "mode":
             self.mode = "ptt" if value == "ptt" else "vad"
         elif action == "media_duck":
@@ -1795,8 +2181,9 @@ class VoiceService:
             if self.speaking_agent:  # 按下说话即打断
                 self.trigger_interrupt("ptt")
             self.ptt_buf = []
-            with contextlib.suppress(Exception):      # 收音关着也能按住说一句；松开又关上
-                self._mic_power()
+            self._mic_on()      # 收音关着也能按住说一句；松开又关上
+            if getattr(self, "mic_stream", None) is None and getattr(self, "mic_q", None) is not None:
+                self.emit("mic_error", text=self.mic_problem)
             self.ducker.acquire("ptt")
             self.emit("ptt", down=True)
         elif action == "ptt_up":
@@ -1834,15 +2221,47 @@ class VoiceService:
             self.set_volume(0.0 if self.volume > 0 else (self._last_nonzero_volume or 1.0))
         elif action == "new_session":
             sid = self.history.new_session()
+            self.talk.clear()
             return {**self.state(), "ok": True, "session_id": sid}
         elif action == "clear_history":
             n = self.history.clear_memory()
+            self.talk.clear()
             return {**self.state(), "ok": True, "cleared": n}
         elif action == "step":      # 直连大脑每做一步报一声，悬浮窗显示做到哪了、花了几秒
             v = value if isinstance(value, dict) else {}
             text = str(v.get("text") or "").strip()[:24]
             if text:
                 self.emit("step", text=text, live=bool(v.get("live")), s=round(max(0.0, time.perf_counter() - self.turn_at), 1))
+            return {"ok": True}
+        elif action == "crew":      # 派出去的 agent 各在干什么；空的就是都干完了
+            jobs = [j for j in value[:6] if isinstance(j, dict)] if isinstance(value, list) else []
+            now = time.time()
+            self.crew = [{**{k: str(j.get(k) or "")[:24] for k in ("id", "who", "name", "state", "doing")}, "since": now - float(j.get("s") or 0)} for j in jobs]
+            self.emit("crew", jobs=self.crew)
+            return {"ok": True}
+        elif action == "crew_stop":      # 悬浮窗上点了派出去那一行的 ×
+            self.emit("crew_stop", id=str(value or "")[:24])
+            return {"ok": True}
+        elif action == "plan":      # 动手之前：准备做什么、会不会切窗口或改眼前的文档
+            v = value if isinstance(value, dict) else {}
+            text = str(v.get("text") or "").strip()[:28]
+            if text:
+                self.emit("plan", text=text, effect=str(v.get("effect") or "")[:16])
+            return {"ok": True}
+        elif action == "outcome":      # 这件事收在哪一种；要他选的，把候选也带上
+            v = value if isinstance(value, dict) else {}
+            if v.get("kind") in ("done", "part", "stopped", "yours", "failed", "ask"):
+                picks = [{k: str(c[k])[:200 if k == "say" else 16] for k in ("label", "say", "do") if c.get(k)} for c in (v.get("choices") or [])[:4] if isinstance(c, dict)]
+                self.emit("outcome", kind=v["kind"], note=str(v.get("note") or "")[:120], choices=picks)
+            return {"ok": True}
+        elif action == "hold":      # 收不回来的操作要做了：悬浮窗倒数，能点停；秒数为 0 表示倒数完了
+            v = value if isinstance(value, dict) else {}
+            try:
+                secs = min(10.0, max(0.0, float(v.get("s") or 0)))
+            except (TypeError, ValueError):
+                secs = 0.0
+            self.hold_until = time.monotonic() + secs + 5.0 if secs > 0 else 0.0      # 倒数完可能还在等核对
+            self.emit("hold", text=str(v.get("text") or "").strip()[:24], s=secs)
             return {"ok": True}
         elif action == "quit":      # 用户说“把你自己关掉”：让悬浮窗自己关，它关的时候会把服务一起停掉
             self.emit("quit")
@@ -1930,6 +2349,8 @@ def make_handler(svc: VoiceService):
                 return self._json({"error": "forbidden"}, 403)
             if path == "/api/settings":
                 return self._json(svc.settings_payload())
+            if path == "/api/settings/usage":
+                return self._json(usage.view(prices=svc.settings.get("preferences").get("token_prices")))
             return self._json({"error": "not found"}, 404)
 
         def _settings_post(self, path: str, body: dict):
@@ -1939,6 +2360,13 @@ def make_handler(svc: VoiceService):
                 if path == "/api/settings":
                     patch = body.get("settings") if isinstance(body.get("settings"), dict) else body
                     return self._json({"ok": True, **svc.apply_settings(patch)})
+                if path == "/api/settings/usage":
+                    if body.get("action") != "clear":
+                        return self._json({"ok": False, "error": "unknown action"}, 400)
+                    usage.clear()
+                    return self._json({"ok": True, **usage.view(prices=svc.settings.get("preferences").get("token_prices"))})
+                if path == "/api/settings/words":      # 一次加一批词：只算出收哪些、不收哪些，点保存才存
+                    return self._json({"ok": True, **wordbook.take(str(body.get("text") or "")[:400000], settings_store._validate_hotwords(body.get("words") or {}))})
                 if path == "/api/settings/test":
                     return self._json(svc.test_settings_connection(body))
                 if path == "/api/settings/models":
@@ -2011,15 +2439,22 @@ def make_handler(svc: VoiceService):
             if path == "/api/update":
                 return self._json(svc.updater.status() if getattr(svc, "updater", None) else {"can": False})
             if path in ("/welcome", "/welcome.html"):
+                first_run.FLOW.trying = False      # 重新打开：从头来，不接着上回试到一半的
                 return self._ui("welcome.html")
             if not self._settings_allowed():
                 return self._json({"error": "forbidden"}, 403)
             if path == "/api/setup":
                 return self._json(first_run.status(svc.settings, getattr(svc, "models", None)))
+            if path == "/api/setup/window":
+                return self._json(first_run.FLOW.window(svc.settings, getattr(svc, "models", None)))
             if getattr(svc, "starting", False) and path not in ("/state", "/events"):
                 return self._json({"error": "语音模型还没下好"}, 503)
             if path.startswith("/api/settings"):
                 return self._settings_get(path)
+            if path == "/api/memory":
+                return self._json({"items": longterm.Memory().facts})
+            if path == "/api/voices":
+                return self._json(svc.voices.status())
             if path == "/health":
                 return self._json({"ok": True, "load_s": round(svc.load_s, 1)})
             if path == "/state":
@@ -2065,7 +2500,7 @@ def make_handler(svc: VoiceService):
             if path == "/api/setup":
                 if body.get("action") == "finish" and not getattr(svc, "starting", False):      # 引导页上点了“开始用”
                     was = svc.muted
-                    first_run.going(False)
+                    first_run.FLOW.finish()
                     svc.control("unmute")
                     svc.emit("guide_done")
                     if was and svc.voice is not None and svc.player is not None:
@@ -2079,13 +2514,18 @@ def make_handler(svc: VoiceService):
                 return self._json(r)
             if getattr(svc, "starting", False):
                 return self._json({"error": "语音模型还没下好"}, 503)
+            if path == "/api/memory":
+                r = change_memory(longterm.Memory(), body)
+                return self._json(r, 200 if r["ok"] else 400)
+            if path == "/api/voices":
+                return self._json(svc.voices.act(body))
             if path == "/api/update":
                 up, what = getattr(svc, "updater", None), body.get("action")
                 if up is None or what not in ("check", "install"):
                     return self._json({"ok": False, "error": "现在不能更新"}, 400)
                 if what == "install":
                     return self._json(up.install())
-                threading.Thread(target=up.check, name="update-check", daemon=True).start()
+                threading.Thread(target=up.check, kwargs={"tell": False}, name="update-check", daemon=True).start()
                 return self._json({"ok": True})
             agent = str(body.get("agent") or "agent")[:40]
             timeout = float(body.get("timeout") or 100)
@@ -2109,7 +2549,7 @@ def make_handler(svc: VoiceService):
             if path == "/listen":
                 text = svc.listen(agent, timeout)
                 typed, svc.typed = svc.typed, ""
-                return self._json({"text": text, "typed": bool(text) and text.strip() == typed})
+                return self._json({"text": text, "typed": bool(text) and text.strip() == typed, "sure": not svc.quiet_turn})
             if path == "/reply":
                 svc.wait_async_idle()
                 r = svc.say(agent, str(body.get("text", "")))
@@ -2161,12 +2601,20 @@ def utf8_stdio():
                 pass
 
 
+class LocalServer(ThreadingHTTPServer):
+    def server_bind(self):
+        """标准库在这里会去查“127.0.0.1 叫什么名字”，有的电脑上一查就是几秒；用不着，跳过。"""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
+    certs.use_system()
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--tts", default=engine.default_tts(), choices=["auto"] + engine.TTS_NAMES)
     ap.add_argument("--speed", type=float, default=1.15)
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--threads", type=int, default=engine.threads())
     ap.add_argument("--mic", type=int, default=None)
     ap.add_argument("--barge-in", action="store_true", help="关闭回声消除时仍允许打断（戴耳机时用）")
     ap.add_argument("--log", default="", help="把输出写到文件（无控制台启动时用）")
@@ -2185,45 +2633,56 @@ def main():
         sys.stdout = sys.stderr = f
         faulthandler.enable(f)
     if not (a.wav or a.out):
+        usage.start()
         if first_run.wait_for_models(a.port, VoiceService._make_settings(a, True),
-                                     lambda store, models: make_handler(Starting(a.port, store, models)), ThreadingHTTPServer):
+                                     lambda store, models: make_handler(Starting(a.port, store, models)), LocalServer):
             if os.name == "posix":      # 有些东西启动时就按“有哪些模型”定下来了：下好以后从头来一遍（还是这个进程号）
+                usage.stop()
                 os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
             elif not any(x.startswith("--tts") for x in sys.argv):
                 a.tts = engine.default_tts()
-    svc = VoiceService(a)
-    keep_days = svc.settings.get("preferences").get("history_keep_days")
-    svc.housekeeper = Housekeeper(history_dir=svc.history.dir if svc.history.persist else None, log_path=log_path,
-                                  history_keep_days=keep_days)
-    svc.housekeeper.start()
-    if svc.settings.get("brain_mode") == "direct":
-        try:
-            svc.set_brain_mode("direct")
-        except Exception as e:
-            print(f"启动极速直连模式失败（不影响语音服务）：{e!r}", flush=True)
-    if not svc.muted:
-        svc.gate.opened()
-    import updates
-    svc.updater = updates.Updater(svc.emit)
-    threading.Thread(target=svc.updater.watch, name="update-watch", daemon=True).start()
-    threading.Thread(target=svc.mic_loop, daemon=True).start()
-    class Server(ThreadingHTTPServer):
+    class Server(LocalServer):
+        allow_reuse_address = os.name != "nt"      # Windows 上开着它，两份能占同一个端口
+        request_queue_size = 32                    # 载入模型的工夫里来的都先排着
+
         def handle_error(self, request, client_address):
             if isinstance(sys.exc_info()[1], ConnectionError):
                 return  # 客户端断开（悬浮窗重连、agent 被中断）属正常，不刷日志
             super().handle_error(request, client_address)
 
-    srv = Server(("127.0.0.1", a.port), make_handler(svc))
+    try:      # 先占住门再载入模型、开大脑：晚来的那一份到这里就该走
+        srv = Server(("127.0.0.1", a.port), BaseHTTPRequestHandler)
+    except OSError as e:
+        sys.exit(f"端口 {a.port} 被占着，这一份不开了：{e}")
+    a.brain = True
+    svc = VoiceService(a)
+    keep_days = svc.settings.get("preferences").get("history_keep_days")
+    svc.housekeeper = Housekeeper(history_dir=svc.history.dir if svc.history.persist else None, log_path=log_path,
+                                  history_keep_days=keep_days)
+    svc.housekeeper.start()
+    if not svc.muted:
+        svc.gate.opened()
+    import updates
+    svc.updater = updates.Updater(svc.tell_update, mode=lambda: svc.settings.get("preferences").get("update_mode") or "ask", quiet_for=svc.quiet_for,
+                                  pick=lambda: svc.settings.get("preferences").get("download_from") or "auto")
+    threading.Thread(target=svc.updater.watch, name="update-watch", daemon=True).start()
+    threading.Thread(target=svc.mic_loop, daemon=True).start()
+    threading.Thread(target=svc.watch_brain, name="brain-watch", daemon=True).start()
+    threading.Thread(target=svc._rest_loop, name="rest", daemon=True).start()
+    warmcopy.start(svc.quiet_for)
+    srv.RequestHandlerClass = make_handler(svc)
     srv.daemon_threads = True
     print(f"CangjieVoice 就绪 http://127.0.0.1:{a.port}（模型加载 {svc.load_s:.1f}s）", flush=True)
     print(f"对话记录：{svc.history.file_path('md') or '只留在内存（--no-history）'}", flush=True)
     print(f"配置后台：http://127.0.0.1:{a.port}/settings（配置文件 {svc.settings.path or '仅内存'}）", flush=True)
+    first_run.greet(a.port, svc.settings)
+    threading.Thread(target=first_run.FLOW.resume, name="setup-resume", daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        proc = getattr(svc, "_brain_process", None)
+        proc, svc._brain_process = getattr(svc, "_brain_process", None), None      # 是我关的，别又补开一个
         if proc is not None and proc.poll() is None:
             proc.terminate()
             try:

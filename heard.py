@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Callable, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 NEAR = 0.8                 # 近音音节的得分（完全同音为 1）
-MAX_WORD, MAX_KEEP = 24, 200
+MAX_WORD, MAX_KEEP = 24, 500      # 再多，正常话被改错的就明显多了（4.7 万句里 500 个词改错 14 句，1000 个改错 34 句）
 TOKEN = re.compile(r"[\u4e00-\u9fff]|[a-z]+|[0-9]", re.I)
 _HAN = re.compile(r"[\u4e00-\u9fff]")
 
@@ -27,6 +28,7 @@ SPELL = {"a": "ei|ai|a", "b": "bi", "c": "xi|sei", "d": "di", "e": "yi", "f": "(
 ACCENT: Set[FrozenSet[str]] = set()      # 这个用户分不开的声母 / 韵母，如 {f, h}
 
 
+@lru_cache(maxsize=4096)
 def fold(s: str) -> str:
     """折叠常见混淆：平翘舌 zh/z ch/c sh/s，n/l 声母，前后鼻音。"""
     s = re.sub(r"^([zcs])h", r"\1", s)
@@ -210,13 +212,35 @@ def merge(words: Mapping[str, str], wrong: str, right: str, common: Callable[[st
     return out
 
 
+_SMALL = frozenset("的了是在有我你他她它就都也很不没把被和跟对给上下要会能去来个这那说到从一让向还又再用")
+
+
+def _ordinary(text: str, a: int, b: int, common: Callable[[str], bool]) -> bool:
+    """这一段本来就是通顺的话，只是碰巧跟名字同音：“吸引｜了公众｜的注意”（乐宫钟）、“澳大｜利亚是｜大洋洲”（利亚斯）。登记的名字越多越容易碰上。"""
+    if not all("\u4e00" <= c <= "\u9fff" for c in text[a:b]):
+        return False
+    for i in range(max(0, a - 3), b):      # 把一个三四个字的词切开了
+        for size in (3, 4):
+            w = text[i:i + size]
+            if (i < a < i + size or i < b < i + size) and len(w) == size and _HAN.match(w) and common(w):
+                return True
+    fits = {0: (False, False)}      # 读到第几个字，都是普通词和虚字：(有没有普通词, 有没有虚字)。只有词没有虚字的不算：“质朴｜轻言”
+    for j in range(1, b - a + 1):
+        ok = [(fits[j - 1][0], True)] if j - 1 in fits and text[a + j - 1] in _SMALL else []
+        ok += [(True, fits[j - n][1]) for n in (2, 3, 4) if j - n in fits and common(text[a + j - n:a + j])]
+        if ok:
+            fits[j] = max(ok, key=sum)
+    return all(fits.get(b - a, (False,)))
+
+
 def apply(text: str, words: Mapping[str, str], table: Mapping[str, str], common: Callable[[str], bool] = lambda w: False, least: float = 0.9) -> str:
     """记住的名字又被听成了别的同音字：换回来。至少三个音节、每个音都对得上才换，本来就是个普通词的不换。"""
     if not words or not text or not table:
         return text
     low, toks = text.lower(), tokens(text, table)
+    begins: Dict[str, bool] = {}      # 这个音在这句里有没有：登记了上千个词时，先靠它筛掉绝大多数
     for right, shapes in _shapes(words, table):
-        if right.lower() in low:
+        if not any(begins[x] if x in begins else begins.setdefault(x, any(same(t[0], x) for t in toks)) for x in (s[0][0] for s in shapes)) or right.lower() in low:
             continue
         hit = None
         for shape in shapes:
@@ -228,12 +252,13 @@ def apply(text: str, words: Mapping[str, str], table: Mapping[str, str], common:
                     continue
                 got = [same(a[0], b[0]) if not (a[0].isdigit() or b[0].isdigit()) else float(a[0] == b[0]) for a, b in zip(toks[i:i + n], shape)]
                 span = text[toks[i][1]:toks[i + n - 1][2]]
-                if all(got) and sum(got) / n >= least and not re.search(r"[，,。；;！？!?]", span) and not common(span):
+                if all(got) and sum(got) / n >= least and not re.search(r"[，,。；;！？!?]", span) and not common(span) and not _ordinary(text, toks[i][1], toks[i + n - 1][2], common):
                     hit = (toks[i][1], toks[i + n - 1][2])
                     break
         if hit:
             text = text[:hit[0]] + right + text[hit[1]:]
             low, toks = text.lower(), tokens(text, table)
+            begins.clear()
     return text
 
 
@@ -269,23 +294,30 @@ def note(words: Mapping[str, str], limit: int = 40) -> str:
 
 
 _book: Optional[Tuple[Dict[str, str], Set[str]]] = None
+TONE: Dict[str, str] = {}      # 单字 → 第几声，跟拼音一起读进来
 
 
 def _lexicon() -> Tuple[Dict[str, str], Set[str]]:
     """语音合成模型自带的 lexicon.txt：(单字 → 拼音, 词典里的词)。只在第一次用时读，约 0.1 秒。"""
     global _book
     if _book is None:
+        import asr_homophone
         import where
+        whole = not asr_homophone.shared().load()      # 有同音字词典时，“是不是普通词”查它就行，不用再存一份词表
         py: Dict[str, str] = {}
         words: Set[str] = set()
         for p in sorted(where.MODELS.glob("*/lexicon.txt")) if where.MODELS.is_dir() else []:
             try:
-                for ln in p.read_text(encoding="utf-8").splitlines():
-                    w, *rest = ln.split()
-                    if len(w) == 1 and len(rest) == 1 and _HAN.match(w):
-                        py.setdefault(w, rest[0].rstrip("12345"))
-                    elif len(w) > 1 and _HAN.match(w):
-                        words.add(w)
+                with open(p, encoding="utf-8") as f:
+                    for ln in f:
+                        if not whole and ln[1:2] != " ":
+                            continue
+                        w, *rest = ln.split() or [""]
+                        if len(w) == 1 and len(rest) == 1 and _HAN.match(w):
+                            py.setdefault(w, rest[0].rstrip("12345"))
+                            TONE.setdefault(w, rest[0][-1])
+                        elif len(w) > 1 and _HAN.match(w):
+                            words.add(w)
             except (OSError, ValueError):
                 continue
             if len(py) > 1000:

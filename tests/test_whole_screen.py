@@ -269,10 +269,19 @@ class SceneTests(unittest.TestCase):
 
     def test_planner_switches_window_and_failure_is_not_hidden(self):
         b = DeskFake()
-        rep, _ = run(b, "看看语雀", 'go W3\ndone "出来了。"')
-        self.assertEqual((b.ops, rep.done), ([("go", "小记 · 语雀")], "出来了。"))
-        rep, _ = run(DeskFake(works=False), "看看语雀", 'go W3\ndone "出来了。"', 'done "没切过去。"')
+        said = "看看语雀里记了些东西的那个窗口"      # 说得绕，本机对不上名字，得模型来切
+        rep, planner = run(b, said, 'go W3\ndone "出来了。"')
+        self.assertEqual((b.ops, rep.done, len(planner.requests)), ([("go", "小记 · 语雀")], "出来了。", 1))
+        rep, _ = run(DeskFake(works=False), said, 'go W3\ndone "出来了。"', 'done "没切过去。"')
         self.assertEqual(rep.done, "没切过去。")
+
+    def test_bare_name_switches_window_and_failure_is_not_hidden(self):
+        """光念名字，本机就切；没切成不许说到了，接着交给看着屏幕的。"""
+        b = DeskFake()
+        rep, planner = run(b, "看看语雀")
+        self.assertEqual((b.ops, rep.done, planner.requests), ([("go", "小记 · 语雀")], "到前面了。", []))
+        rep, planner = run(DeskFake(works=False), "看看语雀", 'go W3\ndone "出来了。"', 'done "没切过去。"')
+        self.assertEqual((rep.done, len(planner.requests)), ("没切过去。", 2))
 
     def test_dry_run_does_not_touch_windows(self):
         b = DeskFake()
@@ -289,13 +298,13 @@ class OpenTabTests(unittest.TestCase):
 
     def test_open_site_prefers_the_tab_already_open(self):
         b = DeskFake()
-        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="url")):
+        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="url", known=True)):
             rep, planner = run(b, "打开 Gemini")
         self.assertEqual((b.switched, rep.route, planner.requests), (["模型路由器解析 - Google Gemini"], "tab", []))
 
     def test_installed_app_wins_over_tab(self):
         b = DeskFake()
-        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="path")):
+        with mock.patch.object(apps.default_index(), "resolve", return_value=SimpleNamespace(kind="path", known=True)):
             run(b, "打开 Gemini", 'done "?"')
         self.assertEqual(b.switched, [])
 
@@ -594,10 +603,19 @@ class WindowWordTests(unittest.TestCase):
             self.assertEqual(window_words.parse(said), want, said)
 
     def test_left_alone(self):
-        for said in ("不要把浏览器关掉", "别关掉", "关掉", "把它关掉", "关闭这个标签页", "关掉这个网页", "把声音关掉", "把字幕关掉", "没关掉你。",
+        for said in ("不要把浏览器关掉", "别关掉", "关掉", "关闭这个标签页", "关掉这个网页", "把声音关掉", "把字幕关掉", "没关掉你。",
                      "把悬浮窗关掉", "关掉所有窗口", "你把浏览器关掉了吗", "可以把浏览器关掉吗？", "把微信和语雀关掉", "把窗口最小化，然后打开微信", "打开语雀",
-                     "放到左边", "把它放到右边", "把记事本和计算器左右并排", "把这个文件移到左边"):
+                     "放到左边", "把记事本和计算器左右并排", "把这个文件移到左边"):
             self.assertIsNone(window_words.parse(said), said)
+
+    def test_it_means_the_one_just_opened(self):
+        """“把它关掉”：刚打开的、还在最前面的那个。打开了有一会儿就不猜，看着屏幕定。"""
+        self.assertEqual(window_words.parse("把它关掉"), ("close", window_words.LAST))
+        self.assertEqual(window_words.parse("把它放到右边"), ("right", window_words.LAST))
+        b = DeskFake()
+        rep, planner = run(b, "把它关掉")
+        self.assertEqual(b.ops, [])
+        self.assertNotEqual(rep.route, "window")
 
     def test_done_without_model(self):
         for said, op in (("把当前窗口最小化。", ("minimize", "作业.docx - Word")), ("把语雀关掉", ("close", "小记 · 语雀")),

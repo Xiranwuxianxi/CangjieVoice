@@ -86,7 +86,7 @@ class Brain(fast_chat.FastVoiceBrain):
         self.answers, self.sent, self.said = list(answers), [], []
         self._front_window = lambda: {}
 
-    def _model(self, payload, stop=None):
+    def _model(self, payload, stop=None, kind=""):
         self.sent.append(payload)
         a = self.answers.pop(0)
         for ch in (a if isinstance(a, (list, tuple)) else [a[i:i + 5] for i in range(0, len(a), 5)]):
@@ -131,6 +131,13 @@ class TalkTests(unittest.TestCase):
         res = b.turn("那个事情成不成呢")
         self.assertEqual((res["reply"], res.get("talk")), ("我觉得可以。", True))
         self.assertTrue("已经处理过了" in str(b.sent[0]["messages"][-1]["content"]))
+
+    def test_plain_question_does_not_wait_for_rewording(self):
+        """明摆着在问的，不先绕去翻成口令；客气地吩咐（结尾也是吗、呢、好不好）照样翻。"""
+        for said in ("那个事情成不成呢", "这个方案行不行", "这个题难不难"):
+            self.assertFalse(fast_chat.reword.worth(said), said)
+        for said in ("能帮我切过去吗", "声音能不能小点呢", "换个桌面好不好", "那个问题帮我解决行不行"):
+            self.assertTrue(fast_chat.reword.worth(said), said)
 
     def test_open_then_tell(self):
         b = Brain("里面有甲乙丙。", runner=planner_runner('open "计算器"\n', 'done "打开了。"'))
@@ -266,10 +273,10 @@ class MemoryTests(unittest.TestCase):
 
     def test_bad_model_output(self):
         for raw in ("", "没有", "{坏的", '{"add": "x", "remove": null}', "[1,2]"):
-            self.assertEqual(converse.parse_learned(raw)[1], [])
+            self.assertEqual(converse.parse_learned(raw), {"add": [], "me": [], "names": [], "remove": []})
 
     def test_recall_finds_the_old_talk(self):
-        d, now = Path(tempfile.mkdtemp()), time.time()
+        d, now = Path(tempfile.mkdtemp()), time.mktime(time.localtime()[:3] + (12, 0, 0, 0, 0, -1))      # 固定在中午：半夜跑时“一分钟前”会算成昨天
         rows = [(now - 86400, "user", "我想做一个帮大学生找工作的网站"), (now - 86395, "agent", "先从实习切入"),
                 (now - 60, "user", "帮我打开微信窗口"), (now - 59, "agent", "微信打开了")]
         for ts, role, text in rows:

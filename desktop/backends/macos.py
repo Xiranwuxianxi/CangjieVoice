@@ -27,10 +27,10 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .. import apps
+from .. import apps, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo, tab_title
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, is_sensitive_field, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb, is_sensitive_field, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_MACOS = sys.platform == "darwin"
 EVENT_MARK = 0x43414E47      # 自己发的键鼠事件都盖这个戳
@@ -183,6 +183,9 @@ def parse_fg_line(text: str) -> Tuple[str, str]:
     return title.strip(), app.strip()
 
 
+NOT_IN_FRONT = "（打开了，但没能放到最前面）"
+
+
 def activate_script(target: str) -> str:
     """将应用名或 .app 路径作为 AppleScript 字符串传给 activate。"""
     name = target.replace("\\", "\\\\").replace('"', r'\"').replace("\r", r"\r").replace("\n", r"\n")
@@ -292,6 +295,8 @@ class _Quartz:
             self.cf.CFRelease(event)
 
 
+# 方向键、翻页键、F 键在真键盘上本来就带着的标记（fn、小键盘）
+_NATURAL = {**{k: 0xA00000 for k in (123, 124, 125, 126)}, **{k: 0x800000 for k in (114, 115, 116, 117, 119, 121, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111)}}
 _QZ: Optional[_Quartz] = None
 
 
@@ -311,8 +316,7 @@ class MacOSBackend(DesktopBackend):
     def __init__(self, esc_window: float = 0.6, osascript_timeout: float = 4.0, restore_cursor: Optional[bool] = None,
                  auto_front: Optional[bool] = None):
         self._esc = DoubleTapDetector(esc_window)
-        self._watch: Optional[threading.Thread] = None
-        self._watch_stop = threading.Event()
+        self._watch = EscWatch(self._esc)
         self.osascript_timeout = osascript_timeout
         self.restore_cursor = (os.environ.get("AV_RESTORE_CURSOR", "1").strip().lower() not in ("0", "false", "no", "off")
                                if restore_cursor is None else bool(restore_cursor))
@@ -409,12 +413,20 @@ class MacOSBackend(DesktopBackend):
         return px
 
     def capture(self) -> ScreenFrame:
+        # 截屏（约 80 毫秒）和读控件（约 150 毫秒）同时做；读好的控件留着，紧接着的 elements() 直接用
+        ax = threading.Thread(target=self._ax_ahead, name="ax-ahead", daemon=True)
+        ax.start()
         px = self.grab()
+        ax.join(2.0)
         title, proc = self.foreground()
         h, w = px.shape[:2]
         self._pixel_size = (w, h)
         return ScreenFrame(w, h, pixels=px, png=None, platform=Platform.MACOS,
                            window_title=title, process_name=proc)
+
+    def _ax_ahead(self) -> None:
+        with contextlib.suppress(Exception):
+            self._ax(0.0)
 
     # -- 前台窗口与元素
     def _ax(self, max_age: float = 0.3) -> Tuple[str, str, List[UIElement]]:
@@ -530,6 +542,39 @@ class MacOSBackend(DesktopBackend):
         return int(round(p.x * self._scale)), int(round(p.y * self._scale))
 
     # -- 窗口和标签页（要 pyobjc；没有时返回 None / False，其余流程不变）
+    def typed_text(self) -> Optional[str]:
+        n = native()
+        return n.focused_value() if n is not None and n.trusted() else None
+
+    def videos(self) -> set:
+        """正在放视频的软件，名字小写（macsys.videos）。问不到就当没有。"""
+        try:
+            import macsys
+            return macsys.videos()
+        except Exception:  # noqa: BLE001
+            return set()
+
+    def play_key(self) -> None:
+        import macsys
+        macsys.play_key()
+
+    def focus_kind(self) -> str:
+        n = native()
+        return n.focus_kind() if n is not None and n.trusted() else ""
+
+    def clipboard(self):
+        n = native()
+        return n.Clipboard() if n is not None else None
+
+    def in_a_box(self) -> bool:
+        n = native()
+        return n is not None and n.trusted() and n.in_a_box()
+
+    def drop_last(self, text: str) -> Optional[bool]:
+        """收回光标前面刚写的那几个字；这里不能直接改的返回 None（上层一个个退格）。"""
+        n = native()
+        return n.drop_last(text) if n is not None and n.trusted() else None
+
     def scene(self) -> Optional[Scene]:
         n = native()
         if n is None or not n.trusted():
@@ -602,7 +647,12 @@ class MacOSBackend(DesktopBackend):
         if op == "close":      # 等同于点左上角的红点：有没保存的内容时程序自己会问
             button = n.attr(el, "AXCloseButton")
             return button is not None and n.press(button) and self._until(lambda: n.box_of(el) is None, 1.5)
-        if op not in ("maximize", "restore", "left", "right"):
+        if op == "quit":      # 跟点菜单里的“退出”一样：没保存的它自己会问
+            return n.quit_app(pid)
+        if op in ("fullscreen", "unfull"):
+            n.set_attr(el, "AXFullScreen", op == "fullscreen")
+            return self._until(lambda: bool(n.attr(el, "AXFullScreen")) is (op == "fullscreen"), 2.5)
+        if op not in ("maximize", "restore") and window_words.box(op, (0, 0, 1, 1), (0, 0, 1, 1)) is None:
             return False
         if n.attr(el, "AXMinimized"):
             n.set_attr(el, "AXMinimized", False)
@@ -616,14 +666,31 @@ class MacOSBackend(DesktopBackend):
                 return not n.attr(el, "AXMinimized")
         else:
             self._old_box.setdefault(win.hwnd, old)
-            want = {"maximize": (x, y, w, h), "left": (x, y, w / 2, h), "right": (x + w / 2, y, w / 2, h)}[op]
+            if op == "screen":
+                other = [a for a in n.areas() if a != (x, y, w, h)]
+                if not other:
+                    return False
+                x, y, w, h = other[0]
+            want = window_words.box(op, (x, y, w, h), old)
         n.put_window(el, *want)
         n.raise_window(pid, el, 0.3)
 
-        def there():      # 有的软件有最小宽度，放不成正好一半：位置对了就算
-            b = n.box_of(el)
-            return b is not None and abs(b[0] - want[0]) <= 12 and abs(b[1] - want[1]) <= 12
-        return self._until(there, 1.0)
+        return self._until(lambda: window_words.landed(op, want, old, n.box_of(el)), 1.0)
+
+    def desks(self):
+        n = native()
+        try:
+            return n.spaces() if n is not None else None
+        except Exception:      # 没有公开的接口，哪天系统改了就当数不出来
+            return None
+
+    def shut_out(self) -> str:
+        n = native()
+        return "" if n is None or n.trusted() else "还没有“辅助功能”权限，按键和点击都被系统拦着。在系统设置、隐私与安全性、辅助功能里，把 CangjieVoice 打开就行。"
+
+    def desks_off(self) -> str:
+        n = native()
+        return "" if n is None or n.desk_keys_on() else "系统里切换桌面的快捷键关着。在系统设置、键盘、键盘快捷键、调度中心里打开，我就能切了。"
 
     def pull_into_view(self) -> bool:
         n = native()
@@ -670,16 +737,23 @@ class MacOSBackend(DesktopBackend):
                 or n.is_self(str(app.localizedName() or ""), item[0]):
             return False
         app.forceTerminate()
+        return self._until(lambda: n.gone(item[0]), 3.0)
 
-        def gone():
-            try:
-                os.kill(item[0], 0)
-                return False
-            except ProcessLookupError:
-                return True
-            except PermissionError:
-                return False
-        return self._until(gone, 3.0)
+    def quit_app(self, names) -> str:
+        n = native()
+        if n is None:
+            return ""
+        hits = {}
+        for r in n.running_apps():
+            pid, shown = int(r.processIdentifier()), str(r.localizedName() or "")
+            if r.activationPolicy() == 2 or n.is_self(shown, pid) or str(r.bundleIdentifier() or "") == "com.apple.finder":      # 2 = 后台小程序，不是人开的
+                continue
+            if {apps.norm_key(shown), apps.norm_key(n.app_name(pid, shown))} & set(names):
+                hits.setdefault(str(r.bundleIdentifier() or pid), []).append(pid)
+        if len(hits) != 1:
+            return "" if hits else "off"
+        self._last_fg = self._last_ax = None
+        return "done" if all([n.quit_app(p) for p in next(iter(hits.values()))]) else "still"
 
     def user_idle_ms(self) -> Optional[int]:
         """用户多久没动真实键鼠。刚才最后一下是自己发的，就说不准，当没人在用。"""
@@ -703,31 +777,22 @@ class MacOSBackend(DesktopBackend):
 
     # -- 急停
     def _ensure_watch(self):
-        if self._watch is not None and self._watch.is_alive():
-            return
-        self._watch_stop.clear()
-
-        def loop():
-            state = self.q.cg.CGEventSourceKeyState
-            while not self._watch_stop.is_set():
-                self._esc.feed(bool(state(K_CG_EVENT_SOURCE_COMBINED, KVK_ESCAPE)), time.monotonic())
-                time.sleep(0.015)
-
-        self._watch = threading.Thread(target=loop, name="desktop-esc-watch", daemon=True)
-        self._watch.start()
+        state = self.q.cg.CGEventSourceKeyState
+        self._watch.on(lambda: bool(state(K_CG_EVENT_SOURCE_COMBINED, KVK_ESCAPE)))
 
     def emergency_stop(self) -> bool:
+        self._watch.asked()
         return self._esc.triggered
 
     def close(self):
-        self._watch_stop.set()
+        self._watch.off()
 
     # -- drive：Quartz 事件
     _held = 0      # 点的时候按住的修饰键
 
     def _mouse_event(self, etype: int, x: float, y: float, button: int = 0, clicks: int = 1):
         ev = self.q.cg.CGEventCreateMouseEvent(None, etype, self._to_points(x, y), button)
-        if ev and self._held:
+        if ev:       # 没按着就写明没按着：不然刚用过 cmd 快捷键，接着的一下点击会变成 cmd+点击
             self.q.cg.CGEventSetFlags(ev, self._held)
         if ev and clicks > 1:
             self.q.cg.CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, clicks)
@@ -758,20 +823,38 @@ class MacOSBackend(DesktopBackend):
 
     def _key(self, keycode: int, down: bool, flags: int = 0):
         ev = self.q.cg.CGEventCreateKeyboardEvent(None, keycode, down)
-        if ev and flags:
-            self.q.cg.CGEventSetFlags(ev, flags)
+        if ev:      # 每次都写明带哪些修饰键：系统会把上一个键的 cmd、方向键的 fn 带进下一个键，
+            # 不写明的话，按过“到底部”再复制、粘贴、新建全都失灵，按完 cmd+n 再退格就把整行删了
+            self.q.cg.CGEventSetFlags(ev, flags | _NATURAL.get(keycode, 0))
         self.q.post(ev)
+
+    def _put_text(self, line: str) -> bool:
+        """不经过输入法把字写进去：先直接放到光标处，不行就粘贴。密码框照旧一个个按。"""
+        n = native()
+        if n is None or not n.trusted() or n.secure_focus():
+            return False
+        if n.insert_text(line):
+            return True
+
+        def paste():
+            code, flags = key_plan(("cmd", "v"))
+            self._key(code, True, flags)
+            self._key(code, False, flags)
+        return n.with_clipboard(line, paste)
 
     def _type_text(self, text: str):
         for line_no, line in enumerate(text.replace("\r\n", "\n").split("\n")):
             if line_no:
                 self._key(KEYCODES["enter"], True)
                 self._key(KEYCODES["enter"], False)
+            if line and self._put_text(line):
+                continue
             for chunk in utf16_chunks(line):
                 arr = (ctypes.c_uint16 * len(chunk))(*chunk)
                 for down in (True, False):
                     ev = self.q.cg.CGEventCreateKeyboardEvent(None, 0, down)
                     if ev:
+                        self.q.cg.CGEventSetFlags(ev, 0)
                         self.q.cg.CGEventKeyboardSetUnicodeString(ev, len(chunk), arr)
                     self.q.post(ev)
 
@@ -807,7 +890,10 @@ class MacOSBackend(DesktopBackend):
                 self._mouse_event(EV_MOVED, cmd.x, cmd.y)
             dy = cmd.amount if cmd.direction == "up" else -cmd.amount if cmd.direction == "down" else 0
             dx = cmd.amount if cmd.direction == "left" else -cmd.amount if cmd.direction == "right" else 0
-            self.q.post(self.q.cg.CGEventCreateScrollWheelEvent2(None, K_CG_SCROLL_UNIT_LINE, 2, dy, dx, 0))
+            ev = self.q.cg.CGEventCreateScrollWheelEvent2(None, K_CG_SCROLL_UNIT_LINE, 2, dy, dx, 0)
+            if ev:
+                self.q.cg.CGEventSetFlags(ev, 0)
+            self.q.post(ev)
             return f"Quartz scroll {cmd.direction} {cmd.amount}"
         if v == "type":
             if cmd.has_point:
@@ -834,7 +920,12 @@ class MacOSBackend(DesktopBackend):
 
     def _open(self, target: str) -> str:
         resolved = apps.default_index().resolve(target)
-        args = self.open_args(resolved.target or target)
+        path, n = getattr(resolved, "path", ""), native()
+        if path and n is not None:      # 已经开着的是另一份（多半是从安装盘里开的）：切到它，不再开出第二个来
+            there = [at for _, at in n.copies(path)]
+            if there and os.path.realpath(path) not in map(os.path.realpath, there):
+                path = there[0]
+        args = self.open_args(path or resolved.target or target)
         r = subprocess.run(args, capture_output=True, timeout=15)
         if r.returncode != 0:
             raise OSError("open 失败：" + r.stderr.decode("utf-8", "replace").strip())
@@ -842,11 +933,15 @@ class MacOSBackend(DesktopBackend):
         detail = " ".join(args)
         app = args[-1]
         if self.auto_front and (args[1] == "-a" or (app.startswith(("/", ".")) and app.lower().endswith(".app"))):
+            if n is not None and n.trusted():
+                ok = n.bring_app(app, 6.0, self.emergency_stop)
+                self._last_fg = self._last_ax = None
+                return detail if ok else f"{detail}{NOT_IN_FRONT}"
             try:
                 subprocess.run(["osascript", "-e", activate_script(app)], capture_output=True,
                                timeout=self.osascript_timeout, check=True)
             except (OSError, subprocess.SubprocessError) as exc:
-                return f"{detail}（置前失败：{exc}）"
+                return f"{detail}{NOT_IN_FRONT[:-1]}：{exc}）"
         return detail
 
     def doctor(self):

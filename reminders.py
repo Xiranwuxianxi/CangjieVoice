@@ -18,12 +18,18 @@ import settings_store
 from desktop import spoken
 
 N = spoken.NUM
-_ASK = r"(?:提醒|叫|喊|通知|告诉)(?:一下)?我(?![妈爸们家老朋同])(?:一下|一声)?"
+_ASK = r"(?:提醒|叫醒|叫|喊|通知|告诉)(?:一下)?我(?![妈爸们家老朋同])(?:一下|一声)?"
 _IN = re.compile(rf"(?:再)?(?:过|等)?(?P<span>{spoken.SPAN})(?:钟)?(?:之后|以后|后|过后)?")
 _DAY = r"(?P<day>今天|今晚|今早|明天|明早|明晚|后天|大后天|(?:下个?|这个?)?(?:周|星期|礼拜)[一二三四五六日天])?(?:的)?"
 _PART = r"(?P<part>凌晨|清晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|半夜)?(?:的)?"
 _CLOCK = re.compile(rf"(?P<every>每天|每日|天天|工作日|每个工作日)?(?:的)?{_DAY}{_PART}(?P<h>\d{{1,2}}|[零一二两三四五六七八九十]+)(?:点钟?|[:：时])(?P<m>半|一刻|三刻|整|\d{{1,2}}|[零一二三四五六七八九十]+)?分?")
-_LEAD = r"^(?:(?:那|好|嗯|你|请|麻烦|帮我|给我|记得|到时候|，|,|\s)*)"
+_LEAD = r"^(?:(?:那|好|嗯|你|请|麻烦|帮我|给我|记得|到时候|一会儿?|待会儿?|等会儿?|等下|，|,|\s)*)"
+# “他叫我三点过去”：在说别人
+_OTHERS = re.compile(r"(?:他|她|他们|她们|人家|有人|老师|老板|领导|妈妈?|爸爸?|老婆|老公|同事|同学|朋友|客户|经理|[总姐哥])(?:刚才?|刚刚|昨天|今天|又|还|也|都|让|老)*$")
+
+
+# “周五上午提醒我交报告”：哪天说了，几点没说。只差这一样，就问这一样
+_NO_HOUR = re.compile(rf"(?:(?:请|麻烦|帮我|给我|记得|你|到时候)*){_DAY}{_PART}(?:要|再|记得)?(?:提醒|喊|通知)(?:一下)?我(?:一下)?(?P<what>.{{0,30}})")
 
 
 def path() -> Path:
@@ -36,9 +42,9 @@ def parse(text: str, now: Optional[float] = None) -> Optional[Tuple[float, str, 
     s = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip())
     if len(s) > 60:
         return None
-    alarm = re.search(r"(?:(?:定|设|订)(?:一?个|好|置)?|(?:上|开|来)一?个).{0,16}?(?:的)?(?P<k>闹钟|倒计时|计时器?|定时器?|提醒)|倒计时|^计时", s)
+    alarm = re.search(r"(?:(?:定|设|订)(?:一?个|好|置)?|(?:上|开|来)一?个).{0,16}?(?:的)?(?P<k>闹钟|倒计时|计时器?|定时器?|提醒)|倒计时|^(?:帮我|给我|请)*计(?:个|一下)?时(?!比赛|收费|工资|赛)", s)
     ask = re.search(_ASK, s)
-    if not alarm and not ask:
+    if not alarm and not ask or re.match(r"(?:怎么|如何|为什么|我?有没有)", s) or ask and _OTHERS.search(s[:ask.start()].rstrip()):
         return None
     if ask and re.match(r"告诉", ask.group()) and not re.search(rf"{spoken.SPAN}(?:之后|以后|后)|点(?:钟|半|\b)?.{{0,4}}告诉", s):
         return None       # “告诉我现在几点”不是定提醒
@@ -65,7 +71,7 @@ def parse(text: str, now: Optional[float] = None) -> Optional[Tuple[float, str, 
     if ask:
         rest = re.sub(_ASK, " ", rest, count=1)
     if alarm:
-        rest = re.sub(r"(?:(?:定|设|订)(?:一?个|好|置)?|(?:上|开|来)一?个)\s*(?:的)?\s*(?:闹钟|倒计时|计时器?|定时器?|提醒)|(?:的)?(?:闹钟|倒计时|计时器?|定时器?)|^(?:.{0,6})?(?:定|设|订)(?:一?个|置)?(?=\s)", " ", rest)
+        rest = re.sub(r"(?:(?:定|设|订)(?:一?个|好|置)?|(?:上|开|来)一?个)\s*(?:的)?\s*(?:闹钟|倒计时|计时器?|定时器?|提醒)|(?:的)?(?:闹钟|倒计时|计时器?|定时器?|计个时|计时)|^(?:.{0,6})?(?:定|设|订)(?:一?个|置)?(?=\s)", " ", rest)
     what = re.sub(_LEAD + r"|^(?:要|去|来|一下|一声|的时候|，|,|\s)+|(?:\s|，|,|的|吧|啊|呀|哦|好吗|可以吗|行吗)+$", "", re.sub(r"\s+", " ", rest).strip()).strip(" ，,")
     if cut is None and not (ask and what):
         return None if not alarm else (0.0, what, "")
@@ -118,9 +124,11 @@ class Reminders:
         self.file, self.clock = Path(file) if file else path(), clock
         self._lock = threading.Lock()
         self.items: List[dict] = []
-        self.waiting: Optional[Tuple[float, str]] = None      # 问了“几点提醒你”，等他说时间
+        self.last: Optional[dict] = None      # 刚定的那个：他说“不对，是九点”，换掉的就是它
+        self.last_at = -1e9
+        self.waiting: Optional[Tuple[float, str, str, str]] = None      # 问了“几点提醒你”，等他说时间；后两格是他已经说了的“周五”“上午”
         try:
-            self.items = [x for x in json.loads(self.file.read_text("utf-8")) if isinstance(x, dict) and x.get("at")]
+            self.items = [x for x in json.loads(self.file.read_text("utf-8")) if isinstance(x, dict) and isinstance(x.get("at"), (int, float)) and x["at"] > 0]
         except (OSError, ValueError):
             pass
 
@@ -134,29 +142,72 @@ class Reminders:
         """这句话是在定 / 查 / 取消提醒时办了并返回要说的话；否则 None。"""
         s, now = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip()), self.clock()
         ask, self.waiting = self.waiting, None
-        if re.fullmatch(r"(?:我|你|现在|都|帮我|看看?|一下|查一?下|还|\s)*(?:有|定了|设了|记了)?(?:哪些|什么|几个|多少个?)?(?:的)?(?:提醒|闹钟|定时)(?:有哪些|有几个|列表|吗|没有)?", s) and re.search("哪些|什么|几个|多少|看|查|有", s):
+        if re.fullmatch(r"(?:我|你|现在|今天|都|帮我|看看?|一下|查一?下|还|\s)*(?:有没有定|有|定了|设了|记了)?(?:哪些|什么|几个|多少个?)?(?:的)?(?:提醒|闹钟|定时)(?:有哪些|有几个|列表|吗|没有)?", s) and re.search("哪些|什么|几个|多少|看|查|有", s):
             with self._lock:
                 got = sorted(self.items, key=lambda x: x["at"])
             if not got:
                 return "现在没有定提醒。"
             return f"{len(got)} 个：" + "；".join(f"{say_when(x['at'], now, x.get('every') or '')}{x['what'] or '响铃'}" for x in got[:4]) + ("，后面还有。" if len(got) > 4 else "。")
-        m = re.fullmatch(r"(?:帮我|请|把|给我|\s)*(?:取消|删掉|删除|关掉|关闭|去掉|不要)(?P<a>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时|定时)(?:了|吧|都取消)?|(?:把)?(?P<b>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时)(?:都|全部?|给我)*(?:取消|删掉|删了|关掉|关了)(?:了|吧)?|(?:不用|别)(?:再)?(?:提醒|叫)我(?P<c>.{0,12}?)(?:了|吧)?", s)
+        m = re.fullmatch(r"(?:帮我|请|把|给我|\s)*(?:取消|删掉|删除|关掉|关闭|去掉|不要)(?P<a>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时|定时)(?:了|吧|都取消)?|(?:把)?(?P<b>.{0,16}?)(?:的)?(?:提醒|闹钟|倒计时)(?:都|全部?|给我)*(?:取消掉?|删掉|删了|关掉|关了|不要了?)(?:了|吧)?|(?:不用|别)(?:再)?(?:(?:提醒|叫)我|提醒(?=了?$))(?P<c>.{0,12}?)(?:了|吧)?", s)
+        if m and m.group("c") and not any(m.group("c") in x["what"] or x["what"] and x["what"] in m.group("c") for x in self.items):
+            return None        # “别叫我小明”：说的是称呼
         if m:
             return self._cancel(re.sub(r"^(?:那个|这个|刚才的?|所有的?|全部的?|的)+|(?:都|全部|所有|的)+$", "", (m.group("a") or m.group("b") or m.group("c") or "").strip()), bool(re.search("所有|全部|都", s)))
+        if self.last is not None and now - self.last_at < 60 and len(s) <= 16 and (got := self._amend(s, now)) is not None:
+            return got
         got = parse(s, now)
+        if got is None and (m := _NO_HOUR.fullmatch(s)) and (m["day"] or m["part"]) and len(m["what"]) >= 2 and not re.search(r"[吗呢么？?谁]|什么|几点|提醒我[的了]", s):
+            self.waiting = (now, m["what"], m["day"] or "", m["part"] or "")
+            return f"{m['day'] or ''}{m['part'] or ''}几点提醒你？"
         if got is None and ask is not None and now - ask[0] < 40:
-            t = parse(s + "提醒我", now)
+            own = re.match(rf"{_DAY}{_PART}", s)      # 他这回又说了哪天、上午还是下午，就以这回的为准
+            t = parse((own["day"] or ask[2]) + (own["part"] or ask[3]) + s[own.end():] + "提醒我", now)
             got = (t[0], ask[1], t[2]) if t is not None and t[0] else None
         if got is None:
+            self.last_at = -1e9      # 说到别的事了：后面的“取消吧”不再是说这个提醒
             return None
         at, what, every = got
         if not at:
-            self.waiting = (now, what)
+            self.waiting = (now, what, "", "")
             return "什么时候提醒你？"
         with self._lock:
             self.items.append({"at": at, "what": what, "every": every})
+            self.last, self.last_at = self.items[-1], now
             self._save()
         return f"好，{say_when(at, now, every)}{'提醒你' + what if what else '叫你'}。"
+
+    def _amend(self, s: str, now: float) -> Optional[str]:
+        """刚定完接着说“改成二十分钟”“不对，是吃药”“取消吧”：只改那一处。"""
+        old = self.last
+        if re.fullmatch(r"(?:算了|取消|不用了?|不要了?)(?:吧|了|，|,|取消|不要了?)*", s):
+            return f"{old['what'] or '那个'}的提醒取消了。" if self.take_back() else None
+        m = re.fullmatch(r"(?P<no>不对|不是|错了|说错了)?[，, ]*(?P<to>改成?|改到|换成?|还是|应该是|是)?(?P<x>.{2,12}?)(?P<ba>吧)?", s)
+        if not m or not (m["no"] or m["to"] or m["ba"]):
+            return None
+        t = parse(m["x"] + ("后" if re.fullmatch(spoken.SPAN, m["x"]) else "") + "提醒我", now)
+        if t is not None and t[0]:
+            at, what = t[0], old["what"]
+        elif m["no"] and m["to"] and not re.search(r"打开|关|搜|删|点|窗口", m["x"]):
+            at, what = old["at"], m["x"]
+        else:
+            return None
+        if not self.take_back():
+            return None
+        with self._lock:
+            self.items.append({"at": at, "what": what, "every": old.get("every") or ""})
+            self.last, self.last_at = self.items[-1], now
+            self._save()
+        return f"改好了，{say_when(at, now, old.get('every') or '')}{'提醒你' + what if what else '叫你'}。"
+
+    def take_back(self) -> bool:
+        """刚定的那个不算了（他在改时间，要重新定一个）。"""
+        with self._lock:
+            last, self.last = self.last, None
+            if last is None or last not in self.items:
+                return False
+            self.items = [x for x in self.items if x is not last]
+            self._save()
+        return True
 
     def _cancel(self, what: str, every: bool) -> str:
         with self._lock:
@@ -187,5 +238,8 @@ class Reminders:
                         at += 86400
                     keep.append({**x, "at": at})
             self.items = keep
-            self._save()
+            try:
+                self._save()
+            except OSError as e:      # 存不进去也得先把话说出来
+                print(f"存提醒失败：{type(e).__name__}", flush=True)
         return out

@@ -1,0 +1,157 @@
+beside|把关键词标红
+beside|搜一下关键词提取怎么做
+beside|播放那部讲海洋的纪录片
+beside|查一下这款手机的续航
+beside|搜一下深海鱼的纪录片
+beside|把最后关头这四个字删掉
+beside|打开那个测评视频
+beside|把第一分钟的画面截下来
+beside|关掉新闻
+beside|新闻页面往下滚
+beside|打开体育频道
+beside|继续放刚才的比赛
+beside|把体系两个字改成系统
+beside|点开第一条新闻
+beside|暂停这个直播
+beside|切到直播间
+beside|把比分记到备忘录里
+beside|把这个食谱存到桌面
+beside|搜一下番茄炒蛋的做法
+beside|给老周发一句今晚不吃了
+beside|跳到最后一分钟
+beside|跳过片头
+beside|把速度调回正常
+beside|从头开始放
+beside|从桌面上删掉这个快捷方式
+beside|从第三页开始打印
+beside|从浏览器切回来
+beside|从眼前这个窗口切走
+beside|把眼前这个窗口收起来
+beside|最后一页给我看看
+beside|关掉最前面的窗口
+beside|Open the browser
+beside|Open my downloads folder
+beside|Open YouTube
+beside|Open system settings
+beside|Close the window
+beside|Close all tabs
+beside|Close this app
+beside|Quit Photoshop
+beside|Go back
+beside|Go to the next page
+beside|Go to YouTube
+beside|Go to google.com
+beside|Go to my desktop
+beside|Go full screen
+beside|Go forward
+beside|Take a screenshot
+beside|Take a note
+beside|Make the text bigger
+beside|Make the window smaller
+beside|Make it full screen
+beside|Make a new folder
+beside|Make this bold
+beside|Play some jazz
+beside|Play the video
+beside|Play it again
+beside|Play the next episode
+beside|Play music
+beside|Run Chrome
+beside|Run the terminal
+beside|Turn on dark mode
+beside|Turn off the wifi
+beside|Turn up the volume
+beside|Turn it down a little
+beside|Turn the brightness up
+beside|Set the volume to fifty
+beside|Set a timer for ten minutes
+beside|Set an alarm for seven
+beside|Set the brightness to thirty percent
+beside|Set a reminder
+beside|Switch to Chrome
+beside|Switch to the next tab
+beside|Switch windows
+beside|Show me the desktop
+beside|Show my downloads
+beside|Show the bookmarks bar
+beside|Hide this window
+beside|Stop the music
+beside|Stop playing
+beside|Stop
+beside|Skip this song
+beside|Skip ahead ten seconds
+beside|Next song
+beside|Next page
+beside|Previous track
+beside|Search for flights to Tokyo
+beside|Search the web for running shoes
+beside|Google the weather in Paris
+beside|Look up the population of Canada
+beside|Find my resume
+beside|Find the file named budget
+beside|Scroll up
+beside|Scroll to the bottom
+beside|Page down
+beside|Zoom in
+beside|Zoom out
+beside|Mute
+beside|Unmute
+beside|Volume up
+beside|Pause
+beside|Pause the video
+beside|Resume
+beside|Copy this
+beside|Copy that paragraph
+beside|Paste it here
+beside|Undo that
+beside|Save the file
+beside|Save this as a PDF
+beside|Delete the last line
+beside|Delete this file
+beside|Remove the second row
+beside|Rename this file
+beside|Move the window to the left
+beside|Move this file to the desktop
+beside|Create a new document
+beside|New tab
+beside|Add a new row
+beside|Add an event for tomorrow
+beside|Insert a table
+beside|Type hello world
+beside|Write an email to Tom
+beside|Send the email
+beside|Send a message to Anna
+beside|Reply to this email
+beside|Translate this into Chinese
+beside|Summarize this page
+beside|Read this aloud
+beside|Refresh the page
+beside|Reload
+beside|Minimize the window
+beside|Maximize this window
+beside|Lock the screen
+beside|Restart the computer
+beside|Shut down the computer
+beside|Print this page
+beside|Remind me to call mom at five
+beside|Bookmark this page
+beside|Click the blue button
+beside|Click on settings
+beside|Double click the first file
+beside|Right click here
+beside|Press enter
+beside|Press the play button
+beside|Select all
+beside|Select the first paragraph
+beside|Sort by date
+beside|Lower the volume
+beside|Raise the volume
+beside|Change the font size
+beside|Change the wallpaper
+beside|Fill in the form
+beside|Can you open the calendar
+beside|Please close this tab
+beside|Can you turn off bluetooth
+beside|Let's open the document
+beside|Help me write a report
+beside|I want to watch a movie

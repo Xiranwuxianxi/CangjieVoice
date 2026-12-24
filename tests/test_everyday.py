@@ -247,7 +247,7 @@ class PcTests(unittest.TestCase):
                         ("还有多少电", ("battery", None)), ("D盘还剩多少空间", ("disk", "D")), ("电脑怎么这么卡", ("load", None))):
             d = pc.parse(s)
             self.assertEqual(d and (d.name, d.value), want, s)
-        for s in ("声音大一点", "音量调到五十", "怎么打开蓝牙", "蓝牙耳机多少钱", "这个视频几点发的", "关掉记事本", "强制刷新", "打开网络设置", "明天几点开会"):
+        for s in ("声音大一点", "音量调到五十", "怎么打开蓝牙", "蓝牙耳机多少钱", "这个视频几点发的", "关掉记事本", "强制刷新", "明天几点开会"):
             self.assertIsNone(pc.parse(s), s)
 
     def test_risky_ones_ask(self):

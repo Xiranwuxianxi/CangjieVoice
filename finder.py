@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import string
@@ -88,6 +89,11 @@ def _is_site(said: str) -> bool:
     return sites.find(name) is not None or apps.norm_key(name) in apps.APP_ALIAS_TABLE or bool(everyday.IN_APP.fullmatch(name))
 
 
+def is_app(text: str) -> bool:
+    """“打开微信”：说的就是软件或网站，不用去查开着的文件夹（Windows 上查一次近 1 秒）。“打开里面的微信”不算。"""
+    return _is_site(re.sub(r"[\s。.!！?？~～]+$", "", join_letters(text).strip()))
+
+
 def parse(text: str, asked: bool = False) -> Optional[Want]:
     """听出是不是要找本机的文件夹 / 文件。asked：刚在说找文件夹的事，没有“打开”两个字也算。"""
     s = re.sub(r"[\s。.!！?？~～]+$", "", join_letters(text).strip())
@@ -98,7 +104,8 @@ def parse(text: str, asked: bool = False) -> Optional[Want]:
     if rest and _DRIVE.fullmatch(head):       # “E 盘，打开 OPC 文件夹”
         head, rest = f"{head}{rest}", ""
     drive, head = _drive(head)
-    if not drive and _is_site(head):
+    seeks = re.match(rf"^{_LEAD}(?:找|搜|定位)", head) and re.search(r"(?:那个|这个)(?:表格?|视频)$", head)      # “找一下预算那个表格”：是找文件，不是切工作表
+    if not drive and not seeks and _is_site(head):
         return None                           # “打开腾讯视频”：是网站 / 软件的名字，不是叫“腾讯”的视频文件
     m = re.match(rf"^{_LEAD}(?P<v>{_VERB})?(?P<body>.*)$", head, re.I)
     verb, name = m.group("v") or "", m.group("body").strip()
@@ -107,7 +114,8 @@ def parse(text: str, asked: bool = False) -> Optional[Want]:
     if not verb and not (asked and (drive or kind)):
         return None
     seek = verb.startswith(("找", "搜", "定位"))
-    if not (drive or kind):
+    under = re.match(r"^.{1,16}?(?:文件夹|目录)(?:里面?|下面|底下)的?\s*.{2,20}$", name)      # “工作文件夹里的预算”：没说预算是文件还是文件夹
+    if not (drive or kind or under):
         return None
     if re.search(r"(?:有|是)(?:些)?(?:什么|啥|哪些)|多少|怎么|为什么|最大|最近|最新", name):
         return None                           # 问句、要比较的，不是一个名字
@@ -146,6 +154,14 @@ def drives() -> List[str]:
 
 
 _ALIKE = [set("bpdtegcv"), set("ahkj"), set("mn"), set("fsx"), set("iy"), set("uq")]   # 念字母时容易听混的
+
+
+def usual() -> List[str]:
+    """人平时放东西的地方。Windows 要从盘根一层层扫，慢电脑上两秒还没扫到桌面就到点了，得先看这几处。"""
+    if not sys.platform.startswith("win"):
+        return []
+    import filejobs
+    return [str(p) for p in map(filejobs.place, ("桌面", "文档", "下载")) if p.is_dir()]
 
 
 def _letters_alike(a: str, b: str) -> bool:
@@ -237,17 +253,24 @@ def _walk(roots: Sequence[str], depth: int, files: bool, t_end: float, enough: C
 
 
 def search(want: Want, roots: Optional[Sequence[str]] = None, near: str = "", inside: str = "", depth: int = DEEPER) -> List[Hit]:
-    """按像不像、再按深浅排好。near：正开着的文件夹，里面的优先；inside：路径里要有的上级目录名。"""
+    """按像不像、再按深浅排好。先看桌面、文档、下载，再看整个盘。near：正开着的文件夹，里面的优先；inside：路径里要有的上级目录名。"""
+    first: List[str] = []
     if roots is None:
+        first = [p for p in usual() if not want.drive or p[0].upper() == want.drive]
         roots = [r for r in drives() if not want.drive or r[0].upper() == want.drive]
     if not roots:
         return []
     inside = inside or want.inside
     hits: List[Hit] = []
     t_end = time.monotonic() + BUDGET_S
-    for path, k, isd in _walk(roots, depth, want.folder is not True, t_end, lambda: any(h.score >= SURE for h in hits)):
-        if want.folder not in (None, isd):
+    sure = lambda: any(h.score >= SURE for h in hits)      # noqa: E731
+    files, seen = want.folder is not True, set()
+    near_by = ((p, k + len(Path(r).parts) - 1, d) for r in first for p, k, d in _walk([r], DEPTH, files, t_end - BUDGET_S / 2, sure))      # 最多用掉一半时间
+    for path, k, isd in itertools.chain(near_by, _walk(roots, depth, files, t_end, sure)):
+        if want.folder not in (None, isd) or path in seen:
             continue
+        if first:
+            seen.add(path)
         base = os.path.basename(path)
         if not isd:
             stem, ext = os.path.splitext(base)
@@ -312,14 +335,20 @@ def others(hits: Sequence[Hit], hit: Hit) -> List[Hit]:
     return _spread([h for h in rest if h.score >= SURE] or (rest if len(hits) <= 3 else []))
 
 
+# “我的简历在哪”“合同那个文件放哪儿了”：硬盘上真有几乎同名的才算找文件，钥匙、手机不会有
+_WHERE_IS = re.compile(rf"{_LEAD}(?:我的(?P<a>[^，,。的]{{2,12}}?)(?:文件夹?|文档|表格)?|(?P<b>[^，,。]{{2,12}}?)(?:的|那个|这个)?(?:文件夹?|文档|表格))(?:现在)?(?:放|存|保存)?(?:在|到)?(?:了)?(?:哪里|哪儿|哪|什么地方)(?:了|啊|呀|呢)?")
+
+
 def parse_bare(text: str) -> Optional[Want]:
     """“打开 OPC”“帮我找一下专科三年规划”：没说是文件夹还是别的。只在名字几乎一样时才算数，否则照旧看屏幕。"""
     s = re.sub(r"[\s。.!！?？~～]+$", "", join_letters(text).strip())
+    if (at := _WHERE_IS.fullmatch(s)) and not _ONLINE.search(s) and not _KNOWN.match(name := _FILLER.sub("", (at["a"] or at["b"]).strip())) and 2 <= len(_norm(name)) <= 16:
+        return Want(name=name, folder=None, find=True, sure=False)
     parts = re.split(r"[，,。；;]|然后|接着|并且", s, maxsplit=1)
     m = re.match(rf"^{_LEAD}(?P<v>打开(?:一?下)?|开(?:一下)?|找(?:一?下|到|找)?)\s*(?P<x>.{{2,20}})$", parts[0].strip(), re.I)
     if not m or _ONLINE.search(s) or _TAIL.search(m.group("x")):
         return None
-    name = _FILLER.sub("", m.group("x").strip())
+    name = re.sub(r"(?<=.{2})(?:来)?(?:看看|看一下|瞧瞧)$", "", _FILLER.sub("", m.group("x").strip()))
     if _is_site(parts[0].strip()) or re.match(r"始|机", name) and m.group("v") == "开":
         return None                           # “开始放映”不是打开一个叫“始放映”的东西
     if not 2 <= len(_norm(name)) <= 16 or _KNOWN.match(name) or re.search(r"的|什么|怎么|哪|窗口|页面|软件|应用|第.|一个|开关|音乐|歌|视频", name):

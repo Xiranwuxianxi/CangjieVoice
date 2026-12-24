@@ -61,24 +61,24 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(self.b.events, [("duck", .12), "restore"])
 
     def test_vad_renew_hold_and_handoff(self):
-        self.create(.15)
+        self.create(1.2)      # 几个数之间都留足半秒以上：机器忙时晚一点也不会误报
         self.d.touch("user_vad", .05)
         self.assertTrue(self.b.started.wait(2))
         self.d.touch("user_vad", .15)
-        self.assertFalse(self.b.restored.wait(.22))
+        self.assertFalse(self.b.restored.wait(.6))
         self.assertEqual(self.d.status()["reasons"], [])
         self.d.acquire("agent_say")
-        self.assertFalse(self.b.restored.wait(.18))
+        self.assertFalse(self.b.restored.wait(1.4))
         self.d.release("agent_say")
-        self.assertFalse(self.b.restored.wait(.06))
-        self.assertTrue(self.b.restored.wait(2))
-        self.assertEqual(self.b.events, [("duck", .12), "restore"])
+        self.assertFalse(self.b.restored.wait(.5))
+        self.assertTrue(self.b.restored.wait(4))
+        self.assertEqual((set(self.b.events[:-1]), self.b.events[-1]), ({("duck", .12)}, "restore"))      # 压着的时候会隔一会儿再压一次；中途没恢复过，最后恢复一次
 
     def test_touch_expires_without_release(self):
         self.create()
-        self.d.touch("user_vad", .08)
+        self.d.touch("user_vad", .8)
         self.assertTrue(self.b.started.wait(2))
-        self.assertFalse(self.b.restored.wait(.1))
+        self.assertFalse(self.b.restored.wait(.2))
         self.assertTrue(self.b.restored.wait(2))
 
     def test_close_during_speech_and_double_close(self):

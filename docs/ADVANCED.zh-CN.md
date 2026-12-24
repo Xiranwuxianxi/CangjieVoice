@@ -76,6 +76,9 @@ python -m desktop mcp                                      # stdio MCP：desktop
 | 悬浮窗拉起服务 | 无控制台窗口（`CREATE_NO_WINDOW`） | 独立进程组（`process_group(0)`） | 同 macOS |
 
 - `av`（POSIX shell）依次找 `.venv/bin/python3`、`.venv/bin/python`、`.venv/Scripts/python.exe`（Windows Git Bash）、系统 `python3`。
-- 悬浮窗按顺序找项目根目录：环境变量 `AGENTVOICE_HOME` → 从可执行文件所在目录往上找 `server.py`（macOS 会从 `CangjieVoice.app/Contents/MacOS/` 一路往上）→ 从当前工作目录往上找。`packaging/macos/build.sh` 打出来的 `.app` 什么都带在里面，放哪都行；模型、设置、记录在 `~/Library/Application Support/AgentVoice`。
+- 悬浮窗按顺序找项目根目录：环境变量 `AGENTVOICE_HOME` → 从可执行文件所在目录往上找 `server.py`（macOS 会从 `CangjieVoice.app/Contents/MacOS/` 一路往上）→ 从当前工作目录往上找。安装包（`packaging/*/build.sh` 打出来的）什么都带在里面，不用项目目录；模型、对话记录、日志放在用户自己的文件夹：
+  - macOS：`~/Library/Application Support/AgentVoice`，设置也在这里
+  - Windows：`%LOCALAPPDATA%\AgentVoice`，设置在 `%APPDATA%\AgentVoice`
+  - Linux：`~/.local/share/agentvoice`，设置在 `~/.config/agentvoice`
 - Tauri identifier 为 `local.agentvoice.desktop`，图标含 `icon.ico` / `icon.icns` / `icon.png`。
-- **未实测**：Linux 上的编译和运行（Linux 编译 Tauri 需要 webkit2gtk 等系统库）；`sounddevice` 在这两个平台需要系统的 PortAudio。
+- **Linux 只试过这些**：在 GitHub 的 Ubuntu 22.04 机器上能编译、安装、打开，语音模型能载入。麦克风、说话和操作电脑没有在真机上试过。源码编译需要 `libwebkit2gtk-4.1-dev`，`sounddevice` 需要系统的 PortAudio（`libportaudio2`）；用 `.deb` 安装会自动带上运行要的库。

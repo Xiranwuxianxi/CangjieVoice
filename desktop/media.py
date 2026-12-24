@@ -359,7 +359,7 @@ def audible(proc: str, samples: int = 3, gap: float = 0.08, levels=audio_levels)
     if not name:
         return None
     seen = False
-    for k in range(max(1, samples)):
+    for k in range(1 if IS_MACOS and levels is audio_levels else max(1, samples)):      # Mac 上给的是“在不在放”，不是音量高低，问一次就够
         lv = levels()
         if lv is None:
             return None
@@ -411,6 +411,10 @@ def media_intent(text: str) -> Optional[str]:
     s = _core(text)
     if not s or len(s) > 40:
         return None
+    if re.search(r"(?:别|不要|不用)(?:再|给我|把它)?(?:暂停|停)|(?:没让你|怎么|为什么|为啥|谁).{0,3}(?:暂停|停)", s):
+        return None
+    if re.search(r"(?:[他她]们?|人家|别人|有人|老师|老板|妈妈?|爸爸?|朋友|同事).{0,6}(?:说|讲|叫|让|喊|问)|(?:是|有)什么|什么意思|怎么|为什么", s):      # 在说别人的事、在问事情，不是叫停
+        return None
     if _PAUSE.search(s) and not re.search(r"继续|接着|恢复", s) or leaving(text):
         return "pause"
     if _PURE_PLAY.match(s):
@@ -431,18 +435,27 @@ _SPAN = spoken.SPAN
 _LEADS = r"(?:请|帮我|给我|把|视频|歌|进度条?|这个|直接|再|往|，|,)*"
 _TO = re.compile(rf"{_LEADS}(?:(?:快进|快退|跳|拖|拉|调|放|播|播放|看|切|定位|后退|倒)?(?:转)?(?:到|回|至|去)|从第?|(?:看|播放|放|播)(?:到第?|第))第?({_SPAN})(?:的?(?:地方|位置|那里|那儿|处|开始|那))*(?:看|放|播|播放)?(?:吧|去|啊|呀)?")
 _AT = re.compile(rf"第({spoken.NUM}(?:分钟|分)(?:{spoken.NUM}秒?钟?)?)(?:的?(?:地方|位置|那里|那儿|处|开始|那))*(?:看|放|播|播放)?")
-_BY = re.compile(rf"{_LEADS}(快进|前进|往后跳|向后跳|往后|跳过|后跳|快退|后退|倒退|倒回去?|退回去?|往前跳|向前跳|往前倒|往回倒|往回|回退)(?:了)?({_SPAN})(?:吧|啊|呀)?")
+_BY = re.compile(rf"{_LEADS}(?:(?:往|向)[前后](?=快))?(快进|前进|往后跳|向后跳|往后|跳过|后跳|快退|后退|倒退|倒回去?|退回去?|往前跳|向前跳|往前倒|往回倒|往回|回退)(?:了|个)?({_SPAN})(?:吧|啊|呀)?")
 _START = re.compile(rf"{_LEADS}(?:从头|重头|从开头|重新)(?:开始)?(?:放|播放?|看)(?:一遍|一下|起)?(?:吧)?|(?:回|跳|退|拖)到(?:最)?开头")
-_NEXT = re.compile(r"(?:请|帮我|给我)*(?:(?:切|换|放|播|听|来)?(?:到)?(?:下一?(?:首|曲)|下首歌)(?:歌|音乐)?|切歌|换(?:一?首|个)歌?|跳过这首歌?|不想听这首了?)(?:吧|啊|呀)?")
-_PREV = re.compile(r"(?:请|帮我|给我)*(?:切|换|放|播|听)?(?:到|回)?上一?(?:首|曲)(?:歌|音乐)?(?:吧|啊|呀)?")
+_NEXT = re.compile(r"(?:请|帮我|给我|再)*(?:(?:切|换|放|播|听|来)?(?:到)?(?:下一?(?:首|曲)|下首歌)(?:歌|音乐)?|切歌|换(?:一?首|个)歌?|跳过这首歌?|不想听这首了?)(?:吧|啊|呀)?")
+_PREV = re.compile(r"(?:请|帮我|给我|再)*(?:切|换|放|播|听|回)?(?:到|回)?上一?(?:首|曲)(?:歌|音乐)?(?:吧|啊|呀)?")
+
+
+_MUSIC = re.compile(r"cloudmusic|netease|qqmusic|qq音乐|spotify|kugou|kuwo|foobar|aimp|\bmusic\b|rhythmbox", re.I)
+
+
+def here_too(text: str, proc: str) -> Optional[Tuple[str, float]]:
+    """听歌的软件在最前面时，光说“下一个”“上一个”就是换歌。别的软件里说的是什么不知道，不认。"""
+    m = re.fullmatch(r"(?:换|切|放|听|来|再)?(?:到)?(下|上)一?个", _core(text)) if _MUSIC.search(proc or "") else None
+    return None if m is None else ("next" if m[1] == "下" else "prev", 0.0)
 
 
 def seek_intent(text: str) -> Optional[Tuple[str, float]]:
     """("to", 第几秒) / ("by", 往后几秒，负数是往回) / ("next", 0) / ("prev", 0) / None。"""
-    s = _core(text)
+    s = re.sub(r"^(?:还是|那就|那)(?=.{0,2}[上下]一?[首曲])", "", _core(text))
     if not s or len(s) > 24:
         return None
-    if _NEXT.fullmatch(s) and s not in ("换个", "换一首", "换首") or s in ("换一首", "换首歌"):
+    if _NEXT.fullmatch(s) and s not in ("换个", "换一首", "换首") or s in ("换一首", "换首歌", "再换一首"):
         return "next", 0.0
     if _PREV.fullmatch(s):
         return "prev", 0.0

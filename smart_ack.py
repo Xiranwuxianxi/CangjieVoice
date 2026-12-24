@@ -19,6 +19,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 import settings_store as ss
 
 MAX_TOKENS = 24
+AWAY_TIMEOUT_S = 1.5
+AWAY_CHARS = 14
 MAX_CHARS = 18
 DEFAULT_TIMEOUT_S = 1.8
 
@@ -30,6 +32,25 @@ SYSTEM_PROMPT = (
     "- 禁止“我想一下”“稍等一下”“我看一下”“请稍候”“好的收到”这类机械套话；\n"
     "- 不要回答问题本身，不要解释，不要 Markdown、引号、表情或多句话。"
 )
+
+# 他说“跟你没关系”“你别吵”：回一句暖的，然后就真的安静
+AWAY_PROMPT = (
+    "你是住在用户电脑里的小伙伴，懂事、好脾气，像陪在桌边的小宠物。他刚才那句话是让你先别出声，或者说这事跟你没关系。回他一句，说完你就安静待着。\n"
+    "要求：\n"
+    "- 只输出一句 4 到 14 个字的中文口语，暖一点、体谅他，让他觉得你懂他；贴着他这句话和现在的时辰说，别老是同一种说法；\n"
+    "- 例：跟你没关系→“哦，那你们聊你们的”；你别吵→“嗯，嘴巴闭上啦，你忙”；夜里说别吵→“好，夜里静，我轻轻的”；他烦→“嗯，你先缓一缓”；不要老说“安静待着”“你忙你的”；\n"
+    "- 不委屈、不赌气、不讨好，不道歉，不说教，不装可爱；\n"
+    "- 不问问题，不叫他做任何事，不说自己做了什么、看见了什么；\n"
+    "- 不要表情、引号、解释或第二句话。"
+)
+AWAY_LINES: Tuple[str, ...] = ("好，你忙，我待着。", "嗯，我不出声了。", "懂了，我先歇会儿。", "行，让你静一静。", "没事，你忙你的。",
+                               "好嘞，我在边上待着。", "明白，我就静静陪着。", "好，不打扰你了。", "嗯，你慢慢来。", "行，我先眯一会儿。")
+AWAY_NOT_ME: Tuple[str, ...] = ("好，你们接着聊。", "哦，那我不插嘴了。", "行，当我没听见。", "明白，你们说你们的。", "嗯，我就在边上待着。")      # “没跟你说话”
+AWAY_NIGHT: Tuple[str, ...] = ("好，夜里静，我轻轻的。", "嗯，这么晚了，我不吵你。", "好，夜深了，我也歇着。")
+# 问他、叫他做事、委屈、说教、说自己干了什么，都不合适。“有事喊我”可以
+_AWAY_BAD = re.compile(r"[?？]|[吗么呢]。?$|什么|怎么|哪[里儿个]|要不要|好不好|是不是|能不能|记得|别忘|早点|快去|你(?:先|快|得|该|要|别|也别|可以)|应该|不要|"
+                       r"委屈|难过|伤心|生气|哼|呜|嘤|讨厌|凶|不理我|嫌|冷落|不需要我|错了|不好意思|主人|宝贝|亲爱|宝宝|人家|"
+                       r"已经|帮你|给你|把.{1,6}(?:关|调|停)|打开|关掉|关上|[^\u4e00-\u9fff，、。！,.! ]")
 
 # 机械套话 / 不像承接的输出：命中就丢弃改用本地兜底
 _BANNED = re.compile(r"我想一下|想一想|让我想想|稍等(?:一下|片刻)?|请稍候|我看一下|好的[，,]?收到|作为(?:一个)?(?:AI|人工智能)|"
@@ -133,6 +154,17 @@ def clean_phrase(raw: Any, limit: int = MAX_CHARS) -> str:
     return s
 
 
+def away_line(raw: Any) -> str:
+    """模型回的这句能不能说：不合适就返回空串，换成现成的。宁可不用，也不截半句。"""
+    s = clean_phrase(re.sub(r"[~～]", "", str(raw or "")), limit=80)
+    return "" if not 3 <= len(_norm(s)) <= AWAY_CHARS or _AWAY_BAD.search(s) or re.search(r"[。！.!].", s) else s
+
+
+def away_pool(text: str, hour: int) -> Tuple[str, ...]:
+    pool = AWAY_NOT_ME + AWAY_LINES[:5] if re.search(r"[没不]是?在?(?:跟|和|对|同|叫|喊|问|关)你|关系|没你", text or "") else AWAY_LINES
+    return pool + AWAY_NIGHT if hour >= 22 or hour < 6 else pool
+
+
 class SmartAckEngine:
     """AI 实时承接生成器。settings 为 SettingsStore（或 None 用默认值）；resolver 返回模型接入 dict（可注入）。"""
 
@@ -146,6 +178,8 @@ class SmartAckEngine:
         self._lock = threading.Lock()
         self.last_phrase = ""
         self.last_source = ""
+        self.last_away = ""
+        self.said_away: List[str] = []      # 最近回过的几句，叫模型换个说法
         self.last_error = ""
         self.stats = {"ai": 0, "fallback": 0, "errors": 0}
 
@@ -188,18 +222,20 @@ class SmartAckEngine:
             p = f"语气风格：{style[:120]}\n" + p
         return p
 
-    def generate_ai(self, text: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> str:
-        """同步调用模型生成一句承接（清洗后）；失败或不合格抛异常 / 返回空串。"""
+    def _ask(self, system: str, user: str, timeout_s: float) -> str:
+        """问模型要一句短话：不思考、字数封顶。失败抛异常。"""
         ep = self.endpoint()
         if not ep:
             raise RuntimeError("没有可用的模型配置")
         ep = dict(ep)
         ep["thinking"] = "off"
-        style = str(self.config().get("style_hint") or "")
         transport = self.transport if self.transport is not None else ss.shared_transport()
-        raw = ss.chat_once(ep, SYSTEM_PROMPT, self._user_prompt(text, style), max_tokens=MAX_TOKENS,
-                           timeout=max(0.3, float(timeout_s)), temperature=0.7, transport=transport)
-        return clean_phrase(raw)
+        return ss.chat_once(ep, system, user, max_tokens=MAX_TOKENS,
+                            timeout=max(0.3, float(timeout_s)), temperature=0.7, transport=transport, kind="ack")
+
+    def generate_ai(self, text: str, timeout_s: float = DEFAULT_TIMEOUT_S) -> str:
+        """同步调用模型生成一句承接（清洗后）；失败或不合格抛异常 / 返回空串。"""
+        return clean_phrase(self._ask(SYSTEM_PROMPT, self._user_prompt(text, str(self.config().get("style_hint") or "")), timeout_s))
 
     def generate(self, text: str, timeout_s: Optional[float] = None) -> Tuple[str, str]:
         """返回 (phrase, source)，source ∈ ai / fallback。AI 调用有硬超时（后台线程 + join），绝不超过 timeout_s 太多。"""
@@ -207,11 +243,41 @@ class SmartAckEngine:
         timeout = float(timeout_s if timeout_s is not None else cfg.get("timeout_s", DEFAULT_TIMEOUT_S))
         if not (cfg.get("ai_enabled", True) and self.endpoint()):
             return self.fallback(text), "fallback"
+        phrase = self._in_time(lambda: self.generate_ai(text, timeout), timeout)
+        if phrase and _norm(phrase) != _norm(self.last_phrase):
+            self.last_error = ""
+            return self._remember(phrase, "ai")
+        return self.fallback(text), "fallback"
+
+    def away_prompt(self, text: str, hour: int, known: str = "") -> str:
+        style = str(self.config().get("style_hint") or "")
+        return "\n".join(x for x in (
+            f"现在是{hour}点。",
+            f"他的习惯（照着调整，不要说破）：{re.sub(chr(10), '；', known)[:200]}" if known else "",
+            f"他想要的语气，跟上面不一样时听这个：{style[:120]}" if style else "",
+            f"你最近回过这几句，这次用词和开头都要不一样：{'；'.join(self.said_away[-4:])}" if self.said_away else "",
+            f"他刚说：「{re.sub(r'[ 　]+', ' ', text or '').strip()[:60]}」", "直接给出你的那一句：") if x)
+
+    def away(self, text: str, known: Callable[[], str] = str, hour: Optional[int] = None) -> Tuple[str, str]:
+        """他让它别吵：一句暖的，(话, ai / fallback)。最多等 AWAY_TIMEOUT_S，不行就用现成的；不跟上一次的一样。"""
+        cfg, hour = self.config(), time.localtime().tm_hour if hour is None else hour
+        line = ""
+        if cfg.get("ai_enabled", True) and self.endpoint():
+            line = self._in_time(lambda: away_line(self._ask(AWAY_PROMPT, self.away_prompt(text, hour, known()), AWAY_TIMEOUT_S)), AWAY_TIMEOUT_S)
+        source = "ai" if line and _norm(line) != _norm(self.last_away) else "fallback"
+        if source == "fallback":
+            line = self.rng.choice([p for p in away_pool(text, hour) if _norm(p) != _norm(self.last_away)])
+        self.last_away = line
+        self.said_away = (self.said_away + [line])[-4:]
+        return line, source
+
+    def _in_time(self, ask: Callable[[], str], timeout: float) -> str:
+        """后台问，到点就不等了。没要到、不合格返回空串，原因记在 last_error。"""
         box: Dict[str, Any] = {}
 
         def run():
             try:
-                box["phrase"] = self.generate_ai(text, timeout)
+                box["phrase"] = ask()
             except Exception as e:  # noqa: BLE001
                 box["error"] = e
 
@@ -220,7 +286,7 @@ class SmartAckEngine:
         th.join(max(0.05, timeout))
         phrase = box.get("phrase") or ""
         if th.is_alive():
-            self.last_error = "AI 承接超时"
+            self.last_error, phrase = "AI 承接超时", ""
         elif "error" in box:
             ep = self.endpoint() or {}
             self.last_error = ss.describe_error(box["error"], (str(ep.get("api_key") or ""),))
@@ -228,10 +294,7 @@ class SmartAckEngine:
                 self.stats["errors"] += 1
         elif not phrase:
             self.last_error = "AI 输出不合格（空或机械套话）"
-        if phrase and _norm(phrase) != _norm(self.last_phrase):
-            self.last_error = ""
-            return self._remember(phrase, "ai")
-        return self.fallback(text), "fallback"
+        return phrase
 
     def preview(self, text: str, timeout_s: Optional[float] = None) -> Dict[str, Any]:
         """后台配置页“试一句即时反应”：返回承接短语、来源与耗时（错误已脱敏）。"""
@@ -242,5 +305,5 @@ class SmartAckEngine:
                 "topic": topic_of(text), "ai_available": self.ai_available(), "error": self.last_error}
 
 
-__all__ = ["FALLBACK_TOPICS", "GENERIC_PHRASES", "SYSTEM_PROMPT", "SmartAckEngine", "all_fallback_phrases",
-           "clean_phrase", "fallback_reaction", "topic_of"]
+__all__ = ["AWAY_LINES", "AWAY_PROMPT", "FALLBACK_TOPICS", "GENERIC_PHRASES", "SYSTEM_PROMPT", "SmartAckEngine", "all_fallback_phrases",
+           "away_line", "away_pool", "clean_phrase", "fallback_reaction", "topic_of"]

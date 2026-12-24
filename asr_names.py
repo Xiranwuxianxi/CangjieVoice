@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import struct
 from pathlib import Path
@@ -29,7 +30,8 @@ Trello, Jira, Asana, Airtable, Confluence, Dropbox, Evernote, Canva, Blender, Au
 Midjourney, Stable Diffusion, Runway, Suno, Sora, Kling, Grok, Llama, Mistral, Anthropic, Windsurf, Cline, Dify, Coze, LangChain,
 Playwright, Selenium, Postman, Wireshark, Cloudflare, Netlify, Supabase, Firebase, WordPress, Shopify, PayPal, Terminal, PowerShell,
 Dashboard, Settings, prompt, agent, commit, branch, merge, debug, bug, demo, email, deadline, Transformer, softmax, sigmoid,
-C 盘, D 盘, E 盘, F 盘, U 盘, B 站, QQ, K 线, control c, control v, control z, alt tab, Java
+C 盘, D 盘, E 盘, F 盘, U 盘, B 站, QQ, K 线, control c, control v, control z, alt tab, Java,
+CodeBuddy, ComfyUI, Hermes, Sonnet, Opus, Typora, Roam Research, Raspberry Pi, TeamViewer, PotPlayer, Airbnb, Khan Academy, Final Cut, Revit, KeyShot, Genshin
 """.replace("\n", " ").split(","))
 # 词典里没有、又常被听成同音字的中文名和术语（只用来纠正同音字和当热词，不会凭空出现）
 COMMON_ZH = tuple("""
@@ -44,6 +46,7 @@ COMMON_ZH = tuple("""
 正弦 余弦 正切 偏导数 定积分 不定积分 特征值 特征向量 协方差 正态分布 泊松分布 哈希表 红黑树 二叉树 动态规划 两数之和 快速排序 编译原理 可持续发展
 布洛芬 阿莫西林 幽门螺杆菌 甲状腺结节 腰椎间盘突出 毕业论文 参考文献 答辩 开题报告 奖学金 教务系统 四六级 雅思 托福 考研 保研
 内卷 躺平 摸鱼 破防 显眼包 绝绝子 尊嘟假嘟 泰裤辣 赛博朋克 电子榨菜 南无阿弥陀佛 打工人 松弛感 多巴胺 断舍离 仓颉
+同程旅行 盒马 朴朴超市 奈雪的茶 霸王茶姬 茶百道 必胜客 菜鸟裹裹 申通 极兔 酷我 黄油相机 稿定设计 创客贴 陌陌 讯飞输入法 天翼云盘 扇贝单词 百词斩 墨墨背单词 多邻国 小猿搜题 智慧树 粉笔公考 智谱 天工 通义灵码 宇树科技 骁龙 罗技 影驰 铭瑄 大疆 影石 威联通 小鹏 赛力斯 燕云十六声 永劫无间 逆水寒 恋与深空 
 """.split())
 _ORDINARY = {"medium", "unity", "unreal", "edge", "opera", "safari", "terminal", "settings", "prompt", "agent", "commit", "branch", "merge",
              "debug", "bug", "demo", "email", "deadline", "dashboard", "transformer", "runway", "canva", "react", "flask", "submit", "download", "sign in", "token", "word", "excel", "windows", "zoom", "steam", "cursor", "slack", "discord"}
@@ -281,7 +284,7 @@ def ensure_vocab(model_dir: Path) -> Path:
     vocab = Path(model_dir) / "bpe.vocab"
     if not vocab.is_file() or not vocab.stat().st_size:
         pieces = read_pieces((Path(model_dir) / "bpe.model").read_bytes())
-        tmp = vocab.with_suffix(".tmp")
+        tmp = vocab.with_suffix(f".{os.getpid()}.tmp")      # 两份同时启动时别抢同一个临时文件
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write("".join(f"{p}\t{s}\n" for p, s in pieces))
         tmp.replace(vocab)

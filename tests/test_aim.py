@@ -119,6 +119,16 @@ class DeadSpotTests(unittest.TestCase):
         self.assertEqual(how, "changed")
         self.assertIn("已关注", note)
 
+    def test_a_button_it_did_not_name_is_told_too(self):
+        """没写点的是什么：手底下那几个字变了也要告诉它；旁边别的字变了不算在这个按钮头上。"""
+        for before, after, told in (("加入", "移除", True), ("说明", "帮助", False)):
+            a = aimer()
+            at = 900 if told else 700
+            a.reader.scripts = [[word(before, at, 315)], [word(after, at, 315)]]
+            a.clicked(frame(screen(((800, 303, 1050, 348), 90))), 920, 325, "")
+            how, note = a.outcome(frame(screen(((800, 303, 1050, 348), 200))))
+            self.assertEqual((how, "再点一次可能就取消了" in note), ("changed", told))
+
     def test_next_sentence_does_not_hit_the_same_place(self):
         b = FakeBackend(window_title="页面")
         planner = FakePlanner(['click 500 500 "关注"\n'] * 12)

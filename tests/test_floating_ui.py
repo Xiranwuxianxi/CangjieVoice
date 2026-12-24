@@ -58,16 +58,33 @@ class FloatingUiHooksTest(unittest.TestCase):
         for part in (".mid", ".btns", ".ctrlbar", ".drawer", ".rz"):
             self.assertIn(part, rule.group(0))
         self.assertIn(".card.rest { width: 64px; height: 64px; background: none;", self.html)
-        self.assertIn("inTurn(() => place(false))", self.html)
+        self.assertIn("inTurn(async () => { await place(false); await glass(false); })", self.html)
 
     def test_opens_on_hover_and_closes_after_leaving(self):
         script = extract_script(self.html)
         self.assertIn('document.addEventListener("pointermove"', script)
-        self.assertIn("setTimeout(async () => { dwell = 0; if (await inside()) expand(); }, DWELL)", script)
+        self.assertIn("if (!expanded) return hovering();", script)
         self.assertIn('tw.call("pointer_inside")', script)
         self.assertIn("|| writing()", script)                              # 正在打字不收
         src = (ROOT / "app" / "src-tauri" / "src" / "main.rs").read_text("utf-8")
         self.assertRegex(src, r"generate_handler!\[\s*place,\s*pointer_inside\b")
+
+    def test_windows_has_what_the_mac_has(self):
+        """Windows 也有图标、快捷键；设置和更新是自己的窗口；× 只是收起来。两个系统用同一份 shell.rs。"""
+        script, src = extract_script(self.html), ROOT / "app" / "src-tauri" / "src"
+        self.assertIn("const TRAY = /Mac|Win/.test(navigator.platform)", script)
+        for s in ("if (TRAY) sync(s);", 'if (TRAY) window.__TAURI__.event.listen("tray"', 'case "update": if (TRAY)', 'if (TRAY) shell("open_page", { name: "settings" })',
+                  "return TRAY ? collapse() : quit();", "收起（退出在任务栏右下角的图标里）"):
+            self.assertIn(s, script)
+        main, shell = (src / "main.rs").read_text("utf-8"), (src / "shell.rs").read_text("utf-8")
+        for f in ("tray_state", "open_page", "close_page"):
+            self.assertRegex(main, rf'#\[cfg\(any\(windows, target_os = "macos"\)\)\]\s*shell::{f}\b')
+        for s in ("Ctrl+Alt+空格", "⌃⌥空格", "Modifiers::CONTROL | Modifiers::ALT", '"接模型…"', "被别的软件占着"):
+            self.assertIn(s, shell)
+        self.assertIn("同时按 Ctrl、Alt 和空格", (ROOT / "app/ui/welcome.html").read_text("utf-8"))
+
+    def test_ring_is_whole_after_the_display_scale_changes(self):
+        self.assertRegex(self.html, r"if \(TRAY && !MAC\) tauriWin\(\)\.win\.onScaleChanged\(.*place\(expanded\)")
 
     def test_mode_names_without_parenthetical_annotation(self):
         self.assertIn("极速直连模式", self.html)

@@ -155,12 +155,12 @@ class StalledConnectionTests(unittest.TestCase):
             self.assertEqual(s.bodies[4:], [a])
 
     def test_first_answer_still_counts_after_asking_again(self):
-        with mock.patch.object(deepseek, "HEDGE_MIN_S", 0.1), Stalling(0) as s:
+        with mock.patch.object(deepseek, "HEDGE_MIN_S", 0.5), Stalling(0) as s:
             self.ask(s.url)
-            s.delay = 0.35
+            s.delay = 1.0
             t0 = time.time()
             self.assertEqual(self.ask(s.url), b"ok")
-            self.assertLess(time.time() - t0, 0.44)      # 用的是先问的那一份，不是从头再等
+            self.assertLess(time.time() - t0, 1.4)      # 从头再等要一秒半；用的是先问的那一份，不是从头再等
 
     def test_gives_up_soon_when_network_is_dead(self):
         with mock.patch.object(deepseek, "WAITS_FAST", (0.1, 0.1, 0.2)), Stalling(0) as s:

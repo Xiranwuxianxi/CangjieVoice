@@ -29,6 +29,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
+import mirrors
+from heard import MAX_KEEP
+from wordbook import PACKS
+
 SCHEMA_VERSION = 1
 WIRE_FORMATS = ("openai_chat", "openai_responses", "anthropic", "gemini", "custom_http")
 THINKING_MODES = ("off", "on")
@@ -61,8 +65,8 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
                    "wire_format": "openai_chat", "auth": "bearer", "note": "OpenAI 兼容聚合网关"},
     "ollama": {"label": "本地 Ollama", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:7b",
                "wire_format": "openai_chat", "auth": "none", "note": "本机模型，无需 API Key"},
-    "custom": {"label": "自定义结构模型", "base_url": "", "model": "", "wire_format": "openai_chat", "auth": "bearer",
-               "note": "任意兼容网关；可配 wire_format / extra_headers / extra_body"},
+    "custom": {"label": "别家（自己填地址）", "base_url": "", "model": "", "wire_format": "openai_chat", "auth": "bearer",
+               "note": "要填接口地址和型号"},
 }
 
 _CHAT_DEFAULT: Dict[str, Any] = {
@@ -80,18 +84,24 @@ _SMART_ACK_DEFAULT: Dict[str, Any] = {
 # None = 沿用服务当前值（prefs.json / 环境变量 / 内置默认）
 _PREFS_DEFAULT: Dict[str, Any] = {
     "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
-    "cursor_preset": None, "cursor_theme": None,
+    "cursor_preset": None, "cursor_theme": None, "update_mode": None, "download_from": None, "rest_min": None, "hold_s": None, "learn_me": None,
+    "ignore_playback": None,   # 不把电脑放的声音当成有人说话（loopback.py）；没设过：Mac 上关着，别的系统开着
+    "token_prices": None,      # {型号: [发出去, 收回来, 命中缓存的]}，每一百万 token 多少钱；他自己填的，没填就不算钱
 }
 
 
 # requests = 只理会让电脑做事的话（默认）；everything = 听到什么都当成对它说的
 ATTENTION_MODES = ("requests", "everything")
+# 新版本：ask = 下载好提醒（没设过就是它），auto = 没人用时自己换，off = 不自动检查
+UPDATE_MODES = ("ask", "auto", "off")
+REST_MINS = (0, 10, 30, 60)      # 多少分钟没叫它，就自己关掉收音；0 是一直听着
 
 
 def default_settings() -> Dict[str, Any]:
     return {
         "version": SCHEMA_VERSION,
         "hotwords": {},
+        "word_packs": [],
         "brain_mode": "direct",
         "attention": "requests",
         "active_profile": "",
@@ -109,12 +119,18 @@ class SettingsError(ValueError):
 
 
 def _validate_hotwords(value):
-    if not isinstance(value, dict) or len(value) > 200:
-        raise SettingsError("hotwords 必须是最多 200 条的对象")
+    if not isinstance(value, dict) or len(value) > MAX_KEEP:
+        raise SettingsError(f"hotwords 必须是最多 {MAX_KEEP} 条的对象")
     if any(not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
            for k, v in value.items()):
         raise SettingsError("hotwords 的键和值都必须是非空字符串")
     return {k.strip(): v.strip() for k, v in value.items()}
+
+
+def _validate_packs(value) -> list:
+    if not isinstance(value, (list, tuple)) or any(p not in PACKS for p in value):
+        raise SettingsError(f"word_packs 只能是这几个里的：{', '.join(PACKS)}")
+    return [p for p in PACKS if p in value]
 
 
 def apply_hotwords(text, hotwords):
@@ -349,6 +365,21 @@ def _merge_smart_ack(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, An
     return out
 
 
+def _token_prices(v: Any) -> Optional[Dict[str, list]]:
+    name, out = "preferences.token_prices", {}
+    for model, p in _as_dict(v, name).items():
+        if not isinstance(p, (list, tuple)) or not 2 <= len(p) <= 3:
+            raise SettingsError(f"{name} 每个型号要填两到三个数")
+        if all(x is None for x in p):
+            continue
+        if p[0] is None or p[1] is None:
+            raise SettingsError(f"{str(model)[:40]}：发出去的和收回来的单价都要填")
+        if len(out) >= 50:
+            raise SettingsError("最多给 50 个型号填单价")
+        out[str(model).strip()[:200]] = [_as_float(x, name, 0.0, 100000.0) if x is not None else None for x in (list(p) + [None])[:3]]
+    return out or None
+
+
 def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
     out = copy.deepcopy(cur)
     unknown = sorted(set(patch) - set(_PREFS_DEFAULT))
@@ -379,6 +410,27 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             if v not in CURSOR_THEMES:
                 raise SettingsError(f"preferences.cursor_theme 只能是 {' / '.join(CURSOR_THEMES)}")
             out[k] = v
+        elif k == "hold_s":
+            out[k] = _as_float(v, "preferences.hold_s", 0, 10)
+        elif k == "token_prices":
+            out[k] = _token_prices(v)
+        elif k in ("learn_me", "ignore_playback"):
+            if not isinstance(v, bool):
+                raise SettingsError(f"preferences.{k} 只能是 true / false")
+            out[k] = v
+        elif k == "download_from":
+            if v not in mirrors.PICKS:
+                raise SettingsError(f"preferences.download_from 只能是 {' / '.join(mirrors.PICKS)}")
+            out[k] = v
+        elif k == "rest_min":
+            if isinstance(v, bool) or v not in REST_MINS:
+                raise SettingsError(f"preferences.rest_min 只能是 {' / '.join(map(str, REST_MINS))}（0 是一直听着）")
+            out[k] = v
+        elif k == "update_mode":
+            v = _as_text(v, "preferences.update_mode", 10).lower()
+            if v not in UPDATE_MODES:
+                raise SettingsError(f"preferences.update_mode 只能是 {' / '.join(UPDATE_MODES)}")
+            out[k] = v
     return out
 
 
@@ -395,6 +447,8 @@ def _normalize(data: Any) -> Dict[str, Any]:
         base["hotwords"] = _validate_hotwords(data.get("hotwords", {}))
     except SettingsError:
         pass
+    if isinstance(data.get("word_packs"), list):      # 以后去掉了哪个词包，也不影响别的设置
+        base["word_packs"] = [p for p in PACKS if p in data["word_packs"]]
     if isinstance(data.get("instant_reflex"), dict):
         try:
             base["instant_reflex"]["enabled"] = _as_bool(data["instant_reflex"].get("enabled", True), "instant_reflex.enabled")
@@ -468,7 +522,13 @@ class SettingsStore:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as e:
                 self.load_error = f"配置文件读取失败，已使用默认值：{type(e).__name__}"
-                return
+                try:      # 坏的那份留着，下次保存别把它盖没了；上次存好的还有一份
+                    if isinstance(e, ValueError):
+                        os.replace(self.path, self.path.with_name(self.path.name + ".bad"))
+                    raw = json.loads(self.path.with_name(self.path.name + ".bak").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    return
+                self.load_error = ""
             self._data = _normalize(raw)
 
     def snapshot(self) -> Dict[str, Any]:
@@ -512,7 +572,7 @@ class SettingsStore:
             raise SettingsError("配置更新必须是 JSON 对象")
         patch = dict(patch)
         top_clear = patch.pop("clear_api_key", None)
-        unknown = sorted(set(patch) - {"brain_mode", "attention", "hotwords", "chat", "desktop", "smart_ack", "instant_reflex", "preferences", "active_profile", "version",
+        unknown = sorted(set(patch) - {"brain_mode", "attention", "hotwords", "word_packs", "chat", "desktop", "smart_ack", "instant_reflex", "preferences", "active_profile", "version",
                                        "profiles"})
         if unknown:
             raise SettingsError(f"未知配置项：{', '.join(unknown)}")
@@ -528,6 +588,8 @@ class SettingsStore:
                 new["attention"] = patch["attention"]
             if "hotwords" in patch:
                 new["hotwords"] = _validate_hotwords(patch["hotwords"])
+            if "word_packs" in patch:
+                new["word_packs"] = _validate_packs(patch["word_packs"])
             if patch.get("instant_reflex") is not None:
                 reflex = _as_dict(patch["instant_reflex"], "instant_reflex")
                 if set(reflex) - {"enabled"}:
@@ -616,19 +678,25 @@ class SettingsStore:
         """原子保存：同目录临时文件写完 fsync 再 os.replace；POSIX 下文件权限 0600。"""
         assert self.path is not None
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+        self._put(self.path, payload)
+        try:      # 一模一样再存一份：正本坏了还有它（删掉的密钥，两份里都没有）
+            self._put(self.path.with_name(self.path.name + ".bak"), payload)
+        except SettingsError:
+            pass
+
+    @staticmethod
+    def _put(path: Path, payload: bytes) -> None:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
         try:
-            fd = os.open(str(tmp), flags, 0o600)
-            try:
-                os.write(fd, payload)
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            with os.fdopen(os.open(str(tmp), flags, 0o600), "wb") as f:      # 磁盘满时 os.write 只写一半也不报错
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
             if os.name == "posix":
                 os.chmod(str(tmp), 0o600)
-            os.replace(str(tmp), str(self.path))
+            os.replace(str(tmp), str(path))
         except OSError as e:
             try:
                 tmp.unlink()
@@ -851,8 +919,26 @@ def shared_transport() -> Any:
         return _SHARED_TRANSPORT or None
 
 
-def post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, transport: Any = None) -> Any:
-    """POST 并解析 JSON。transport 需有 post(url, body, headers, timeout) → 带 read() 的响应（可注入 mock）。"""
+METER: Optional[Callable] = None      # 记用量的，usage.start() 会接上：(哪一种, 发的内容, 服务商报的数, 收到几个字, 多问的几份, 没成, 型号)
+
+
+def post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, transport: Any = None, kind: str = "test") -> Any:
+    """POST 并解析 JSON。transport 需有 post(url, body, headers, timeout) → 带 read() 的响应（可注入 mock）。kind：用在哪，只用来记用量。"""
+    if METER is None:
+        return _post_json(url, body, headers, timeout, transport)[0]
+    sent = json.loads(body)
+    named = str(sent.get("model") or "") or urllib.parse.unquote((re.findall(r"/models/([^/:?]+):", url) or [""])[0])      # Gemini 的型号写在地址里
+    try:
+        data, resp = _post_json(url, body, headers, timeout, transport)
+    except Exception as e:
+        METER(kind, sent, None, 0, (), e, named)
+        raise
+    told = data if isinstance(data, dict) else {}
+    METER(kind, sent, told.get("usage") or told.get("usageMetadata"), 8, getattr(resp, "again", ()), None, getattr(resp, "model", "") or named)
+    return data
+
+
+def _post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, transport: Any) -> Tuple[Any, Any]:
     t = transport if transport is not None else shared_transport()
     proxied = bool(t is not None and callable(getattr(t, "proxied", None)) and t.proxied(url))
     if t is not None and not proxied:
@@ -864,12 +950,13 @@ def post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, tr
             if callable(fin):
                 fin(drain=True)
     else:
+        resp = None
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
             raw = r.read()
     if isinstance(raw, str):
         raw = raw.encode("utf-8")
-    return json.loads(raw.decode("utf-8") or "{}")
+    return json.loads(raw.decode("utf-8") or "{}"), resp
 
 
 def describe_error(e: BaseException, secrets: Tuple[str, ...] = ()) -> str:
@@ -891,9 +978,9 @@ def describe_error(e: BaseException, secrets: Tuple[str, ...] = ()) -> str:
 
 
 def chat_once(cfg: Mapping[str, Any], system: str, user: str, max_tokens: int = 24, timeout: float = 5.0,
-              temperature: float = 0.6, transport: Any = None) -> str:
+              temperature: float = 0.6, transport: Any = None, kind: str = "test") -> str:
     url, body, headers = build_request(cfg, system, user, max_tokens, temperature)
-    data = post_json(url, body, headers, timeout, transport)
+    data = post_json(url, body, headers, timeout, transport, kind)
     return parse_reply(str(cfg.get("wire_format") or "openai_chat"), data)
 
 

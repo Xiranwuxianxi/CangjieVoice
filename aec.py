@@ -38,17 +38,25 @@ class Resampler:
     def __call__(self, x: np.ndarray) -> np.ndarray:
         buf = np.concatenate([self.rest, np.asarray(x, np.float32)])
         n = max(0, int(np.ceil((len(buf) - self.TAPS // 2 - self.at) / self.step)))
+        if not buf.any():      # 没在播：一天里绝大多数时候都是。全是 0，算出来也是 0
+            return self._keep(buf, n, np.zeros(n, np.float32))
         pos = self.at + np.arange(n) * self.step
         whole = pos.astype(np.int64)
         phase = np.rint((pos - whole) * self.PHASES).astype(np.int64)
         idx = whole[:, None] + np.arange(self.TAPS)[None, :] - self.TAPS // 2 + 1
         out = np.einsum("ij,ij->i", buf[idx], self.table[phase]) if n else np.zeros(0, np.float32)
+        return self._keep(buf, n, out.astype(np.float32))
+
+    def _keep(self, buf: np.ndarray, n: int, out: np.ndarray) -> np.ndarray:
+        """留下下一块还要用的尾巴，记住下一个点落在哪。"""
         drop = max(0, int(self.at + n * self.step) - self.TAPS // 2)
         self.rest, self.at = buf[drop:], self.at + n * self.step - drop
-        return out.astype(np.float32)
+        return out
 
 
 class EchoCanceller:
+    KEEP = SR      # 收音关着、没插麦克风时没人来取：只留最近一秒，不然越积越长，越来越费
+
     def __init__(self, delay_ms: int = 60, ns: bool = True):
         self.apm = rtc.AudioProcessingModule(echo_cancellation=True, noise_suppression=ns,
                                              high_pass_filter=True, auto_gain_control=False)
@@ -59,13 +67,21 @@ class EchoCanceller:
 
     def far(self, x: np.ndarray):
         with self.lock:
-            self.far_buf = np.concatenate([self.far_buf, x.astype(np.float32)])
+            self.far_buf = np.concatenate([self.far_buf[-self.KEEP:], x.astype(np.float32)])
 
     def far_cap(self, n: int):
         """参考信号积压太多（时钟漂移）时丢掉最旧的，保持和麦克风对齐。"""
         with self.lock:
             if len(self.far_buf) > n:
                 self.far_buf = self.far_buf[-n:]
+
+    def _take(self) -> np.ndarray:
+        """这 10ms 该拿什么参考声去比。"""
+        with self.lock:
+            if len(self.far_buf) < F:
+                return np.zeros(F, np.float32)  # 扬声器没声音时送静音，保持两路时间对齐
+            f, self.far_buf = self.far_buf[:F], self.far_buf[F:]
+            return f
 
     def _frame(self, x: np.ndarray) -> rtc.AudioFrame:
         return rtc.AudioFrame(_to_i16(x).tobytes(), SR, 1, F)
@@ -76,11 +92,7 @@ class EchoCanceller:
         self.near_rest = x[n:]
         out = np.empty(n, np.float32)
         for i in range(0, n, F):
-            with self.lock:
-                if len(self.far_buf) >= F:
-                    f, self.far_buf = self.far_buf[:F], self.far_buf[F:]
-                else:
-                    f = np.zeros(F, np.float32)  # 扬声器没声音时送静音，保持两路时间对齐
+            f = self._take()
             self.apm.process_reverse_stream(self._frame(f))
             self.apm.set_stream_delay_ms(self.delay_ms)
             fr = self._frame(x[i:i + F])

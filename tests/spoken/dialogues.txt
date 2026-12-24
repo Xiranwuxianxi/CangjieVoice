@@ -1,0 +1,145 @@
+# 类别|前台|第一句=>第二句…|每句该怎么办（; 隔开；写法同 singles.txt；* 不看）  @done = 后台的活干完
+notes|none|打开记事本=>写上明天开会=>再加一句记得带电脑|*;type:明天开会$;type:记得带电脑$
+notes|none|打开记事本=>今天买了三斤苹果=>不对，是四斤|*;type:今天买了三斤苹果;(?:erase|type|key).*四斤
+notes|none|打开记事本=>明天下午去医院=>不对，是后天下午|*;type:明天下午去医院;type:.*后天下午
+notes|none|打开记事本=>买牛奶=>微信打开一下|*;type:买牛奶;open:微信
+notes|none|打开记事本=>买牛奶=>声音太大了|*;type:买牛奶;vol:volume_down / type:
+notes|none|打开记事本=>买牛奶=>算了不用了|*;type:买牛奶;N
+notes|none|打开记事本=>买牛奶=>把刚才那句删了|*;type:买牛奶;erase:买牛奶
+notes|none|打开记事本=>买牛奶=>最后一句不要了|*;type:买牛奶;erase:买牛奶
+notes|none|打开记事本=>买牛奶=>换行=>买鸡蛋|*;*;key:enter / key:shift\+enter / type:\n;type:.*买鸡蛋
+notes|none|打开记事本=>买牛奶=>好了不记了=>今天天气不错|*;*;N;N
+notes|none|打开记事本=>买牛奶=>保存一下|*;*;key:ctrl\+s
+notes|none|打开记事本=>买牛奶=>把记事本关了|*;*;win:close
+notes|none|打开记事本=>买牛奶=>帮我搜一下牛奶多少钱|*;*;open:https
+notes|none|打开记事本=>买牛奶=>现在几点了|*;*;pc:time / type:
+notes|none|打开记事本=>买牛奶=>不要这句|*;*;erase:买牛奶
+notes|none|打开记事本=>嗯写上周五交报告|*;type:(?:周五交报告|上周五交报告)
+notes|none|打开记事本=>买牛奶=>都删掉重新写|*;*;M / key: / erase:
+notes|none|打开记事本=>买牛奶=>先停一下|*;*;N
+notes|none|打开记事本=>你听得到吗|*;N
+window|word|打开微信=>把它放大|*;win:(?:bigger|maximize) 微信
+window|word|打开微信=>把它关了|*;win:(?:close|quit) 微信
+window|word|打开微信=>关掉刚才那个|*;win:(?:close|quit) 微信
+window|word|打开微信=>把它最小化|*;win:minimize 微信
+window|word|打开微信=>最大化|*;win:maximize 微信
+window|word|打开微信=>放到右边|*;win:right 微信 / M
+window|word|打开微信=>再打开计算器=>把刚才那个关了|*;open:.*计算器;win:(?:close|quit) 计算器
+window|word|打开计算器=>算了关掉|*;win:(?:close|quit) 计算器 / M
+window|word|打开计算器=>不用了|*;N / win:(?:close|quit) 计算器
+window|word|打开计算器=>打开错了|*;win:(?:close|quit) 计算器 / M
+window|word|打开计算器=>不对，是微信|*;open:微信
+window|word|打开计算器=>不是这个，我要微信|*;open:微信 / M
+window|word|把微信关了=>再打开|*;open:微信 / M
+window|word|把微信最小化=>再调出来|*;(?:open:|win:\w+ )微信 / M
+window|word|窗口最大化=>还原一下|*;win:restore 论文
+window|word|窗口放左边=>还是放右边吧|*;win:right 论文
+window|word|窗口放左边=>放回去|*;win: / M
+window|word|窗口大一点=>再大一点|*;win:bigger 论文
+window|word|窗口大一点=>太大了|*;win:smaller 论文 / M
+window|word|把微信关了=>不是，是把Word关了|*;win:(?:close|quit) 论文
+window|word|切到微信=>切回来|*;win:go 论文 / M
+window|word|切到微信=>回到刚才那个窗口|*;win:go 论文 / M
+window|web|新建标签页=>把它关了|*;key:ctrl\+w / tab:close
+window|web|新建标签页=>再来一个|*;key:ctrl\+t
+window|web|往下翻=>再往下=>再翻一点|*;key:scroll down;key:scroll down
+window|web|往下翻=>翻过头了往上一点|*;key:scroll up / M
+window|web|关掉这个标签页=>恢复|*;key:ctrl\+shift\+t / M
+window|web|页面放大=>再大一点|*;key:ctrl\+=
+level|none|电脑声音调大一点=>再大一点|*;pc:volume-by 12
+level|none|电脑声音调大一点=>太大了|*;pc:volume-by -12
+level|none|电脑音量调到五十=>再小一点|*;pc:volume-by -12
+level|none|电脑音量调到五十=>还是三十吧|*;pc:volume 30
+level|none|电脑音量调到五十=>不对，是六十|*;pc:volume 60
+level|none|屏幕亮一点=>再亮一点|*;pc:brightness-by 20
+level|none|屏幕亮一点=>太亮了|*;pc:brightness-by -20
+level|none|屏幕亮一点=>还是暗一点吧|*;pc:brightness-by -20
+level|none|把电脑静音=>打开声音|*;pc:mute False
+media|bili|快进三十秒=>再快进三十秒|*;media:seek 120
+media|bili|快进三十秒=>再来一次|*;media:seek 120
+media|bili|快进一分钟=>多了退回去一点|*;media:seek / M
+media|bili|暂停=>好了继续|*;media:play
+media|bili|暂停=>放吧|*;media:play / M
+media|music|下一首=>再下一首|*;media:next
+media|music|下一首=>还是刚才那首|*;media:prev / M
+media|music|下一首=>再换一首|*;media:next
+search|none|打开B站=>搜猫咪视频|*;open:https://search\.bilibili
+search|none|打开淘宝=>搜一下雨伞|*;open:https://s\.taobao
+search|none|在B站搜猫咪视频=>不对，是狗狗视频|*;open:https://search\.bilibili.*(?:狗狗|%E7%8B%97%E7%8B%97)
+search|none|在B站搜猫咪视频=>再搜一下狗狗|*;open:https://search\.bilibili
+search|none|在B站搜猫咪视频=>去小红书也搜一下|*;open:https://www\.xiaohongshu / M
+files|files|删除这个文件=>不对，恢复|*;pc:undo
+files|files|删除这个文件=>算了别删|*;pc:undo / N
+files|files|把这个文件改名叫合同=>不对，叫协议|*;pc:rename \('this', '协议'\)
+files|files|把这个文件复制到桌面=>再复制到文档|*;pc:copy \('this', '文档'\) / M
+files|none|在桌面新建一个文件夹叫作业=>打开它|*;(?:open|file|pc).*作业 / M
+files|none|整理一下桌面=>好的|*;pc:tidy
+files|none|整理一下桌面=>别|*;N
+files|none|整理一下桌面=>嗯可以整理吧|*;pc:tidy
+files|none|整理一下桌面=>等一下先不要|*;N
+files|none|把桌面上的图片都删了=>行删吧|*;pc:trash-kind
+files|none|把桌面上的图片都删了=>不是，是截图|*;ask:trash-kind.*截图 / M
+files|none|清空回收站=>可以|*;pc:empty-bin
+files|none|清空回收站=>不行不行|*;N
+files|none|清空回收站=>清空吧没事|*;pc:empty-bin
+files|none|清空回收站=>打开微信=>好的|*;open:微信;N
+system|none|关机=>对关吧|*;power:off
+system|none|关机=>不是我是说重启|*;say:要重启 / power:restart / M
+system|none|关机=>等等|*;N
+system|none|关机=>打开微信|*;open:微信
+system|none|关机=>嗯|*;power:off / say:
+system|none|关机=>你说什么|*;N
+system|none|一个小时后关机=>好=>不关了|*;pc:later;pc:later-off / power:cancel
+remind|none|十分钟后提醒我喝水=>改成二十分钟|*;remind:.*20 分钟
+remind|none|十分钟后提醒我喝水=>不对，是吃药|*;remind:.*吃药
+remind|none|十分钟后提醒我喝水=>取消吧|*;remind:.*取消|remind:.*不提醒 / remind:好
+remind|none|提醒我喝水=>十分钟后|*;remind:好，10 分钟后提醒你喝水
+remind|none|提醒我喝水=>嗯那就半小时后吧|*;remind:好，30 分钟后提醒你喝水
+remind|none|明天早上七点叫我起床=>八点吧|*;remind:.*8 点 / M
+remind|none|明天早上七点叫我起床=>不对，是六点半|*;remind:.*6 点 30
+remind|none|十分钟后提醒我喝水=>我都有什么提醒|*;remind:.*喝水
+remind|none|十分钟后提醒我喝水=>别叫我小明|*;N
+msg|wechat|给小雨发消息说我到了=>再跟他说带把伞|*;msg:微信.(?:小雨|)?.带把伞$
+msg|wechat|给小雨发消息=>我晚点到|*;msg:微信.小雨.我晚点到$
+msg|wechat|给小雨发消息=>就说我晚点到|*;msg:微信.小雨.我晚点到$
+msg|wechat|给小雨发消息=>算了不发了|*;N
+msg|wechat|给小雨发消息说我到了=>给小陈也发一个|*;msg:微信.小陈.我到了 / M
+msg|wechat|给小雨发消息说我到了=>撤回|*;M / msg / say: / key:
+msg|wechat|给小雨发消息说我到了=>好的|*;N
+msg|wechat|给小雨发消息=>打开计算器|*;open:.*计算器
+calc|none|十五乘十八等于多少=>再加三十|*;say:.*300
+calc|none|十五乘十八等于多少=>再除以三|*;say:.*90
+calc|none|十五乘十八等于多少=>写到记事本里|*;M / type:.*270
+edit|word|加粗=>不对，是斜体|*;key:ctrl\+i / office:italic / M
+edit|word|加粗=>取消|*;key: / office:.*True / M
+edit|note|输入明天开会=>删掉刚才那句|*;erase:明天开会 / key:ctrl\+z / M
+edit|note|输入明天开会=>改成后天开会|*;(?:erase|key|type).*type:后天开会 / type:后天开会 / M
+edit|note|撤销=>再撤销一次|*;key:ctrl\+z
+edit|note|删掉三个字=>再删两个|*;key:backspace / M
+app|none|打开微信=>再打开QQ=>还是用刚才的|*;open:QQ;(?:open:|win:go )微信 / M
+app|none|打开微信=>打开了吗|*;N
+app|none|打开微信=>谢谢|*;N
+app|none|打开威信=>不对，是微信|*;open:微信
+app|none|打开微信和QQ|open:微信.*open:QQ / M
+app|none|打开微信然后打开计算器|open:微信.*open:.*计算器 / M
+app|none|打开=>微信|*;open:微信 / M
+app|none|帮我把=>微信打开|*;open:微信
+app|none|打开知乎=>关了吧|*;key:ctrl\+w / tab:close / win:close / M
+crew|none|让Claude去查一下显卡行情=>怎么样了|*;crew:
+crew|none|让Claude去查一下显卡行情=>不用查了|*;crew: / M
+crew|none|让Claude去查一下显卡行情=>停=>怎么样了|*;*;crew: / M
+crew|none|让Claude去查一下显卡行情=>@done=>结果念给我听|*;*;crew:.*弄好
+crew|none|让Claude去查一下显卡行情=>@done=>打开看看|*;*;show: / crew:
+crew|none|让Claude去查一下显卡行情=>打开微信|*;open:微信
+crew|none|让Claude去查一下显卡行情=>让Codex也查一下|*;crew:好
+code|none|写一个贪吃蛇小游戏=>写得怎么样了|*;code: / crew:
+code|none|写一个贪吃蛇小游戏=>@done=>打开看看|*;*;show: / code:
+code|none|写一个贪吃蛇小游戏=>@done=>把背景改成黑色|*;*;code:
+code|none|写一个贪吃蛇小游戏=>@done=>再加个计分|*;*;code:
+code|none|写一个贪吃蛇小游戏=>不写了|*;code: / crew:
+talk|none|打开微信=>我今天好累啊|*;N
+talk|bili|暂停=>我去接个电话|*;N
+talk|word|把微信关了=>他怎么还不回我|*;N
+short|web|切到右边的桌面=>切回来|key:(?:win\+)?ctrl\+right$;key:(?:win\+)?ctrl\+left$
+short|web|切到左边的桌面=>再往右|key:(?:win\+)?ctrl\+left$;key:(?:win\+)?ctrl\+right$
+short|web|打开微信=>浏览器|*;(?:win:go|open:|tab:go)

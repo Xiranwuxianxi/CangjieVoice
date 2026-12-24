@@ -27,6 +27,7 @@ if [ ! -f "$CACHE/python-$KEY/ok" ]; then
   "$P/bin/python3" -I -m pip install --no-cache-dir --only-binary :all: --disable-pip-version-check -q -r requirements.txt
   "$P/bin/python3" -I -m pip uninstall -y -q pip
   rm -rf "$P"/lib/python3.13/{idlelib,tkinter,turtledemo,ensurepip,test,lib2to3} "$P"/lib/{tcl*,tk*,itcl*,thread*,libtcl*,libtk*} "$P"/share "$P"/include "$P"/lib/python3.13/lib-dynload/_tkinter*
+  find "$P" -path '*/site-packages/numpy/*' -type d -name tests -prune -exec rm -rf {} +
   find "$P" -name __pycache__ -type d -prune -exec rm -rf {} +
   "$P/bin/python3" -I -m compileall -q --invalidation-mode unchecked-hash "$P/lib/python3.13" >/dev/null || true
   touch "$CACHE/python-$KEY/ok"
@@ -45,7 +46,7 @@ fi
 cp -R "$CACHE/python-$KEY/python" "$RES/python"
 cp ./*.py LICENSE CHANGES-macOS.md "$RES/app/"; rm -f "$RES/app/bench.py" "$RES/app/install.py"
 if [ -n "$VERSION" ] && [ -n "$RELEASE_REPO" ]; then printf '{"version": "%s", "repo": "%s"}\n' "$VERSION" "$RELEASE_REPO" > "$RES/app/release.json"; fi
-cp -R desktop assets "$RES/app/"; cp -R app/ui "$RES/app/app/ui"; cp attention_data/model.json "$RES/app/attention_data/"
+cp -R desktop assets "$RES/app/"; cp -R app/ui "$RES/app/app/ui"; cp attention_data/model.json attention_data/video.json "$RES/app/attention_data/"
 find "$RES/app" -name __pycache__ -type d -prune -exec rm -rf {} +
 "$RES/python/bin/python3" -I -m compileall -q --invalidation-mode unchecked-hash "$RES/app" >/dev/null
 

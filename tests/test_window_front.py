@@ -216,7 +216,8 @@ class TestMacOSFront(unittest.TestCase):
         for kind, target, command in (("app_name", "Visual Studio Code", ["open", "-a", "Visual Studio Code"]),
                                       ("path", "/Applications/Code.app", ["open", "/Applications/Code.app"])):
             with self.subTest(kind=kind), mock.patch.object(apps, "default_index") as index, \
-                    mock.patch.object(macos.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+                    mock.patch.object(macos, "native", return_value=None), \
+                    mock.patch.object(macos.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:      # 没给辅助功能权限：只能请系统脚本切过去
                 index.return_value.resolve.return_value = apps.ResolvedApp(kind, target)
                 self.assertEqual(backend._open("VS Code"), " ".join(command))
                 self.assertEqual(run.call_args_list, [

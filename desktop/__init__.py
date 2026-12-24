@@ -10,17 +10,34 @@ from __future__ import annotations
 
 __version__ = "0.3.0"
 
-from .backends import BackendUnavailable, DesktopBackend, FakeBackend, create_backend  # noqa: E402
-from .deepseek import (DeepSeekConfig, DeepSeekFlashPlanner, FakePlanner, PlannerError, PlanRequest,  # noqa: E402
-                       PlanStream, PlanTiming)
-from .dsl import DSLError, LineParser, StreamGuard  # noqa: E402
-from .instant import InstantMatch, InstantRouter  # noqa: E402
-from .protocol import (COORD_SPACES, ActionCommand, ActionResult, ChangeGate, CoordMapper, ElementTable,  # noqa: E402
-                       ExecutionMode, Platform, ScreenFrame, UIElement, norm1000_to_px, px_to_norm1000)
-from .providers import (REGISTRY, CustomModelSpec, DualModelPlanner, ProviderPlanner, ProviderRegistry,  # noqa: E402
-                        load_model_config)
-from .runner import CangjieVoiceBridge, DesktopRunner, RunReport  # noqa: E402
-from .safety import SafetyDecision, SafetyGate  # noqa: E402
+# 用到哪个才引哪个：语音服务只要这里头一两个小文件，不该一启动就把整套电脑操作都读进来
+_FROM = {
+    "backends": "BackendUnavailable DesktopBackend FakeBackend create_backend",
+    "deepseek": "DeepSeekConfig DeepSeekFlashPlanner FakePlanner PlannerError PlanRequest PlanStream PlanTiming",
+    "dsl": "DSLError LineParser StreamGuard",
+    "instant": "InstantMatch InstantRouter",
+    "protocol": "COORD_SPACES ActionCommand ActionResult ChangeGate CoordMapper ElementTable ExecutionMode Platform "
+                "ScreenFrame UIElement norm1000_to_px px_to_norm1000",
+    "providers": "REGISTRY CustomModelSpec DualModelPlanner ProviderPlanner ProviderRegistry load_model_config",
+    "runner": "CangjieVoiceBridge DesktopRunner RunReport",
+    "safety": "SafetyDecision SafetyGate",
+}
+_WHERE = {name: mod for mod, names in _FROM.items() for name in names.split()}
+
+
+def __getattr__(name: str):
+    from importlib import import_module
+    if name in _FROM:
+        return import_module("." + name, __name__)
+    if name in _WHERE:
+        value = globals()[name] = getattr(import_module("." + _WHERE[name], __name__), name)
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted({*globals(), *_WHERE, *_FROM})
+
 
 __all__ = [
     "__version__", "COORD_SPACES", "CoordMapper", "CustomModelSpec", "DualModelPlanner", "ProviderPlanner",

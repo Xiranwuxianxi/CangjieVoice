@@ -1,0 +1,72 @@
+# 每次有人提合并请求，就在同一台机器上把旧版和新版轮流跑几遍：说完到出字、出第一声、打开到能听、CPU、内存、大白话考卷。
+# 结果写在这次运行的页面上。明显变差时只提醒，不拦着合并。也可以在 Actions 页面手动跑，自己填和哪一版比。
+name: Compare with the old version
+
+on:
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "assets/**.png", "LICENSE"]
+  workflow_dispatch:
+    inputs:
+      old:
+        description: 和哪一版比（分支、标签或完整的提交号；空着就是默认分支）
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compare-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: Linux, os: ubuntu-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      AV_DATA_DIR: ${{ github.workspace }}/data
+    steps:
+      - name: Get the new version
+        uses: actions/checkout@v7
+        with:
+          path: new
+          persist-credentials: false
+      - name: Get the old version
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with:
+          path: old
+          ref: ${{ github.event.pull_request.base.sha || inputs.old || github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: new/requirements.txt
+      - name: Speech models (kept between runs)
+        uses: actions/cache@v5
+        with:
+          path: |
+            data/models
+            !data/models/prepared
+          key: speech-models-${{ hashFiles('new/first_run.py') }}
+          restore-keys: speech-models-
+      # 装不上也往下走：compare.py 会写“没得比”，不把合并请求标红
+      - name: Set up
+        continue-on-error: true
+        run: |
+          cmp -s old/requirements.txt new/requirements.txt || echo "::notice::两版要的库不一样：这里都用新版的库"
+          pip install -q -r new/requirements.txt
+      - name: Compare
+        run: python new/tests/speed/compare.py old new

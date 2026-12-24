@@ -103,11 +103,15 @@ class Aimer:
         if near is None and hit is None and self.reader is not None and len(name) >= 4 and not name.isascii() and ocr._blank(px, x, y):
             # 点在一片空白上，附近也没有这几个字：坐标整个飘了。整屏只有一处写着它，就是那儿
             at = {b for b, _ in ocr.matches(self.reader.read(px) or [], label) if b[3] - b[1] >= 12}
+            if any(t - 24 <= y <= b + 24 for _, t, _, b in at):
+                return x, y          # 跟那几个字在同一行：左边是名字、右边是开关或输入框，点的就是那个开关，别拽回字上去
             if len(at) == 1:
                 l, t, r, b = at.pop()
                 self.sure = True
                 return (l + r) // 2, (t + b) // 2
         return near or (x, y)
+
+    turned: Optional[tuple] = None      # 上一下点完，手底下的字从什么变成了什么：(x, y, 原来, 现在)
 
     def clicked(self, frame, x: int, y: int, label: str) -> None:
         self._shot = (frame, x, y, label or "")
@@ -118,7 +122,7 @@ class Aimer:
 
     def outcome(self, frame) -> Tuple[str, str]:
         """上一下点击怎么样了：("dead" / "changed" / "", 要告诉规划器的话)。"""
-        shot, self._shot = self._shot, None
+        shot, self._shot, self.turned = self._shot, None, None
         if shot is None:
             return "", ""
         old, x, y, label = shot
@@ -133,9 +137,14 @@ class Aimer:
             self.dead = self.dead[-11:] + [_Dead(x, y, frame.window_title or "", _patch(b, x, y), self.clock(), label)]
             return "dead", self.advice(frame, x, y, label)
         if self.reader is not None and diff.sum() >= 60:
-            gone, came = ocr.said_change(self.reader.read(a, box), self.reader.read(b, box))
-            gone = [g for g in gone if label and any(ocr._norm(p) and ocr._norm(p) in ocr._norm(g) for p in (label, label[:2]))]
+            was, now = self.reader.read(a, box), self.reader.read(b, box)
+            gone, came = ocr.said_change(was, now)
+            if not label:      # 它没写点的是什么：就看手底下那几个字
+                here = lambda ls: [l.text for l in ls or [] if l.box[0] - 12 <= x <= l.box[2] + 12 and l.box[1] - 12 <= y <= l.box[3] + 12]      # noqa: E731
+                gone, came = [g for g in gone if g in here(was)], [c for c in came if c in here(now)]
+            gone = [g for g in gone if not label or any(ocr._norm(p) and ocr._norm(p) in ocr._norm(g) for p in (label, label[:2]))]
             if gone and came:
+                self.turned = (x, y, gone[0], came[0])
                 return "changed", f"[点完这里的字变了：原来是「{gone[0][:20]}」，现在有「{'」「'.join(c[:16] for c in came[:2])}」。成了就 done，再点一次可能就取消了]"
         return "changed", ""
 

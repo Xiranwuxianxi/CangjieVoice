@@ -121,6 +121,15 @@ class CoderTests(Case):
         self.finish()
         self.assertIn("在后台改", self.c.handle("把autoPost项目的代码优化一下"))   # 点过头的不再问
 
+    def test_reply_does_not_depend_on_how_fast_it_starts(self):
+        start = self.c._start
+
+        def slow(job):
+            start(job)
+            self.until(lambda: job.session)      # 会话号在回话之前就到了
+        self.c._start = slow
+        self.assertIn("在后台写", self.c.handle("帮我写个番茄钟网页"))
+
     def test_refusal_and_which_project(self):
         self.assertIn("哪个项目", self.c.handle("帮我改一下代码里的bug"))
         self.assertIn("Opc 里的 autoPost", self.c.handle("autoPost"))
@@ -222,10 +231,10 @@ class BrainTests(Case):
 
     def test_chat_can_hand_over(self):
         b = self.brain()
-        b._model = lambda payload, stop=None: iter(["[写] 做一个", "能记账的网页"])
+        b._model = lambda payload, stop=None, kind="": iter(["[写] 做一个", "能记账的网页"])
         res = b._talk("那就按刚才说的弄吧", lambda t, w, r: None, None, 0.0)
         self.assertIn("接着聊", res["reply"])
-        self.until(lambda: self.procs)
+        self.until(lambda: self.procs and self.procs[0].stdin.getvalue())
         self.assertEqual(self.procs[0].stdin.getvalue(), "做一个能记账的网页")
 
 

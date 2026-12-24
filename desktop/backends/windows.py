@@ -29,10 +29,12 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .. import apps, sites
+from .. import apps, codebox, sites, window_words
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, encode_png_rgb, has_modifier  # noqa: F401
+from . import winapps
+from .winclip import WinClipboard
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
 from .uia import drop_occluded, occlusion_suspects, visible_point  # noqa: F401
 
@@ -187,6 +189,10 @@ class RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
+
+
 class MOUSEINPUT(ctypes.Structure):
     _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong),
                 ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ULONG_PTR)]
@@ -323,8 +329,7 @@ class WindowsBackend(DesktopBackend):
                  uia_timeout: Optional[float] = None, restore_cursor: Optional[bool] = None,
                  auto_front: Optional[bool] = None, click_settle_ms: Optional[float] = None):
         self._esc = DoubleTapDetector(esc_window)
-        self._watch: Optional[threading.Thread] = None
-        self._watch_stop = threading.Event()
+        self._watch = EscWatch(self._esc)
         # 0 = 极速直达（默认）；>0 = 先按这么多毫秒平滑微步滑过去再点（演示/录屏更自然）
         self.cursor_glide_ms = max(0.0, _env_float("AV_CURSOR_GLIDE_MS", 0.0) if cursor_glide_ms is None
                                    else float(cursor_glide_ms))
@@ -440,6 +445,8 @@ class WindowsBackend(DesktopBackend):
         p = POINT()
         return (p.x, p.y) if self.w.user32.GetCursorPos(ctypes.byref(p)) else None
 
+    _posted_at = 0.0      # 自己最近一次发键鼠事件的时刻
+
     def user_idle_ms(self) -> Optional[int]:
         """通过 Win32 GetLastInputInfo 检测用户最近一次真实鼠标/键盘输入距今毫秒数，用于免打扰防抢键鼠保护。"""
         try:
@@ -451,7 +458,10 @@ class WindowsBackend(DesktopBackend):
                 return None
             get_tick.restype = ctypes.c_ulong
             now_tick = int(get_tick()) & 0xFFFFFFFF
-            return (now_tick - (int(lii.dwTime) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            idle = (now_tick - (int(lii.dwTime) & 0xFFFFFFFF)) & 0xFFFFFFFF
+            if self._posted_at and (time.monotonic() - self._posted_at) * 1000 <= idle + 50:
+                return 60_000        # 最后一下是自己发的（系统把它也算进去），说不准，当没人在用
+            return idle
         except Exception:
             return None
 
@@ -745,6 +755,36 @@ class WindowsBackend(DesktopBackend):
         except Exception:
             return False
 
+    def desks(self):
+        """系统把有哪些虚拟桌面、现在在哪个记在注册表里，一个 16 字节。从没开过第二个时有这一项、里面没有名单，就是只有一个。
+        现在在哪个：Windows 11 跟名单记在一起，Windows 10 按登录会话另记一处。"""
+        import winreg
+        top = r"Software\Microsoft\Windows\CurrentVersion\Explorer"
+
+        def read(where: str, name: str) -> Optional[bytes]:
+            """没有这一项是 None，有这一项、没有这个值是空的。"""
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, top + where + r"\VirtualDesktops") as k:
+                    try:
+                        return bytes(winreg.QueryValueEx(k, name)[0] or b"")
+                    except (OSError, TypeError, ValueError):
+                        return b""
+            except OSError:
+                return None
+
+        all_ = read("", "VirtualDesktopIDs")
+        if all_ is None:
+            return None
+        ids = [all_[i:i + 16] for i in range(0, len(all_) - 15, 16)]
+        if len(ids) < 2:
+            return 0, [True]
+        now = read("", "CurrentVirtualDesktop")
+        if not now:
+            session = ctypes.c_ulong()
+            if self.w.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(session)):
+                now = read(rf"\SessionInfo\{session.value}", "CurrentVirtualDesktop")
+        return (ids.index(now), [True] * len(ids)) if now in ids else None
+
     def scene(self) -> Optional[Scene]:
         u = self.w.user32
         fg = int(self._target_foreground_hwnd() or 0)
@@ -802,6 +842,21 @@ class WindowsBackend(DesktopBackend):
             return self.bring_to_front(hwnd)
         if op in ("left", "right"):
             return self._place_half(hwnd, op)
+        if op in ("fullscreen", "unfull"):      # Windows 没有统一的全屏：多数软件认 F11，不认的就铺满
+            u.ShowWindow(hwnd, SW_MAXIMIZE if op == "fullscreen" else SW_RESTORE)
+            return bool(u.IsZoomed(hwnd)) is (op == "fullscreen")
+        if op not in ("maximize",) and window_words.box(op, (0, 0, 1, 1), (0, 0, 1, 1)) is not None:
+            return self._place_box(hwnd, op)
+        if op == "quit":      # 这个程序的每个窗口都点一下叉
+            pid = ctypes.c_ulong(0)
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            shared = self._process_name(pid.value).lower() == "applicationframehost.exe"      # 计算器、设置这些的窗口都归它管：只关说的这个
+            for h in [] if shared else self._top_windows():
+                p = ctypes.c_ulong(0)
+                u.GetWindowThreadProcessId(h, ctypes.byref(p))
+                if h != hwnd and p.value == pid.value and u.IsWindowVisible(h) and self._window_text(h):
+                    u.PostMessageW(h, WM_CLOSE, 0, 0)
+            return self._gone_after(hwnd, pid.value)
         if op == "close":  # 等同于点右上角的叉：有没保存的内容时程序自己会问
             if not u.PostMessageW(hwnd, WM_CLOSE, 0, 0):
                 return False
@@ -816,6 +871,94 @@ class WindowsBackend(DesktopBackend):
                 return True
             time.sleep(0.05)
         return False
+
+    def _gone_after(self, hwnd: int, pid: int) -> bool:
+        """点了叉以后等它真退出。微信、QQ 这类点叉只是藏到右下角：窗口没了、程序还在，就再请它退一次。"""
+        u = self.w.user32
+        if not u.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+            return False
+        shut = lambda: not u.IsWindow(hwnd) or not u.IsWindowVisible(hwnd)      # noqa: E731
+        if not self._until(shut, 1.5):
+            return False
+        if self._process_name(pid).lower() in winapps.NEVER:
+            return True
+        import psutil
+        if self._until(lambda: not psutil.pid_exists(pid), 0.8):
+            return True
+        return winapps.ask_out([pid])
+
+    @staticmethod
+    def _until(ok, wait: float) -> bool:
+        end = time.monotonic() + wait
+        while not ok():
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def quit_app(self, names) -> str:
+        try:
+            pids = winapps.pick(winapps.running(), names, winapps.described, os.environ.get("SystemRoot", ""), os.getpid())
+        except Exception as e:  # noqa: BLE001 看不到就当没这个本事，交给后面的办法
+            print(f"看开着的软件失败：{type(e).__name__}: {e}", flush=True)
+            return ""
+        if not pids:
+            return "" if pids is None else "off"
+        return "done" if winapps.ask_out(pids) else "still"
+
+    def shut_out(self) -> str:
+        try:
+            pid = ctypes.c_ulong(0)
+            self.w.user32.GetWindowThreadProcessId(self.w.user32.GetForegroundWindow(), ctypes.byref(pid))
+            above = winapps.above_me(pid.value)
+        except Exception:  # noqa: BLE001 说不准就照常按
+            return ""
+        return "眼前这个窗口是用管理员身份开的，系统不许别的软件替你按。你自己点一下，或者切到别的窗口再说。" if above else ""
+
+    def at_desktop(self) -> bool:
+        """桌面是不是已经露出来了：屏幕上挑九个地方看，底下都是桌面。win+d 按第二次会把窗口又翻回来。"""
+        try:
+            w, h = self.screen_size()
+            roots = [self._root_at(w * i // 4, h * j // 4) for i in (1, 2, 3) for j in (1, 2, 3)]
+            return sum(self._class_name(r).casefold() in SHELL_CLASSES for r in roots) >= 8      # 自己的悬浮球可能正好压着一处
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _place_box(self, hwnd: int, op: str) -> bool:
+        """居中、四个角、上下半边、大一点小一点、换个屏幕。"""
+        self.w.user32.ShowWindow(hwnd, SW_RESTORE)
+        self.bring_to_front(hwnd)
+        a, r = self._work_area(hwnd), self._seen_rect(hwnd)
+        if a is None:
+            return False
+        area = (a.left, a.top, a.right - a.left, a.bottom - a.top)
+        if op == "screen":
+            other = [x for x in self._areas() if x != area]
+            if not other:
+                return False
+            area = other[0]
+        old = (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        x, y, w, h = (round(v) for v in window_words.box(op, area, old))
+        for _ in range(2):
+            self._put_window(hwnd, x, y, w, h)
+            time.sleep(0.15)
+            r = self._seen_rect(hwnd)
+            if window_words.landed(op, (x, y, w, h), old, (r.left, r.top, r.right - r.left, r.bottom - r.top)):
+                return True
+        return False
+
+    def _areas(self) -> List[Tuple[int, int, int, int]]:
+        """每块屏幕去掉任务栏后的范围。"""
+        got: List[int] = []
+        cb = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(lambda m, _d, _r, _p: (got.append(m), 1)[1])
+        self._place.EnumDisplayMonitors(None, None, cb, None)
+        out = []
+        for m in got:
+            info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+            if self._place.GetMonitorInfoW(ctypes.c_void_p(m), ctypes.byref(info)):
+                w = info.rcWork
+                out.append((w.left, w.top, w.right - w.left, w.bottom - w.top))
+        return out
 
     def _place_half(self, hwnd: int, side: str) -> bool:
         """把窗口摆到所在屏幕的左半 / 右半边并核对。不按 win+方向键：它会弹出贴靠助手抢焦点，下一步就摆错窗口。"""
@@ -847,9 +990,7 @@ class WindowsBackend(DesktopBackend):
 
     def _work_area(self, hwnd: int) -> Optional[RECT]:
         """窗口所在屏幕去掉任务栏后的范围。"""
-        class MonitorInfo(ctypes.Structure):
-            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
-        info = MonitorInfo(cbSize=ctypes.sizeof(MonitorInfo))
+        info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
         mon = self._place.MonitorFromWindow(ctypes.c_void_p(int(hwnd)), 2)
         return info.rcWork if self._place.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(info)) else None
 
@@ -947,24 +1088,15 @@ class WindowsBackend(DesktopBackend):
 
     # -- 急停
     def _ensure_watch(self):
-        if self._watch is not None and self._watch.is_alive():
-            return
-        self._watch_stop.clear()
-
-        def loop():
-            ks = self.w.user32.GetAsyncKeyState
-            while not self._watch_stop.is_set():
-                self._esc.feed(bool(ks(VK_ESCAPE) & 0x8000), time.monotonic())
-                time.sleep(0.015)
-
-        self._watch = threading.Thread(target=loop, name="desktop-esc-watch", daemon=True)
-        self._watch.start()
+        ks = self.w.user32.GetAsyncKeyState
+        self._watch.on(lambda: bool(ks(VK_ESCAPE) & 0x8000))
 
     def emergency_stop(self) -> bool:
+        self._watch.asked()
         return self._esc.triggered
 
     def close(self):
-        self._watch_stop.set()
+        self._watch.off()
         if self._uia is not None:
             self._uia.close()
         with self._gdi_lock:
@@ -995,6 +1127,7 @@ class WindowsBackend(DesktopBackend):
             self._esc.ours(time.monotonic())
         arr = (INPUT * len(inputs))(*inputs)
         sent = self.w.user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+        self._posted_at = time.monotonic()
         if sent != len(inputs):
             raise OSError(f"SendInput 只发出 {sent}/{len(inputs)} 个事件（可能被 UIPI 拦截，目标窗口权限更高）")
 
@@ -1081,15 +1214,66 @@ class WindowsBackend(DesktopBackend):
         except Exception:
             return None
 
-    def _read_box(self, box: int) -> Optional[str]:
-        """读输入框里的字（去掉换行）；对方卡住时最多等 0.5 秒。"""
+    def _raw_box(self, box: int) -> Optional[str]:
+        """输入框里的字，原样；对方卡住时最多等 0.5 秒。"""
         u, out, h = self._place, ctypes.c_size_t(), ctypes.c_void_p(box)
         if not u.SendMessageTimeoutW(h, 0x000E, ctypes.c_size_t(0), None, 2, 500, ctypes.byref(out)) or out.value > 200_000:
             return None
         buf = ctypes.create_unicode_buffer(out.value + 2)
         if not u.SendMessageTimeoutW(h, 0x000D, ctypes.c_size_t(out.value + 1), buf, 2, 500, ctypes.byref(out)):
             return None
-        return buf.value.replace("\r", "").replace("\n", "")
+        return buf.value
+
+    def _read_box(self, box: int) -> Optional[str]:
+        """读输入框里的字（去掉换行）。"""
+        raw = self._raw_box(box)
+        return None if raw is None else raw.replace("\r", "").replace("\n", "")
+
+    def typed_text(self) -> Optional[str]:
+        box = self._text_box()
+        raw = self._raw_box(box) if box else None
+        return None if raw is None else raw.replace("\r\n", "\n").replace("\r", "\n")
+
+    def new_page_keys(self) -> Tuple[str, ...]:
+        box = self._text_box()
+        return ("ctrl", "shift", "n") if box and self._class_name(box) == "Edit" and self.foreground_info()[1].lower() == "notepad.exe" else ()
+
+    def in_a_box(self) -> bool:
+        return bool(self._text_box()) or self._uia is not None and bool(self._uia.in_a_box())
+
+    def focus_kind(self) -> str:
+        box = self._text_box()
+        if box:
+            return "field" if self._class_name(box) == "Edit" and not self._place.GetWindowLongW(ctypes.c_void_p(box), -16) & 0x0004 else "text"      # 0x0004 = 能写多行
+        got = self._uia.focus_marks() if self._uia is not None else None
+        if not got:
+            return ""
+        kind, secret, marks = got
+        if secret or kind == 50003 or codebox.TERMINAL.search(marks) or re.search(r"omnibox|地址(?:和搜索)?栏|address and search", marks, re.I):      # 50003 = 下拉框
+            return "field"
+        if codebox.EDITOR.search(marks) or codebox.NAMED.search(marks):
+            return "code"
+        return "page" if kind == 50030 else ""      # 50030 = 整个网页
+
+    def clipboard(self):
+        return WinClipboard()
+
+    def drop_last(self, text: str) -> Optional[bool]:
+        """收回刚写在最后的那句：一次选中、删掉，再读回来核对。中间有换行的交给退格一个个删。"""
+        box = self._text_box()
+        raw = self._raw_box(box) if box and text and not re.search(r"[\r\n]", text) else None
+        if raw is None or not raw.endswith(text):
+            return None
+        size = lambda s: len(s.encode("utf-16-le")) // 2      # noqa: E731
+        end = size(raw) - (0 if self._class_name(box) == "Edit" else raw.count("\r\n"))      # 新版记事本把换行算一个字，老的算两个
+        u, out, h = self._place, ctypes.c_size_t(), ctypes.c_void_p(box)
+        if not u.SendMessageTimeoutW(h, 0x00B1, ctypes.c_size_t(end - size(text)), ctypes.c_ssize_t(end), 2, 500, ctypes.byref(out)):
+            return None
+        u.SendMessageTimeoutW(h, 0x00C2, ctypes.c_size_t(1), ctypes.create_unicode_buffer(""), 2, 500, ctypes.byref(out))      # 1 = 能撤销
+        if self._raw_box(box) == raw[:-len(text)]:
+            return True
+        u.SendMessageTimeoutW(h, 0x00B1, ctypes.c_size_t(end), ctypes.c_ssize_t(end), 2, 500, ctypes.byref(out))      # 没删成：别留着一段选中的，下一个键会把它盖掉
+        return False
 
     def _push_keys(self, count: int) -> None:
         self._send([self._key(self._VK_NOTHING), self._key(self._VK_NOTHING, 0, KEYEVENTF_KEYUP)] * count)
@@ -1213,7 +1397,14 @@ class WindowsBackend(DesktopBackend):
             return f"SendInput type {len(cmd.text or '')} 字"
         if v == "press":
             stuck = self._text_box()
-            self._send([self._key(vk, 0, fl) for vk, fl in key_sequence(cmd.keys)])
+            # 带上按键的位置码：不少网页播放器认的是它（event.code），不带的话按空格、方向键它都没反应
+            seq = [self._key(vk, self.w.user32.MapVirtualKeyW(vk, 0), fl) for vk, fl in key_sequence(cmd.keys)]
+            was = self.front_hwnd() if tuple(cmd.keys) == ("alt", "tab") else 0
+            self._send(seq)
+            if was and not self._until(lambda: self.front_hwnd() not in (0, was), 0.5):      # 按了没换成（云端真机上常这样）：自己把后面那个拿上来
+                behind = next((w for w in getattr(self.scene(), "windows", []) if not w.minimized and w.hwnd != was), None)
+                if behind is None or not self.bring_to_front(behind.hwnd):
+                    raise OSError("没有别的窗口可以换")
             if stuck and "win" not in cmd.keys and "alt" not in cmd.keys:
                 self._push_keys(3)
             return "SendInput press " + "+".join(cmd.keys)

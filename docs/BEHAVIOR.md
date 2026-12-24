@@ -1,0 +1,230 @@
+# Behaviour rules
+
+[中文](BEHAVIOR.zh-CN.md)
+
+Rules it must keep when operating someone's computer. Read them before changing code. **Each rule names the tests that guard it**; break the rule and the tests fail.
+When something new goes wrong on a real machine, add a rule here with a test first, then change the code. `tests/test_behavior.py` checks that every rule has tests, that those tests exist, and that both languages match.
+
+## Listening
+
+### 1. Say it once
+A request should only need saying once. Stopping the previous job must not stop this one. If a known app is asked for again, do it again right away instead of pondering.
+Tests: `test_notes.StopFlag.test_a_stop_is_for_the_last_job_only` `test_behavior.InFront.test_same_open_again_is_done_again_not_pondered`
+
+### 2. Its own voice is not the user
+The microphone picks up the speaker. Drop a sentence that is entirely its own; if the first half is its own and the rest is the user's, keep the rest.
+Tests: `test_behavior.OwnVoice.test_its_own_words_are_cut_off` `test_behavior.OwnVoice.test_his_words_stay`
+
+### 3. Not for it? Stay silent
+Other people talking, sound from a video, half a sentence out of nowhere: no answer, and no "I didn't catch that". One wrong sentence let in must not let in the next through its own question: after small talk, only what really answers that question counts. A doubtful sentence naming something nobody knows moves nothing on screen.
+Tests: `test_converse.TalkTests.test_background_speech_stays_silent` `test_heard.LearnTests.test_noise_never_opens_the_box` `test_background.Door.test_the_five_that_got_in` `test_background.Door.test_background_stays_out` `test_background.Door.test_real_words_still_get_in` `test_background.Quiet.test_a_doubtful_remark_gets_no_reply` `test_background.Quiet.test_a_name_nobody_knows_moves_nothing`
+
+### 4. Think from the last step
+After a note is opened or created, what is said next is the note. "Bring it to the front" means what was just opened. The user should not have to explain each time.
+Tests: `test_notes.Turns.test_open_then_talk` `test_behavior.InFront.test_bring_it_forward_means_what_was_just_opened`
+
+## Acting
+
+### 5. Opened means the user can see it
+A window counts as open only when it is in front and visible. If it is not in front, say so; never say "opened".
+Tests: `test_behavior.InFront.test_open_means_he_can_see_it` `test_behavior.InFront.test_mac_raises_the_window_itself`
+
+### 6. Do what was asked, not one step more
+"Look at / open / switch to" means open it and show it. No typing, and certainly no Enter to send. Stop once it is done.
+Tests: `test_behavior.OnlyLook.test_looking_never_types_or_sends` `test_page.RunTests.test_opening_what_he_said_ends_there`
+
+### 7. Typed text is exact
+Not altered by an input method, no stray reference numbers, not typed twice. Missing letters are filled in, or reported.
+Tests: `test_behavior.OnlyLook.test_a_quoted_number_is_a_place_not_text` `test_finder.TypedTextArrives.test_pushed_until_complete` `test_finder.TypedTextArrives.test_missing_letters_are_reported`
+
+### 8. Not sure of the target? Hands off
+Do not type until the target window is in front, do not click old positions on a changed screen, do not click the same dead spot twice.
+Tests: `test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once`
+
+### 9. Messages go once, to the right person
+If the recipient does not match, type nothing. What was sent is never sent again.
+Tests: `test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
+
+### 10. Never damage the user's work
+Do not write into existing files, do not select all and overwrite, do not save unasked, leave unsent drafts alone. If the user did not ask to close or delete, a shortcut (Cmd+W, Cmd+Q, Alt+F4, the delete key) counts the same as clicking the cross: not allowed. What it opened itself for this task may be closed.
+Tests: `test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works`
+
+### 11. Ask before what cannot be undone
+Shut down, empty the trash, force quit, go offline: ask first. Silence is not a yes.
+Tests: `test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
+
+### 12. Passwords, payments and codes are for people
+Stop there and say it is the user's turn.
+Tests: `test_desktop.TestProtocol.test_element_table_masks_sensitive` `test_phase_b.TestClickElement.test_retry_by_id_and_sensitive_id_refused` `test_live.AllNextTests.test_stops_where_he_has_to_decide`
+
+### 13. The user's mouse comes first
+Wait while the user is using the mouse or keyboard.
+Tests: `test_live.YieldTests.test_waits_while_he_uses_the_mouse`
+
+### 14. Stop means stop
+Whether it is talking or acting, "stop" takes effect at once.
+Tests: `test_finder.FakeConfigBrain.test_halt_stops_the_run` `test_barge_in.HeardTests.test_understood_words_stop_it`
+
+### 15. Press only the keys that were meant
+Every key and click states its modifiers. Nothing carries over from the previous one.
+Tests: `test_notes.Keys.test_every_event_says_which_modifiers_are_held`
+
+## Speaking
+
+### 16. Say it is done only when it is done
+If it failed, say so and where it got stuck. If nothing was done, never say "done".
+Tests: `test_finder.Honest.test_nothing_done_cannot_claim_success` `test_office.RunnerOfficeTests.test_not_verified_is_not_claimed` `test_chat.SendTests.test_not_sent_is_not_called_sent`
+
+### 17. Asked what it did, tell the truth
+"What are you doing?", "Why did you type twice?": list the steps really taken, and own up to extra ones. Do not make things up or ignore the question.
+Tests: `test_behavior.Honest.test_says_what_it_really_did` `test_behavior.Honest.test_other_questions_are_not_about_it`
+
+### 18. Unsure of a name? Ask one specific question
+If two names fit, offer both. Remember the answer and do not ask again.
+Tests: `test_finder.Searching.test_two_same_names_are_asked_and_answered` `test_heard.LearnTests.test_known_name_is_not_asked_again`
+
+### 19. When the user speaks, it stops talking
+If interrupted while speaking, stop and listen first. Something said while it is working does not always mean stop; find out which kind it is. “停” (stop) or “不对” (wrong): stop at once, say a word, then look for the mistake. A detail for the job in hand: add it and carry on. A different job: say it is next, finish the current one, then do them one by one. If it cannot tell locally, it asks the model; if the model does not answer, the new sentence waits its turn. The job in hand is never thrown away and nothing the user said is lost.
+Tests: `test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish` `test_interject.Midway.test_plain_stop_words_need_no_model` `test_interject.Midway.test_a_correction_stops_it_and_it_looks_for_the_mistake` `test_interject.Midway.test_a_detail_goes_into_the_job_in_hand` `test_interject.Midway.test_another_job_waits_its_turn_and_is_acknowledged` `test_interject.Midway.test_no_answer_means_wait_never_stop_never_lose` `test_interject.Apart.test_several_things_said_in_a_row_are_done_one_by_one`
+
+## Working together
+
+### 20. What it heard and what it will do are shown apart
+The window shows “heard …” (his words) and “about to …” (the next action) separately, before acting. When it can hear but not act (permission missing, no model, no agent attached) it says what is missing instead of just “listening”.
+Tests: `test_manners.Before.test_announced_before_it_happens` `test_manners.Hearing.test_says_when_it_hears_but_cannot_act`
+
+### 21. Give a word before touching what he is working on
+Before switching windows, changing the content in front of him or closing something, the window says so. A hint, not a dialog.
+Tests: `test_manners.Before.test_says_when_it_touches_what_he_is_doing`
+
+### 22. A correction changes only the wrong part
+“Not Wang Wei, Wang Wēi”: swap the recipient, keep everything else, never ask for the whole sentence again. If it was already sent, say so and ask before sending another. If the two sound identical, ask him to type it. Changing a time replaces the reminder just set.
+Tests: `test_manners.Fixing.test_only_the_wrong_part_changes` `test_manners.Fixing.test_the_rest_of_the_message_is_kept` `test_manners.Fixing.test_already_sent_is_said_and_asked` `test_manners.Fixing.test_same_sound_asks_him_to_write_it` `test_manners.Fixing.test_a_changed_time_replaces_the_reminder` `test_manners.Fixing.test_other_talk_is_not_a_correction`
+
+### 23. When unsure, lay out the candidates
+When several match, or none does but some are close, list the names so he can tap or say one; then carry on with the original request.
+Tests: `test_manners.Choosing.test_not_found_offers_what_is_near` `test_manners.Choosing.test_answer_goes_back_into_the_whole_sentence` `test_manners.Choosing.test_none_of_them_keeps_the_task` `test_manners.Choosing.test_buttons_match_the_question` `test_manners.Choosing.test_something_else_is_not_an_answer`
+
+### 24. Stop after repeated failure
+If the same thing fails three times, stop, say where it is stuck, and offer three ways on: do it himself, type it, or try again.
+Tests: `test_manners.GivingUp.test_stops_after_three_and_says_where`
+
+### 25. Name how it ended
+Done, partly done, stopped, needs you, or failed: exactly one of these, never a vague “OK”.
+Tests: `test_manners.Endings.test_each_ending_has_its_own_name`
+
+### 26. Stopping is not undoing
+“Stop” ends what is being said and done now. It then says how far it got and what stays, and mentions “undo” only when that would work.
+Tests: `test_manners.Endings.test_stopping_says_what_is_kept` `test_manners.Endings.test_nothing_done_yet_is_said_so` `test_manners.Window.test_stop_says_what_it_stopped`
+
+### 27. Buttons and typing never fail silently
+Typed text is cleared only once the service has it; otherwise it stays, with the reason. A button that had no effect says so. The mode shown is the one the service confirmed.
+Tests: `test_manners.Window.test_typed_words_survive_a_failure` `test_manners.Window.test_a_button_that_failed_says_so` `test_manners.Window.test_mode_changes_only_when_the_service_says_so`
+
+### 28. Stay out of the way
+One second with the mouse on the ring opens it, no click needed, even if the hand is moving or it is busy. Just passing over it, or dragging it, does not. After × has folded it, the mouse has to leave and come back first. It can be pinned open.
+Tests: `test_manners.Window.test_opens_after_a_second_on_it_whatever_else_goes_on` `test_manners.Window.test_no_way_to_turn_hovering_off_by_accident`
+
+### 29. First run: get one thing done
+No wall of settings: one step at a time. When he has to click somewhere else, the guide comes back to the front by itself and goes on, so he never hunts for the window; if a restart is needed it restarts itself. Then it has him say a few sentences, and ticks only what was really heard and really done. A window is there as soon as it opens, never an empty desktop. The speech models arrive by themselves, with nothing to choose or press: when one address fails it moves to the next, and a file that does not match is never used; only when all of them fail does it say so in one sentence, and it keeps trying. The old model stays in use until the new one is complete and checked; a missing microphone or a wrong place is said too. Uninstalling asks first, and settings stay unless he says to delete them. A website certificate that cannot be trusted is always refused.
+Tests: `test_mac_and_attention.OneGoTests.test_goes_through_all_three_then_restarts_by_itself` `test_guide_page.TickTests.test_what_does_not` `test_manners.FirstUse.test_the_guide_already_had_him_try` `test_install.DownloadTests.test_every_reason_is_said_in_plain_words` `test_install.DownloadTests.test_it_tries_again_by_itself` `test_install.MirrorTests.test_official_blocked` `test_install.MirrorTests.test_a_wrong_file_is_never_used` `test_install.MirrorTests.test_nothing_is_said_until_it_has_failed_for_a_while` `test_install.MirrorTests.test_the_old_model_works_until_the_new_one_is_complete_and_checked` `test_install.WhereItIsTests.test_the_page_can_say_all_of_it` `test_install.StartingPageTests.test_it_stands_alone` `test_install.WindowsInstallerTests.test_settings_go_only_when_someone_says_yes` `test_install.CertificateTests.test_a_self_made_certificate_is_refused` `test_install.CertificateTests.test_without_the_library_checking_stays_on`
+
+### 30. Only send out agents that can be held
+No running commands, no writing outside the given folder, no plug-ins; if one tries to run a command, it is stopped at once. An existing folder is confirmed first, and then the agent gets no web access.
+Tests: `test_agents.Held.test_no_commands_no_plugins` `test_steward.Safe.test_running_a_command_is_stopped` `test_steward.Safe.test_existing_folder_is_asked_first_and_kept_offline`
+
+### 31. One sentence to hand out, one to report
+The conversation goes on right after handing out work; several working together report once, when all are done; when the user says “这两种” (these two) about something just discussed, that context goes along. If it failed, say why.
+Tests: `test_steward.Hand.test_two_at_once` `test_steward.Hand.test_what_was_just_said_goes_along` `test_steward.Watch.test_why_it_failed`
+
+### 32. Something else is not a yes
+Asked “要关机吗” (shut down?), the answer “重启” (restart) does not mean yes to shutting down; “输入法怎么切换” (how do I switch the input method) is not text to type. When unsure, ask again; never do the other thing.
+Tests: `test_spoken.Paper.test_everyday_phrases_on_both_computers`
+
+### 33. Right after use, just keep talking
+When something has just been done, a sum, a date or a volume change in the next sentence needs no wake word. Later on, such sentences are more likely meant for someone nearby and are left alone.
+Tests: `test_spoken.Door.test_real_commands_get_in` `test_spoken.Door.test_people_nearby_stay_out`
+
+### 34. What was heard clearly is not changed
+A character is replaced only if it was unclear and sounds the same as a word just talked about or on screen. A different tone usually means a different name (张倩 and 张谦), so it takes far more doubt. A clear one stays, however similar. Names the user registered or taught are the exception.
+Tests: `test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text`
+
+### 35. Say what broke, and recover alone
+Microphone unplugged, network down, quota used up: say which one it is. Once it is plugged in or connected again, carry on without a restart. A damaged settings file must not lose the key.
+Tests: `test_sturdy.Causes.test_says_what_is_really_wrong` `test_sturdy.Sound.test_unplugged_microphone_is_said_and_comes_back` `test_sturdy.Files.test_a_damaged_settings_file_does_not_lose_the_key`
+
+### 36. Quitting closes only itself
+When it quits or updates, windows opened by voice stay open; agents it sent out stop with it and do not keep using quota in the background.
+Tests: `test_cross_platform.MainRsTest.test_kill_per_platform`
+
+### 37. A desktop switch counts only when it happened
+Where the desktops can be counted, count them, switch, then check that the desktop really changed. At the end of the row, say there is none further; never say it got there. Right after a switch, “再往左” (further left) and “切回来” (switch back) mean desktops; if nothing was switched, “切回来” gets a plain “nothing to go back to” and nothing moves.
+Tests: `test_short.Desks.test_counts_and_checks` `test_short.Desks.test_at_the_edge_it_says_so` `test_short.Desks.test_nothing_to_go_back_to`
+
+### 38. Just the name is enough
+A button, title or tab on screen, an open window, an installed app, a known website, a settings page: saying its name means the user wants it, no “点击” (click) needed. If several places carry the name, do not click blindly. Names that cannot be undone, such as delete, send, confirm, log out and pay, are not clicked from the name alone. The name of an app opens that app; a page title that happens to sound alike does not stand in for it.
+Tests: `test_short.Names.test_just_the_name_is_enough` `test_short.Names.test_heavy_buttons_need_a_verb` `test_short.Names.test_an_app_beats_a_title_that_happens_to_sound_alike`
+
+### 39. Not understood? Ask the model before asking the user
+A short phrase the local rules do not know is first turned into one clear command by the model, then done locally; ask the user only when the model is unsure too. The model may not add closing, deleting, sending or paying that the user did not say. When the user did name an action or a thing, the model may not swap either. After some fifteen seconds without one step done, stop and ask a question that is easy to answer; a long job that is moving on is not cut.
+Tests: `test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth` `test_short.NotGettingAnywhere.test_a_bare_question_reaches_him` `test_short.NotGettingAnywhere.test_stops_and_asks_when_nothing_works` `test_short.NotGettingAnywhere.test_a_long_job_that_moves_on_is_not_cut` `test_named_things.Rewording.test_the_verb_and_the_name_stay`
+
+### 40. Missing a permission? Say so
+On a Mac without the Accessibility permission, the system blocks keys and clicks: say that this is what is missing and where to turn it on, instead of trying again and again.
+Tests: `test_short.Access.test_says_permission_is_missing`
+
+### 41. A named thing means that one only
+Quitting, opening, ejecting or clicking a named app acts on that app, in that way, and never on whatever window is in front. Not quit yet is said as not quit yet. If the running copy comes from an installer disk, it says so and swaps only after a yes. Two disks with the same name: it asks which.
+Tests: `test_named_things.Quit.test_an_app_without_a_window_is_quit_by_name` `test_named_things.Quit.test_saying_it_is_quitting_is_not_quitting` `test_named_things.Rewording.test_his_own_window_stays_open` `test_named_things.Open.test_a_copy_from_the_installer_disk_is_said_and_offered` `test_named_things.Open.test_swapping_quits_first_and_tells_the_truth` `test_named_things.Eject.test_two_alike_are_asked_about` `test_named_things.Eject.test_a_disk_in_use_says_by_what` `test_named_things.Click.test_opening_is_not_clicking`
+
+### 42. What is in front decides what may be done
+“清空” (clear) and “全部删除” (delete all) act only in an input box. In mail, photos or a whole document they would delete real things, so no local rule touches those. “保存” (save), “下一个” (next) and “暂停” (pause) also check first that there is something to save, switch or pause. Nothing is claimed that was not done, and on Linux an app that cannot be opened is not said to be open.
+Tests: `test_ordinary.Destroys.test_clear_all_only_in_an_input_box` `test_ordinary.Destroys.test_clearing_a_page_is_not_clearing_a_box` `test_ordinary.Destroys.test_deleting_a_line_is_for_text` `test_ordinary.Claims.test_saved_only_where_something_is_saved` `test_ordinary.Claims.test_linux_does_not_say_opened_for_a_missing_app` `test_ordinary.WrongThing.test_next_is_not_tab_everywhere` `test_ordinary.WrongThing.test_video_keys_only_on_a_video`
+
+### 43. Tokens used are told as they are
+Numbers come from the provider's own reply. Calls without one are estimated separately and marked as estimates, or called unknown; the two are never mixed. Only numbers are kept, never words. No money is mentioned unless a price was entered, and it says that work handed to other agents is not included. It answers only when asked what it used itself; “一个 token 多少钱” (what does one token cost) goes to ordinary chat.
+Tests: `test_usage.Counting.test_an_estimate_is_never_mixed_into_the_real_numbers` `test_usage.Counting.test_a_picture_nobody_counted_is_unknown_not_guessed` `test_usage.Counting.test_money_only_with_his_own_price` `test_usage.Keeping.test_no_words_and_no_key_on_disk` `test_usage.Asking.test_ordinary_questions_are_left_alone` `test_usage.Page.test_the_page_says_what_is_not_included`
+
+### 44. What the computer plays is not a person talking
+Words in a video do not count; someone talking over the video must still be heard. Compare with the sound the computer is playing: only while listening is on, never saved or sent, and it can be turned off. When unsure whether it is a person, treat it as one. On a Mac it runs only after the user turns it on, and only then may the system ask, once; without permission it behaves as if it were off, and says so.
+Tests: `test_loopback.VideoTests.test_video_goes_and_the_person_stays` `test_loopback.VideoTests.test_someone_talks_while_the_computer_plays_into_headphones` `test_loopback.ServiceTests.test_playback_goes_no_further` `test_loopback.ServiceTests.test_a_person_goes_on` `test_loopback.ServiceTests.test_follows_the_microphone_and_can_be_turned_off` `test_loopback.CaptureTests.test_only_while_listening_and_nothing_is_left` `test_loopback.MacTests.test_records_only_while_something_else_plays` `test_loopback.MacTests.test_no_permission_means_nothing_happens` `test_loopback.ServiceTests.test_a_mac_asks_once_when_switched_on`
+
+### 45. Installing one thing is not installing everything
+“安装这个播放器，捆绑的都别装” (install this player, none of the bundled things) says two things: install the one, leave the others, and check that the ticks are gone before pressing install. A plain “别装” (don't install) or “先别装，我看看” (not yet, let me look) means nothing gets installed.
+Tests: `test_spot.CartTests.test_each_clause_counts_on_its_own` `test_spot.CartTests.test_what_he_left_out_stays_out` `test_spot.CartTests.test_ticks_are_checked_before_a_bundle_is_installed`
+
+### 46. No clicking back and forth
+Once 「加入」 (add) has turned into 「移除」 (remove), it is added: do not forget and click it back, and never tell the model that a click that worked has failed. On, off, and on again never finishes: think it through first, and if it happens once more, stop and ask one short question instead of silently spending most of a minute. Clicking “下一步” (next) many times, adding five of something, or going back and forth because the user said so is carried through to the end. If two things were asked for and only one was clicked on, it is not done.
+Tests: `test_circles.Stops.test_on_off_on_again_is_told_to_think_then_asked` `test_circles.Stops.test_thinking_it_over_still_gets_it_done` `test_circles.Stops.test_a_button_whose_word_turned_is_not_undone_by_mistake` `test_circles.Stops.test_he_may_still_take_it_back` `test_circles.Stops.test_two_asked_one_done_is_not_done` `test_circles.Stops.test_enough_or_not_counted_is_believed` `test_circles.LetsThrough.test_next_many_times` `test_circles.LetsThrough.test_only_the_page_number_far_away_changes` `test_circles.LetsThrough.test_adding_five` `test_circles.LetsThrough.test_he_asked_for_back_and_forth`
+
+### 47. Know who is speaking; when unsure, carry on as before
+With nobody enrolled, nothing changes. Enrolling takes one spoken sentence, “记住我的声音，我是…” (remember my voice, I am …), or three read from the settings page; only then does the voice model download by itself, and until it is there everything works as if nobody had enrolled. After that, turn away only what is clearly not to be heard: someone it does not know, or a person whose orders are set not to count, who did not call it by name. When it cannot tell who spoke, the usual rules apply; if it ever takes an enrolled person for a stranger, saying it again is enough. Nobody is locked out: "停" (stop), calling it by name, typing and clicking work for anyone. It keeps learning from later orders, but only phrases very close to the original enrolment, and learned phrases never become the standard, so another voice cannot drift in. Voiceprints stay on this computer, never reach the log, and are gone the moment a person is deleted. It is there to ignore videos and bystanders and is not a lock: a recording can fool it, and it does not replace the checks before an action.
+Tests: `test_voices.Off.test_nobody_enrolled_changes_nothing` `test_voices.Who.test_unsure_is_the_same_as_today` `test_voices.Who.test_a_stranger_has_to_call_its_name` `test_voices.Who.test_stop_is_obeyed_from_anyone` `test_voices.Who.test_nobody_is_ever_locked_out` `test_voices.Off.test_the_model_is_fetched_only_when_somebody_enrols` `test_voices.ByMouth.test_a_voice_cannot_drift_towards_someone_else` `test_voices.ByMouth.test_a_deleted_person_does_not_come_back` `test_voices.Keeping.test_removing_one_leaves_the_others` `test_voices.Keeping.test_voiceprints_never_leave`
+
+### 48. An answer has to fit the question
+When it asks "to whom", "which one" or "what time" during a task, only words shaped like such an answer count; a line from a nearby video is not an answer just because one is awaited. When it asks what to write or say, anything counts. If an answer was not taken, saying it again is enough, and an enrolled voice it recognises may answer in any way.
+Tests: `test_voices.Asked.test_answers_and_bystanders` `test_voices.Asked.test_saying_it_again_counts` `test_voices.Who.test_known_voice_may_answer_anything`
+
+### 49. One more known word must not cost one more misheard sentence
+Topic packs are off by default. Every word in them was tested: it is taken only if it is misheard today, comes out right once added, and does not harm ordinary speech. A command stays as heard; a pack may not turn it into something else. When adding a batch, everyday words and single characters are not taken, and the reason is shown.
+Tests: `test_wordbook.PackTests.test_off_by_default_and_checked` `test_wordbook.PackTests.test_every_word_passed_the_exam` `test_wordbook.BatchTests.test_says_what_was_taken_and_why_not` `test_wordbook.PackTests.test_a_command_is_never_turned_into_another`
+
+### 50. A taught word is written the way the user said
+If every character was heard clearly, read the word back in the same words and save it. Anything less is not stored: open the text box with the closest spelling filled in, to be fixed and confirmed with Return. Never store silently and never guess. It can be undone at any time. When “记住……” (remember...) is followed by a fact, a preference or a reminder, it works as before.
+Tests: `test_spell_word.TeachTests.test_ways_people_describe_characters` `test_spell_word.TeachTests.test_stored_at_once_only_with_solid_evidence` `test_spell_word.BrainTests.test_not_certain_ends_at_the_box` `test_spell_word.TeachTests.test_unclear_character_is_asked_not_guessed` `test_spell_word.TeachTests.test_other_remember_sentences_are_left_alone` `test_spell_word.BrainTests.test_teach_confirm_and_undo` `test_spell_word.HearingTests.test_teaching_is_never_taken_for_chatter`
+
+### 51. Turn itself off only when it should; done wrongly, it seems to have gone deaf
+Listening goes off in two cases only: the user said so, or the user chose an idle time in settings and it has really passed. Unless one was chosen, it keeps listening. Someone speaking, a task in progress or work handed to an agent all count as use, so it stays on; with hold-to-talk it was not listening all the time anyway, so nothing changes. “别听了” (stop listening), “把收音关掉” (turn listening off) and “你自己静音” (mute yourself) work at once. “休息吧” (take a rest), “退下吧” (you may go) and “静音” (mute) are common in videos and count only after its name, as in “电脑，你先休息吧” (computer, take a rest). A “休息吧” from a TV show, muting the computer, or turning off the microphone of a meeting app must never shut it. “把你自己关掉” (close yourself) and “自我关闭” (self-close) quit it completely; “关闭自己的账号” (close my own account) does not.
+Tests: `test_rest.Rest.test_ways_to_say_stop_listening` `test_rest.Rest.test_tv_lines_and_other_things_do_not_shut_it` `test_rest.Rest.test_close_itself` `test_rest.Rest.test_idle_long_enough_turns_listening_off` `test_rest.Rest.test_only_offered_values_are_kept`
+
+### 52. A key that toggles is pressed at most once
+A key like Space pauses on one press and plays again on the next. First find out whether the video is playing, then decide whether to press: “暂停” (pause) when it is already paused, or “播放” (play) when it is already playing, presses nothing. For a video in a browser on a Mac, go by whether there is sound and whether the picture moves; for a few seconds after a pause the system still reports sound, so go by the picture alone. If a press is needed, press once, then look whether it worked. When the picture never moves (a lecture slide), go by the sound. If they say “暂停” again after hearing “已经停了”, that answer was wrong: look at the picture instead of repeating it. If that is unclear, tell the model it has already been pressed: look at the picture and click once, and do not press Space again. With the cursor in a text box, Space is typing, so do not press it.
+Tests: `test_rest.WebVideo.test_pressed_once_and_never_guessed` `test_rest.WebVideo.test_right_after_pausing_the_system_still_says_it_plays` `test_rest.WebVideo.test_a_muted_video_can_be_paused` `test_rest.WebVideo.test_a_lecture_whose_picture_never_moves` `test_rest.WebVideo.test_the_helper_that_plays_for_safari_counts_as_safari` `test_rest.WebVideo.test_when_space_does_nothing_the_model_looks_and_is_told` `test_rest.WebVideo.test_space_is_not_typed_into_a_box` `test_rest.WebVideo.test_other_systems_are_untouched`
+
+### 53. Sent away, it says one warm line and is then really quiet
+“跟你没关系” (this has nothing to do with you), “你别吵” (be quiet, you), “没跟你说话” (I wasn't talking to you): if it is speaking it stops at once, answers with one short, understanding line (never hurt, preachy or a question), then makes no more sound and does not wait for a follow-up. Listening stays on: its name and clear commands work at once. Said again within a minute, it gets no words at all. It counts only when meant for it: it is speaking, has just done or said something, or was called by name. A “别吵了” (stop the noise) on TV is ignored as before. The model finds the line, with a limit of a second and a half; if it is late or unsuitable a ready-made one is used, never the same twice in a row. Ordinary chat has the same tone, but it never claims to be really sad or to have done something it has not. If the user wrote a tone of voice in settings, that wins.
+Tests: `test_companion.Words.test_a_tv_line_is_left_alone` `test_companion.Words.test_meant_for_it` `test_companion.Words.test_words_to_write_down_are_not_about_it` `test_companion.Service.test_one_warm_line_then_really_quiet` `test_companion.Service.test_said_again_gets_no_words` `test_companion.Service.test_speaking_stops_at_once` `test_companion.Service.test_a_stranger_is_still_turned_away` `test_companion.Line.test_unfit_answers_are_replaced` `test_companion.Line.test_slow_or_broken_model_never_holds_it_up` `test_companion.Tone.test_his_own_style_reaches_the_chat`
+
+### 54. Code only has to be right: read it back, then check it against the problem
+The model writes the code; the program only makes sure it lands in the right place. Before writing, read what is in the code box now and show it to the model. Replace the whole content in one paste instead of typing it key by key (editors add brackets and indentation of their own, and the text ends up garbled). Then read it back: only if it matches is it written. If not, undo and try another way; if that fails too, say plainly that it was not written. Once it is in, do not call it done yet: have the model go through the problem once more and rewrite the whole thing if something is wrong, two such checks at most. On “不对” (that's wrong) or “写到里面去” (put it inside), compare what is in the box, what was written last time and the problem, instead of adding a few brackets. With the cursor outside the code box, Select All takes the whole page: notice that and click into the box first. Leave test-case boxes, password boxes and terminals alone. If the box holds other code of the user's own, ask before replacing it. Do not press Submit unless told to. After checking, say that it was checked, never that it is certainly right.
+Tests: `test_editing.RealMistakes.test_finish_it_writes_the_whole_thing_once` `test_editing.RealMistakes.test_put_it_inside_replaces_instead_of_adding` `test_editing.RealMistakes.test_wrong_is_answered_by_comparing_not_by_adding_brackets` `test_editing.RealMistakes.test_the_same_code_again_is_not_a_fix` `test_editing.Checked.test_never_says_written_when_it_does_not_match` `test_editing.Checked.test_changed_by_the_editor_is_undone_and_tried_again` `test_editing.Checked.test_after_writing_it_goes_through_the_problem_once_more` `test_editing.Checked.test_checking_ends` `test_editing.Checked.test_a_check_that_never_came_back_is_not_claimed` `test_editing.Checked.test_a_problem_it_found_but_did_not_fix_is_told` `test_editing.RightPlace.test_outside_the_box_the_page_is_never_taken_for_code` `test_editing.RightPlace.test_single_line_boxes_and_test_cases_are_left_alone` `test_editing.RightPlace.test_in_a_terminal_nothing_is_copied` `test_editing.HisOwnCode.test_unrelated_code_is_not_wiped_without_asking` `test_editing.HisOwnCode.test_a_big_file_does_not_lose_its_other_half` `test_editing.HisOwnCode.test_only_when_he_asked_for_code` `test_editing.HisOwnCode.test_submit_is_his_to_press`
