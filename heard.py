@@ -275,17 +275,22 @@ def _lexicon() -> Tuple[Dict[str, str], Set[str]]:
     """语音合成模型自带的 lexicon.txt：(单字 → 拼音, 词典里的词)。只在第一次用时读，约 0.1 秒。"""
     global _book
     if _book is None:
+        import asr_homophone
         import where
+        whole = not asr_homophone.shared().load()      # 有同音字词典时，“是不是普通词”查它就行，不用再存一份词表
         py: Dict[str, str] = {}
         words: Set[str] = set()
         for p in sorted(where.MODELS.glob("*/lexicon.txt")) if where.MODELS.is_dir() else []:
             try:
-                for ln in p.read_text(encoding="utf-8").splitlines():
-                    w, *rest = ln.split()
-                    if len(w) == 1 and len(rest) == 1 and _HAN.match(w):
-                        py.setdefault(w, rest[0].rstrip("12345"))
-                    elif len(w) > 1 and _HAN.match(w):
-                        words.add(w)
+                with open(p, encoding="utf-8") as f:
+                    for ln in f:
+                        if not whole and ln[1:2] != " ":
+                            continue
+                        w, *rest = ln.split() or [""]
+                        if len(w) == 1 and len(rest) == 1 and _HAN.match(w):
+                            py.setdefault(w, rest[0].rstrip("12345"))
+                        elif len(w) > 1 and _HAN.match(w):
+                            words.add(w)
             except (OSError, ValueError):
                 continue
             if len(py) > 1000:

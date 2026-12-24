@@ -1155,7 +1155,7 @@ class TestCLIAndMCP(unittest.TestCase):
 # ======================================================================== 代码卫生
 class TestHygiene(unittest.TestCase):
     def test_no_placeholders_and_only_allowed_imports(self):
-        allowed_third_party = {"numpy", "psutil", "macsys", "heard", "ApplicationServices", "Quartz", "AppKit", "Foundation", "Vision"}      # 后几个是 pyobjc，只在 macOS 上装
+        allowed_third_party = {"numpy", "psutil", "macsys", "heard", "ApplicationServices", "Quartz", "AppKit", "Foundation", "Vision", "objc"}      # 后几个是 pyobjc，只在 macOS 上装
         stdlib = set(getattr(sys, "stdlib_module_names", ()))
         for path in sorted((ROOT / "desktop").rglob("*.py")):
             src = path.read_text(encoding="utf-8")

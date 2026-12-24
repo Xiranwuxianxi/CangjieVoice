@@ -5,6 +5,8 @@ create_backend(platform=None, fake=False) 按平台返回后端实例；fake=Tru
 """
 from __future__ import annotations
 
+import contextlib
+import sys
 from typing import Optional
 
 from ..protocol import Platform
@@ -13,6 +15,18 @@ from .fake import FakeBackend
 from .linux import LinuxBackend
 from .macos import MacOSBackend
 from .windows import WindowsBackend
+
+
+def tidy():
+    """with tidy(): …… 这一段里系统接口留下的临时对象，出来就还掉。macOS 上长驻线程不这样做会一直涨（读一次窗口约 0.6 MB）；别的系统什么都不做。"""
+    if sys.platform != "darwin":
+        return contextlib.nullcontext()
+    try:
+        import objc
+        return objc.autorelease_pool()
+    except ImportError:
+        return contextlib.nullcontext()
+
 
 BACKENDS = {Platform.WINDOWS: WindowsBackend, Platform.MACOS: MacOSBackend, Platform.LINUX: LinuxBackend}
 
@@ -26,4 +40,4 @@ def create_backend(platform=None, fake: bool = False, **kwargs) -> DesktopBacken
 
 
 __all__ = ["BACKENDS", "BackendUnavailable", "DesktopBackend", "DoubleTapDetector", "FakeBackend", "LinuxBackend",
-           "MacOSBackend", "WindowsBackend", "create_backend", "decode_image", "encode_png_rgb"]
+           "MacOSBackend", "WindowsBackend", "create_backend", "decode_image", "encode_png_rgb", "tidy"]

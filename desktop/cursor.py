@@ -1000,7 +1000,7 @@ def _run_macos_overlay_main(theme: str = "cyan", idle_hide_s: float = 2.5) -> in
             turn = call(vp, [], call(vp, [], cls(b"NSAutoreleasePool"), b"alloc"), b"init")      # 每圈清一次临时对象，不然一直涨内存
             ev = None
             try:
-                ev = ev_q.get(timeout=0.016)
+                ev = ev_q.get(timeout=0.016 if visible or ripple_dur > 0.0 else 0.25)      # 藏着的时候不用一秒醒六十次；来了命令会立刻醒
                 while ev and ev.get("cmd") == "move":
                     try:
                         nxt = ev_q.get_nowait()

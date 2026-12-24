@@ -12,6 +12,7 @@ os.environ.update(AV_CONFIG_DIR=str(TMP), AV_HISTORY_DIR=str(TMP / "h"), AV_MEMO
 os.environ.pop("AV_CONFIG_PATH", None)
 sys.path.insert(0, str(REPO))
 import socket, subprocess
+import sounddevice  # noqa: F401 —— Linux 上它靠子进程找声音库，得赶在下面拦掉之前
 def _no(*a, **k): raise OSError("BLOCKED")
 socket.create_connection = _no; socket.socket.connect = _no
 subprocess.run = _no; subprocess.check_output = _no; subprocess.call = _no
@@ -21,6 +22,7 @@ subprocess.Popen = _NoPopen
 os.system = _no
 import fast_chat, coder, steward, finder, pc, reminders, osjobs, filejobs, server  # noqa
 from desktop import apps, chat, office
+coder.safe_folder = lambda p: Path(p).is_dir()      # 假硬盘放在临时文件夹里，Windows 上那儿本来是不许改的
 from desktop.apps import ResolvedApp, AppIndex, norm_key
 from desktop.backends.fake import FakeBackend
 from desktop.deepseek import FakePlanner

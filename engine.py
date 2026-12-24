@@ -43,6 +43,16 @@ def _p(*parts) -> str:
     return str(p)
 
 
+def _cpu() -> str:
+    """识别和合成用的 provider：带上 assets/onnxruntime.conf。文件读不到时 sherpa-onnx 会让整个进程退出，所以先确认读得到。"""
+    conf = ROOT / "assets" / "onnxruntime.conf"
+    try:
+        conf.read_bytes()
+    except OSError:
+        return "cpu"
+    return f"cpu:{conf}"
+
+
 def make_vad(min_silence: float = MIN_SILENCE, min_speech: float = 0.25, threshold: float = 0.5) -> sherpa_onnx.VoiceActivityDetector:
     cfg = sherpa_onnx.VadModelConfig()
     cfg.silero_vad.model = _p("silero_vad.onnx")
@@ -125,7 +135,8 @@ class XAsr(_SherpaOffline):
         super().__init__(sherpa_onnx.OfflineRecognizer.from_transducer(
             encoder=enc, decoder=dec, joiner=join, tokens=tok, num_threads=threads,
             decoding_method="modified_beam_search", max_active_paths=8, modeling_unit="bpe",
-            bpe_vocab=str(asr_names.ensure_vocab(M / XASR_DIR)), hotwords_score=self.HOTWORDS_SCORE))
+            bpe_vocab=str(asr_names.ensure_vocab(M / XASR_DIR)), hotwords_score=self.HOTWORDS_SCORE,
+            provider=_cpu()))
         with open(tok, encoding="utf-8") as f:
             self._vocab = {ln.split(" ")[0] for ln in f}
         self._homo = asr_homophone.shared()
@@ -503,6 +514,7 @@ def make_tts(name: str = "matcha-zh-en", threads: int = 2) -> sherpa_onnx.Offlin
                 data_dir=_p(d, "espeak-ng-data"),
             ),
             num_threads=threads,
+            provider=_cpu(),
         )
     elif name == "matcha":
         d = "matcha-icefall-zh-baker"

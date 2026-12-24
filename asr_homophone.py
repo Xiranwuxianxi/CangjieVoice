@@ -53,12 +53,16 @@ class Homophones:
         return words, (lex[0] if lex else None)
 
     @staticmethod
-    def _read_lexicon(path: Path) -> Dict[str, str]:
+    def _read_lexicon(path: Path, single: bool = False) -> Dict[str, str]:
+        """single：只要单字的读音。整本读进来再丢掉，会白占二十兆。"""
         out: Dict[str, str] = {}
-        for ln in path.read_text(encoding="utf-8").splitlines():
-            w, *py = ln.split()
-            if py and _HAN.fullmatch(w) and len(py) == len(w):
-                out.setdefault(w, " ".join(re.sub(r"\d", "", p) for p in py))
+        with open(path, encoding="utf-8") as f:
+            for ln in f:
+                if single and ln[1:2] != " ":
+                    continue
+                w, *py = ln.split() or [""]
+                if py and _HAN.fullmatch(w) and len(py) == len(w):
+                    out.setdefault(w, " ".join(re.sub(r"\d", "", p) for p in py))
         return out
 
     def load(self) -> bool:
@@ -79,13 +83,14 @@ class Homophones:
         words, lex = self._sources()
         if not words or not lex:
             return b""
-        pron = self._read_lexicon(lex)
-        self._py = {w: p for w, p in pron.items() if len(w) == 1}
         cache = self.models / CACHE
         if cache.is_file() and cache.stat().st_mtime >= max(words.stat().st_mtime, lex.stat().st_mtime):
             blob = cache.read_bytes()
             if blob.startswith(VERSION):
+                self._py = self._read_lexicon(lex, single=True)
                 return blob[len(VERSION) - 1:]
+        pron = self._read_lexicon(lex)
+        self._py = {w: p for w, p in pron.items() if len(w) == 1}
         rows = set()
         with open(words, encoding="utf-8") as f:
             for ln in f:

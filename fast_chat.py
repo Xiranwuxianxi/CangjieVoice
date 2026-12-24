@@ -2429,10 +2429,12 @@ class ScreenWords:
         self._stop.set()
 
     def _loop(self) -> None:
+        from desktop.backends import tidy
         fails = 0
         while not self._stop.wait(self.POLL if fails < 5 else 30.0):
             try:
-                self.step()
+                with tidy():
+                    self.step()
                 fails = 0
             except Exception as e:  # noqa: BLE001 —— 锦上添花的功能，出错不能影响对话
                 fails += 1
@@ -2679,6 +2681,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     if words is not None:
         words.start()
     head = HeadStart(brain, av_url).start()
+    from desktop.backends import tidy
 
     def spare() -> None:
         """平时用的型号偶尔会卡十几秒：后台找好一个替补，卡住时由它先答。"""
@@ -2725,7 +2728,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                 break
             try:
                 brain.busy = True
-                res = brain.handle_turn(text, say_fn=say_fn, record_fn=record_fn)
+                with tidy():
+                    res = brain.handle_turn(text, say_fn=say_fn, record_fn=record_fn)
                 tag = "秒通道" if res["instant"] else f"首句 {res['first_clause_ms']:.0f}ms / 总 {res['total_ms']:.0f}ms"
                 print(f"我（{tag}）：{res['reply']}", flush=True)
             except Exception as e:

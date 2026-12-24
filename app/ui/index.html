@@ -694,7 +694,7 @@ function connect() {
         else if (e.item) { hist = { ...hist, session_id: e.item.session_id, items: [e.item] }; }
         renderHist(); break;
       case "level": if (st.state === "listening")
-        faceLevel = Math.min(e.rms * 9, 1); break;
+        faceLevel = Math.min(e.rms * 9, 1); return;      // 一秒十次，只管圆环的动静：别的都没变，不用重画整块界面
       case "guide_done": if (MAC) shell("close_page", { name: "welcome" }); localStorage.getItem(COACH) ? (caption("tip", "直接说话就行"), present()) : coachStart(); break;      // 引导页点了“开始用”：换到这里来
       case "ask_name":      // 名字没听准：打开打字框，请他写一遍
         caption("tip", `“${e.heard}”准确怎么写？`); $("txt").placeholder = "打在这里，按回车";

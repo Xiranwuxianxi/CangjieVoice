@@ -66,7 +66,7 @@ class Files(unittest.TestCase):
 
     def test_reminders_still_speak_when_nothing_can_be_saved(self):
         r = reminders.Reminders(self.dir / "r.json")
-        r.items = [{"at": 1.0, "what": "关火", "every": ""}]
+        r.items = [{"at": time.time() - 5, "what": "关火", "every": ""}]
         with mock.patch.object(r, "_save", side_effect=OSError(28, "满了")), mock.patch("builtins.print"):
             self.assertIn("关火", "".join(r.due()))
 
@@ -145,6 +145,24 @@ class Sound(unittest.TestCase):
             svc.mic_q.put(np.ones(512, np.float32))
             svc.mic_q.put(np.ones(512, np.float32))
             self.until(lambda: svc.process_chunk.call_count == 2)
+
+
+class Lean(unittest.TestCase):
+    """省内存不拿质量换：模型、线程、听法都不动，只关掉白占的。"""
+
+    def test_the_setting_file_is_there_and_missing_is_survivable(self):
+        import engine
+        conf = engine._cpu().removeprefix("cpu:")
+        self.assertEqual(sorted(Path(conf).read_text("utf-8").split()), ["EnableCpuMemArena=0", "SessionConfig.session.intra_op.allow_spinning=0"])
+        with mock.patch.object(engine, "ROOT", Path("/没有这个文件夹")):      # 读不到时 sherpa-onnx 会让整个进程退出：不能交给它
+            self.assertEqual(engine._cpu(), "cpu")
+
+    def test_long_lived_threads_give_back_what_the_system_lent(self):
+        from desktop.backends import tidy
+        with tidy():
+            pass
+        src = (Path(__file__).resolve().parents[1] / "fast_chat.py").read_text("utf-8")
+        self.assertEqual(src.count("with tidy():"), 2)
 
 
 if __name__ == "__main__":
