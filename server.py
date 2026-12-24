@@ -437,6 +437,11 @@ class VoiceService:
     talk = None     # 刚聊过的词，帮识别选对字
     def __init__(self, a):
         self.init_state(a, realtime=not a.out)
+        if getattr(a, "brain", False) and self.settings.get("brain_mode") == "direct":      # 大脑和模型一起载入，它会等我开好门
+            try:
+                self.set_brain_mode("direct")
+            except Exception as e:
+                print(f"启动极速直连模式失败（不影响语音服务）：{e!r}", flush=True)
         t = time.perf_counter()
         threading.Thread(target=dictation.warm, name="warm", daemon=True).start()
         with ThreadPoolExecutor(2) as pool:  # 听和说的模型同时载入：实测 8~10 秒 → 4.5 秒
@@ -2499,16 +2504,12 @@ def main():
         srv = Server(("127.0.0.1", a.port), BaseHTTPRequestHandler)
     except OSError as e:
         sys.exit(f"端口 {a.port} 被占着，这一份不开了：{e}")
+    a.brain = True
     svc = VoiceService(a)
     keep_days = svc.settings.get("preferences").get("history_keep_days")
     svc.housekeeper = Housekeeper(history_dir=svc.history.dir if svc.history.persist else None, log_path=log_path,
                                   history_keep_days=keep_days)
     svc.housekeeper.start()
-    if svc.settings.get("brain_mode") == "direct":
-        try:
-            svc.set_brain_mode("direct")
-        except Exception as e:
-            print(f"启动极速直连模式失败（不影响语音服务）：{e!r}", flush=True)
     if not svc.muted:
         svc.gate.opened()
     import updates
