@@ -118,6 +118,63 @@ class Lasting(unittest.TestCase):
             with mock.patch.object(me.screen, "grab", lambda: caret, create=True):
                 self.assertFalse(run._until_moves(ctx, 0.6))      # 光标一闪一闪不算
 
+    def test_talking_without_doing_does_not_end_it(self):
+        """真实出过的错：盯着会议的时候，模型连着几轮只写了一段说明，它就说“没弄成”，不盯了。"""
+        me = Moving(*["现在没有人申请，先等着。\n"] * 7, 'click 900 200 "允许"\n', 'done "名单锁定了。"\n', 'done "名单锁定了。"\n')
+        self.assertEqual(self.play(me, "帮我盯着这个会议，有人申请就点允许，一直到名单锁定为止"), "名单锁定了。")
+        self.assertIn(("click", "允许"), me.did())
+
+    def test_a_network_blip_does_not_end_it(self):
+        from desktop.deepseek import PlannerError
+        me = Moving('click 100 200 "第一个"\n', 'click 300 200 "第二个"\n', 'done "都弄好了，你看看。"\n', 'done "都弄好了，你看看。"\n')
+        real, n = me.planner.stream, [0]
+
+        def stream(req):
+            n[0] += 1
+            if n[0] in (2, 3):
+                raise PlannerError("网断在一半")
+            return real(req)
+        me.planner.stream = stream
+        with mock.patch.object(me._desktop_runner.cancel, "wait", lambda s=0: False):
+            self.assertEqual(self.play(me, "把这些图片都整理好"), "都弄好了，你看看。")
+        self.assertEqual([x for _, x in me.did()], ["第一个", "第二个"])
+
+    def test_something_new_while_thinking_is_asked_again(self):
+        """想到一半弹出一条申请：不等它拿旧画面回话，马上拿新的重问。画面一直在动的（放视频）不重问。"""
+        import threading
+        me = Moving()
+        self.addCleanup(me.stop)
+        run, px = me._desktop_runner, me.screen._pixels.copy()
+        new = px.copy()
+        new[100:160, 900:1260] = 20
+        for grab, want in ((lambda: new, True), (lambda: px, False)):
+            word, stale, cut = threading.Event(), threading.Event(), []
+            run.hang_up = lambda: (cut.append(1), word.set())
+            threading.Timer(1.2, word.set).start()
+            with mock.patch.object(me.screen, "grab", grab, create=True):
+                run._fresher(px, word, stale)
+            self.assertEqual((stale.is_set(), len(cut)), (want, int(want)))
+
+    def test_the_model_sees_what_happened_in_between(self):
+        import numpy as np
+        from desktop.watch import ScreenWatch
+        eye = ScreenWatch(lambda: None)
+        for i in range(12):
+            eye.look(np.full((90, 160, 3), 20 * i, np.uint8), float(i))
+        eye.longer()
+        self.assertEqual(eye.film(99.0), [])
+        shots = eye.film(4.5, 6)
+        self.assertLessEqual(len(shots), 6)
+        self.assertEqual([int(s[0, 0, 0]) for s in shots], sorted(int(s[0, 0, 0]) for s in shots))
+        self.assertEqual(int(shots[-1][0, 0, 0]), 220)
+        me = Moving('done "要用哪个账号？"\n')
+        self.play(me)
+        req = me.planner.requests[0]
+        req.clip = shots
+        count = lambda clips: [p["type"] for p in build_messages(req, clips=clips)[-1]["content"]]      # noqa: E731
+        self.assertEqual(count(True), ["text", "video", "image_url"])
+        self.assertEqual(count(False), ["text"] + ["image_url"] * 4)      # 不收视频的型号：几张小图
+
     def test_says_so_when_nothing_happens(self):
         with mock.patch.object(longjob, "IDLE_S", 0.3):
             me = Moving('click 100 200 "开始"\n', *["wait 0.1\n"] * 60)

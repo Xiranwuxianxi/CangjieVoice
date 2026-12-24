@@ -485,7 +485,13 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         film = clip_part(req.clip) if clips and req.clip else None
         if film:
             text += "\n\n（附的视频是上一步之后屏幕上变过的样子，已经过去了，用来判断那一步做成没有；最后那张截图才是现在，坐标只按截图来）"
-        content: Union[str, List[dict]] = [{"type": "text", "text": text}, *([film] if film else []), {"type": "image_url", "image_url": {"url": url}}]
+        few = []
+        if req.long and req.clip and not film:      # 这个型号不收视频：挑最后三张小图
+            from .backends.base import encode_jpeg_rgb
+            few = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(s).decode("ascii")}} for s in (encode_jpeg_rgb(v, 50) for v in req.clip[-3:]) if s]
+            if few:
+                text += "\n\n（前面几张小图是你上次看完以后屏幕上连着发生的，已经过去了；最后那张大的才是现在，坐标只按它来）"
+        content: Union[str, List[dict]] = [{"type": "text", "text": text}, *([film] if film else few), {"type": "image_url", "image_url": {"url": url}}]
     else:
         content = text
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]

@@ -170,6 +170,21 @@ class ScreenWatch:
         views = [s.view for s in old[-1:]] + [s.view for s in gone[::step]]
         return views + ([shrink(last[1], self.side)] if last is not None else [])
 
+    def longer(self, n: int = 20) -> None:
+        """长活里多留几张：要把上次看完以后发生的事连着给模型看。"""
+        with self._lock:
+            self._shots = deque(self._shots, maxlen=n)
+
+    def film(self, at: float, most: int = 6) -> List[np.ndarray]:
+        """at 之后画面一路怎么变的，挑几张，按时间排好；没变过就是空的。"""
+        with self._lock:
+            old, new = [s for s in self._shots if s.at <= at][-1:], [s for s in self._shots if s.at > at]
+        if not new:
+            return []
+        shots = old + new
+        pick = sorted({round(i * (len(shots) - 1) / max(1, most - 1)) for i in range(most)}) if len(shots) > most else range(len(shots))
+        return [shots[i].view for i in pick]
+
     def flashed(self, at: float, most: int = 2) -> List[np.ndarray]:
         """闪过又没了的那一块原图（一条提示、一个小气泡），从新到旧。"""
         return [s.piece for s in reversed(self._gone(at)) if s.piece is not None and min(s.piece.shape[:2]) >= 12][:most]
