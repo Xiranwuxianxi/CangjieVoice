@@ -2932,15 +2932,18 @@ class DesktopRunner:
         self.remember(history, ONLY_COMMANDS, NOTE_CHARS)
         return True
 
-    def _until_moves(self, ctx: "_Ctx", most: float) -> None:
+    def _until_moves(self, ctx: "_Ctx", most: float) -> bool:
         """长活里等下一步出来：画面动了、他又说话了、叫停了，马上回来。"""
         grab = getattr(self.backend, "grab", None)
         base = None if grab is None or ctx.frame.pixels is None else thumbnail_gray(ctx.frame.pixels)
         end = time.perf_counter() + most
-        while time.perf_counter() < end and not self.cancel.is_set() and all(a.done for a in self.asides):
+        while time.perf_counter() < end and not self.cancel.is_set():
+            if not all(a.done for a in self.asides):
+                return True
             time.sleep(min(0.15, most))
-            if base is not None and float(np.mean(np.abs(thumbnail_gray(grab()) - base) > 8)) >= 0.01:
-                return
+            if base is not None and float(np.mean(np.abs(thumbnail_gray(grab()) - base) > 8)) >= 0.002:
+                return True
+        return False
 
     def remember(self, history: List[str], line: str, limit: int = HISTORY_ITEM_CHARS) -> None:
         """滑动窗口：只留最近 max_history 条精简摘要（每条截到 HISTORY_ITEM_CHARS 字），永不无限增长。"""
@@ -3220,7 +3223,11 @@ class DesktopRunner:
                 for line in ctx.notes + [ctx.recheck]:
                     if line and line not in history[-3:]:
                         self.remember(history, line, NOTE_CHARS)
-                self._until_moves(ctx, 1.0 if ctx.claims else longjob.WATCH_S)
+                if self._until_moves(ctx, 1.0 if ctx.claims else min(longjob.WATCH_MOST_S, longjob.WATCH_S * 2 ** ctx.quiet)):
+                    busy_at, ctx.quiet = time.perf_counter(), 0      # 进度条还在走：没停住，接着等
+                    ctx.circles, self.aimer.dead = 0, []      # 刚才灰着点不动的，这会儿可能能点了
+                else:
+                    ctx.quiet += 1
                 self.invalidate_frame()
                 try:
                     ctx.frame, ctx.elements = self.observe()
@@ -3337,7 +3344,7 @@ class DesktopRunner:
                 break
             self._feedback(decision.changed or how == "changed")
             if ctx.lasting and (decision.changed or how == "changed"):
-                ctx.circles, ctx.flips = 0, []      # 走动了：前面兜的圈子不算了
+                ctx.circles, ctx.flips, self.aimer.dead = 0, [], []      # 走动了：前面兜的圈子、点不动的地方都不算了
             if decision.changed or how == "changed":      # 按钮变了个颜色、换了两个字，整张图看不出来，但它就是成了
                 no_change_streak = 0
             elif not round_text_only:
@@ -3482,6 +3489,7 @@ class _Ctx:
         self.looked = False            # 已经为“打开 / 切换”多看过一眼
         self.first_title = frame.window_title or ""   # 这句话开始时最前面窗口的标题
         self.lasting = False           # 长活：做到他说的终点才算完
+        self.quiet = 0                 # 长活里连着等了几回都没动静
         self.claims = 0                # 长活里连着说了几次“做完了”，中间什么也没再做
         self.claim_px = None           # 上次这么说时画面的样子
         self.circles = 0               # 兜圈子被拦下的次数

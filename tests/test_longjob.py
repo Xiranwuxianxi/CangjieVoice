@@ -20,9 +20,9 @@ NEXT = 'click 900 900 "完成这一步"\n'
 
 class Which(unittest.TestCase):
     def test_which_jobs_last(self):
-        for s in (GAME, "把这一页的题一直做到交卷为止", "一直点下一步直到安装完成", "把这些文件全部整理完，每一步都做完再告诉我"):
+        for s in (GAME, "把这一页的题一直做到交卷为止", "一直点下一步直到安装完成", "帮我把这个软件装好", "把这张报名表填完", "把下载文件夹里的图片按月份整理好", "这些照片都按日期改名", "打开表格，然后把第一列加粗，最后存一份到桌面", "把这些文件全部整理完，每一步都做完再告诉我"):
             self.assertTrue(longjob.lasts(s), s)
-        for s in ("打开微信", "音量调到最大", "把背景换成晨光色", "一直往下滑到底", "帮我写封请假邮件，理由是发烧，明天请一天，后天回来上班，语气客气一点", "下一步", "全部关掉"):
+        for s in ("打开微信", "音量调到最大", "把背景换成晨光色", "一直往下滑到底", "帮我写封请假邮件，理由是发烧，明天请一天，后天回来上班，语气客气一点", "下一步", "全部关掉", "打开下载文件夹", "装好了吗", "打开设置，再大一点", "这个怎么安装好", "把它下载下来", "播放下一集"):
             self.assertFalse(longjob.lasts(s), s)
 
     def test_go_on(self):
@@ -38,14 +38,14 @@ class Moving(Brain):
     def __init__(self, *rounds, answer="补", during=lambda me, n: None):
         super().__init__(answer, *rounds, during=during)
         import numpy as np
-        shade, real, self.done = [0], self.screen.execute, []
+        shade, real, self.done = [90], self.screen.execute, []
 
         def execute(cmd, mode):
             self.done.append(cmd)
             res = real(cmd, mode)
             if cmd.verb in ("click", "drag"):
                 shade[0] += 40
-                self.screen.pixels = np.full((self.screen.height, self.screen.width, 3), shade[0] % 250, dtype=np.uint8)
+                self.screen._pixels = np.full((self.screen.height, self.screen.width, 3), shade[0] % 250, dtype=np.uint8)
             return res
         self.screen.execute = execute
         self._desktop_runner._settle = lambda *a, **k: ""      # 假屏幕一下就变好，不用等它停稳
@@ -79,6 +79,29 @@ class Lasting(unittest.TestCase):
         self.assertEqual(self.play(me), "成绩出来了。")
         self.assertIn(("click", "完成这一步"), me.did())
 
+    def test_everyday_jobs_reach_the_result(self):
+        """装软件、填两页的表、整理文件：中间每一页都有同一个按钮，还要等。"""
+        go = 'click 900 900 "下一步"\n'
+        for text, rounds, most in (
+                ("帮我把这个软件装好", [go, go, 'click 900 900 "安装"\ndone "在装了。"\n', "wait 0.1\n", "wait 0.1\n", 'click 900 900 "完成"\n'], ("click", "完成")),
+                ("把这张报名表填完", ['click 300 200 "姓名"\ntype "李林"\n' + go, 'click 300 200 "电话"\ntype "123"\n' + go, 'done "填好了。"\n', 'click 900 900 "提交"\n'], ("click", "提交")),
+                ("把下载文件夹里的图片按月份整理好", ['drag 100 200 500 200\n', 'drag 100 300 500 200\n', 'done "整理好了。"\n', 'drag 100 400 500 300\n'], ("drag", ""))):
+            me = Moving(*rounds, 'done "都弄好了，你看看。"\n', 'done "都弄好了，你看看。"\n')
+            self.assertEqual(self.play(me, text), "都弄好了，你看看。", text)
+            self.assertEqual(me.did()[-1], most, text)
+
+    def test_a_moving_bar_is_not_stuck(self):
+        """进度条还在走就一直等，不算没动静。"""
+        import numpy as np
+        me = Moving('click 100 200 "安装"\n', *["wait 0.1\n"] * 8, 'click 900 900 "完成"\n', 'done "装好了，可以用了。"\n', 'done "装好了，可以用了。"\n')
+        grab, n = getattr(me.screen, "grab", None), [0]
+
+        def moving():
+            n[0] += 1
+            return np.full((me.screen.height, me.screen.width, 3), (n[0] * 37) % 250, dtype=np.uint8)
+        with mock.patch.object(longjob, "IDLE_S", 0.4), mock.patch.object(me.screen, "grab", moving, create=True):
+            self.assertEqual(self.play(me, "帮我把这个软件装好"), "装好了，可以用了。")
+
     def test_says_so_when_nothing_happens(self):
         with mock.patch.object(longjob, "IDLE_S", 0.3):
             me = Moving('click 100 200 "开始"\n', *["wait 0.1\n"] * 60)
@@ -95,7 +118,7 @@ class Lasting(unittest.TestCase):
                         during=lambda me, n, cue=cue: me.interrupted(cue) if n == 1 else None)
             self.assertEqual(self.play(me), "成绩出来了。", cue)
             self.assertIn(("click", "完成这一步"), me.did(), cue)
-            self.assertTrue(any(cue in h and "口令" in h for h in me.planner.requests[1].history), cue)
+            self.assertTrue(any(cue in h and "又交代的" in h for h in me.planner.requests[1].history), cue)
 
     def test_a_cue_is_not_done_again_afterwards(self):
         me = Moving('click 100 200 "开始"\n', NEXT, 'done "成绩出来了。"\n', 'done "成绩出来了。"\n', during=lambda me, n: me.interrupted("把背景换成晨光色") if n == 1 else None)
@@ -127,9 +150,9 @@ class Lasting(unittest.TestCase):
         req = me.planner.requests[0]
         self.assertTrue(req.long)
         text = str(build_messages(req, vision=False)[-1]["content"])
-        self.assertIn("长活", text)
+        self.assertIn("一直做到他要的结果出现", text)
         req.long = False
-        self.assertNotIn("长活", str(build_messages(req, vision=False)[-1]["content"]))
+        self.assertNotIn("一直做到他要的结果出现", str(build_messages(req, vision=False)[-1]["content"]))
 
 
 if __name__ == "__main__":
