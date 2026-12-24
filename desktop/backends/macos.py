@@ -183,6 +183,9 @@ def parse_fg_line(text: str) -> Tuple[str, str]:
     return title.strip(), app.strip()
 
 
+NOT_IN_FRONT = "（打开了，但没能放到最前面）"
+
+
 def activate_script(target: str) -> str:
     """将应用名或 .app 路径作为 AppleScript 字符串传给 activate。"""
     name = target.replace("\\", "\\\\").replace('"', r'\"').replace("\r", r"\r").replace("\n", r"\n")
@@ -882,11 +885,16 @@ class MacOSBackend(DesktopBackend):
         detail = " ".join(args)
         app = args[-1]
         if self.auto_front and (args[1] == "-a" or (app.startswith(("/", ".")) and app.lower().endswith(".app"))):
+            n = native()
+            if n is not None and n.trusted():
+                ok = n.bring_app(app, 6.0, self.emergency_stop)
+                self._last_fg = self._last_ax = None
+                return detail if ok else f"{detail}{NOT_IN_FRONT}"
             try:
                 subprocess.run(["osascript", "-e", activate_script(app)], capture_output=True,
                                timeout=self.osascript_timeout, check=True)
             except (OSError, subprocess.SubprocessError) as exc:
-                return f"{detail}（置前失败：{exc}）"
+                return f"{detail}{NOT_IN_FRONT[:-1]}：{exc}）"
         return detail
 
     def doctor(self):

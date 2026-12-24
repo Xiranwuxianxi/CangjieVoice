@@ -191,6 +191,21 @@ def _names_it(query: str, name: str) -> bool:
 
 # 说“打开 / 切到 / 关掉”的话，点完要看结果才能说做好了
 _NEEDS_LOOK = re.compile(r"打开|切到|切换到|切回|回到|进入|跳到|点开|关掉|关闭|关上|关了|收起")
+# 只是要看、要打开、要切过去：没让打字
+_JUST_LOOK = re.compile(r"^(?:请|麻烦|帮我|给我|你|我|想要?|要|再|那|就|呃|嗯|[，,\s])*(?:看(?!有没有)|打开|点开|点一?下|点击|点|切到|切换到|切回|回到|去|到|翻到|滚到|选|第[一二两三四五六七八九十\d]+[个条页张集首篇项]|最后一?[个条页张集首篇项])")
+_TYPES = re.compile(r"搜|查|找|输入|打字|打上|写|填|发|回复|回他|回她|回一|说|问|告诉|留言|评论|翻译|新建|建一?个|改|换成|备注|命名|记|总结|分析|整理|做[个成]|生成|贴|登录|网址|[a-z]+\.[a-z]+", re.I)
+
+
+def _not_asked_to_type(said: str, typing: str) -> bool:
+    """“我想看第四个问题”：点开给他看就行。真实出过的错：点完又往对话框里打了一句乱的，还发了出去。
+    要打的字就是他说的那个名字时放行：在搜索框里找一个人、一个群得打名字。"""
+    s = str(said or "").rsplit("当前用户要求：", 1)[-1].strip()
+    if not _JUST_LOOK.match(s) or _TYPES.search(s):
+        return False
+    norm = lambda t: re.sub(r"[\W_]+", "", t).lower()
+    return bool(re.search(r"第[一二两三四五六七八九十\d]+[个条页张集首篇项]|最后一?[个条页张集首篇项]", s)) or not norm(typing) or norm(typing) not in norm(s)
+
+
 # 发消息、发评论：同一句发两遍，对方真的会收到两条
 _SENDS = re.compile(r"回复|回他|回她|回一?[句个]|发|告诉|跟.{1,10}说|评论|留言|弹幕")
 _TWICE = re.compile(r"[两二三四五六七八九十几\d][遍次条]|再发|重发|重新发|又发|刷屏|多发")
@@ -590,6 +605,7 @@ class DesktopRunner:
         self.aimer = Aimer()   # 点之前找准位置，点完看有没有反应
         self._msg_ask: Optional[tuple] = None    # 发消息时问了一句，等他补：(时刻, 还差什么的消息, 候选名字)
         self._msg_last: Optional[tuple] = None   # 刚发的那条：(时刻, 消息, 哪个软件, 他原话里说的是谁)
+        self.last_opened: Tuple[float, str] = (-1e9, "")      # 刚打开的是什么：接着说“放到前面来”指的就是它
         self._minimized = 0  # 刚按用户的话收起来的窗口：接着说“恢复窗口”时指的是它
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.can_talk = False  # 语音大脑有对话通道时设为真：规划器遇到该聊的话输出 talk 交回去
@@ -1460,6 +1476,16 @@ class DesktopRunner:
         if sc is None:
             return None
         op, name = want
+        if op == "go" and name == window_words.HERE:
+            at, name = self.last_opened
+            if time.monotonic() - at > 300 or not name:
+                return None
+            ctx = _Ctx(self, rep, mode, ScreenFrame(1, 1, platform=getattr(self.backend, "platform", None) or Platform.current()), ElementTable(), t0)
+            ctx.handle(ActionCommand(verb="open", text=name, raw=f'open "{name}"', source="tab"))
+            rep.route = "window"
+            res = rep.results[-1]
+            rep.done = f"{name[:14]}在最前面了。" if res.status == "executed" and "没能放到最前面" not in (res.detail or "") else f"{name[:14]}没切过来，系统没让它到前面。"
+            return rep
         if name == window_words.HERE:
             hits = [w for w in sc.windows if w.foreground]
             if op == "restore":  # “恢复窗口”：刚收起来的那个优先
@@ -3702,6 +3728,8 @@ class _Ctx:
                     and not re.search(r"切|换|窗口", self.rep.text.rsplit("当前用户要求：", 1)[-1]):
                 why = "alt+tab 不知道会切到哪去；要换窗口就用窗口清单里的 go W2"
             why = why or self._sent_already(cmd)
+            if not why and cmd.verb == "type" and not cmd.text.lstrip().startswith(("http", "/", "~")) and _not_asked_to_type(self.rep.text, cmd.text or ""):
+                why = "他只是要看，没让你打字，更没让你发出去。点开他说的那个就 done；眼前没有，就照实说没看到"
             if why:
                 self.round_failed = True
                 self.held += 1
@@ -3832,6 +3860,7 @@ class _Ctx:
         if cmd.is_write and target is not None and cmd.verb in ("click", "focus", "type", "double"):
             self.focused = target
         if cmd.verb == "open" and res.status == "executed":
+            self.r.last_opened = (time.monotonic(), cmd.text or "")
             self.just_opened = (cmd.text or "", before)
         self._add(res)
 

@@ -128,6 +128,7 @@ BARGE_WINDOW = env_float("AV_BARGE_WINDOW", 0.22, 0.05, 2.0)
 BARGE_RMS = env_float("AV_BARGE_RMS", 0.004, 0.0, 1.0)
 HUSH_THR = env_float("AV_HUSH_THR", 0.2, 0.05, 0.95)     # 先闭嘴（暂停）：有多像人声才算。比真打断松，因为停错了还能接着说
 HUSH_RMS = env_float("AV_HUSH_RMS", 0.001, 0.0, 1.0)      # 同上：要多大的声音
+ECHO_TAIL_S = 8.0      # 说完这么久之内，还可能把自己刚说的话听回来（一段录音里前半是它、后半是人）
 LEAK_START, LEAK_OVER, LEAK_PCT, LEAK_KEEP = 0.12, 1.2, 90, 250      # 自己的声音漏回来占多少：没量过之前先按这个；要比量到的大这么多倍才算有人开口；记最近多少块（一块 0.032 秒）
 HUSH_AGAIN = 1.5      # 刚停错过一次：这几秒里要有真打断那么大的声音才再停，免得一卡一卡
 YIELD_MAX = 4.0       # 要开口时他正在说：最多等他这么久
@@ -1429,8 +1430,9 @@ class VoiceService:
         near_say = self.speaking_agent or time.time() - self.say_end < 1.5
         if near_say and not (quick or owner) and not self.meaningful(text):
             return  # agent 说话时冒出的单字/单词，多半是残留回声或杂音
-        if near_say and not quick and self.is_echo(text):
-            self.emit("echo", text=text)  # 识别结果几乎都是 agent 自己刚说的话：残留回声，丢弃
+        mine, text = text, text if quick else self.without_echo(text)
+        if not text or near_say and not quick and self.is_echo(text):
+            self.emit("echo", text=mine)  # 识别结果几乎都是 agent 自己刚说的话：残留回声，丢弃
             return
         if self.speaking_agent and not self.interrupt.is_set():
             self.trigger_interrupt(text)      # 前面没赶上停（短、或被回声盖住），现在听懂了他在说话：马上停
@@ -1580,6 +1582,21 @@ class VoiceService:
         grams = {said[i:i + 2] for i in range(len(said) - 1)}
         hits = sum(t[i:i + 2] in grams for i in range(len(t) - 1))
         return len(t) < 2 or hits / max(len(t) - 1, 1) >= 0.6
+
+    def without_echo(self, text: str) -> str:
+        """它自己刚说的话又被话筒收了回来，后面还接着用户的话：去掉前面那句。整句都是它自己说的，返回空串。
+        真实出过的错：它说“有什么需要帮忙的吗？”，记下来的是用户在说“有什么需要帮忙的吗？ 你为什么要输入两次？”。"""
+        if time.time() - self.say_end > ECHO_TAIL_S and not self.speaking_agent:
+            return text
+        norm = lambda t: re.sub(r"[\W_]", "", t).lower()
+        said, rest = norm(self.say_text), text
+        while said:
+            m = re.match(r"[^。！？!?；;，,]*[。！？!?；;，,]*\s*", rest)
+            head = norm(m.group(0)) if m else ""
+            if len(head) < 5 or head not in said:
+                break
+            rest = rest[m.end():]
+        return rest if norm(rest) or rest == text else ""
 
     # ---------- 对 agent 的接口 ----------
     def listen(self, agent: str, timeout: float) -> str | None:

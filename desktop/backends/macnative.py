@@ -386,6 +386,34 @@ def raise_window(pid: int, el, wait: float = 0.8) -> bool:
     return False
 
 
+def _pids_of(app: str) -> List[int]:
+    """这个软件（名字或 .app 路径）现在的进程号。每次现问系统：NSWorkspace 那张表在没有事件循环的进程里是旧的。"""
+    from AppKit import NSBundle, NSWorkspace
+    path = app if app.startswith("/") else NSWorkspace.sharedWorkspace().fullPathForApplication_(app)
+    bid = NSBundle.bundleWithPath_(str(path)).bundleIdentifier() if path and NSBundle.bundleWithPath_(str(path)) is not None else None
+    if not bid:
+        return []
+    return [int(a.processIdentifier()) for a in NSRunningApplication.runningApplicationsWithBundleIdentifier_(bid) if not a.isTerminated()]
+
+
+def bring_app(app: str, wait: float = 3.0, stop=None) -> bool:
+    """把刚打开的软件拿到最前面，并且真看得见它的窗口才算数。
+
+    不用 AppleScript 的 activate：第一次碰一个软件时系统会弹窗问“允许控制吗”，没人点就一直卡着。"""
+    end = time.monotonic() + wait
+    while True:
+        for pid in _pids_of(app):
+            win = front_window(pid)
+            if win is None:
+                continue
+            raise_window(pid, win, 0.4)
+            if front_app()[0] == pid and any(w["pid"] == pid for w in onscreen_windows()):
+                return True
+        if time.monotonic() >= end or stop is not None and stop():
+            return False
+        time.sleep(0.08)
+
+
 def work_area(box: Optional[Box]) -> Box:
     """窗口所在屏幕去掉菜单栏和程序坞后的范围（左上角为原点）。"""
     screens = list(NSScreen.screens())

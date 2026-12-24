@@ -213,6 +213,8 @@ def _did(report) -> str:
         return {"up": "往上翻了。", "down": "往下翻了。", "left": "往左翻了。", "right": "往右翻了。"}.get(cmd.direction or "", "")
     name = str(getattr(cmd, "text" if verb == "open" else "label", "") or "").strip()
     detail = next((str(getattr(r, "detail", "") or "") for r in reversed(getattr(report, "results", None) or []) if getattr(r, "command", None) is cmd), "")
+    if verb == "open" and "没能放到最前面" in detail:
+        return f"{name if 0 < len(name) <= 14 else '它'}开着，可是没切到最前面，再说一遍我接着切。"
     if verb == "open" and re.search(r"ShellExecute https?://", detail) and not re.search(r"://|\.(?:com|cn|net|org)", name):
         name = re.sub(r"(?:的)?(?:网页版?|官网|网站)$", "", name).strip()      # 开的是网页就说网页，别让他以为开的是软件
         return f"{name}网页打开了。" if 0 < len(name) <= 14 else ""
@@ -222,6 +224,23 @@ def _did(report) -> str:
     say = {"open": "{}打开了。", "go": "切到{}了。", "minimize": "{}收起来了。", "maximize": "{}放大了。", "close": "{}关掉了。",
            "restore": "{}还原了。", "left": "{}放到左边了。", "right": "{}放到右边了。", "click": "点了{}。", "double": "{}点开了。"}.get(verb)
     return say.format(name) if say else ""
+
+
+def _steps_said(acts) -> str:
+    """真做过的几步，说成人话：点了「…」、打了「…」、按了回车。"""
+    out = []
+    for verb, what in acts:
+        what = what.strip()
+        if verb == "press":
+            said = "按了" + ("回车" if what == "enter" else what)
+        elif verb in ("wait", "move"):
+            continue
+        else:
+            word = {"click": "点了", "double": "点开了", "type": "打了", "open": "打开了", "go": "切到了", "scroll": "翻了翻页面", "close": "关了", "pick": "选了"}.get(verb, "动了")
+            said = word + (f"「{what[:14]}」" if what and verb != "scroll" else "")
+        if said not in out:
+            out.append(said)
+    return "、".join(out[:5])
 
 
 STUCK_S = 3.0           # 请求发出去这么久还没回应，就算卡住了（平时 1 秒出头）
@@ -403,6 +422,9 @@ def _fast_courtesy(text: str) -> str:
     return ""
 
 
+# “在干什么”“你刚才点了什么”“为什么要输入两次”：照着真做过的步骤说，不让模型编
+_WHAT_DID = re.compile(r"(?:你|那你)?(?:刚才|刚刚|现在)?(?:到底)?(?:是)?(?:在)?(?:干什么|干嘛|干啥|做什么|弄什么|搞什么|搞啥|弄啥)(?:呢|啊|呀)?|(?:你)?(?:刚才|刚刚)(?:都)?(?:做|干|点|打|输入|弄|动)了?(?:什么|啥|哪里|哪儿)")
+_WHY_DID = re.compile(r"(?:你)?(?:刚才|刚刚)?(?:(?:为什么|为啥|干嘛)(?:又|还|总是|老是|一直|会|要|就|给我)*|怎么(?:又|还|总是|老是|一直|给我)+)(?:输入|打字|打了?|点了?|发了?|按了?|删了?|关了?|写了?|动).{0,8}|(?:谁|我没)(?:让|叫|要)?你?(?:输入|打字|点|发|按|删|关|写|动).{0,8}")
 _WHICH_MODEL = re.compile(r"(?:那|请问|哎)?(?:你|您)?(?:现在|目前|背后|到底)?(?:用的?|是|接的?|跑的?)(?:的)?(?:是)?(?:什么|啥|哪个|哪一个|哪家的?|哪种)(?:大|语言|AI|ai)*模型(?:呀|啊|呢|来着)?"
                           r"|(?:what|which)(?:ai|language)?model(?:areyou|areyouusing|doyouuse)", re.I)
 
@@ -877,6 +899,18 @@ class FastVoiceBrain:
             return "好，我不出声了。"
         return f"调到百分之{pct}了。" if pct is not None else "音量调好了。"
 
+    def _what_i_did(self, text: str) -> str:
+        """问它刚才做了什么、为什么那么做：把真做过的几步说出来，多做了就认。"""
+        s = re.sub(r"[。.!！?？~～\s]+$", "", str(text or "").strip())
+        why = _WHY_DID.fullmatch(s) is not None
+        last = self._attempts[-1] if self._attempts else None
+        if not why and not _WHAT_DID.fullmatch(s) or last is None or self.clock() - last["at"] > 180:
+            return ""
+        said, did = last["user"].strip("。.!！?？ ")[:16], _steps_said(last.get("acts") or ())
+        if not did:
+            return f"刚才你说「{said}」，我什么都没动。"
+        return f"刚才你说「{said}」，我{did}。" + ("不该多做，这是我弄错了。" if why else "")
+
     def _about_me(self, text: str) -> str:
         """“用的啥模型”：看自己的设置就知道，不去问模型。真实出过的错：它照着屏幕上别的程序的字，答成了别家的型号。"""
         s = re.sub(r"[。.!！?？~～，,\s]+", "", text or "")
@@ -889,7 +923,7 @@ class FastVoiceBrain:
             return vol_reply
         if desktop_follow:
             return None
-        reply = _fast_courtesy(text) or self._about_me(text)
+        reply = _fast_courtesy(text) or self._about_me(text) or self._what_i_did(text)
         if reply:
             return reply
         return self._run_desktop_instant(text)
@@ -1722,6 +1756,9 @@ class FastVoiceBrain:
             return ""
         s = text.strip()
         hint = now - last["at"] < 60 and re.search(r"没反应|没成|没弄成|没选成|得你来", last["reply"] or "") and _HINT.search(s)      # 刚说没弄成，他告诉你该怎么弄
+        name = re.sub(r"[\s。.!！?？~～]+$|(?:一下|吧|啊|呀)$", "", re.sub(r"^(?:请|麻烦|帮我|给我|你|再)*打开(?:一下)?", "", s)) if "打开" in s else ""
+        if name and len(name) <= 14 and self._known_app(name):
+            return ""       # “打开豆包”又说了一遍：名字没听错，是没看见它。直接再拿到最前面，不去想半天
         again = not _AGAIN_OK.search(s) and any(_same_ask(s, a["user"]) for a in self._attempts)
         if not again and not hint and not _COMPLAIN.search(s):
             return ""
@@ -1738,12 +1775,14 @@ class FastVoiceBrain:
                 + (f"\n已经连续 {n} 次没让用户满意，必须走完全不同的路。" if n >= 2 else ""))
 
     def _log_attempt(self, text: str, reply: str, report, retry: bool) -> None:
-        steps = []
+        steps, acts = [], []
         for r in (getattr(report, "results", None) or []) if report is not None else []:
             cmd = getattr(r, "command", None)
             if getattr(cmd, "is_write", False):
+                if getattr(r, "status", "") == "executed":
+                    acts.append((cmd.verb, str(cmd.label or cmd.text or "+".join(cmd.keys or ()) or "")))
                 steps.append(f"{getattr(cmd, 'told', '') or cmd.to_dsl()}{'' if getattr(r, 'status', '') == 'executed' else '（没成功）'}")
-        a = {"at": self.clock(), "user": text, "reply": reply, "steps": "，".join(steps)[:200], "typed": text == self._typed_now}
+        a = {"at": self.clock(), "user": text, "reply": reply, "steps": "，".join(steps)[:200], "acts": acts, "typed": text == self._typed_now}
         self._attempts = (self._attempts + [a])[-4:] if retry else [a]
 
     def handle_turn(
@@ -1818,7 +1857,7 @@ class FastVoiceBrain:
         if agreed or messaging:
             kind, follow = "act", False
         if kind == "talk":
-            instant = self._try_volume(user_text) or _fast_courtesy(user_text) or self._about_me(user_text) or None
+            instant = self._try_volume(user_text) or _fast_courtesy(user_text) or self._about_me(user_text) or self._what_i_did(user_text) or None
         else:
             instant = None if messaging or exact else self.try_instant(user_text, desktop_follow=(follow and kind != "follow") or bool(retry))
         if instant is None and kind in ("talk", "follow"):

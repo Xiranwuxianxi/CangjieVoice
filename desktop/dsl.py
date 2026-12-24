@@ -345,7 +345,7 @@ class LineParser:
 
         if verb == "type":
             eid = None
-            m = re.match(r"#(\d+)\s+", rest)
+            m = re.match(r"#(\d+)\s+", rest) or re.match(r'"#?(\d+)"\s+(?="[^"]*"$)', rest)      # 编号也加了引号：type "18" "你好"，不能连编号一起打进去
             if m:
                 eid = int(m.group(1))
                 rest = rest[m.end():]

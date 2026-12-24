@@ -8,7 +8,8 @@ import re
 from typing import Optional, Tuple
 
 HERE = ""        # 名字为空 = 最前面那个窗口
-_OPS = (("minimize", r"最小化|缩到最小|收起来|收下去"), ("maximize", r"最大化|放到最大|铺满(?:整个)?(?:屏幕)?"),
+_OPS = (("go", r"(?:放|调|提|弄|拿|挪|移|切|显示|置)(?:到|在)?(?:屏幕)?(?:的)?(?:最)?(?:前面?|上面|前边|顶上|顶层?)(?:来)?(?:给我)?(?:看看?)?|置前|置顶"),
+        ("minimize", r"最小化|缩到最小|收起来|收下去"), ("maximize", r"最大化|放到最大|铺满(?:整个)?(?:屏幕)?"),
         ("left", r"(?:放|挪|移动?|摆|拖|贴|靠)(?:到|在|去)?(?:屏幕)?(?:的)?最?左(?:半?[边侧屏]|半边)?(?:去)?"),
         ("right", r"(?:放|挪|移动?|摆|拖|贴|靠)(?:到|在|去)?(?:屏幕)?(?:的)?最?右(?:半?[边侧屏]|半边)?(?:去)?"),
         ("restore", r"还原|恢复(?:原来的?)?(?:大小|原样)?"), ("close", r"关闭|关掉|关上|关了"))
@@ -33,6 +34,8 @@ def _one(s: str) -> Optional[Tuple[str, str]]:
         name = _KIND.sub("", said).strip()
         bare = _THIS.sub("", name).strip()
         here = not bare
+        if here and op == "go":
+            return op, HERE         # “放到前面来”：说的是刚打开的那个
         if here and op in ("close", "restore", "left", "right") and not kind:
             return None         # 光说“关掉 / 恢复 / 放到左边”，不知道指的是不是窗口
         if here:
