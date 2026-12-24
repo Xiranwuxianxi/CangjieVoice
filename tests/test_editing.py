@@ -346,6 +346,18 @@ class HisOwnCode(Case):
         self.assertEqual((ed.clicks, "cmd+enter" in ed.keys), ([], False))
 
 
+class TidiedUp(unittest.TestCase):
+    """真 Windows 上跑出来的：编辑器贴完自己排版，function( 变成 function (，它当成没写对，又撤回去了。"""
+
+    def test_spaces_the_editor_added_are_fine_except_in_python(self):
+        js = "var twoSum = function(nums, target) {\n  if(a){return 1;}\n};"
+        self.assertTrue(codebox.landed(js, js.replace("function(", "function (").replace("  if(", "    if (")))
+        self.assertFalse(codebox.landed(js, js + "\n}"))
+        py = "def f(a):\n    d = {}\n    for x in a:\n        d[x] = 1\n    return d"
+        self.assertFalse(codebox.landed(py, py.replace("    return", "        return")))
+        self.assertTrue(codebox.landed(py, py + "\n"))
+
+
 class Told(unittest.TestCase):
     def test_the_model_sees_it_whole_and_has_room_to_answer(self):
         frame = Editor().capture()

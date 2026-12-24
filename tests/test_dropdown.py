@@ -218,7 +218,7 @@ class HintTests(unittest.TestCase):
         import fast_chat
         from types import SimpleNamespace
         def note(reply, said, ago=10):
-            brain = SimpleNamespace(_attempts=[{"at": 100.0, "user": "帮我填好", "reply": reply, "steps": "click"}], config=SimpleNamespace(desktop_enabled=True))
+            brain = SimpleNamespace(_fixing=False, _attempts=[{"at": 100.0, "user": "帮我填好", "reply": reply, "steps": "click"}], config=SimpleNamespace(desktop_enabled=True))
             return fast_chat.FastVoiceBrain._retry_note(brain, said, 100.0 + ago)
         failed = "我试了三次，它点了没反应，得你来点一下。"
         self.assertIn("在告诉你该怎么弄", note(failed, "这是个下拉列表啊"))

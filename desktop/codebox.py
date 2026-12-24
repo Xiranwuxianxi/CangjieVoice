@@ -108,6 +108,16 @@ def same(a: str, b: str) -> bool:
     return flat(a) == flat(b)
 
 
+_BY_INDENT = re.compile(r"^\s*(?:async\s+)?(?:def|class|if|elif|else|for|while|try|except|with)\b[^{]*:\s*(?:#.*)?$", re.M)
+
+
+def landed(new: str, now: str) -> bool:
+    """写进去的算不算数。靠大括号的语言，有的编辑器贴完会自己排版，多几个空格不算写错；Python 靠缩进，一格都不能差。"""
+    if same(new, now):
+        return True
+    return "{" in new and not _BY_INDENT.search(new) and re.sub(r"\s", "", new) == re.sub(r"\s", "", now or "")
+
+
 _NAMES = re.compile(r"\b(?:def|function|func|fn|fun|interface|struct|enum|trait)\s+\**(\w+)|\b(\w+)\s*(?:=|:)\s*(?:async\s*)?(?:function\b|\([^()]*\)\s*=>)|\b(\w+)\s*\([^;{}()]*\)\s*(?:const|override|noexcept|throws\s+\w+)?\s*(?::[^{};=]+|->[^{};]+)?\{")
 _COMMON = frozenset("if for while switch catch function return main solution init new else do try with foreach lock using synchronized".split())
 
@@ -168,13 +178,13 @@ class CodeBox:
                 self.press("backspace")
             self._paste(text)
             now = self.read()
-            if not same(now, text):      # 大一点的网页慢半拍
+            if not landed(text, now):      # 大一点的网页慢半拍
                 self.wait(0.4)
                 now = self.read()
             if self.unread:      # 刚贴了东西却什么也复制不出来：核对不了，放回去，别当成写好了，也别说还是原样
                 self.press(self.mod, "a") and self._paste(old) if old else self.press(self.mod, "z")
                 raise OSError("这个框里的内容复制不出来，没法核对")
-            if same(now, text):
+            if landed(text, now):
                 return True, now
             now = self._back(old, now)
         return False, now

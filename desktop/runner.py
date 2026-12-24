@@ -4013,13 +4013,13 @@ class _Ctx:
             return bad(f"写到一半出错了：{e}", "代码没写成，框里现在什么样我没核对到，你看一眼。")
         if why:
             return bad(why)
-        self.r.last_code = (time.monotonic(), new)
+        self.r.last_code = (time.monotonic(), now if ok else new)      # 编辑器自己排过版的，以框里的为准
         self.code_box, self.code_moved = now, True
         if not ok:
             back = codebox.same(now, old)
             return bad(f"写了两遍，读回来都跟你给的不一样，{'已经撤回原来的样子' if back else '也没能撤回原样'}。照程序读出来的那份再看看",
                        "代码没写进去，框里还是原来的。" if back else "代码没写对，框里现在是乱的，你撤销几下，或者让我重写。")
-        if self.code_ok and codebox.same(old, new):      # 自查完又给了一模一样的一份：就是没错
+        if self.code_ok and codebox.landed(new, old):      # 自查完又给了一模一样的一份：就是没错
             self.rep.done, self.finished = self._code_said(True), True
         elif self.can_look and self.code_checks < codebox.CHECKS:
             self.code_checks += 1
@@ -4053,7 +4053,7 @@ class _Ctx:
                 self.code_box, self.code_moved = old, True
                 why = f"{lost}，没有盖掉。要写的就是它：把原来的也写进去，给完整的一份；不是一回事：done 问他“原来的要换掉吗？”"
             self._was_wrong = self._was_wrong or self._fixing()
-            ok, now = (False, old) if why else (True, old) if codebox.same(old, new) else box.write(new, old)
+            ok, now = (False, old) if why else (True, old) if codebox.same(old, new) or self.code_ok and codebox.landed(new, old) else box.write(new, old)
             box.free()
         return why, ok, old, now
 
