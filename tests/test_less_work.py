@@ -2,6 +2,7 @@
 import queue
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -167,6 +168,56 @@ class ThreadTests(unittest.TestCase):
         import engine
         self.assertEqual([engine.threads(n) for n in (1, 2, 4, 6, 16)], [1, 2, 4, 4, 4])
         self.assertIn(engine.threads(), (1, 2, 3, 4))
+
+
+class LateVoiceTests(unittest.TestCase):
+    """听的先好就先听着；嗓子后到，要出声时等它。"""
+
+    def late(self, make, lost=None):
+        import talk
+        with mock.patch.object(talk, "Voice", make):
+            v = talk.LateVoice("matcha-zh-en", 2, None, lost=lost or (lambda e: None))
+            time.sleep(0.05)
+            return v
+
+    def test_opens_at_once_and_speaks_when_it_arrives(self):
+        go = threading.Event()
+
+        def slow(*_):
+            go.wait(5)
+            return mock.Mock(sr=16000, say=lambda s, speed: (s, speed))
+        v, said = self.late(slow), []
+        self.assertEqual((v.sr, v.engine_name), (16000, "matcha-zh-en"))
+        t = threading.Thread(target=lambda: said.append(v.say("你好", 1.1)))
+        t.start()
+        t.join(0.1)
+        self.assertEqual(said, [])
+        go.set()
+        t.join(5)
+        self.assertEqual(said, [("你好", 1.1)])
+
+    def test_never_silently_mute(self):
+        for make in (mock.Mock(side_effect=OSError("坏了")), lambda *_: mock.Mock(sr=22050)):      # 载不进来，或者采样率跟说好的不一样
+            lost = []
+            v = self.late(make, lost.append)
+            self.assertRaises(RuntimeError, v.say, "你好", 1.0)
+            self.assertEqual(len(lost), 1)
+
+    def test_ears_first_when_models_load_one_by_one(self):
+        import talk
+        from concurrent.futures import Future
+        for one, early in ((True, False), (False, True)):
+            made, ears = threading.Event(), Future()
+            with mock.patch.object(talk, "Voice", lambda *_: made.set() or mock.Mock(sr=16000)), mock.patch.object(talk.engine, "one_by_one", return_value=one):
+                v = talk.LateVoice("matcha-zh-en", 2, None, ears)
+                self.assertEqual(made.wait(0.3), early)
+                ears.set_exception(OSError("识别的模型坏了"))      # 识别没载成也不能一直等下去
+                v.ready()
+
+    def test_other_voices_wait_as_before(self):
+        import talk
+        with mock.patch.object(talk, "Voice", return_value="载好了的"):
+            self.assertEqual(talk.open_voice("kokoro", 2, None), "载好了的")
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+from concurrent.futures import wait
 
 import numpy as np
 import sounddevice as sd
@@ -369,6 +370,45 @@ class Voice:
             x = np.interp(t, np.arange(len(x)), x).astype(np.float32)
         x = self.trim_edge_silence(x, self.sr)
         return even_pauses(stretch(x, self.sr, speed) if native else x, self.sr)
+
+
+
+class LateVoice:
+    """嗓子后到：识别的模型先载好就先听着，合成的在后台接着载。要出声时它还没好，就等它一下。"""
+    RATE = {"matcha-zh-en": 16000}      # 不用载入就知道采样率的才能这么办（喇叭得先开）
+
+    def __init__(self, name: str, threads: int, sid, after=None, lost=lambda e: os._exit(1)):
+        self.engine_name, self.sr, self._got, self._lost = name, self.RATE[name], None, lost
+        self._there, self._after = threading.Event(), after
+        threading.Thread(target=self._load, args=(name, threads, sid), name="voice-load", daemon=True).start()
+
+    def _load(self, *how) -> None:
+        if self._after is not None and engine.one_by_one():      # 两个模型只能挨着载：让听的先来，不然一开门就得等嗓子
+            wait([self._after])
+        try:
+            got = Voice(*how)
+            if got.sr != self.sr:
+                raise RuntimeError(f"嗓子的采样率变了：{got.sr}")
+            self._got = got
+        except Exception as e:  # noqa: BLE001 —— 没有嗓子就和以前一样：整个退出，由悬浮窗再开
+            print(f"合成的模型载不进来：{e!r}", flush=True)
+            self._lost(e)
+        finally:
+            self._there.set()
+
+    def ready(self) -> "Voice":
+        self._there.wait()
+        if self._got is None:
+            raise RuntimeError("合成的模型没载进来")
+        return self._got
+
+    def say(self, s: str, speed: float) -> np.ndarray:
+        return self.ready().say(s, speed)
+
+
+def open_voice(name: str, threads: int, sid, after=None):
+    """after：识别的模型正在载入的那个 Future。"""
+    return LateVoice(name, threads, sid, after) if name in LateVoice.RATE else Voice(name, threads, sid)
 
 
 def wav_source(path: str, q: queue.Queue, done: threading.Event):

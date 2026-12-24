@@ -88,7 +88,7 @@ import where
 from media_duck import MediaDucker, NoopAudioDucker
 from settings_store import SettingsError, SettingsStore
 from smart_ack import SmartAckEngine
-from talk import Player, Voice, wav_source
+from talk import Player, open_voice, wav_source
 
 DIRECT_AGENT = "CangjieVoice"
 MAX_PENDING = 5  # 最多缓存几句话
@@ -447,7 +447,8 @@ class VoiceService:
         t = time.perf_counter()
         threading.Thread(target=dictation.warm, name="warm", daemon=True).start()
         with ThreadPoolExecutor(2) as pool:  # 听和说的模型同时载入：实测 8~10 秒 → 4.5 秒
-            rec, voice = pool.submit(self._load_asr, a.threads), pool.submit(Voice, a.tts, a.threads, None)
+            rec = pool.submit(self._load_asr, a.threads)
+            voice = pool.submit(open_voice, a.tts, a.threads, None, rec)      # 听的先好就先听着，说的随后到
             self.vad = engine.make_vad()
             self.barge_vad = engine.make_vad(0.1, 0.06, HUSH_THR)
             self.early_vad = engine.make_vad(EARLY_SILENCE) if EARLY_SILENCE < engine.MIN_SILENCE else None
@@ -1912,6 +1913,8 @@ class VoiceService:
         raw = text
         text = self.speakable(text)
         pieces = split_speech(text)
+        if hasattr(self.voice, "ready"):      # 刚打开，嗓子还在载入：先等它，别占着“正在说”
+            self.voice.ready()
         with self.say_lock:
             if not self._yield_to_user(raw):      # 他又说了新的：这句不念了，窗口和记录里还看得到
                 self.emit("agent", agent=agent, text=text)

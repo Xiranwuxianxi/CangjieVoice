@@ -64,6 +64,11 @@ def _inside(folder: Path):
             os.chdir(was)
 
 
+def one_by_one() -> bool:
+    """模型的路径里有中文的 Windows：_inside 要换“当前文件夹”，整个程序只有一个，两个模型只能一个一个载。"""
+    return os.name == "nt" and not str(M).isascii()
+
+
 def _cpu() -> str:
     """识别和合成用的 provider：带上 assets/onnxruntime.conf。文件读不到时 sherpa-onnx 会让整个进程退出，所以先确认读得到。"""
     conf = ROOT / "assets" / "onnxruntime.conf"
