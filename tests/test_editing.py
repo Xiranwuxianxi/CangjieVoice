@@ -237,7 +237,7 @@ class Checked(Case):
 
     def test_never_says_written_when_it_does_not_match(self):
         ed = Editor(mangles=0)
-        ed.put_in = lambda s, real=ed.put_in: real(s.replace("    ", "  ") if "seen" in s else s)
+        ed.put_in = lambda s, real=ed.put_in: real(s.replace("seen", "sen") if "seen" in s else s)
         rep = self.tell(self.runner(ed, 5), "写完他", *[code(WHOLE) + 'done "代码写好了"\n', 'done "代码已经写好了"\n'] * 3)
         self.assertEqual((ed.text, ed.board), (EMPTY, "他复制的"))      # 撤回原样
         self.assertIn("没写进去", rep.done)

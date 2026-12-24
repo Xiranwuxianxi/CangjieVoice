@@ -178,13 +178,13 @@ class CodeBox:
                 self.press("backspace")
             self._paste(text)
             now = self.read()
-            if not landed(text, now):      # 大一点的网页慢半拍
+            if not same(now, text):      # 大一点的网页慢半拍
                 self.wait(0.4)
                 now = self.read()
             if self.unread:      # 刚贴了东西却什么也复制不出来：核对不了，放回去，别当成写好了，也别说还是原样
                 self.press(self.mod, "a") and self._paste(old) if old else self.press(self.mod, "z")
                 raise OSError("这个框里的内容复制不出来，没法核对")
-            if landed(text, now):
+            if same(now, text) or clear and landed(text, now):      # 先争取一字不差；两遍都只差它自己排的版，就算写成了
                 return True, now
             now = self._back(old, now)
         return False, now
