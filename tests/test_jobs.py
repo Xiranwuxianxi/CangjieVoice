@@ -259,6 +259,18 @@ class Files(unittest.TestCase):
             self.assertIsNone(filejobs.parse(said), said)
 
 
+class Guide(unittest.TestCase):
+    def test_every_new_example_in_the_guide_is_understood(self):
+        s = (Path(__file__).resolve().parents[1] / "docs" / "EVERYDAY.zh-CN.md").read_text("utf-8")
+        parts = [s[s.index("## 算数、换算"):s.index("## 提醒和闹钟")], *(ln for ln in s.splitlines() if ln.startswith("| ") and any(w in ln for w in ("半小时后关机", "取消静音", "别让电脑睡觉", "关掉显示器", "打开勿扰", "声音切到音箱", "打开声音设置"))),
+                 *(ln for ln in s.splitlines() if ln.startswith("| ") and "把窗口居中" in ln or "左右分屏”“" in ln or "退出微信”" in ln and ln[0] == "|")]
+        import re
+        said = [q for p in parts for q in re.findall("“([^”]+)”", p)]
+        self.assertGreater(len(said), 60)
+        for q in said:
+            self.assertTrue(pc.parse(q) or calc.answer(q) or calc.Stopwatch().handle(q) or editing.match(q, True) or window_words.parse(q) or window_words.pair(q) or window_words.only_here(q), q)
+
+
 class Editing(unittest.TestCase):
     def test_keys(self):
         for said, mac, want in (("删三个字", True, ["press backspace"] * 3), ("删除这一行", False, ["press end", "press shift+home", "press backspace"]), ("光标往左移两个字", True, ["press left"] * 2),

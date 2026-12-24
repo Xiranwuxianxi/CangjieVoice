@@ -59,7 +59,8 @@ def _toggle(s: str, what: str) -> Optional[bool]:
 
 def parse(text: str) -> Optional[Do]:
     """整句就是这类事才认；“怎么开蓝牙”“亮度是什么意思”这类不算。"""
-    s = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip()).lower()
+    text = re.sub(r"(?<=[\u4e00-\u9fff]) +| +(?=[\u4e00-\u9fff])", "", str(text or "").strip())      # “关闭 WiFi”
+    s = re.sub(r"[\s。.!！?？~～]+$", "", text).lower()
     if not s or len(s) > 30:
         return None
     full = lambda pat: re.fullmatch(_LEAD + rf"(?:{pat})" + _TAIL, s, re.I)

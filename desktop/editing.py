@@ -41,7 +41,7 @@ def clock(now: Optional[float] = None) -> str:
 
 def match(text: str, mac: bool, now: Optional[float] = None, text_here: bool = True) -> Optional[Tuple[str, List[str]]]:
     s = re.sub(_TAIL, "", str(text or "").strip())
-    s = re.sub(_LEAD, "", s).strip()
+    s = re.sub(r"(?<=[\u4e00-\u9fff]) +| +(?=[\u4e00-\u9fff])", "", re.sub(_LEAD, "", s).strip())      # “按 Command 加 C”
     if not s or len(s) > 24:
         return None
     low, mod = s.lower(), "cmd" if mac else "ctrl"

@@ -211,6 +211,7 @@ npx tauri build --no-bundle
 ## 想改它、想学它
 
 - [技术架构](docs/ARCHITECTURE.zh-CN.md)：一句话怎么走完全程，每个设计为什么这么做，附阅读路线
+- [操作规矩](docs/BEHAVIOR.zh-CN.md)：它做事必须守的规矩，每条都有测试盯着；发现它乱来，先看这里
 - [日常操作清单](docs/EVERYDAY.zh-CN.md)：能做的事和验证程度，以及怎么加一条新的
 - [进阶](docs/ADVANCED.zh-CN.md)：给 agent 用、命令行、跨平台
 

@@ -4,9 +4,10 @@
 
 This page lists the things people do on a computer every day, grouped by type: what to say, how the assistant does it, and how far it has been verified. The assistant understands Chinese speech, so commands are shown in Chinese with an English meaning.
 
-There are four levels of verification. Each section says which one applies:
+There are five levels of verification. Each section says which one applies:
 
 - **Real machine**: done on a real Windows 11 computer, with the result checked.
+- **Cloud machine**: the phrase was really spoken to it and really carried out on GitHub's Windows Server 2022 / 2025 and Ubuntu 22.04 machines, then checked against the windows, the files and screenshots. Those machines have no sound card, monitor or Bluetooth.
 - **Offline**: automated tests cover understanding the phrase and choosing the right key. The keys have not been pressed one by one on a real machine.
 - **Simulated**: we built mock app screens, had a real vision model look at them and click, and checked whether it clicked the right thing. The screens are drawn to resemble the real apps and are not exactly the same.
 - **By looking at the screen**: there is no fixed method. The vision model looks at the screen and clicks step by step. App interfaces vary enormously, so it is not guaranteed to work every time. If it fails, it says so.
@@ -58,8 +59,12 @@ Verified: pause, resume, jump and next song were done in Chrome on a real machin
 | “把当前窗口最小化” (minimize this window), “关掉记事本” (close Notepad), “把计算器放到右边” (put Calculator on the right) | Moves or closes the window directly and checks the result |
 | “切到我的队伍那个标签” (switch to the "My Team" tab), “关掉这个标签页” (close this tab), “把重复的标签页关掉” (close duplicate tabs) | Works directly on the tab bar and checks the result |
 | “现在开着哪些窗口” (which windows are open) | Reads out their names |
+| “把窗口居中” (center the window), “窗口挪到左上角” (move it to the top left), “窗口调大一点” (a bit bigger), “窗口全屏” (full screen), “窗口移到另一个屏幕” (move it to the other screen) | Places the window directly and checks it |
+| “左右分屏” (split the screen), “把微信放左边文档放右边” (WeChat on the left, the document on the right) | Puts two windows side by side |
+| “把其他窗口都收起来” (minimize the other windows), “退出微信” (quit WeChat) | Leaves only the current one; quits normally, so an app with unsaved work asks by itself |
 
-Verified: Real machine.
+Verified: minimizing, switching and tabs are Real machine. Centering, corners, resizing, side by side and minimizing the others were done on a Cloud machine (Windows and Linux). Full screen and the other screen are Offline.
+On Linux this needs an X11 desktop with `wmctrl` installed. Wayland does not let programs place other windows, so it falls back to looking at the screen.
 
 ## The computer itself
 
@@ -72,14 +77,46 @@ Verified: Real machine.
 | “清空回收站” (empty the recycle bin) | Tells you how many items are in it, and empties it only after you agree |
 | “强制关闭某某” (force quit an app) | Warns that unsaved work will be lost, and ends the app only after you agree |
 | “锁屏” (lock the screen), “睡眠” (sleep), “关机” (shut down), “重启” (restart) | Asks first for shut down and restart, and leaves 20 seconds to change your mind |
+| “半小时后关机” (shut down in half an hour), “晚上十一点半关机” (shut down at 11:30 tonight), “取消定时关机” (cancel the scheduled shutdown) | Asks once before scheduling. The assistant has to stay open for it to happen |
+| “静音” (mute), “取消静音” (unmute) | Mutes the whole computer. In a meeting or a video it means the one in front of you |
+| “别让电脑睡觉” (keep the computer awake), “十分钟内别锁屏” (don't lock for ten minutes), “恢复自动睡眠” (allow sleep again) | Holds sleep off; it is released when the assistant quits |
+| “关掉显示器” (turn the display off), “隐藏桌面图标” (hide desktop icons), “把鼠标调快一点” (make the mouse faster) | Done directly |
+| “打开勿扰” (Do Not Disturb), “关掉夜览” (night light off), “打开省电模式” (low power mode) | Changed directly where the system allows it. Where it does not (Do Not Disturb and Night Shift on a Mac), it opens that page and tells you there is one click left |
+| “声音切到音箱” (send sound to the speakers), “连接我的耳机” (connect my headphones), “弹出U盘” (eject the USB drive) | Finds the device by name, or tells you what is available |
+| “打开声音设置” (sound settings), “打开隐私设置” (privacy settings), “换个壁纸” (change the wallpaper) | Goes straight to that page in system settings |
 
 Verified: the write interfaces for volume, brightness and Bluetooth were tried on a real machine by “改成现在的值” (setting them to their current value). Dark mode, turning off WiFi, emptying the recycle bin and force quitting have only offline tests and have never actually been carried out.
+Mute, dark and light mode, keeping awake and settings pages were done on a Cloud machine. (The Linux one has no login session, so keeping awake failed; the Windows ones have no sound card, so mute failed. It said so both times.) Scheduled shutdown, headphones and speakers, ejecting a drive, Do Not Disturb and night light are Offline.
 
 “把你自己关掉” (shut yourself down) and “退出仓颉” (quit Cangjie) make it say goodbye and then close itself.
 
 ## Quick questions
 
 “现在几点了” (what time is it), “今天星期几” (what day is it today), “还有多少电” (how much battery is left), “D盘还剩多少空间” (how much space is left on drive D), “内存用了多少” (how much memory is in use), “电脑怎么这么卡” (why is the computer so slow), “连的是哪个 WiFi” (which WiFi am I on), “网络正常吗” (is the network working), “电脑开机多久了” (how long has the computer been on), “电脑音量是多少” (what is the computer volume). All of these read real data from the computer and do not ask a model. Verified: Real machine.
+
+Also “我的IP地址是多少” (my IP address), “这台电脑什么配置” (this computer's specs), “系统版本” (system version), “电池健康” (battery health), “哪些软件在运行” (what is running) and “浏览器占多少内存” (how much memory the browser uses): Real machine (Mac) and Cloud machine. “念一下剪贴板” (read the clipboard), “把剪贴板清空” (clear the clipboard) and “生成一个密码” (make a password): Offline. The password only goes to the clipboard; it is not read out or stored.
+
+## Sums, units and dates
+
+“三百二十五乘以十八是多少” (325 times 18), “三百块打八折是多少” (20% off 300), “五公斤是多少斤” (5 kg in jin), “二十五摄氏度是多少华氏度” (25 °C in °F), “离春节还有几天” (days until Spring Festival), “三天后是星期几” (what weekday is it in three days), “今天农历几号” (today's lunar date), “纽约现在几点” (time in New York), “抛个硬币” (flip a coin), “开始秒表” (start a stopwatch). Worked out on the computer, with no network and no model. Exchange rates change daily and are not included. Verified: Offline, with every answer checked.
+
+## Files and folders
+
+| You can say | How it works |
+|---|---|
+| “在桌面建个文件夹叫考研资料” (make a folder on the desktop called …), “在桌面新建一个文本文件” (new text file on the desktop) | Creates it. If the name is taken it adds a 2 and never overwrites |
+| “打开刚下载的那个” (open what I just downloaded), “打开刚才的截图” (open the last screenshot) | Opens the newest one. Installers are only shown in their folder, not run for you |
+| Select files, then say “把这个文件移到桌面” (move this file to the desktop), “把这个文件改名叫总结” (rename this file to …), “压缩这个文件” (zip this), “解压这个文件” (unzip this), “这个文件多大” (how big is this) | Works on what is selected |
+| “删除这个文件” (delete this file), “把桌面上的截图都删掉” (delete all screenshots on the desktop) | Only moves things to the recycle bin. For several at once it says how many and asks |
+| “把桌面整理一下” (tidy the desktop) | Says how many files there are and how it would sort them, and starts after you agree. Your own folders are left alone |
+| “撤销删除” (undo the delete), “撤销移动” (undo the move), “撤销整理” (undo the tidying) | Puts everything back |
+| “看看桌面上有什么” (what is on the desktop), “找出最大的文件” (find the largest files), “有没有重复的文件” (any duplicates) | Only looks |
+
+Verified: making a folder, looking at the desktop, tidying and undoing it were done on a Cloud machine (Windows and Linux). Deleting one file and bringing it back was done on a real Mac. The rest was really carried out in a temporary folder, which counts as Offline.
+
+## Small things while typing
+
+“删三个字” (delete three characters), “删除这一行” (delete this line), “光标往左移两个字” (move the cursor left two), “加个逗号” (add a comma), “加个书名号” (add title marks), “空两行” (two blank lines), “插入今天的日期” (insert today's date), “撤销两次” (undo twice), “按 Command 加 C” (press Command+C), “右键” (right click), “往下滚三下” (scroll down three times). In a spreadsheet or a folder, “删除这一行” means something else, so it does not press keys blindly and looks at the screen instead. Verified: Offline.
 
 ## Reminders and alarms
 
@@ -306,7 +343,8 @@ If you say “字体改成黑体” (change the font to SimHei) with no text sel
 - Hardware you don't have (no Bluetooth, no battery): it tells you it isn't there.
 - Looking something up online and then explaining it to you: for now it can only open the search results for you.
 - Pop-ups that need administrator approval: Windows does not let ordinary programs click them.
-- Multiple monitors: it can only see the main screen.
+- Multiple monitors: when it looks at the screen it only sees the main one, but it can move windows to the other screen.
+- Switches the system does not let programs change: it opens that page and leaves the last click to you.
 
 ## Adding a new one
 

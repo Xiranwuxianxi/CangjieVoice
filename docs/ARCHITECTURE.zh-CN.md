@@ -681,7 +681,12 @@ python bench/arch.py --archs old,new,shots,video --repeat 2
 | `heard.py` | 听错的名字：按读音对上、改对一次就记住、看出口音 |
 | `finder.py` | 在硬盘里找文件夹 / 文件，找不准时怎么问、怎么听懂回答 |
 | `power.py` | 锁屏、睡眠、关机、重启 |
-| `pc.py` | 音量、亮度、蓝牙、WiFi、深色模式、回收站、电量时间硬盘 |
+| `pc.py` | 音量、亮度、蓝牙、WiFi、深色模式、回收站、电量时间硬盘；其余的交给下面几个 |
+| `osjobs.py` | 静音、别睡、定时关机、勿扰、换音箱、连耳机、各个设置页、剪贴板 |
+| `filejobs.py` | 建、移、改名、删到回收站、压缩、整理、撤销；从不覆盖 |
+| `calc.py` | 算数、换算、节日、农历、秒表 |
+| `macaudio.py`、`linuxsys.py` | Mac 的声音设备；Linux 的系统命令 |
+| `manners.py` | 说话做事的分寸：做之前说一声、连着没成就停、出错说人话 |
 | `reminders.py` | 定时提醒 |
 | `coder.py` | 后台写代码：听懂要求、起 Claude Code、报进度和结果 |
 | `desktop/page.py` | 本机整理整页文字：条目、第几个、位置 |
@@ -696,6 +701,8 @@ python bench/arch.py --archs old,new,shots,video --repeat 2
 | `desktop/guard.py` | 收不回来的操作：本机规则、模型核对 |
 | `desktop/ocr.py` | 用 Windows 自带的文字识别读屏幕上一小块 |
 | `desktop/everyday.py` | 日常动作表、上网搜 |
+| `desktop/editing.py` | 删几个字、挪光标、标点、右键、滚几下 |
+| `desktop/window_words.py` | 听懂要怎么摆窗口，算出摆在哪 |
 | `desktop/sites.py` | 常见服务的网址和站内搜索 |
 | `folders.py` | 只读：本机文件夹清单、点名的文档内容 |
 | `history.py` | 对话记录：JSONL + Markdown 落盘、回载、过滤 |

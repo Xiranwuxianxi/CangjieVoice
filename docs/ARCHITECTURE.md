@@ -681,7 +681,12 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `heard.py` | Misheard names: match by sound, remember after one correction, pick up the accent |
 | `finder.py` | Finding folders / files on disk; how to ask when unsure and how to understand the answer |
 | `power.py` | Lock, sleep, shut down, restart |
-| `pc.py` | Volume, brightness, Bluetooth, WiFi, dark mode, recycle bin, battery, time and disk |
+| `pc.py` | Volume, brightness, Bluetooth, WiFi, dark mode, recycle bin, battery, time and disk; hands the rest to the files below |
+| `osjobs.py` | Mute, keep awake, scheduled shutdown, Do Not Disturb, speakers, headphones, settings pages, clipboard |
+| `filejobs.py` | Create, move, rename, recycle, zip, tidy, undo; never overwrites |
+| `calc.py` | Sums, units, holidays, lunar dates, stopwatch |
+| `macaudio.py`, `linuxsys.py` | Sound devices on a Mac; system commands on Linux |
+| `manners.py` | Manners: say what is about to happen, stop after repeated failures, explain errors in plain words |
 | `reminders.py` | Timed reminders |
 | `coder.py` | Writing code in the background: understanding the request, starting Claude Code, reporting progress and results |
 | `desktop/page.py` | Organizing the text of a whole page locally: items, which number each one is, positions |
@@ -696,6 +701,8 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `desktop/guard.py` | Actions that cannot be undone: local rules and the model check |
 | `desktop/ocr.py` | Reading a small area of the screen with the text recognition built into Windows |
 | `desktop/everyday.py` | Table of everyday actions, web search |
+| `desktop/editing.py` | Delete a few characters, move the cursor, punctuation, right click, scroll |
+| `desktop/window_words.py` | Understands how a window should be placed and works out where |
 | `desktop/sites.py` | URLs and site search for common services |
 | `folders.py` | Read-only: local folder listings, content of documents asked for by name |
 | `history.py` | Conversation history: saving as JSONL + Markdown, reloading, filtering |
