@@ -73,7 +73,7 @@ class FloatingUiHooksTest(unittest.TestCase):
         """Windows 也有图标、快捷键；设置和更新是自己的窗口；× 只是收起来。两个系统用同一份 shell.rs。"""
         script, src = extract_script(self.html), ROOT / "app" / "src-tauri" / "src"
         self.assertIn("const TRAY = /Mac|Win/.test(navigator.platform)", script)
-        for s in ("if (TRAY) sync(s);", 'if (TRAY) window.__TAURI__.event.listen("tray"', 'case "update": if (TRAY)', 'if (TRAY) shell("open_page", { name: "settings" })',
+        for s in ('if (TRAY) shell("tray_state"', 'if (window.__TAURI__) window.__TAURI__.event.listen("tray"', 'case "update": if (TRAY)', 'if (TRAY) shell("open_page", { name: "settings" })',
                   "return TRAY ? collapse() : quit();", "收起（退出在任务栏右下角的图标里）"):
             self.assertIn(s, script)
         main, shell = (src / "main.rs").read_text("utf-8"), (src / "shell.rs").read_text("utf-8")

@@ -144,7 +144,7 @@ Open `dist/CangjieVoice-macOS-arm64.dmg` and drag the app to Applications. Pytho
 
 The app is not signed with an Apple developer certificate, so macOS blocks the first launch. Allow it once with [the four steps above](#download-an-installer).
 
-On a Mac a small ring stays in front while it is listening, and goes away when you turn listening off. For the first minute after you turn listening on, it also answers “你好” (hello) and “听得到吗” (can you hear me). **⌃⌥Space** turns listening off and on; hold it to say one sentence while listening is off. The menu bar microphone does the same. On Windows it is **Ctrl+Alt+Space**, and the icon at the right of the taskbar can also switch listening, open the settings and quit; there the ring stays when listening is off. When listening is off, the microphone is really released. In WeChat and QQ it fills in the message and leaves pressing Send to you.
+A small ring stays on the desktop. When you turn listening off it turns gray, and one click turns listening back on. If you would rather not see it, switch on 「关掉收音时把圆环藏起来」 (hide the ring when listening is off) on the settings page, and call it back with the shortcut or the icon. For the first minute after you turn listening on, it also answers “你好” (hello) and “听得到吗” (can you hear me). On a Mac, **⌃⌥Space** turns listening off and on; hold it to say one sentence while listening is off. The menu bar microphone does the same. On Windows it is **Ctrl+Alt+Space**, and the icon at the right of the taskbar can also switch listening, open the settings and quit. When listening is off, the microphone is really released. In WeChat and QQ it fills in the message and leaves pressing Send to you.
 
 ### Windows
 
@@ -203,7 +203,7 @@ Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极�
 | Make it remember something | “记住我的导师姓周” (remember that my supervisor's surname is Zhou). To undo it, say “忘掉……” (forget …) |
 | Turn listening off | Say “别听了” (stop listening) or “你自己静音” (mute yourself), or call it first: “电脑，你先休息吧” (computer, take a rest). Clicking the ring works too. To have it turn off by itself when nobody uses it, pick 10 minutes, 30 minutes or 1 hour under 「多久没叫它，就自己关掉收音」 (turn listening off when not called for) on the settings page. By default it keeps listening |
 | Hush it | “跟你没关系” (nothing to do with you) or “你别吵” (be quiet, you). It says one line and stays quiet; listening stays on |
-| Turn listening back on | Once it is off it cannot hear you, so calling it does nothing: click the ring or press Ctrl+Alt+Space. On a Mac the ring goes away, so click the menu bar microphone or press ⌃⌥Space |
+| Turn listening back on | Once it is off it cannot hear you, so calling it does nothing: click the ring or press Ctrl+Alt+Space (⌃⌥Space on a Mac). If you chose to hide the ring, press the shortcut or click the menu bar microphone or taskbar icon; on Linux, open the app again |
 | Ask a question | “电脑，……” (computer, …). To have it answer every sentence, change 「什么话才理」 on the settings page |
 | Type instead of talking | Expand the panel and click the keyboard icon |
 | Quit it | “把你自己关掉” (close yourself), “自我关闭” (self-close) |

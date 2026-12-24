@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 import fast_chat  # noqa: E402
 import manners  # noqa: E402
 import server  # noqa: E402
+import settings_store  # noqa: E402
 from desktop import phonetic, steps  # noqa: E402
 from desktop.protocol import ActionCommand  # noqa: E402
 
@@ -304,6 +305,66 @@ const inside = async () => at, expand = () => { expanded = true; opened.push(clo
         ways = html[html.index("const OPEN_BY"):html.index("let openBy")]
         self.assertNotIn("click:", ways)      # 以前点两下图钉就变成“只有右键才展开”
         self.assertIn('if (!OPEN_BY[openBy]) openBy = "hover";', html)      # 以前选过那个的，也回到停上去就展开
+
+
+class Ring(unittest.TestCase):
+    """圆环默认一直露着，收音关了也在；他选了藏起来才藏，三个系统一样。"""
+
+    @unittest.skipUnless(shutil.which("node"), "没有 node")
+    def ring(self, steps: list, mac: bool = False) -> list:
+        """steps：[(多少毫秒, 这时候发生的事)]。返回每一步过完，圆环露没露着。"""
+        html = (ROOT / "app" / "ui" / "index.html").read_text("utf-8")
+        cut = lambda a, b: html[html.index(a):html.index(b, html.index(a))]
+        code = """
+let clock = 1, over = false, expanded = false, working = false, st = { muted: false }, there = true;
+const MAC = IS_MAC, TRAY = true, performance = { now: () => clock }, out = [], window = { __TAURI__: { core: { invoke: async (cmd) => { if (cmd === "appear") there = true; if (cmd === "vanish") there = false; return over; } } } };
+const tauriWin = () => ({ call: window.__TAURI__.core.invoke });
+""" + cut("const LINGER", "// 还有没弄好的") + cut("const hides", "if (window.__TAURI__) setInterval") + cut("async function inside()", "let holdAt") + """
+(async () => { sync("listening"); for (const [ms, job] of STEPS) { eval(job); sync(st.muted ? "muted" : "listening"); for (const end = clock + ms; clock < end; clock += 200) await tuck(); out.push(there); }
+  console.log(JSON.stringify(out)); })();"""
+        code = code.replace("IS_MAC", json.dumps(mac)).replace("STEPS", json.dumps(steps))
+        out = subprocess.run(["node", "-"], input=code, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_stays_unless_he_chose_to_hide_it(self):
+        for mac in (False, True):
+            self.assertEqual(self.ring([[9000, ""], [60000, "st.muted = true"]], mac), [True, True])
+            self.assertEqual(self.ring([[9000, "st.hide_ring = true"], [1000, "st.muted = true"], [9000, ""], [400, "st.muted = false"]], mac), [True, True, False, True])
+
+    def test_the_choice_works_at_once_both_ways(self):
+        for mac in (False, True):
+            self.assertEqual(self.ring([[9000, "st.muted = true"], [400, "st.hide_ring = true"], [400, "st.hide_ring = false"]], mac), [True, False, True])
+
+    def test_not_while_in_use(self):
+        off = "st.muted = st.hide_ring = true;"
+        for busy in ("over = true", "working = true", "expanded = true"):
+            self.assertEqual(self.ring([[9000, off + busy], [9000, busy.replace("true", "false")]]), [True, False], busy)
+        self.assertEqual(self.ring([[9000, off], [1000, "peek(LINGER)"], [9000, ""]]), [False, True, False])      # 来了活、点了图标：出来，过一会儿再藏
+        self.assertEqual(self.ring([[9000, off], [9000, "over = true"]]), [False, False])      # 藏着时鼠标路过那块地方，不算叫它
+
+    def test_kept_like_other_preferences(self):
+        store = settings_store.SettingsStore.memory()
+        self.assertIsNone(store.get("preferences")["hide_ring"])      # 旧版升上来的，没设过
+        old = settings_store._normalize({"preferences": {"rest_min": 10}})["preferences"]
+        self.assertEqual((old["rest_min"], old["hide_ring"]), (10, None))
+        for bad in ("yes", 1, []):
+            with self.assertRaises(settings_store.SettingsError):
+                store.update({"preferences": {"hide_ring": bad}})
+        store.update({"preferences": {"hide_ring": True}})
+        self.assertIs(store.public_dict()["preferences"]["hide_ring"], True)
+
+    def test_says_how_to_call_it_back(self):
+        page = (ROOT / "app" / "ui" / "settings.html").read_text("utf-8")
+        row = page[page.index('id="pHideRow"'):].split('<span class="lbl">')[0]
+        self.assertIn("关掉收音时把圆环藏起来", row)
+        self.assertIn("Ctrl+Alt+空格，或者点任务栏右下角的图标", row)
+        for s in ("⌃⌥空格，或者点菜单栏的话筒", "再打开一次 CangjieVoice", 'p.hide_ring === true', '["pHide", "hide_ring"]'):
+            self.assertIn(s, page)
+        main = (ROOT / "app" / "src-tauri" / "src" / "main.rs").read_text("utf-8")
+        for m in ("mac", "glass_win", "glass_linux"):      # 三个系统都会藏、会露
+            self.assertIn(f"{m}::appear", main)
+            self.assertIn(f"{m}::vanish", main)
 
 
 class FirstUse(unittest.TestCase):

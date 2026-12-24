@@ -252,7 +252,7 @@
 <script>
 const API = "http://127.0.0.1:8765";
 const BALL = 64, DEFAULT_W = 400, H_SMALL = 220, H_CHAT = 270, H_BIG = 420, H_HIST = 360, MIN_W = 390;   // 收起时的圆环窗口；展开后的宽和三种高度；记录开着时最矮多少
-const MAC = /Mac/.test(navigator.platform) && !!window.__TAURI__;      // macOS 悬浮窗：平时收着，有事才出来
+const MAC = /Mac/.test(navigator.platform) && !!window.__TAURI__;      // macOS 悬浮窗
 const TRAY = /Mac|Win/.test(navigator.platform) && !!window.__TAURI__;      // 有菜单栏 / 任务栏图标的：退出、设置在那里也有，× 只是收起来
 const DWELL = 1000, LEAVE = 650;      // 鼠标在上面多久就展开（手在动也算）、离开多久才收起
 const SIZE_KEY = "agentvoice.winSize.v3";
@@ -316,24 +316,23 @@ function render() {
   if (typeof st.volume_pct === "number") renderVol(st.volume_pct);
   else if (typeof st.volume === "number") renderVol(st.volume * 100);
   renderBrainMode();
-  if (TRAY) sync(s);
+  sync(s);
 }
 
-// macOS：收音开着时小圆环一直浮在最前面，看得见就是在听；关掉收音，露个脸就收起来（菜单栏图标还在）。
-// 收音关着时，接了活、要说话才出来，办完过几秒自己收。出来时不抢键盘焦点。
+// 小圆环一直露着，收音关了也在（变灰）。他在设置里选了“关掉收音时把圆环藏起来”，才在关掉后露个脸就藏；
+// 藏着时接了活、要说话、按了快捷键就出来，办完过几秒自己藏。出来时不抢键盘焦点。
 const LINGER = 5000, PEEK = 1800, RAISE = 3000;
-let shown = false, hideAt = 0, raisedAt = -1e9, wasMuted = null, wasUp = false;
-const shell = (cmd, args) => TRAY ? window.__TAURI__.core.invoke(cmd, args).catch(() => {}) : Promise.resolve();
+let shown = !MAC, hideAt = 0, raisedAt = -1e9, wasMuted = null, wasUp = false;
+const shell = (cmd, args) => window.__TAURI__ ? window.__TAURI__.core.invoke(cmd, args).catch(() => {}) : Promise.resolve();
 const page = (cmd, name) => window.__TAURI__ ? window.__TAURI__.core.invoke(cmd, { name }).catch(() => {}) : Promise.resolve();      // 引导窗口：三个系统都是自己的窗口
 function peek(ms) {
-  if (!MAC) return;      // 别的系统上小圆环一直都在，不用叫
   hideAt = Math.max(hideAt, performance.now() + ms);
-  if (!shown || performance.now() - raisedAt > 1000) { shown = true; raisedAt = performance.now(); shell("appear"); }      // 露着也再叫一次：换了桌面、被系统收过，自己是不知道的
+  if (!shown || MAC && performance.now() - raisedAt > 1000) { shown = true; raisedAt = performance.now(); shell("appear"); }      // Mac 上露着也再叫一次：换了桌面、被系统收过，自己是不知道的
 }
 function sync(s) {
   const up = s !== "offline", muted = !!st.muted;
   if (wasUp !== up || wasMuted !== muted) {
-    shell("tray_state", { muted, offline: !up });
+    if (TRAY) shell("tray_state", { muted, offline: !up });
     if (up) peek(wasUp && wasMuted !== muted ? PEEK : LINGER);      // 刚开好、刚开关了收音：露个脸
     wasUp = up; wasMuted = muted;
   }
@@ -349,14 +348,14 @@ async function guide() {
     if (!r.done || r.again) shell("open_page", { name: "welcome" });
   } catch (_) { guided = false; }
 }
-if (MAC) {
-  setInterval(() => {
-    if (wasMuted === false) { if (!shown || performance.now() - raisedAt > RAISE) peek(0); return; }      // 在听（跟服务断开一会儿也算）：一直在最前面，隔几秒再叫一次，免得被别的窗口盖住
-    if (!shown || expanded || over || working || performance.now() < hideAt) return;
-    shown = false; shell("vanish");
-  }, 200);
+const hides = () => !!(st.hide_ring && wasMuted);      // 现在该不该藏：设置一改，马上照办
+async function tuck() {
+  if (!hides()) { if (!shown || MAC && performance.now() - raisedAt > RAISE) peek(0); return; }      // 一直在最前面；Mac 上隔几秒再叫一次，免得被别的窗口盖住
+  if (!shown || await inside() || !hides() || expanded || working || performance.now() < hideAt) return;
+  shown = false; shell("vanish");
 }
-if (TRAY) window.__TAURI__.event.listen("tray", (e) => {
+if (window.__TAURI__) setInterval(tuck, 200);
+if (window.__TAURI__) window.__TAURI__.event.listen("tray", (e) => {
   if (e.payload === "back") { peek(8000); return; }      // 引导走完或关掉了：小窗回来
   present().then(() => e.payload === "type" && setTyping(true));
 });
@@ -407,7 +406,8 @@ function holding(what, seconds) {
     clearInterval(holdTimer); caption("hold", "正在核对…");
   };
   tick(); holdTimer = setInterval(tick, 200);
-  if (MAC) { peek(seconds * 1000 + LINGER); expand(); }
+  peek(seconds * 1000 + LINGER);
+  if (MAC) expand();
 }
 function renderSteps() {
   const c = $("cap"), n = c.textContent.length, long = n > 22, crew = st.crew || [];
@@ -600,6 +600,7 @@ let over = false;
 card.addEventListener("pointerenter", () => { over = true; });
 card.addEventListener("pointerleave", () => { over = false; });
 async function inside() {
+  if (!shown) return false;      // 藏着的时候，鼠标路过那块地方不算
   const tw = tauriWin();
   return tw ? tw.call("pointer_inside").catch(() => over) : over;
 }
@@ -673,7 +674,7 @@ async function ask(path, body, ms = 8000) {
 }
 async function post(action, value) {
   try { return await ask("/control", { action, value }); }
-  catch (e) { caption("err", `没生效：${e.message}`); if (MAC) peek(LINGER); expand(); render(); return null; }
+  catch (e) { caption("err", `没生效：${e.message}`); peek(LINGER); expand(); render(); return null; }
 }
 
 // 有人答话、答的却不是我们的服务：口被别的程序占了，重启多少次都没用
@@ -681,7 +682,7 @@ async function whyLost() {
   const taken = await fetch(API + "/health", { mode: "no-cors", signal: AbortSignal.timeout(4000) }).then(() => true, () => false);
   if (!lostAt) return;
   caption("err", taken ? "8765 这个口被别的程序占着，我开不起来。把那个程序关掉，我会自己接上。" : "语音服务没起来，我还在重试。一直这样就重启一下电脑。");
-  if (MAC) peek(12000);
+  peek(12000);
   expand();
 }
 let lostAt = 0;      // 从什么时候起连不上；-1 = 已经说过了
@@ -694,18 +695,18 @@ function connect() {
       case "state": st = e; if ((e.crew || []).length) renderSteps(); guide(); if (e.speaking) thinkingAgent = ""; break;
       case "user": took = ended = ""; badge(); showPicks(); if (e.queued && drafted && $("txt").value === drafted) $("txt").value = drafted = "";      // 他用嘴答了；旁边的闲话不算
         caption(e.queued ? "user" : "ignored", e.text);
-        if (MAC && e.queued) { working = true; clearTimeout(workTimer); workTimer = setTimeout(() => { working = false; }, 90000); if (e.sure !== false) peek(LINGER); } break;
-      case "plan": caption("plan", `准备${e.text}`); if (e.effect) addStep({ text: e.effect, s: 1e9, live: true, hint: true }); if (MAC && (shown || e.effect)) peek(LINGER); break;      // 还没动手：先让他知道要做什么
+        if (e.queued) { working = true; clearTimeout(workTimer); workTimer = setTimeout(() => { working = false; }, 90000); if (e.sure !== false) peek(LINGER); } break;
+      case "plan": caption("plan", `准备${e.text}`); if (e.effect) addStep({ text: e.effect, s: 1e9, live: true, hint: true }); if (shown || e.effect) peek(LINGER); break;      // 还没动手：先让他知道要做什么
       case "outcome": outcome(e); break;
       case "crew": st = { ...st, crew: e.jobs || [] }; renderSteps(); break;
-      case "step": addStep(e); if (MAC && (shown || !e.live)) peek(LINGER); break;
+      case "step": addStep(e); if (shown || !e.live) peek(LINGER); break;
       case "hold": holding(e.text, Number(e.s) || 0); break;      // 收不回来的操作：倒数，能停
       case "ignored": if (e.why === "unsure") { thinkingAgent = ""; working = false; } break;
       case "update": if (TRAY) shell("open_page", { name: "update" }); break;      // 新版本下好了：开个小窗口问一声
-      case "mic_error": caption("agent", e.text); if (MAC) peek(12000); expand(); break;
-      case "ptt": if (MAC && e.down) peek(LINGER); break;
+      case "mic_error": caption("agent", e.text); peek(12000); expand(); break;
+      case "ptt": if (e.down) peek(LINGER); break;
       case "delivered": thinkingAgent = e.agent; lastAgent = e.agent; break;
-      case "agent": thinkingAgent = ""; if (steps.length && steps[steps.length - 1].live) steps.pop(); lastAgent = e.agent; caption("agent", e.text, e.agent); working = false; if (MAC) peek(LINGER); break;
+      case "agent": thinkingAgent = ""; if (steps.length && steps[steps.length - 1].live) steps.pop(); lastAgent = e.agent; caption("agent", e.text, e.agent); working = false; peek(LINGER); break;
       case "latency": took = `${Number(e.s).toFixed(1)} 秒`; badge(); $("badge").title = "你说完到 agent 开口（含 agent 思考）"; break;
       case "interrupted": took = "你插话了"; ended = ""; badge(); break;
       case "echo": break;
@@ -793,7 +794,7 @@ function outcome(e) {
   showPicks(e.choices);
   if (e.kind === "stopped") caption("tip", `停下了，${e.note}`);
   else if (e.note) addStep({ text: e.note, s: 1e9 });
-  if (e.choices && e.choices.length) { if (MAC) peek(20000); holdAt = performance.now() + 20000; expand(); }      // 要他选的：摆出来等一会儿
+  if (e.choices && e.choices.length) { peek(20000); holdAt = performance.now() + 20000; expand(); }      // 要他选的：摆出来等一会儿
 }
 
 $("mute").onclick = toggleMute;
@@ -976,7 +977,7 @@ let faceLevel = 0, workTimer = 0, cheerAt = -1e9;
     for (let i = rings.length - 1; i >= 0; i--) if ((rings[i].at += dt / 1.25) >= 1) rings.splice(i, 1);
     draw(now);
     // 在动的时候跟着屏幕刷新走；安静听着时一秒二十来下，够它慢慢呼吸；睡着了 0.4 秒看一眼
-    const moves = busy || rings.length > 0 || !still && (s === "speaking" || s === "thinking"), wait = MAC && !shown ? 1000 : moves ? (MAC ? 0 : 33) : asleep || still ? 400 : 48;
+    const moves = busy || rings.length > 0 || !still && (s === "speaking" || s === "thinking"), wait = !shown ? 1000 : moves ? (MAC ? 0 : 33) : asleep || still ? 400 : 48;
     if (wait) setTimeout(() => requestAnimationFrame(frame), wait - 8); else requestAnimationFrame(frame);
   }
   new ResizeObserver(() => {      // 变大变小时按实际像素重画，边缘才清楚

@@ -832,7 +832,8 @@ class VoiceService:
                 "aec": bool(self.aec), "session_id": self.history.session_id,
                 "media_duck": self.ducker.status(),
                 "tts": getattr(self.voice, "engine_name", getattr(self.a, "tts", "")),
-                "volume": round(self.volume, 2), "volume_pct": round(self.volume * 100), "crew": self.crew}
+                "volume": round(self.volume, 2), "volume_pct": round(self.volume * 100), "crew": self.crew,
+                "hide_ring": bool(self.settings.get("preferences").get("hide_ring"))}
 
     def limit(self) -> str:
         """听得见，可是还不能照着做：差在哪。都齐了是空串（“在听”和“会动手”是两回事，得让他看得出来）。"""

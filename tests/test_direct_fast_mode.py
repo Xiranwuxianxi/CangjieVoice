@@ -318,7 +318,7 @@ class BrainModeServerTests(unittest.TestCase):
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             try:
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-                body = json.dumps({"brain_mode": "direct", "hotwords": {"廖云": "药灵"}}, ensure_ascii=False).encode("utf-8")
+                body = json.dumps({"brain_mode": "direct", "hotwords": {"廖云": "药灵"}, "preferences": {"hide_ring": True}}, ensure_ascii=False).encode("utf-8")
                 c.request("PATCH", "/api/settings", body=body, headers={"Content-Type": "application/json"})
                 r = c.getresponse()
                 data = json.loads(r.read().decode("utf-8"))
@@ -333,6 +333,7 @@ class BrainModeServerTests(unittest.TestCase):
             self.assertEqual(loaded.get("hotwords"), {"廖云": "药灵"})
             state = svc.state()
             self.assertEqual(state["brain_mode"], "direct")
+            self.assertIs(state["hide_ring"], True)      # 界面马上知道圆环要藏，不用重开
 
 
 class DocsAndUiTests(unittest.TestCase):

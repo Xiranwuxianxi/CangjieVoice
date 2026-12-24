@@ -25,7 +25,7 @@
   .bar { height: 6px; border-radius: 3px; background: var(--line); margin: 12px 0 6px; overflow: hidden; } .bar i { display: block; height: 100%; width: 0; background: var(--main); transition: width .4s; }
   .msg { min-height: 22px; margin-top: 8px; font-size: 14px; } .msg.bad { color: var(--red); } .msg.ok { color: var(--ok); }
   .end { background: var(--fill); border-radius: 12px; padding: 18px 20px; margin-bottom: 26px; } .end button { margin-top: 14px; padding: 9px 22px; font-size: 15px; }
-  .saved { display: flex; align-items: center; gap: 14px; margin-top: 4px; } .saved p { flex: 1; } .end ul { padding-left: 20px; margin-top: 6px; }
+  .saved { display: flex; align-items: center; gap: 14px; margin-top: 4px; } .saved p { flex: 1; } .end ul { padding-left: 20px; margin-top: 6px; } .hide { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; } .hide input { flex: none; }
   .big { background: var(--fill); border-radius: 12px; padding: 16px 18px 18px; margin-top: 14px; } .big h3 { font-size: 20px; line-height: 1.35; margin-bottom: 6px; } .big p { font-size: 15px; color: var(--text); } .big p + p { font-size: 13px; color: var(--dim); margin-top: 6px; }
   .big button { margin-top: 14px; } h1:focus, h3:focus { outline: none; }
   ol { list-style: none; padding: 0; } ol .n { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 1px solid #b4c8d2; display: grid; place-items: center; font-size: 13px; color: var(--dim); } ol .now .n { border-color: var(--main); color: var(--main); font-weight: 600; box-shadow: inset 0 0 0 1px var(--main); } ol .got .n { border-color: var(--ok); color: var(--ok); font-weight: 600; }
@@ -59,7 +59,8 @@
 <div class="big note" id="micNote" hidden><p id="micSay" role="status"></p><button id="micFix" hidden>去打开</button></div>
 
 <div class="end" id="end" hidden>
-  <ul><li>直接说就行：“打开微信”“电脑声音小一点”。没理你，就先叫一声“仓颉”</li><li>你和别人聊天、讲解录屏时，它不会插话</li><li id="where"></li></ul>
+  <ul><li>直接说就行：“打开微信”“电脑声音小一点”。没理你，就先叫一声“仓颉”</li><li>你和别人聊天、讲解录屏时，它不会插话</li><li id="where"></li><li>小圆环在屏幕左上角，一直都在，按住能拖走</li></ul>
+  <label class="hide"><input id="hideRing" type="checkbox">关掉收音时把圆环藏起来。以后在设置里也能改</label>
   <button class="main" id="begin">开始用</button>
   <div class="msg" id="endMsg" role="status"></div>
 </div>
@@ -243,6 +244,13 @@ function drawModels(m) {
   }
 }
 let asking = false, okAt = Date.now(), stayed = false;
+// 圆环藏不藏：先照存着的摆，拨了马上存
+let ringSet = false;
+async function prefs(body) {
+  const r = await fetch("/api/settings", body ? { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ preferences: body }) } : {}), j = await r.json();
+  if (!r.ok || j.error || j.ok === false) throw new Error(j.error || "没存上");
+  return j;
+}
 async function tick() {
   if (asking) return;      // 上一回还没答：别越堆越多
   asking = true;
@@ -253,6 +261,7 @@ async function tick() {
     put("keyState", r.key.ok ? `已接上 ${r.key.model}` : ""); $("keyState").className = "state ok";
     if (r.models.ready) muted = !!(await (await fetch("/state")).json()).muted;
     const ready = drawTop(r, f);
+    if (!$("end").hidden && !ringSet) prefs().then((j) => { if (!ringSet) $("hideRing").checked = j.settings.preferences.hide_ring === true; ringSet = true; }).catch(() => {});
     if (ready && !seen) { seen = true; scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); call({ action: "seen" }); }
   } catch (_) { /* 模型下好后服务会重启一下，等它回来 */ } finally { asking = false; }
 }
@@ -409,7 +418,13 @@ $("tryGo").onclick = async () => {
 $("micOn").onclick = async () => { if (await listen()) { $("micOn").hidden = true; $("mic").hidden = false; fresh(); help(""); } else help("收音没打开，再点一次。", true); };
 $("skip").onclick = () => step("past");
 $("tryNo").onclick = $("tryEnd").onclick = stopTry;
-$("where").textContent = MAC ? "开关收音：点菜单栏的话筒，或同时按 Control、Option 和空格。设置也在话筒里" : WIN ? "开关收音：点一下小圆环，或同时按 Ctrl、Alt 和空格。设置、退出在任务栏右下角的图标里，没看到就点那里的小箭头" : "开关收音：点一下小圆环。鼠标停上去会展开，设置在齿轮里";
+$("where").textContent = MAC ? "开关收音：点一下小圆环，或同时按 Control、Option 和空格。设置在菜单栏的话筒里" : WIN ? "开关收音：点一下小圆环，或同时按 Ctrl、Alt 和空格。设置、退出在任务栏右下角的图标里，没看到就点那里的小箭头" : "开关收音：点一下小圆环。鼠标停上去会展开，设置在齿轮里";
+const BACK = MAC ? "同时按 Control、Option 和空格，或点菜单栏的话筒" : WIN ? "同时按 Ctrl、Alt 和空格，或点任务栏右下角的图标" : "再打开一次 CangjieVoice";
+$("hideRing").onchange = async () => {
+  const on = $("hideRing").checked; ringSet = true;
+  try { await prefs({ hide_ring: on }); put("endMsg", on ? `好。藏起来以后要叫它回来：${BACK}。` : "好，它一直在桌面上。"); $("endMsg").className = "msg ok"; }
+  catch (_) { $("hideRing").checked = !on; put("endMsg", "没存上，等几秒再点一次。"); $("endMsg").className = "msg bad"; }
+};
 $("begin").onclick = async () => {
   $("begin").disabled = true;
   try { await call({ action: "finish", tried: marks.filter((m) => m === "ok").length }); put("endMsg", "它在听了，这一页可以关了。"); $("endMsg").className = "msg ok"; }

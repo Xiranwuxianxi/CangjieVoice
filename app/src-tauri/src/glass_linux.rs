@@ -3,7 +3,8 @@
 
 use gtk::prelude::*;
 use gtk::{cairo, gdk};
-use tauri::WebviewWindow;
+use std::sync::Mutex;
+use tauri::{PhysicalPosition, WebviewWindow};
 
 const RADIUS: f64 = 26.0;
 
@@ -30,6 +31,31 @@ pub fn move_to(window: &WebviewWindow, x: i32, y: i32) {
         let k = surface.scale_factor();
         surface.move_(x / k, y / k);
     }
+}
+
+/// 藏起来之前在哪儿：再出来时桌面不一定记得
+static SPOT: Mutex<Option<PhysicalPosition<i32>>> = Mutex::new(None);
+
+/// 露出来，不抢键盘焦点
+#[tauri::command]
+pub fn appear(window: WebviewWindow) {
+    if let Ok(w) = window.gtk_window() {
+        w.set_focus_on_map(false);
+    }
+    let _ = window.show();
+    if let Some(p) = SPOT.lock().ok().and_then(|mut s| s.take()) {
+        let _ = window.set_position(p);
+        move_to(&window, p.x, p.y);
+    }
+}
+
+/// 收起来，不退出
+#[tauri::command]
+pub fn vanish(window: WebviewWindow) {
+    if let (Ok(p), Ok(mut s)) = (window.outer_position(), SPOT.lock()) {
+        *s = Some(p);
+    }
+    let _ = window.hide();
 }
 
 fn on_x11(surface: &gdk::Window) -> bool {

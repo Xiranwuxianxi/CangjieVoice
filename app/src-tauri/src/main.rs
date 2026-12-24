@@ -25,7 +25,7 @@ mod pages;
 mod shell;
 
 #[cfg(target_os = "linux")]
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri::{RunEvent, WebviewWindow};
 
 const PORT: u16 = 8765;
@@ -415,6 +415,7 @@ fn main() {
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
+                let _ = w.emit("tray", "reopen"); // 圆环可能藏着：露出来多待几秒，好点它
             }
             #[cfg(target_os = "linux")]
             pages::reopen(app);
@@ -427,6 +428,14 @@ fn main() {
             mac::appear,
             #[cfg(target_os = "macos")]
             mac::vanish,
+            #[cfg(windows)]
+            glass_win::appear,
+            #[cfg(windows)]
+            glass_win::vanish,
+            #[cfg(target_os = "linux")]
+            glass_linux::appear,
+            #[cfg(target_os = "linux")]
+            glass_linux::vanish,
             #[cfg(any(windows, target_os = "macos"))]
             shell::tray_state,
             #[cfg(any(windows, target_os = "macos"))]
