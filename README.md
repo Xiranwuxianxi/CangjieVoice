@@ -96,7 +96,7 @@ The warnings appear because the installers are not signed with a paid developer 
 
 Only published releases count. Commits, drafts and pre-releases do not. Settings, keys and history are kept. A copy you built yourself does not update.
 
-**Publishing a version (for maintainers).** Create a release with a tag like `v1.2.3` and publish it. [GitHub builds the installers](.github/workflows/release.yml): each one is installed and opened on a GitHub machine until its speech models load, then updated from an older copy, and all three are attached to the release only if every one passes. To try a build first, open the Actions page, choose Installers and click Run workflow; nothing is published. To keep Mac users from having to allow permissions again after each update, store one fixed code-signing certificate in the repository secrets: `MAC_CERT_P12` (base64) and `MAC_CERT_PASSWORD`.
+**Publishing a version (for maintainers).** Create a release with a tag like `v1.2.3` and publish it. [GitHub builds the installers](.github/workflows/release.yml): each one is installed and opened on a GitHub machine until its speech models load, then updated from an older copy, and all three are attached to the release only if every one passes. GitHub sometimes has no Mac free and cancels that part after 15 minutes; click Re-run failed jobs. To try a build first, open the Actions page, choose Installers and click Run workflow; nothing is published. To keep Mac users from having to allow permissions again after each update, store one fixed code-signing certificate in the repository secrets: `MAC_CERT_P12` (base64) and `MAC_CERT_PASSWORD`.
 
 The rest of this section is for installing from source.
 

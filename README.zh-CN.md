@@ -94,7 +94,7 @@ flowchart LR
 
 只看正式发布的版本，提交代码、草稿、预发布都不算。更新后设置、密钥和对话记录都留着。自己打的包不会更新。
 
-**发布新版本（给维护者）。** 新建一个 Release，标签写成 `v1.2.3`，点发布。[GitHub 会自动打包](.github/workflows/release.yml)：三个包都在 GitHub 的机器上装一遍、打开、等语音模型载入，再从旧版更新一次，全都通过了才挂到这个 Release 下面。想先试一下，在 Actions 页面选 Installers，点 Run workflow，只打包不发布。想让 Mac 用户更新后不用重新允许权限，在仓库的 Secrets 里放一张固定的代码签名证书：`MAC_CERT_P12`（base64）和 `MAC_CERT_PASSWORD`。
+**发布新版本（给维护者）。** 新建一个 Release，标签写成 `v1.2.3`，点发布。[GitHub 会自动打包](.github/workflows/release.yml)：三个包都在 GitHub 的机器上装一遍、打开、等语音模型载入，再从旧版更新一次，全都通过了才挂到这个 Release 下面。GitHub 有时没有空闲的 Mac 机器，等 15 分钟会自动取消那一份，点 Re-run failed jobs 再来一次就行。想先试一下，在 Actions 页面选 Installers，点 Run workflow，只打包不发布。想让 Mac 用户更新后不用重新允许权限，在仓库的 Secrets 里放一张固定的代码签名证书：`MAC_CERT_P12`（base64）和 `MAC_CERT_PASSWORD`。
 
 下面是从源码装的办法。
 
