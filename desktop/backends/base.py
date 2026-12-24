@@ -548,7 +548,7 @@ class DesktopBackend(abc.ABC):
         return ""
 
     def window_op(self, win, op: str) -> bool:
-        """op = go / minimize / maximize / restore / left / right / close；返回是否真的生效。"""
+        """op = go / minimize / maximize / restore / left / right / close，和 window_words 里摆窗口的那些；返回是否真的生效。"""
         raise BackendUnavailable(f"{self.name} 后端不支持窗口切换")
 
     def pull_into_view(self) -> bool:

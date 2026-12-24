@@ -8,8 +8,14 @@ import re
 from typing import Optional, Tuple
 
 HERE = ""        # 名字为空 = 最前面那个窗口
+_TO = r"(?:放|挪|移动?|摆|拖|贴|靠)(?:到|在|去)?(?:屏幕)?(?:的)?"
 _OPS = (("go", r"(?:放|调|提|弄|拿|挪|移|切|显示|置)(?:到|在)?(?:屏幕)?(?:的)?(?:最)?(?:前面?|上面|前边|顶上|顶层?)(?:来)?(?:给我)?(?:看看?)?|置前|置顶"),
-        ("minimize", r"最小化|缩到最小|收起来|收下去"), ("maximize", r"最大化|放到最大|铺满(?:整个)?(?:屏幕)?"),
+        ("minimize", r"最小化|缩到最小|收起来|收下去|隐藏(?:起来)?|藏起来"), ("maximize", r"最大化|放到最大|铺满(?:整个)?(?:屏幕)?"),
+        ("topleft", _TO + r"左上[角边]?"), ("topright", _TO + r"右上[角边]?"), ("bottomleft", _TO + r"左下[角边]?"), ("bottomright", _TO + r"右下[角边]?"),
+        ("top", _TO + r"上半[边屏]"), ("bottom", _TO + r"下半[边屏]"), ("center", _TO + r"(?:正)?中间|居中"),
+        ("screen", _TO + r"(?:另外?一?个|第?二个?|旁边的?|外接的?|别的)(?:屏幕|显示器)|换(?:一?个|到另一个)(?:屏幕|显示器)"),
+        ("bigger", r"(?:给我)?(?:再)?(?:调|变|弄|拉|放)大(?:一?点儿?|一?些)?"), ("smaller", r"(?:给我)?(?:再)?(?:调|变|弄|拉|缩)小(?:一?点儿?|一?些)?"),
+        ("unfull", r"(?:退出|取消)全屏"), ("fullscreen", r"(?:变成|进入)?全屏(?:显示)?"), ("quit", r"退出|退掉"),
         ("left", r"(?:放|挪|移动?|摆|拖|贴|靠)(?:到|在|去)?(?:屏幕)?(?:的)?最?左(?:半?[边侧屏]|半边)?(?:去)?"),
         ("right", r"(?:放|挪|移动?|摆|拖|贴|靠)(?:到|在|去)?(?:屏幕)?(?:的)?最?右(?:半?[边侧屏]|半边)?(?:去)?"),
         ("restore", r"还原|恢复(?:原来的?)?(?:大小|原样)?"), ("close", r"关闭|关掉|关上|关了"))
@@ -36,7 +42,7 @@ def _one(s: str) -> Optional[Tuple[str, str]]:
         here = not bare
         if here and op == "go":
             return op, HERE         # “放到前面来”：说的是刚打开的那个
-        if here and op in ("close", "restore", "left", "right") and not kind:
+        if here and op not in ("minimize", "maximize") and not kind:
             return None         # 光说“关掉 / 恢复 / 放到左边”，不知道指的是不是窗口
         if here:
             return op, HERE
@@ -44,9 +50,54 @@ def _one(s: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+def _said(text: str) -> str:
+    return str(text or "").rsplit("当前用户要求：", 1)[-1].strip()
+
+
+OTHERS = re.compile(r"(?:请|帮我|给我)?(?:把)?(?:其他|别的|其它|剩下)的?(?:所有)?窗口(?:都|全都?|全部)?(?:给我)?(?:收起来|最小化|隐藏(?:起来)?|藏起来|收了)(?:吧|了)?|只留(?:下)?(?:这个|当前|眼前的?)(?:这个)?窗口")
+SPLIT = re.compile(r"(?:请|帮我|给我)?(?:左右)?分屏(?:一下|显示|吧)?|(?:把)?(?:这)?两个窗口(?:给我)?(?:并排|左右)(?:放|摆|排|显示)?(?:好|一下)?")
+
+
+def only_here(text: str) -> bool:
+    """“把其他窗口都收起来”。"""
+    return OTHERS.fullmatch(re.sub(r"[\s。.!！]+$", "", _said(text))) is not None
+
+
+def pair(text: str) -> Optional[Tuple[str, str]]:
+    """“把浏览器放左边，文档放右边”“左右分屏” → (左边的, 右边的)；光说分屏时两个都是空串。"""
+    s = re.sub(r"[\s。.!！]+$", "", _said(text))
+    if SPLIT.fullmatch(s):
+        return HERE, HERE
+    put, half = r"(?:给我)?(?:放|摆|挪|移)(?:到|在)?(?:屏幕)?(?:的)?", r"(?:半?[边侧])"
+    m = re.fullmatch(rf"(?:请|帮我|给我)?(?:把)?(?P<a>.{{2,10}}?){put}(?P<x>左|右){half}(?:，|,|\s|然后|再)*(?:把)?(?P<b>.{{2,10}}?){put}(?P<y>左|右){half}(?:吧|去)?", s)
+    if not m or m["x"] == m["y"]:
+        return None
+    a, b = (_KIND.sub("", m[k]).strip() for k in "ab")
+    return (a, b) if m["x"] == "左" else (b, a)
+
+
+Box = Tuple[float, float, float, float]
+
+
+def box(op: str, area: Box, now: Box) -> Optional[Box]:
+    """摆到哪：area 是屏幕能用的范围，now 是窗口现在的样子（左, 上, 宽, 高）。"""
+    x, y, w, h = area
+    halves = {"left": (0, 0, 1, 2), "right": (1, 0, 1, 2), "top": (0, 0, 2, 1), "bottom": (0, 1, 2, 1),
+              "topleft": (0, 0, 1, 1), "topright": (1, 0, 1, 1), "bottomleft": (0, 1, 1, 1), "bottomright": (1, 1, 1, 1), "maximize": (0, 0, 2, 2)}
+    if op in halves:
+        i, j, a, b = halves[op]
+        return x + w / 2 * i, y + h / 2 * j, w / 2 * a, h / 2 * b
+    if op not in ("center", "bigger", "smaller", "screen"):
+        return None
+    k = {"bigger": 1.2, "smaller": 0.82}.get(op, 1.0)
+    nw, nh = min(w, max(360, now[2] * k)), min(h, max(240, now[3] * k))
+    cx, cy = (x + w / 2, y + h / 2) if op in ("center", "screen") else (now[0] + now[2] / 2, now[1] + now[3] / 2)
+    return min(max(cx - nw / 2, x), x + w - nw), min(max(cy - nh / 2, y), y + h - nh), nw, nh
+
+
 def parse(text: str) -> Optional[Tuple[str, str]]:
-    """→ (minimize | maximize | left | right | restore | close, 窗口名；空串表示最前面的窗口)。同一句说了两遍也算一句。"""
-    said = str(text or "").rsplit("当前用户要求：", 1)[-1]
+    """→ (minimize | maximize | left | right | restore | close | center | topleft…, 窗口名；空串表示最前面的窗口)。同一句说了两遍也算一句。"""
+    said = _said(text)
     if re.search(r"[吗？?]", said):
         return None
     got = [_one(p) for p in re.split(r"[。.!！，,；;]+", said) if p.strip()]

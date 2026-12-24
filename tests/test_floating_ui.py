@@ -58,7 +58,7 @@ class FloatingUiHooksTest(unittest.TestCase):
         for part in (".mid", ".btns", ".ctrlbar", ".drawer", ".rz"):
             self.assertIn(part, rule.group(0))
         self.assertIn(".card.rest { width: 64px; height: 64px; background: none;", self.html)
-        self.assertIn("inTurn(() => place(false))", self.html)
+        self.assertIn("inTurn(async () => { await place(false); await glass(false); })", self.html)
 
     def test_opens_on_hover_and_closes_after_leaving(self):
         script = extract_script(self.html)

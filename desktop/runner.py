@@ -50,7 +50,7 @@ from . import spot
 from . import page as pages
 from . import watch as watching
 from .media import clock_words, leaving, media_intent, playing_session, seek_intent
-from .protocol import (PASSIVE_ROLES, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
+from .protocol import (PASSIVE_ROLES, PLACE_VERBS, SCENE_VERBS, ActionCommand, ActionResult, ChangeGate, ElementTable, ExecutionMode, Platform,
                        ScreenFrame, UIElement, px_to_norm1000, thumbnail_gray)
 from .safety import ConfirmFn, SafetyDecision, SafetyGate
 from .scene import Scene, tab_title
@@ -181,6 +181,12 @@ def _runs(name: str, process: str) -> bool:
     """窗口是不是这个程序开的（语雀的窗口标题是文档名，不带“语雀”两个字）。"""
     proc = norm_key(re.sub(r"\.exe$", "", str(process or ""), flags=re.I))
     return bool(proc) and proc in {norm_key(n) for n in candidate_names(name)}
+
+
+def _is_app(name: str, w) -> bool:
+    """这个窗口是不是他说的那个软件：看程序名、标题，还有它在别的语言的系统里叫什么（“计算器”的窗口标题可能是 Calculator）。"""
+    part = _app_part(w.title)
+    return _runs(name, w.process) or _names_it(name, part) or norm_key(part) in {norm_key(n) for p in ("win32", "darwin", "linux") for n in candidate_names(name, p)}
 
 
 def _names_it(query: str, name: str) -> bool:
@@ -1481,10 +1487,14 @@ class DesktopRunner:
 
     def _window_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
         """“把当前窗口最小化”“关掉记事本”：窗口对得上唯一一个就直接做并核对，不截图、不问大模型。"""
-        want = window_words.parse(text) if mode.executes else None
-        sc = self._scene() if want is not None else None
+        if not mode.executes:
+            return None
+        want, two, rest = window_words.parse(text), window_words.pair(text), window_words.only_here(text)
+        sc = self._scene() if want is not None or two is not None or rest else None
         if sc is None:
             return None
+        if two is not None or rest:
+            return self._windows_fast(two, sc, rep, mode, t0)
         op, name = want
         if op == "go" and name == window_words.HERE:
             at, name = self.last_opened
@@ -1503,9 +1513,11 @@ class DesktopRunner:
         elif re.fullmatch(r"(?:那个)?浏览器", name):
             hits = [w for w in sc.windows if any(t.hwnd == w.hwnd for t in sc.tabs)]
         else:
-            hits = [w for w in sc.windows if _runs(name, w.process) or _names_it(name, _app_part(w.title))]
+            hits = [w for w in sc.windows if _is_app(name, w)]
             if op == "close" and any(_names_it(name, t.name) for t in sc.tabs):
                 return None  # 说的更像浏览器里的某一页：别把整个浏览器关了
+        if op == "quit" and len({w.process for w in hits}) == 1:      # 一个软件开着几个窗口：退出是整个软件的事
+            hits = hits[:1]
         if len(hits) != 1:
             return None
         w = hits[0]
@@ -1520,10 +1532,47 @@ class DesktopRunner:
         if res.status == "executed":
             self._minimized = w.hwnd if op == "minimize" else 0
             rep.done = {"minimize": "收起来了。", "maximize": "放大了。", "close": "关掉了。",
-                        "left": "放到左边了。", "right": "放到右边了。"}.get(op, "恢复了。")
-        elif op == "close" and res.status == "error":  # 常见原因：程序弹了“要不要保存”
+                        "left": "放到左边了。", "right": "放到右边了。", "center": "放到中间了。", "topleft": "放到左上角了。", "topright": "放到右上角了。",
+                        "bottomleft": "放到左下角了。", "bottomright": "放到右下角了。", "top": "放到上半边了。", "bottom": "放到下半边了。", "bigger": "大了一点。", "smaller": "小了一点。",
+                        "screen": "挪到另一个屏幕了。", "fullscreen": "全屏了。", "unfull": "退出全屏了。", "quit": f"{(name or '这个软件')[:14]}退出了。"}.get(op, "恢复了。")
+        elif op == "screen" and res.status == "error":
+            res.status = "executed"
+            rep.done = "没看到第二个屏幕。"
+        elif op in ("close", "quit") and res.status == "error":  # 常见原因：程序弹了“要不要保存”
             res.status = "executed"
             rep.done = "还没关上，看看它是不是在问保存。"
+        return rep
+
+    def _windows_fast(self, two, sc: Scene, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
+        """“左右分屏”“浏览器放左边文档放右边”（two）；“把其他窗口都收起来”（two 为 None）。"""
+        shown = [w for w in sc.windows if not w.minimized]
+        if two is None:
+            here = next((w for w in shown if w.foreground), None)
+            if here is None:
+                return None
+            jobs = [("minimize", w) for w in shown if w is not here]
+        elif two == (window_words.HERE, window_words.HERE):
+            shown.sort(key=lambda w: not w.foreground)
+            if len(shown) < 2:
+                rep.route, rep.done = "window", "只开着一个窗口，分不了屏。"
+                return rep
+            jobs = [("right", shown[1]), ("left", shown[0])]
+        else:
+            def one(name):
+                hits = [w for w in sc.windows if (any(t.hwnd == w.hwnd for t in sc.tabs) if re.fullmatch(r"(?:那个)?浏览器", name) else notepads.writes(w.process) if name in ("文档", "文章", "论文") else _is_app(name, w))]
+                return hits[0] if hits and len({w.process for w in hits}) == 1 else None
+            a, b = one(two[0]), one(two[1])
+            if a is None or b is None or a is b:
+                return None
+            jobs = [("right", b), ("left", a)]
+        rep.route = "window"
+        ctx = _Ctx(self, rep, mode, ScreenFrame(1, 1, platform=getattr(self.backend, "platform", None) or Platform.current()), ElementTable(), t0)
+        ctx.scene = sc
+        for verb, w in jobs:
+            ctx.handle(ActionCommand(verb=verb, text=w.ref, label=w.title[:60], raw=f"{verb} {w.ref}", source="tab"))
+        ok = sum(r.status == "executed" for r in rep.results)
+        rep.timing["window_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        rep.done = "本来就只有这一个。" if not jobs else f"{ok} 个窗口收起来了，只留了这个。" if two is None and ok == len(jobs) else "一左一右摆好了。" if ok == len(jobs) else f"有 {len(jobs) - ok} 个没动，它不让我挪。"
         return rep
 
     def force_quit(self, name: str) -> str:
@@ -1531,7 +1580,7 @@ class DesktopRunner:
         sc = self._scene()
         if sc is None or not hasattr(self.backend, "force_quit"):
             return ""
-        hits = [w for w in sc.windows if (_runs(name, w.process) or _names_it(name, _app_part(w.title)) if name else w.foreground)]
+        hits = [w for w in sc.windows if (_is_app(name, w) if name else w.foreground)]
         if not hits or len({w.process for w in hits}) != 1:
             return ""
         return (name or _app_part(hits[0].title)[:16]) if self.backend.force_quit(hits[0].hwnd) else ""
@@ -3848,7 +3897,7 @@ class _Ctx:
             if cmd.verb == "pick":
                 res = self._pick(cmd, target)
             else:
-                res = self._scene_action(cmd) if cmd.verb in SCENE_VERBS else self._seek(cmd) or self.r.backend.execute(cmd, self.mode)
+                res = self._scene_action(cmd) if cmd.verb in SCENE_VERBS | PLACE_VERBS else self._seek(cmd) or self.r.backend.execute(cmd, self.mode)
             if cmd.verb == "click" and cmd.source == "model" and res.status == "executed" and target is not None \
                     and (target.role.lower() == "combobox" or "下拉" in target.name) and not _SEARCHY.search(target.name):
                 self.combo = (target, self.frame.pixels)

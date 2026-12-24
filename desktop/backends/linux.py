@@ -31,8 +31,9 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from .. import apps, sites
+from .. import apps, sites, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
+from ..scene import MAX_WINDOWS, Scene, WindowInfo
 from .base import (BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb,  # noqa: F401
                    has_modifier, is_sensitive_field, which)  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
@@ -249,6 +250,16 @@ def find_focused(node) -> Optional[dict]:
 
 
 # ---------------------------------------------------------------- libX11（ctypes）
+def parse_wmctrl(raw: str) -> List[Tuple[int, str, str]]:
+    """`wmctrl -lx` → [(窗口号, 软件名, 标题)]；桌面、面板这类粘在每个工作区上的不算。"""
+    out = []
+    for ln in raw.splitlines():
+        m = re.match(r"(0x[0-9a-f]+)\s+(-?\d+)\s+(\S+)\s+\S+\s*(.*)$", ln)
+        if m and int(m[2]) >= 0:
+            out.append((int(m[1], 16), m[3].split(".")[-1], m[4].strip() or m[3].split(".")[0]))
+    return out
+
+
 class XImage(ctypes.Structure):
     _fields_ = [("width", ctypes.c_int), ("height", ctypes.c_int), ("xoffset", ctypes.c_int),
                 ("format", ctypes.c_int), ("data", ctypes.c_void_p), ("byte_order", ctypes.c_int),
@@ -472,6 +483,79 @@ class LinuxBackend(DesktopBackend):
         except (OSError, ValueError, BackendUnavailable, subprocess.TimeoutExpired):
             return "", ""
         return "", ""
+
+    # -- 全部窗口（X11，靠 wmctrl；没装就返回 None，交给看屏幕的那一路）
+    def _wm(self, *args: str) -> str:
+        return self._run(["wmctrl", *args]).decode("utf-8", "replace")
+
+    def _xprop(self, wid, name: str) -> str:
+        try:
+            return self._run(["xprop", "-id", str(wid), name]).decode("utf-8", "replace")
+        except (OSError, BackendUnavailable, subprocess.SubprocessError):
+            return ""
+
+    def scene(self) -> Optional[Scene]:
+        if self.session != "x11" or not which("wmctrl"):
+            return None
+        try:
+            rows = parse_wmctrl(self._wm("-l", "-x"))
+            front = int(self._run(["xdotool", "getactivewindow"]).decode().strip() or 0)
+        except (OSError, ValueError, BackendUnavailable, subprocess.SubprocessError):
+            return None
+        sc = Scene()
+        for wid, app, title in sorted(rows, key=lambda r: r[0] != front):
+            if len(sc.windows) < MAX_WINDOWS and not re.search("cangjievoice", f"{app} {title}", re.I):
+                sc.windows.append(WindowInfo(len(sc.windows) + 1, wid, title, app, "_NET_WM_STATE_HIDDEN" in self._xprop(wid, "_NET_WM_STATE"), wid == front))
+        return sc
+
+    def _geometry(self, wid: int) -> Optional[Tuple[int, int, int, int]]:
+        got = dict(re.findall(r"^(X|Y|WIDTH|HEIGHT)=(-?\d+)$", self._run(["xdotool", "getwindowgeometry", "--shell", str(wid)]).decode(), re.M))
+        return tuple(int(got[k]) for k in ("X", "Y", "WIDTH", "HEIGHT")) if len(got) == 4 else None
+
+    def _work_area(self) -> Tuple[int, int, int, int]:
+        """去掉面板、任务栏后的范围。"""
+        nums = [int(x) for x in re.findall(r"\d+", (self._run(["xprop", "-root", "_NET_WORKAREA"]).decode("utf-8", "replace").partition("=")[2]))]
+        w, h = self.screen_size() or (1280, 800)
+        return tuple(nums[:4]) if len(nums) >= 4 and nums[2] and nums[3] else (0, 0, w, h)
+
+    def window_op(self, win, op: str) -> bool:
+        wid, at = win.hwnd, hex(win.hwnd)
+        until = lambda ok: any(ok() or time.sleep(0.08) for _ in range(20))
+        state = lambda: self._xprop(wid, "_NET_WM_STATE")
+        there = lambda: any(r[0] == wid for r in parse_wmctrl(self._wm("-l", "-x")))
+        front = lambda: self._run(["xdotool", "getactivewindow"]).decode().strip() == str(wid)
+        if op == "go":
+            self._wm("-i", "-a", at)
+            return until(front)
+        if op == "minimize":
+            self._run(["xdotool", "windowminimize", str(wid)])
+            return until(lambda: "_NET_WM_STATE_HIDDEN" in state())
+        if op in ("close", "quit"):      # 等同于点叉：没保存的它自己会问
+            for w in [wid] if op == "close" else [r[0] for r in parse_wmctrl(self._wm("-l", "-x")) if r[1] == win.process]:
+                self._wm("-i", "-c", hex(w))
+            return until(lambda: not there())
+        if op in ("maximize", "restore", "fullscreen", "unfull"):
+            full = op in ("fullscreen", "unfull")
+            on = op in ("maximize", "fullscreen")
+            if op == "restore":
+                self._wm("-i", "-a", at)
+            self._wm("-i", "-r", at, "-b", f"{'add' if on else 'remove'},{'fullscreen' if full else 'maximized_vert,maximized_horz'}")
+            mark = "_FULLSCREEN" if full else "_MAXIMIZED_VERT"
+            return until(lambda: (mark in state()) is on)
+        now = self._geometry(wid)
+        want = window_words.box(op, self._work_area(), now) if now and op != "screen" else None
+        if want is None:
+            return False
+        self._wm("-i", "-r", at, "-b", "remove,maximized_vert,maximized_horz")
+        self._wm("-i", "-a", at)
+        x, y, w, h = (round(v) for v in want)
+        edge = [int(v) for v in re.findall(r"\d+", self._xprop(wid, "_NET_FRAME_EXTENTS").partition("=")[2])] or [0, 0, 0, 0]      # 窗口边框：左右上下
+        self._wm("-i", "-r", at, "-e", f"0,{x},{y},{max(200, w - edge[0] - edge[1])},{max(150, h - edge[2] - edge[3])}")
+
+        def there_now():
+            g = self._geometry(wid)
+            return g is not None and abs(g[0] - x) <= 12 + edge[0] and abs(g[1] - y) <= 12 + edge[2]
+        return until(there_now)
 
     def cursor_position(self) -> Optional[Tuple[int, int]]:
         if self.session != "x11":

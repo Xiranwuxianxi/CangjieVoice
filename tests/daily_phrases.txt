@@ -48,8 +48,8 @@ none|打开任务管理器|open:任务管理器
 none|打开控制面板|open:控制面板
 none|打开设置|open:设置
 none|打开回收站|open:回收站
-none|打开相机|open:相机
-none|打开录音机|open:录音机
+none|打开相机|pc:
+none|打开录音机|pc:
 none|打开闹钟|open:闹钟
 none|打开天气|open:天气
 none|打开邮箱|open:邮箱
@@ -229,7 +229,7 @@ word|输入今天天气很好|key:type
 word|帮我写一段自我介绍|model|talk
 word|把这段话改得正式一点|model|talk
 word|看看有多少字|model|talk
-word|插入今天的日期|model|key:alt\+shift\+d
+word|插入今天的日期|key:type
 word|关闭文档|key:ctrl\+w|model|win:
 wps|加粗|key:ctrl\+b
 wps|居中|key:ctrl\+e
@@ -296,8 +296,8 @@ files|复制|key:ctrl\+c
 files|粘贴|key:ctrl\+v
 files|看看属性|key:alt\+enter
 files|刷新|key:f5
-files|删除这个文件|model
-files|解压这个文件|model
+files|删除这个文件|ask:trash
+files|解压这个文件|pc:
 files|压缩一下|model
 files|按时间排序|model
 files|用大图标显示|model
@@ -366,13 +366,13 @@ none|把所有窗口最小化|key:win\+d
 none|切换窗口|key:alt\+tab
 none|切换输入法|key:win\+space
 none|投屏|key:win\+k
-none|换个壁纸|model|open:
+none|换个壁纸|pc:
 none|卸载一个软件|model|open:
-none|检查更新|model|open:
+none|检查更新|pc:
 none|连接打印机|model|open:
-none|打开打印机设置|open:打印机设置
-none|打开显示设置|open:显示设置
-none|打开声音设置|open:声音设置
+none|打开打印机设置|pc:
+none|打开显示设置|pc:
+none|打开声音设置|pc:
 word|最大化|win:|key:win\+up|model
 word|最小化|win:|key:win\+down|model
 word|把窗口最大化|win:|key:win\+up|model
@@ -386,7 +386,7 @@ none|取消提醒|remind:
 none|今天天气怎么样|talk|model|open:
 none|讲个笑话|talk|model
 none|帮我想个标题|talk
-none|三百二十五乘以十八是多少|talk|model|pc:
+none|三百二十五乘以十八是多少|win:
 none|帮我翻译一下你好用英语怎么说|talk
 none|帮我写个番茄钟网页|code:
 none|写一个批量改文件名的脚本|code:
@@ -423,3 +423,15 @@ none|把那个文件打开|model
 none|我想看电影|model|talk
 none|开始吧|model|talk
 none|开机|model|talk
+# ---- 日常活（osjobs / filejobs / editing）
+excel|选中这一行|model
+files|退格|model
+meeting|静音|model|key:
+none|静音|pc:
+none|别让电脑睡觉|pc:
+none|半小时后关机|ask:later
+none|把桌面整理一下|ask:tidy
+files|把这个文件移到桌面|pc:
+note|删三个字|key:backspace key:backspace key:backspace
+note|加个逗号|key:type
+web|往下滚三下|key:scroll

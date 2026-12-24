@@ -41,9 +41,11 @@ import asr_names  # noqa: E402
 import heard  # noqa: E402
 import memory as mem  # noqa: E402
 import settings_store  # noqa: E402
+import calc  # noqa: E402
 import coder  # noqa: E402
 import converse  # noqa: E402
 import dictation  # noqa: E402
+import filejobs  # noqa: E402
 import finder  # noqa: E402
 import manners  # noqa: E402
 import pc  # noqa: E402
@@ -1113,7 +1115,11 @@ class FastVoiceBrain:
                     got = "提醒没存上，你先自己记一下。"
                 if got is not None:
                     return tell(got)
+                if (got := calc.answer(text)) is not None:      # 算数、换算、日子：本机算，不会错
+                    return tell(got)
             do = self.pc.parse(text)
+            if do is not None and (do.name == "mute" or do.name == "tool") and not re.search(r"电脑|系统", text) and self._front_mutes():
+                return None      # 开会、看视频时说“静音”“打开摄像头”，指的是眼前这个
             if do is None:
                 return None
         try:
@@ -1123,9 +1129,20 @@ class FastVoiceBrain:
                     self._sure_pc = (self.clock(), do)
                     return tell(ask)
             return tell(self.pc.run(do, kill=self._force_quit))
+        except filejobs.NotMine as e:      # 没选中文件、说的不是这台电脑上的地方：看着屏幕办
+            print(f"看着屏幕办：{e}", flush=True)
+            return None
         except Exception as e:  # noqa: BLE001
             print(f"电脑设置没弄成：{do.name} {type(e).__name__}: {str(e)[:120]}", flush=True)
             return tell("这个没弄成，系统没让改。")
+
+    def _front_mutes(self) -> bool:
+        """最前面的是会议或网页视频：它们自己有静音。"""
+        try:
+            title, proc = self._get_desktop_runner().backend.foreground_info()
+        except Exception:  # noqa: BLE001 看不到前台就当不是
+            return False
+        return bool(re.search(r"meeting|会议|zoom|teams|voov", f"{proc} {title}", re.I) or re.search(r"哔哩|bilibili|youtube|视频|直播", title or "", re.I))
 
     def _force_quit(self, name: str) -> str:
         done = self._get_desktop_runner().force_quit(name)

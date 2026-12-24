@@ -430,6 +430,11 @@ def work_area(box: Optional[Box]) -> Box:
     return area(screens[0])
 
 
+def areas() -> List[Box]:
+    """每块屏幕去掉菜单栏和程序坞后的范围。"""
+    return [work_area((f.origin.x + f.size.width / 2, NSScreen.screens()[0].frame().size.height - f.origin.y - f.size.height / 2, 0, 0)) for f in (s.frame() for s in NSScreen.screens())]
+
+
 def put_window(el, x: float, y: float, w: float, h: float) -> None:
     pos = AX.AXValueCreate(AX.kAXValueCGPointType, Quartz.CGPointMake(x, y))
     size = AX.AXValueCreate(AX.kAXValueCGSizeType, Quartz.CGSizeMake(w, h))

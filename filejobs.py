@@ -1,0 +1,657 @@
+"""文件的日常活：建文件夹、最近下载的、刚才的截图、移动 / 复制 / 改名 / 删掉选中的、压缩解压、看看下载里有什么、整理桌面、哪些最占地方。
+
+三条规矩：
+- 删掉只是放进回收站，说“撤销删除”就回来；移动、改名、整理也都能撤回来。
+- 从不覆盖：目标那儿有同名的，新来的自动加个数字。
+- 一次要删好几个、要整理一堆，先说清有多少，答应了才动（`question`）。
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+WIN = sys.platform.startswith("win")
+MAC = sys.platform == "darwin"
+_HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+BIN = "废纸篓" if MAC else "回收站"
+UNDO_S = 1800.0
+
+
+class NotMine(Exception):
+    """这句话要的东西这里拿不准（没选中文件、不认识那个文件夹）：交给看着屏幕的那一路。"""
+
+
+# ---------------------------------------------------------------- 地方和种类
+
+_XDG = {"桌面": "DESKTOP", "下载": "DOWNLOAD", "文档": "DOCUMENTS", "图片": "PICTURES", "视频": "VIDEOS", "音乐": "MUSIC"}
+_MACD = {"桌面": "Desktop", "下载": "Downloads", "文档": "Documents", "图片": "Pictures", "视频": "Movies", "音乐": "Music"}
+_REG = {"桌面": "Desktop", "下载": "{374DE290-123F-4565-9164-39C4925E467B}", "文档": "Personal", "图片": "My Pictures", "视频": "My Video", "音乐": "My Music"}
+
+
+def place(name: str) -> Path:
+    """“桌面”“下载”……在这台电脑的哪里。Windows 上可能被挪到 OneDrive 或别的盘，问系统。"""
+    if WIN:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+                return Path(os.path.expandvars(winreg.QueryValueEx(k, _REG[name])[0]))
+        except OSError:
+            return Path.home() / _MACD[name].replace("Movies", "Videos")
+    if not MAC and shutil.which("xdg-user-dir"):
+        got = subprocess.run(["xdg-user-dir", _XDG[name]], capture_output=True, timeout=5).stdout.decode("utf-8", "replace").strip()
+        if got and Path(got) != Path.home():
+            return Path(got)
+    return Path.home() / (_MACD[name] if MAC else _MACD[name].replace("Movies", "Videos"))
+
+
+KINDS: Dict[str, frozenset] = {k: frozenset("." + x for x in v.split()) for k, v in {
+    "图片": "jpg jpeg png gif webp heic heif bmp tif tiff svg raw cr2 nef psd ai", "视频": "mp4 mov mkv avi flv wmv m4v webm rmvb ts", "音乐": "mp3 flac wav m4a aac ogg ape wma",
+    "表格": "xlsx xls csv numbers et ods", "幻灯片": "pptx ppt key dps odp", "文档": "docx doc pdf txt md rtf pages wps epub odt", "压缩包": "zip rar 7z tar gz bz2 xz tgz", "安装包": "dmg pkg exe msi msix deb rpm appimage iso apk",
+}.items()}
+_KIND = {"图片": "图片", "照片": "图片", "图": "图片", "视频": "视频", "影片": "视频", "音乐": "音乐", "歌": "音乐", "音频": "音乐", "表格": "表格", "excel": "表格", "ppt": "幻灯片", "幻灯片": "幻灯片",
+         "文档": "文档", "word": "文档", "pdf": "pdf", "压缩包": "压缩包", "压缩文件": "压缩包", "安装包": "安装包", "安装文件": "安装包", "截图": "截图", "截屏": "截图"}
+_SHOT = re.compile(r"^(?:截屏|截图|屏幕截图|屏幕快照|screenshot|screen shot|snip|captur)", re.I)
+_SKIP = re.compile(r"^(?:\.|~\$|desktop\.ini$|thumbs\.db$)|\.(?:lnk|url|webloc|desktop|crdownload|part|download|tmp)$", re.I)
+
+
+def is_kind(p: Path, kind: str) -> bool:
+    if kind == "截图":
+        return p.suffix.lower() in KINDS["图片"] and bool(_SHOT.match(p.name))
+    return p.suffix.lower() == ".pdf" if kind == "pdf" else p.suffix.lower() in KINDS[kind]
+
+
+def kind_of(p: Path) -> str:
+    return "截图" if is_kind(p, "截图") else next((k for k, v in KINDS.items() if p.suffix.lower() in v), "其他")
+
+
+def items(folder: Path) -> List[Path]:
+    """这个文件夹里人看得见的东西；快捷方式、没下完的不算。"""
+    return sorted((p for p in folder.iterdir() if not _SKIP.search(p.name)), key=lambda p: p.name.lower())
+
+
+def _files(folder: Path) -> List[Path]:
+    return [p for p in items(folder) if p.is_file() and not p.is_symlink()]
+
+
+def _when(p: Path) -> float:
+    st = p.stat()      # Mac 上“添加日期”拿不到就用状态改变的时间：下载来的文件，修改时间可能是对方几年前的
+    return max(st.st_ctime, st.st_mtime)
+
+
+def recent() -> Path:
+    got = [p for p in items(place("下载")) if p.is_file() or p.is_dir()]
+    if not got:
+        raise NotMine("下载里没有东西")
+    return max(got, key=_when)
+
+
+def shots_folders() -> List[Path]:
+    out = [place("桌面")]
+    if MAC:
+        got = subprocess.run(["/usr/bin/defaults", "read", "com.apple.screencapture", "location"], capture_output=True, timeout=5).stdout.decode("utf-8", "replace").strip()
+        out = [Path(got).expanduser()] if got else out
+    else:
+        out += [place("图片") / x for x in ("Screenshots", "屏幕截图", "截图", ".")]
+    return [p for p in out if p.is_dir()]
+
+
+def shot() -> Path:
+    got = [p for d in shots_folders() for p in _files(d) if is_kind(p, "截图")]
+    if not got:
+        raise NotMine("没找到截图")
+    return max(got, key=_when)
+
+
+# ---------------------------------------------------------------- 眼前的文件夹窗口：在哪、选中了什么
+
+_WIN_SEL = r"""$sig='[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();'
+$h=(Add-Type -MemberDefinition $sig -Name F -Namespace W -PassThru)::GetForegroundWindow().ToInt64()
+foreach($w in (New-Object -ComObject Shell.Application).Windows()){if($w.HWND -eq $h){$w.Document.Folder.Self.Path;foreach($i in $w.Document.SelectedItems()){$i.Path};break}}"""
+
+
+def front() -> Tuple[Optional[Path], List[Path]]:
+    """(最前面的文件夹窗口在哪, 选中的)；最前面不是文件夹窗口就是 (None, [])。"""
+    if MAC:
+        from AppKit import NSWorkspace
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if app is None or app.bundleIdentifier() != "com.apple.finder":
+            return None, []
+        import macsys
+        rows = macsys.script('tell application "Finder"\nset o to POSIX path of (insertion location as alias)\nrepeat with f in (get selection)\n'
+                             'set o to o & linefeed & POSIX path of (f as alias)\nend repeat\nreturn o\nend tell').split("\n")
+    elif WIN:
+        import pc
+        rows = pc._ps(_WIN_SEL).splitlines()
+    else:
+        return None, []
+    rows = [r.rstrip("/\\") if len(r) > 3 else r for r in (x.strip() for x in rows) if r]
+    return (Path(rows[0]), [Path(r) for r in rows[1:]]) if rows and os.path.isabs(rows[0]) else (None, [])
+
+
+# ---------------------------------------------------------------- 听懂
+
+_LEAD = r"(?:(?:那|好|嗯|行|你|请|麻烦|给我|帮我|帮忙|现在|直接|就|再|先|能不能|可以|，|,|\s)*(?:把|将)?)"
+_TAIL = r"(?:一下|吧|啊|呀|呗|了|吗|么|呢|\s)*"
+_IN = r"(?:里面?|上面?|中|文件夹|目录|\s)*"
+_WHERE = r"(?P<{0}>桌面|下载|文档|图片|照片|视频|影片|音乐|(?<![a-z])[c-z]\s*盘)"
+_THING = r"(?:文件夹?|东西|图片?|照片|文档|视频|表格|压缩包)"
+_SRC = (rf"(?P<src>(?:这一?[个些张份]|这几个|选中的?(?:这?[个些几]个?)?|当前(?:这个)?)(?:{_THING})?"
+        rf"|(?:我)?(?:刚刚?|刚才|最近|最新|上一?个)(?:一?[个次])?(?:的)?下载(?:好|下来|完)?(?:的)?(?:那?一?[个份张]|最新)?(?:的)?{_THING}?"
+        rf"|(?:我)?(?:刚刚?|刚才|最近|最新|上一?张)(?:的)?(?:那?一?张)?(?:截的?图|截屏|截图|截的那张图?))")
+_KINDS_RE = "|".join(sorted(_KIND, key=len, reverse=True))
+_DEL = r"(?:删掉|删除|删了|删|扔掉|扔了|扔进(?:回收站|垃圾桶|废纸篓)|(?:移|放)(?:到|进)(?:回收站|垃圾桶|废纸篓))"
+_MV = r"(?P<v>移动?到|移进|挪到|挪进|放到|放进|剪切到|搬到|复制到|复制进|拷贝?到|拷贝?进|复制一份到)"
+_NAME = r"(?P<name>[^，,。/\\:*?\"<>|]{1,40}?)"
+
+
+def _src(said: str) -> str:
+    return "shot" if "截" in said else "recent" if "下载" in said else "this"
+
+
+def parse(text: str) -> Optional[Tuple[str, tuple]]:
+    s = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip())
+    if not s or len(s) > 48 or re.search(r"怎么|如何|为什么|什么意思", s) or re.match(r"(?:不要|别|先别|不用)", s):
+        return None
+    full = lambda pat: re.fullmatch(_LEAD + rf"(?:{pat})" + _TAIL, s, re.I)
+    if full(r"(?:撤销|撤回|取消)(?:一下)?(?:刚才的?|上一?次的?)?(?:删除|移动|整理|改名|重命名)|(?:把)?(?:刚刚?才?|上次)(?:删|移|挪|整理)(?:掉|走|动)?(?:了)?的?(?:那?[个些])?(?:文件|东西)?(?:给我)?(?:都)?(?:还原|恢复|找回来?|放回去?|放回来|弄回来|移回去)|(?:放|移|挪)回去|恢复刚才删的?(?:文件|东西)?"):
+        return "undo", ()
+    # 建文件夹、建文件
+    w = _WHERE.format("at")
+    m = full(rf"(?:在)?(?:{w}{_IN}|这里|这儿)?(?:给我|帮我)?(?:新建|创建|建|新增)(?:一?个)?(?:新的?)?(?:空)?文件夹(?:，|,)?(?:名字)?(?:叫做?|名为|名字叫|起名叫?|命名为?|取名叫?)(?:做)?{_NAME}") \
+        or full(rf"(?:在)?(?:{w}{_IN}|这里|这儿)?(?:给我|帮我)?(?:新建|创建|建)(?:一?个)?(?:叫做?|名为)?{_NAME}(?:的)?文件夹")
+    if m and not re.fullmatch(r"(?:一?个|新的?|空的?|的)*", m["name"]):
+        return "mkdir", (_at(m["at"]), m["name"].strip(" “”\"'「」"))
+    m = full(rf"(?:在)?{w}{_IN}(?:给我)?(?:新建|创建|建)(?:一?个)?(?:新的?)?(?:空)?文件夹")
+    if m:
+        return "mkdir", (_at(m["at"]), "新建文件夹")
+    m = full(rf"(?:在)?(?:{w}{_IN}|这里|这儿)(?:给我|帮我)?(?:新建|创建|建)(?:一?[个份])?(?:新的?)?(?:空白?的?)?(?:文本文档|文本文件|txt(?:文件)?|文本)(?:(?:，|,)?(?:名字)?(?:叫做?|名为|命名为?|取名叫?)(?:做)?{_NAME})?")
+    if m:
+        return "newfile", (_at(m["at"]), (m["name"] or "新建文本文档").strip(" “”\"'「」"))
+    # 对着一个文件：打开、移动、改名、删、多大、路径、压缩
+    m = full(rf"(?:打开|看看?|看一?下){_SRC}")
+    if m and _src(m["src"]) != "this":
+        return "open", (_src(m["src"]),)
+    if full(r"打开最近(?:用过|打开过?|编辑过?)的(?:那个)?(?:文件|文档)"):
+        return "open", ("used",)
+    m = full(rf"{_SRC}(?:给我)?{_MV}{_WHERE.format('to')}{_IN}(?:去)?")
+    if m:
+        return ("copy" if re.search("复制|拷", m["v"]) else "move"), (_src(m["src"]), _at(m["to"]))
+    m = full(rf"{_SRC}(?:的)?(?:名字)?(?:给我)?(?:改名|重命名|改名字|改|命名)(?:叫做?|成|为|到)(?:做)?{_NAME}")
+    if m:
+        return "rename", (_src(m["src"]), m["name"].strip(" “”\"'「」"))
+    m = full(rf"{_SRC}(?:给我)?{_DEL}|{_DEL}{_SRC.replace('?P<src>', '?P<src2>')}")
+    if m:
+        return "trash", (_src(m["src"] or m["src2"]),)
+    m = full(rf"{_SRC}(?:有|占)?(?:多大|多少(?:兆|空间)|大小(?:是)?多少)")
+    if m:
+        return "size", (_src(m["src"]),)
+    if full(r"复制(?:一下)?(?:这个|当前)?(?:文件夹?)?(?:的)?(?:路径|地址|位置)|(?:这个)?(?:文件夹?)的?(?:路径|位置)(?:给我)?(?:复制|拷贝)(?:一下|下来)?"):
+        return "path", ("this",)
+    m = full(rf"解压(?:缩)?(?:一下)?{_SRC}|{_SRC.replace('?P<src>', '?P<src2>')}(?:给我)?解压(?:缩|开)?")
+    if m:
+        return "unzip", (_src(m["src"] or m["src2"]),)
+    m = full(rf"(?:压缩|打包)(?:一下)?{_SRC}|{_SRC.replace('?P<src>', '?P<src2>')}(?:给我)?(?:压缩|打包)(?:起来|成(?:一?个)?(?:压缩包|zip))?")
+    if m:
+        return "zip", (_src(m["src"] or m["src2"]),)
+    m = full(rf"(?:在)?(?:访达|文件夹|资源管理器)(?:里|中)?(?:显示|找到|定位)(?:一下)?{_SRC}?")
+    if m:
+        return "reveal", (_src(m["src"] or "这个"),)
+    # 一个地方、一类东西
+    m = full(rf"(?:看看?|看一?下|列一?下|告诉我)?{w}{_IN}(?:都|现在)?(?:有|放了|存了)(?:些)?(?:什么|啥|哪些)(?:东西|文件)?")
+    if m:
+        return "list", (_at(m["at"]),)
+    m = full(rf"{w}{_IN}(?:的)?(?P<k>{_KINDS_RE})(?:文件)?(?:都|全部?|全都|给我)*(?P<x>{_DEL}|{_MV}{_WHERE.format('to')}{_IN})|{_DEL}{_WHERE.format('at2')}{_IN}(?:的)?(?:所有|全部)?(?:的)?(?P<k2>{_KINDS_RE})")
+    if m:
+        kind, at = _KIND[(m["k"] or m["k2"]).lower()], _at(m["at"] or m["at2"])
+        if m["to"]:
+            return ("copy-kind" if re.search("复制|拷", m["v"]) else "move-kind"), (at, kind, _at(m["to"]))
+        return "trash-kind", (at, kind)
+    m = full(rf"(?:整理|收拾|归类|清理|分类)(?:一下)?(?:我的)?(?P<at>桌面|下载){_IN}|(?:我的)?(?P<at2>桌面|下载){_IN}(?:的)?(?:文件|东西)?(?:给我)?(?:整理|收拾|归类|分类)(?:一下|好|整齐|干净)?")
+    if m:
+        return "tidy", (m["at"] or m["at2"],)
+    if full(r"(?:看看?|找一?下|找出|帮我找)?(?:电脑里?|硬盘里?)?(?:有)?(?:哪些|哪个|什么)(?:大)?(?:文件|东西)(?:最)?(?:占(?:用)?(?:地方|空间|硬盘|内存)|大)(?:最多)?|(?:找|看看?)(?:一下|出)?(?:最大|占地方|占空间)的(?:几个)?(?:文件|东西)"):
+        return "biggest", ()
+    m = full(rf"(?:看看?|找一?下|找出|查一?下)?(?:{w}{_IN})?(?:有没有|有哪些|找)?(?:重复|一样)的(?:文件|图片|照片|东西)")
+    if m:
+        return "same", (_at(m["at"]) if m["at"] else "下载",)
+    m = full(r"(?P<v>显示|打开|看看?|隐藏|藏起来?|关掉)(?:一下)?(?:电脑里?的?)?隐藏(?:的)?文件|隐藏文件(?:给我)?(?P<v2>显示|隐藏|藏起来)(?:出来)?")
+    if m:
+        return "hidden", (not re.search("^(?:隐藏|藏|关)", m["v"] or m["v2"]),)
+    return None
+
+
+def _at(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
+    raw = re.sub(r"\s", "", raw)
+    return raw[0].upper() + "盘" if raw.endswith("盘") else {"照片": "图片", "影片": "视频"}.get(raw, raw)
+
+
+# ---------------------------------------------------------------- 动手
+
+_undo: List[Tuple[float, str, List[Tuple[Path, Path]]]] = []      # (什么时候, 做了什么, [(原来在哪, 现在在哪)])
+
+
+def _went(what: str, pairs: List[Tuple[Path, Path]]) -> None:
+    _undo.append((time.monotonic(), what, pairs))
+    del _undo[:-8]
+
+
+def folder(name: str) -> Path:
+    if not name:      # 没说在哪：眼前开着的文件夹，没有就是桌面
+        return front()[0] or place("桌面")
+    if name.endswith("盘"):
+        p = Path(f"{name[0]}:\\")
+        if not WIN or not p.exists():
+            raise NotMine(name)
+        return p
+    return place(name)
+
+
+def free_name(at: Path) -> Path:
+    """有同名的就加个数字，绝不覆盖。"""
+    if not os.path.lexists(at):
+        return at
+    stem, ext = (at.name, "") if at.is_dir() else (at.stem, at.suffix)
+    return next(p for i in range(2, 10000) if not os.path.lexists(p := at.with_name(f"{stem} {i}{ext}")))
+
+
+def safe_name(name: str) -> str:
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", name).strip(" .")[:80]
+    if not name or name.upper() in {"CON", "PRN", "AUX", "NUL", "COM1", "LPT1"}:
+        raise OSError("这个名字用不了")
+    return name
+
+
+def picked(src: str) -> List[Path]:
+    if src == "recent":
+        return [recent()]
+    if src == "shot":
+        return [shot()]
+    got = [p for p in front()[1] if os.path.lexists(p)]
+    if not got:
+        raise NotMine("没选中文件")
+    return got
+
+
+def _call(ps: List[Path]) -> str:
+    return f"「{ps[0].name}」" if len(ps) == 1 else f"这 {len(ps)} 个"
+
+
+def _send(ps: Iterable[Path], to: Path, copy: bool = False) -> List[Tuple[Path, Path]]:
+    to.mkdir(parents=True, exist_ok=True)
+    out = []
+    for p in ps:
+        if p.parent == to and not copy or to == p or p in to.parents:
+            continue
+        at = free_name(to / p.name)
+        if copy:
+            shutil.copytree(p, at, symlinks=True) if p.is_dir() else shutil.copy2(p, at)
+        else:
+            shutil.move(str(p), str(at))
+        out.append((p, at))
+    return out
+
+
+def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
+    """放进回收站 → [(原来在哪, 现在在哪)]。"""
+    if MAC:
+        from Foundation import NSURL, NSFileManager
+        out = []
+        for p in ps:
+            ok, at, err = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(NSURL.fileURLWithPath_(str(p)), None, None)
+            if not ok:
+                raise OSError(str(err and err.localizedDescription() or "没删掉"))
+            out.append((p, Path(str(at.path())) if at is not None else p))
+        return out
+    if WIN:
+        import ctypes
+        from ctypes import wintypes
+
+        class Op(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p), ("pTo", ctypes.c_void_p), ("fFlags", ctypes.c_ushort),
+                        ("fAnyOperationsAborted", wintypes.BOOL), ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+        names = ctypes.create_unicode_buffer("\0".join(str(p) for p in ps) + "\0\0")
+        op = Op(None, 3, ctypes.addressof(names), None, 0x0040 | 0x0010 | 0x0004 | 0x0400, False, None, None)      # 可以撤销、不弹窗
+        if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or op.fAnyOperationsAborted or any(os.path.lexists(p) for p in ps):
+            raise OSError("没删掉，可能正被别的软件用着")
+        return [(p, Path()) for p in ps]
+    import linuxsys
+    root = linuxsys.trash_dir()
+    for x in ("files", "info"):
+        (root / x).mkdir(parents=True, exist_ok=True)
+    out = []
+    from urllib.parse import quote
+    for p in ps:
+        at = free_name(root / "files" / p.name)
+        info = root / "info" / (at.name + ".trashinfo")
+        info.write_text(f"[Trash Info]\nPath={quote(str(p))}\nDeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n", encoding="utf-8")
+        try:
+            shutil.move(str(p), str(at))
+        except OSError:
+            info.unlink(missing_ok=True)
+            raise
+        out.append((p, at))
+    return out
+
+
+_WIN_BACK = r"""$want=@(WANT);$n=0
+foreach($i in @((New-Object -ComObject Shell.Application).Namespace(10).Items()|sort {$_.ExtendedProperty('System.Recycle.DateDeleted')} -Descending)){
+$from=Join-Path $i.ExtendedProperty('System.Recycle.DeletedFrom') ([IO.Path]::GetFileName($i.Name))
+$k=$want|?{$_ -eq $from -or $_ -like ($from+'.*')}|select -First 1
+if($k -and !(Test-Path -LiteralPath $k)){Move-Item -LiteralPath $i.Path -Destination $k;$n++}}
+$n"""
+
+
+def undo() -> str:
+    if not _undo or time.monotonic() - _undo[-1][0] > UNDO_S:
+        raise NotMine("没有能撤的")
+    _, what, pairs = _undo.pop()
+    back = 0
+    if what == "删除" and WIN:
+        import pc
+        back = int(pc._ps(_WIN_BACK.replace("WANT", ",".join("'" + str(a).replace("'", "''") + "'" for a, _ in pairs)), 20.0) or 0)
+    else:
+        for was, now in reversed(pairs):
+            if os.path.lexists(now):
+                was.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(now), str(free_name(was)))
+                back += 1
+        for d in {b.parent for _, b in pairs} if what == "整理" else ():      # 整理时建的、现在空了的文件夹
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+    if not back:
+        raise OSError("没找回来")
+    return f"{'找回来了' if what == '删除' else '还原了'}，{f'「{pairs[0][0].name}」' if back == 1 else f'{back} 个都'}放回原来的地方了。"
+
+
+def _tree_size(p: Path, t_end: float) -> int:
+    if not p.is_dir() or p.is_symlink():
+        return p.lstat().st_size
+    n = 0
+    for root, dirs, names in os.walk(p):
+        for x in names:
+            try:
+                n += os.lstat(os.path.join(root, x)).st_size
+            except OSError:
+                pass
+        if time.monotonic() > t_end:
+            break
+    return n
+
+
+def say_size(n: float) -> str:
+    for unit, k in (("G", 1024 ** 3), ("兆", 1024 ** 2), ("K", 1024)):
+        if n >= k:
+            return f"{n / k:.1f}".removesuffix(".0") + " " + unit
+    return f"{int(n)} 字节"
+
+
+def show(p: Path, reveal: bool = False) -> None:
+    if MAC:
+        subprocess.run(["/usr/bin/open"] + (["-R"] if reveal else []) + [str(p)], capture_output=True, timeout=10, check=True)
+    elif WIN:
+        subprocess.Popen(["explorer.exe", f"/select,{p}"]) if reveal else os.startfile(p)      # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["xdg-open", str(p.parent if reveal else p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def _clip(text: str) -> None:
+    args = ["/usr/bin/pbcopy"] if MAC else ["clip.exe"] if WIN else ["wl-copy"] if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy") else ["xclip", "-selection", "clipboard"]
+    subprocess.run(args, input=text.encode("utf-16-le" if WIN else "utf-8"), timeout=5, check=True, creationflags=_HIDDEN, env={**os.environ, "LC_CTYPE": "UTF-8"} if MAC else None)
+
+
+def _unzip(p: Path) -> Path:
+    """解到旁边一个同名的文件夹里；只认 zip，别的交给电脑自己的解压软件。"""
+    if not zipfile.is_zipfile(p):
+        raise NotMine("不是 zip")
+    to = free_name(p.with_name(p.stem))
+    with zipfile.ZipFile(p) as z:
+        if sum(i.file_size for i in z.infolist()) > shutil.disk_usage(p.parent).free * 0.9:
+            raise OSError("硬盘装不下")
+        for i in z.infolist():
+            if not i.flag_bits & 0x800:      # Windows 上打的老式中文包：名字是 GBK
+                try:
+                    i.filename = i.orig_filename.encode("cp437").decode("gbk").replace("\\", "/")
+                except (UnicodeEncodeError, UnicodeDecodeError):
+                    pass
+            if not i.filename.startswith("__MACOSX/"):
+                z.extract(i, to)      # extract 自己会去掉 ../ 和盘符，出不了这个文件夹
+    inside = list(to.iterdir())
+    if len(inside) == 1 and inside[0].is_dir() and inside[0].name == to.name:      # 包里本来就套着一层同名的
+        hold = free_name(to.with_name(to.name + " tmp"))
+        inside[0].rename(hold)
+        to.rmdir()
+        hold.rename(to)
+    return to
+
+
+def _zip(ps: List[Path]) -> Path:
+    at = free_name(ps[0].with_name((ps[0].name if ps[0].is_dir() else ps[0].stem if len(ps) == 1 else "归档") + ".zip"))
+    with zipfile.ZipFile(at, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in ps:
+            for f in [p] if not p.is_dir() else sorted(p.rglob("*")):
+                if f.name != ".DS_Store" and not f.is_symlink():
+                    z.write(f, f.relative_to(p.parent))
+    return at
+
+
+_NOT_HOME = {"library", "appdata", "node_modules", "applications"}
+
+
+def biggest(root: Optional[Path] = None, budget: float = 5.0) -> List[Tuple[int, Path]]:
+    end, got = time.monotonic() + budget, []
+    for at, dirs, names in os.walk(root or Path.home()):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d.lower() not in _NOT_HOME and not d.endswith((".photoslibrary", ".app"))]
+        for x in names:
+            if not x.startswith("."):
+                p = Path(at, x)
+                try:
+                    got.append((p.lstat().st_size, p))
+                except OSError:
+                    pass
+        got = sorted(got, reverse=True)[:5]
+        if time.monotonic() > end:
+            break
+    return got
+
+
+def same(folder_: Path, budget: float = 6.0) -> List[List[Path]]:
+    """内容一模一样的几组：先比大小，再比内容。"""
+    end, by, out = time.monotonic() + budget, {}, {}
+    for p in _files(folder_):
+        by.setdefault(p.stat().st_size, []).append(p)
+    for n, ps in by.items():
+        if n and len(ps) > 1:
+            for p in ps:
+                if time.monotonic() > end:
+                    break
+                h = hashlib.sha256()
+                with open(p, "rb") as f:
+                    while chunk := f.read(1 << 20):
+                        h.update(chunk)
+                out.setdefault(h.digest(), []).append(p)
+    return [v for v in out.values() if len(v) > 1]
+
+
+def _kinds(folder_: Path, kind: str) -> List[Path]:
+    return [p for p in _files(folder_) if is_kind(p, kind)]
+
+
+def question(name: str, v: tuple) -> str:
+    """要先问的那几样；返回空串表示不用问。"""
+    if name == "trash":
+        ps = picked(v[0])
+        return f"选中了 {len(ps)} 个，都放进{BIN}吗？" if len(ps) > 2 else ""
+    if name == "trash-kind":
+        n = len(_kinds(folder(v[0]), v[1]))
+        return f"{v[0]}里有 {n} 个{v[1]}，都放进{BIN}吗？" if n else ""
+    if name == "tidy":
+        by = _sorted_out(place(v[0]))
+        n = sum(map(len, by.values()))
+        return f"{v[0]}上有 {n} 个文件，按{'、'.join(by)}分到 {len(by)} 个文件夹里，要整理吗？文件夹不动，也能撤回来。" if n else ""
+    return ""
+
+
+RISKY = ("trash", "trash-kind", "tidy")
+JOBS = frozenset("undo mkdir newfile open move copy rename trash trash-kind move-kind copy-kind tidy size path unzip zip reveal list biggest same hidden".split())
+
+
+def _sorted_out(at: Path) -> Dict[str, List[Path]]:
+    by: Dict[str, List[Path]] = {}
+    for p in _files(at):
+        by.setdefault(kind_of(p), []).append(p)
+    return by
+
+
+def run(name: str, v: tuple) -> str:
+    try:
+        return _run(name, v)
+    except PermissionError:
+        return "系统没让我碰这个文件夹。" + ("系统设置 › 隐私与安全性 › 文件与文件夹 里允许 CangjieVoice 就行。" if MAC else "可能要管理员才行。")
+
+
+def _run(name: str, v: tuple) -> str:
+    if name == "undo":
+        return undo()
+    if name == "mkdir":
+        at = free_name(folder(v[0]) / safe_name(v[1]))
+        at.mkdir()
+        return f"{v[0] or ('这里' if front()[0] else '桌面')}{'上' if v[0] == '桌面' else ''}建好了「{at.name}」。"
+    if name == "newfile":
+        n = safe_name(v[1])
+        at = free_name(folder(v[0]) / (n if re.search(r"\.\w{1,5}$", n) else n + ".txt"))
+        at.touch()
+        show(at)
+        return f"「{at.name}」建好了，打开了，说要写什么就行。"
+    if name == "open":
+        p = _used() if v[0] == "used" else picked(v[0])[0]
+        show(p, reveal=p.suffix.lower() in KINDS["安装包"] and p.suffix.lower() not in (".dmg", ".iso"))      # 安装程序不替他点开，指给他看
+        return f"「{p.name}」" + ("找到了，是个安装程序，你看清楚再点开。" if p.suffix.lower() in KINDS["安装包"] and p.suffix.lower() not in (".dmg", ".iso") else "打开了。")
+    if name in ("move", "copy"):
+        ps, to = picked(v[0]), folder(v[1])
+        done = _send(ps, to, name == "copy")
+        if not done:
+            return f"本来就在{v[1]}里。"
+        if name == "move":
+            _went("移动", done)
+        return f"{_call(ps)}{'复制' if name == 'copy' else '移'}到{v[1]}了。"
+    if name == "rename":
+        ps = picked(v[0])
+        if len(ps) != 1:
+            return f"选中了 {len(ps)} 个，一次只能给一个改名。"
+        p, n = ps[0], safe_name(v[1])
+        at = p.with_name(n if p.is_dir() or n.lower().endswith(p.suffix.lower()) else n + p.suffix)
+        if os.path.lexists(at) and at.name.lower() != p.name.lower():
+            return f"这里已经有一个「{at.name}」了，换个名字。"
+        p.rename(at)
+        _went("改名", [(p, at)])
+        return f"改成「{at.name}」了。"
+    if name == "trash":
+        ps = picked(v[0])
+        _went("删除", trash(ps))
+        return f"{_call(ps)}放进{BIN}了，要找回来就说撤销删除。"
+    if name == "trash-kind":
+        ps = _kinds(folder(v[0]), v[1])
+        if not ps:
+            return f"{v[0]}里没有{v[1]}。"
+        _went("删除", trash(ps))
+        return f"{len(ps)} 个{v[1]}放进{BIN}了，要找回来就说撤销删除。"
+    if name in ("move-kind", "copy-kind"):
+        ps = _kinds(folder(v[0]), v[1])
+        done = _send(ps, folder(v[2]), name == "copy-kind")
+        if not done:
+            return f"{v[0]}里没有{v[1]}。"
+        if name == "move-kind":
+            _went("移动", done)
+        return f"{len(done)} 个{v[1]}{'复制' if name == 'copy-kind' else '移'}到{v[2]}了。"
+    if name == "tidy":
+        at = place(v[0])
+        done = [x for kind, ps in _sorted_out(at).items() for x in _send(ps, at / kind)]
+        if not done:
+            return f"{v[0]}本来就很干净。"
+        _went("整理", done)
+        return f"{v[0]}整理好了，{len(done)} 个文件分到了{'、'.join(dict.fromkeys(b.parent.name for _, b in done))}。不习惯就说撤销整理。"
+    if name == "size":
+        ps = picked(v[0])
+        return f"{_call(ps)}{'一共' if len(ps) > 1 else '有'} {say_size(sum(_tree_size(p, time.monotonic() + 4) for p in ps))}。"
+    if name == "path":
+        at, ps = front()
+        if not ps and at is None:
+            raise NotMine("最前面不是文件夹")
+        _clip("\n".join(str(p) for p in ps or [at]))
+        return "路径复制好了，去要用的地方粘贴。"
+    if name == "unzip":
+        to = _unzip(picked(v[0])[0])
+        show(to)
+        return f"解压到「{to.name}」里了。"
+    if name == "zip":
+        at = _zip(picked(v[0]))
+        return f"压缩成「{at.name}」了，{say_size(at.stat().st_size)}。"
+    if name == "reveal":
+        p = picked(v[0])[0]
+        show(p, reveal=True)
+        return f"「{p.name}」在这儿。"
+    if name == "list":
+        ps = items(folder(v[0]))
+        if not ps:
+            return f"{v[0]}是空的。"
+        by: Dict[str, int] = {}
+        for p in ps:
+            k = "文件夹" if p.is_dir() and not p.suffix else kind_of(p)
+            by[k] = by.get(k, 0) + 1
+        top = sorted(by.items(), key=lambda kv: -kv[1])[:4]
+        return f"有 {len(ps)} 样：{'，'.join(f'{k} {n} 个' for k, n in top)}。最新的是「{max(ps, key=_when).name}」。"
+    if name == "biggest":
+        got = [x for x in biggest() if x[0] > 50 * 1024 ** 2][:3]
+        return "最大的是" + "，".join(f"{p.parent.name}里的「{p.name}」{say_size(n)}" for n, p in got) + "。" if got else "没有特别大的文件。"
+    if name == "same":
+        got = same(folder(v[0]))
+        n = sum(len(g) - 1 for g in got)
+        return f"{v[0]}里有 {len(got)} 组内容一模一样的，多出来 {n} 个，比如「{got[0][1].name}」。" if got else f"{v[0]}里没有重复的文件。"
+    if name == "hidden":
+        return _hidden(bool(v[0]))
+    raise OSError("不认识：" + name)
+
+
+def _used() -> Path:
+    """最近改过的那个文档（桌面、下载、文档里，两层以内）。"""
+    got: List[Path] = []
+    for d in ("桌面", "下载", "文档"):
+        for sub in [place(d), *(x for x in (items(place(d)) if place(d).is_dir() else []) if x.is_dir())][:60]:
+            try:
+                got += [p for p in _files(sub) if kind_of(p) in ("文档", "表格", "幻灯片")]
+            except OSError:
+                pass
+    if not got:
+        raise NotMine("没找到")
+    return max(got, key=lambda p: p.stat().st_mtime)
+
+
+def _hidden(on: bool) -> str:
+    if MAC:
+        import macsys
+        macsys.sh("/usr/bin/defaults", "write", "com.apple.finder", "AppleShowAllFiles", "-bool", "true" if on else "false")
+        subprocess.run(["/usr/bin/killall", "Finder"], capture_output=True, timeout=5)      # 访达自己会马上重新打开，窗口还在
+    elif WIN:
+        import ctypes
+        import winreg
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, "Hidden", 0, winreg.REG_DWORD, 1 if on else 2)
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+    else:
+        import linuxsys
+        want = "true" if on else "false"
+        if linuxsys.gnome("org.gtk.Settings.FileChooser", "show-hidden", want) != want:
+            raise OSError("没改成")
+    return "隐藏的文件显示出来了。" if on else "隐藏的文件收起来了。"

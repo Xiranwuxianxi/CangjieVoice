@@ -1,11 +1,10 @@
-"""电脑本身的事：音量、亮度、深色模式、蓝牙、WiFi、清空回收站、强制结束程序，还有时间、电量、硬盘这些一问就答的。
+"""电脑本身的事：音量、亮度、深色模式、蓝牙、WiFi、清空回收站、强制结束程序，还有时间、电量、硬盘这些一问就答的。更多的在 osjobs.py。
 
 人要点好几层设置才能办的，这里直接调系统接口，做完再读一遍核对，读不到就照实说没弄成。
 清空回收站、断网、强制结束这三样收不回来或会丢东西：先问一句，答应了才做（`Do.ask`）。
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -16,10 +15,15 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 import macsys
+import filejobs
+import osjobs
 from desktop import spoken
 
 WIN = sys.platform.startswith("win")
 MAC = sys.platform == "darwin"
+SYS = macsys if MAC else None      # 不是 Windows 的，具体的系统动作在哪个文件里
+if not (WIN or MAC):
+    import linuxsys as SYS  # noqa: N812
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -30,7 +34,7 @@ class Do:
 
     @property
     def risky(self) -> bool:
-        return self.name in ("empty-bin", "kill") or (self.name == "wifi" and self.value is False)
+        return self.name in ("empty-bin", "kill", *osjobs.RISKY, *filejobs.RISKY) or (self.name == "wifi" and self.value is False)
 
 
 _LEAD = r"(?:(?:那|好|嗯|行|你|请|麻烦|给我|帮我|帮忙|现在|直接|就|再|先|能不能|可以|，|,|\s)*(?:把|将)?)"
@@ -124,7 +128,8 @@ def parse(text: str) -> Optional[Do]:
     m = q(rf"{_PC}(?:声音|音量)(?:是|有|开到)?(?:多少|多大)|(?:{_PC}|屏幕)(?:的)?亮度(?:是)?(?:多少|多高)")
     if m:
         return Do("volume?" if re.search("声音|音量", s) else "brightness?")
-    return None
+    more = osjobs.parse(text) or filejobs.parse(text)      # 静音、别睡、换音箱、定时关机、设置页；建文件夹、移动、整理、压缩
+    return Do(*more) if more is not None else None
 
 
 # ---------------------------------------------------------------- 系统接口
@@ -140,8 +145,15 @@ def _ps(script: str, timeout: float = 8.0) -> str:
 
 def master_volume(pct: Optional[int] = None) -> int:
     """读 / 设整台电脑的音量（0–100）；设的时候顺便取消静音。"""
-    if MAC:
-        return macsys.master_volume(pct)
+    return _win_volume(pct) if WIN else SYS.master_volume(pct)
+
+
+def win_mute(on: bool) -> bool:
+    """Windows：整台电脑静音 / 取消，返回现在是不是静音。"""
+    return bool(_win_volume(None, on))
+
+
+def _win_volume(pct: Optional[int], mute: Optional[bool] = None) -> int:
     import ctypes as ct
     import uuid
     P, U, F = ct.c_void_p, ct.c_uint32, ct.c_float
@@ -168,6 +180,11 @@ def master_volume(pct: Optional[int] = None) -> int:
             call(vol, 7, F(max(0, min(100, pct)) / 100.0), P())
             if pct > 0:
                 call(vol, 14, ct.c_int32(0), P())
+        if mute is not None:
+            call(vol, 14, ct.c_int32(int(mute)), P())
+            quiet = ct.c_int32()
+            call(vol, 15, ct.pointer(quiet))
+            return int(quiet.value != 0)
         now = F()
         call(vol, 9, ct.pointer(now))
         return round(now.value * 100)
@@ -179,8 +196,8 @@ def master_volume(pct: Optional[int] = None) -> int:
 
 
 def brightness(pct: Optional[int] = None, by: Optional[int] = None) -> int:
-    if MAC:
-        return macsys.brightness(pct, by)
+    if not WIN:
+        return SYS.brightness(pct, by)
     get = "(Get-CimInstance -Namespace root/wmi WmiMonitorBrightness|select -First 1).CurrentBrightness"
     if pct is None and by is None:
         return int(_ps(get))
@@ -191,8 +208,8 @@ def brightness(pct: Optional[int] = None, by: Optional[int] = None) -> int:
 
 
 def dark_mode(on: bool) -> bool:
-    if MAC:
-        return macsys.dark_mode(on)
+    if not WIN:
+        return SYS.dark_mode(on)
     import ctypes
     import winreg
     path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
@@ -206,8 +223,8 @@ def dark_mode(on: bool) -> bool:
 
 def radio(kind: str, on: Optional[bool] = None) -> str:
     """kind：Bluetooth / WiFi。返回 On / Off / none（没有这个硬件）。on=None 只读。"""
-    if MAC:
-        return macsys.radio(kind, on)
+    if not WIN:
+        return SYS.radio(kind, on)
     script = r"""
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $at=([System.WindowsRuntimeSystemExtensions].GetMethods()|?{$_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0]
@@ -224,8 +241,8 @@ SET
 
 
 def bin_count() -> int:
-    if MAC:
-        return macsys.bin_count()
+    if not WIN:
+        return SYS.bin_count()
     import ctypes
 
     class Info(ctypes.Structure):
@@ -238,8 +255,8 @@ def bin_count() -> int:
 
 
 def empty_bin() -> bool:
-    if MAC:
-        return macsys.empty_bin()
+    if not WIN:
+        return SYS.empty_bin()
     import ctypes
     ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 1 | 2 | 4)
     return bin_count() == 0
@@ -255,9 +272,8 @@ def _gb(n: float) -> str:
     return f"{n / 1024 ** 4:.1f} T" if n >= 1024 ** 4 else f"{round(n / 1024 ** 3)} G"
 
 
-def load() -> str:
-    import psutil
-    cpu, mem = psutil.cpu_percent(0.4), psutil.virtual_memory()
+def memory_by_app() -> dict:
+    """{程序名: 占了多少字节}"""
     by: dict = {}
     if MAC:
         by = macsys.memory_by_app()
@@ -268,6 +284,17 @@ def load() -> str:
             if len(row) >= 5:
                 name = re.sub(r"\.exe$", "", row[0], flags=re.I)
                 by[name] = by.get(name, 0) + int(re.sub(r"\D", "", row[4]) or 0) * 1024
+    if not (WIN or MAC):
+        import psutil
+        for p in psutil.process_iter(["name", "memory_info"]):
+            if p.info["memory_info"]:
+                by[p.info["name"] or ""] = by.get(p.info["name"] or "", 0) + p.info["memory_info"].rss
+    return by
+
+
+def load() -> str:
+    import psutil
+    cpu, mem, by = psutil.cpu_percent(0.4), psutil.virtual_memory(), memory_by_app()
     by = {k: v for k, v in by.items() if k and k.lower() not in ("memcompression", "memory compression", "system", "registry", "svchost", "explorer")}
     top = sorted(by.items(), key=lambda kv: -kv[1])[:2]
     return (f"处理器用了百分之 {round(cpu)}，内存用了百分之 {round(mem.percent)}。"
@@ -283,13 +310,14 @@ def net() -> str:
         except UnicodeDecodeError:
             text = ""
     m = re.search(r"^\s*SSID\s*:\s*(.+?)\s*$", text, re.M)
+    at = m.group(1) if m else SYS.wifi_name() if not (WIN or MAC) else ""
     import socket
     try:
         socket.create_connection(("www.baidu.com", 443), 3).close()
         ok = True
     except OSError:
         ok = False
-    wifi = f"连着 WiFi {m.group(1)}，" if m else ""
+    wifi = f"连着 WiFi {at}，" if at else ""
     return wifi + ("网是通的。" if ok else "但是上不了网。" if wifi else "没连上网。")
 
 
@@ -298,6 +326,10 @@ _WEEK = "一二三四五六日"
 
 def question(do: Do) -> str:
     """收不回来的事先问什么。返回空串表示不用问、直接照 run 的结果说。"""
+    if do.name in osjobs.RISKY:
+        return osjobs.question(do.name, do.value)
+    if do.name in filejobs.RISKY:
+        return filejobs.question(do.name, do.value)
     if do.name == "empty-bin":
         n = bin_count()
         return f"回收站里有 {n} 样东西，清空就找不回来了，要清吗？" if n else ""
@@ -335,8 +367,6 @@ def run(do: Do, kill: Optional[Callable[[str], str]] = None) -> str:
             return "这台电脑没有电池。"
         left = f"，还能用 {b.secsleft / 3600:.1f} 个小时" if not b.power_plugged and 0 < b.secsleft < 86400 else ""
         return f"还有百分之 {round(b.percent)} 的电{'，正插着电源' if b.power_plugged else left}。"
-    if not (WIN or MAC):
-        raise OSError("只支持 Windows 和 macOS")
     if name == "net":
         return net()
     if name == "volume":
@@ -378,4 +408,4 @@ def run(do: Do, kill: Optional[Callable[[str], str]] = None) -> str:
         if kill is None:
             raise OSError("不知道结束哪个")
         return kill(str(v or ""))
-    raise OSError("不认识：" + json.dumps(name, ensure_ascii=False))
+    return filejobs.run(name, v) if isinstance(v, tuple) and name in filejobs.JOBS else osjobs.run(name, v)

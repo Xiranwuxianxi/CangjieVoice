@@ -32,7 +32,7 @@ def run(what: str, call=None) -> Optional[str]:
     if sys.platform == "darwin":
         return _mac(what)
     if not sys.platform.startswith("win"):
-        return None
+        return _linux(what)
     if what == "lock":
         import ctypes
         return "锁上了。" if ctypes.windll.user32.LockWorkStation() else None
@@ -45,6 +45,34 @@ def run(what: str, call=None) -> Optional[str]:
         return "" if call(["shutdown", "/l"]) == 0 else None
     ok = call(["shutdown", "/s" if what == "off" else "/r", "/t", str(DELAY_S)]) == 0
     return f"{DELAY_S} 秒后{NAMES[what]}，反悔就说取消{NAMES[what]}。" if ok else None
+
+
+_leaving: list = []      # Linux：等着关机的那个定时器
+
+
+def _linux(what: str) -> Optional[str]:
+    import threading
+
+    import linuxsys
+    if what == "cancel":
+        had = any(t.is_alive() for t in _leaving)
+        while _leaving:
+            _leaving.pop().cancel()
+        return "取消了，不关了。" if had else "本来就没有要关机。"
+    if what == "lock":
+        linuxsys.lock()
+        return "锁上了。"
+    if what == "sleep":
+        linuxsys.leave("sleep")
+        return ""
+    if what == "logout":
+        linuxsys.leave("logout")
+        return ""
+    t = threading.Timer(DELAY_S, linuxsys.leave, (what,))
+    t.daemon = True
+    _leaving.append(t)
+    t.start()
+    return f"{DELAY_S} 秒后{NAMES[what]}，反悔就说取消{NAMES[what]}。"
 
 
 def _mac(what: str) -> Optional[str]:

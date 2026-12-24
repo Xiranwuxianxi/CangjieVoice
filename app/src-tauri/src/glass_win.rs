@@ -80,12 +80,33 @@ pub fn set(window: &WebviewWindow, on: bool) -> bool {
     on && ok
 }
 
+/// 系统的内部版本号：22000 起是 Windows 11
+fn build() -> u32 {
+    #[repr(C)]
+    struct Info {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        rest: [u16; 134],
+    }
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(info: *mut Info) -> i32;
+    }
+    let mut i = Info { size: size_of::<Info>() as u32, major: 0, minor: 0, build: 0, rest: [0; 134] };
+    // SAFETY: 结构和系统的 OSVERSIONINFOW 一样大（276 字节），大小写在 size 里
+    unsafe { RtlGetVersion(&raw mut i) };
+    i.build
+}
+
 /// Windows 11 让系统切圆角（边是平滑的）；老的系统自己裁
 fn round(window: &WebviewWindow, hwnd: isize, on: bool) {
     const CORNER: u32 = 33;
     let how: u32 = if on { 2 } else { 1 };
     // SAFETY: 传的是本地 4 字节整数
-    if unsafe { DwmSetWindowAttribute(hwnd, CORNER, (&raw const how).cast(), 4) } == 0 {
+    let told = unsafe { DwmSetWindowAttribute(hwnd, CORNER, (&raw const how).cast(), 4) } == 0;
+    if told && build() >= 22000 {      // Windows Server 2022 也说“好”，其实没切
         return;
     }
     let region = match (on, window.outer_size(), window.scale_factor()) {

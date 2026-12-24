@@ -29,7 +29,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .. import apps, sites
+from .. import apps, sites, window_words
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, encode_png_rgb, has_modifier  # noqa: F401
@@ -185,6 +185,10 @@ class POINT(ctypes.Structure):
 
 class RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
 
 
 class MOUSEINPUT(ctypes.Structure):
@@ -807,7 +811,20 @@ class WindowsBackend(DesktopBackend):
             return self.bring_to_front(hwnd)
         if op in ("left", "right"):
             return self._place_half(hwnd, op)
-        if op == "close":  # 等同于点右上角的叉：有没保存的内容时程序自己会问
+        if op in ("fullscreen", "unfull"):      # Windows 没有统一的全屏：多数软件认 F11，不认的就铺满
+            u.ShowWindow(hwnd, SW_MAXIMIZE if op == "fullscreen" else SW_RESTORE)
+            return bool(u.IsZoomed(hwnd)) is (op == "fullscreen")
+        if op not in ("maximize",) and window_words.box(op, (0, 0, 1, 1), (0, 0, 1, 1)) is not None:
+            return self._place_box(hwnd, op)
+        if op == "quit":      # 这个程序的每个窗口都点一下叉
+            pid = ctypes.c_ulong(0)
+            u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            for h in self._top_windows():
+                p = ctypes.c_ulong(0)
+                u.GetWindowThreadProcessId(h, ctypes.byref(p))
+                if h != hwnd and p.value == pid.value and u.IsWindowVisible(h) and self._window_text(h):
+                    u.PostMessageW(h, WM_CLOSE, 0, 0)
+        if op in ("close", "quit"):  # 等同于点右上角的叉：有没保存的内容时程序自己会问
             if not u.PostMessageW(hwnd, WM_CLOSE, 0, 0):
                 return False
             check = lambda: not u.IsWindow(hwnd) or not u.IsWindowVisible(hwnd)  # noqa: E731
@@ -821,6 +838,41 @@ class WindowsBackend(DesktopBackend):
                 return True
             time.sleep(0.05)
         return False
+
+    def _place_box(self, hwnd: int, op: str) -> bool:
+        """居中、四个角、上下半边、大一点小一点、换个屏幕。"""
+        self.w.user32.ShowWindow(hwnd, SW_RESTORE)
+        self.bring_to_front(hwnd)
+        a, r = self._work_area(hwnd), self._seen_rect(hwnd)
+        if a is None:
+            return False
+        area = (a.left, a.top, a.right - a.left, a.bottom - a.top)
+        if op == "screen":
+            other = [x for x in self._areas() if x != area]
+            if not other:
+                return False
+            area = other[0]
+        x, y, w, h = (round(v) for v in window_words.box(op, area, (r.left, r.top, r.right - r.left, r.bottom - r.top)))
+        for _ in range(2):
+            self._put_window(hwnd, x, y, w, h)
+            time.sleep(0.15)
+            r = self._seen_rect(hwnd)
+            if abs(r.left - x) <= 12 and abs(r.top - y) <= 12:
+                return True
+        return False
+
+    def _areas(self) -> List[Tuple[int, int, int, int]]:
+        """每块屏幕去掉任务栏后的范围。"""
+        got: List[int] = []
+        cb = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(lambda m, _d, _r, _p: (got.append(m), 1)[1])
+        self._place.EnumDisplayMonitors(None, None, cb, None)
+        out = []
+        for m in got:
+            info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+            if self._place.GetMonitorInfoW(ctypes.c_void_p(m), ctypes.byref(info)):
+                w = info.rcWork
+                out.append((w.left, w.top, w.right - w.left, w.bottom - w.top))
+        return out
 
     def _place_half(self, hwnd: int, side: str) -> bool:
         """把窗口摆到所在屏幕的左半 / 右半边并核对。不按 win+方向键：它会弹出贴靠助手抢焦点，下一步就摆错窗口。"""
@@ -852,9 +904,7 @@ class WindowsBackend(DesktopBackend):
 
     def _work_area(self, hwnd: int) -> Optional[RECT]:
         """窗口所在屏幕去掉任务栏后的范围。"""
-        class MonitorInfo(ctypes.Structure):
-            _fields_ = [("cbSize", ctypes.c_ulong), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", ctypes.c_ulong)]
-        info = MonitorInfo(cbSize=ctypes.sizeof(MonitorInfo))
+        info = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
         mon = self._place.MonitorFromWindow(ctypes.c_void_p(int(hwnd)), 2)
         return info.rcWork if self._place.GetMonitorInfoW(ctypes.c_void_p(mon), ctypes.byref(info)) else None
 

@@ -301,6 +301,8 @@ class LineParser:
                 if verb == "move":
                     raise DSLError("move 需要坐标")
                 return mk(verb=verb)
+            if verb == "click" and len(toks) == 1 and toks[0].lower() in ("right", "middle"):      # 就在指针现在的位置
+                return mk(verb=verb, button=toks[0].lower())
             eid = _elem_ref(toks[0])
             if eid is not None:
                 side = toks.pop().lower() if verb == "click" and len(toks) == 2 and toks[-1].lower() in ("left", "right", "middle") else "left"

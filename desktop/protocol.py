@@ -342,6 +342,9 @@ class ElementTable:
 WRITE_VERBS = frozenset({"office", "pick", "click", "double", "move", "drag", "scroll", "type", "press", "open", "focus",
                          "go", "minimize", "maximize", "restore", "left", "right", "close"})  # 后七个作用于窗口 W2 / 标签页 T5
 SCENE_VERBS = frozenset({"go", "minimize", "maximize", "restore", "left", "right", "close"})
+# 摆窗口的更多花样：只有快通道会用（window_words），不教给模型
+PLACE_VERBS = frozenset({"center", "topleft", "topright", "bottomleft", "bottomright", "top", "bottom", "bigger", "smaller", "screen", "fullscreen", "unfull", "quit"})
+WRITE_VERBS = WRITE_VERBS | PLACE_VERBS
 ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think", "talk", "find", "look"}  # talk：这句不用动手，交给语音大脑好好聊；find：在硬盘里找，只读
 
 
@@ -403,7 +406,7 @@ class ActionCommand:
             return f"open {q(self.text)}"
         if v == "find":
             return f"find {q(self.text)}" + (f" {self.label}" if self.label else "")
-        if v in SCENE_VERBS:
+        if v in SCENE_VERBS | PLACE_VERBS:
             return f"{v} {self.text}" + (f" {q(self.label)}" if self.label else "")
         if v in ("say", "think", "office"):
             return f"{v} {q(self.text)}"

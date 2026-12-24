@@ -41,7 +41,7 @@ Architecture: amd64
 Maintainer: CangjieVoice contributors <noreply@github.com>
 Installed-Size: $(du -sk "$PKG/usr" | cut -f1)
 Depends: libwebkit2gtk-4.1-0, libgtk-3-0, libportaudio2, xdotool, xdg-utils
-Recommends: python3-gi, gir1.2-atspi-2.0
+Recommends: python3-gi, gir1.2-atspi-2.0, wmctrl, x11-utils
 Suggests: ydotool, grim, pkexec | policykit-1
 Section: utils
 Priority: optional

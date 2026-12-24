@@ -97,6 +97,7 @@ APP_ALIAS_TABLE: Dict[str, Dict[str, Sequence[str]]] = {
     "命令行": {"win32": ("wt", "cmd"), "darwin": ("Terminal",), "linux": ("x-terminal-emulator", "gnome-terminal")},
     "记事本": {"win32": ("notepad",), "darwin": ("TextEdit",), "linux": ("gedit", "kate", "mousepad")},
     "notepad": {"win32": ("notepad",), "darwin": ("TextEdit",), "linux": ("gedit", "kate")},
+    "文本编辑": {"win32": ("notepad",), "darwin": ("TextEdit",), "linux": ("gnome-text-editor", "gedit", "kate", "mousepad")},
     "计算器": {"win32": ("calc",), "darwin": ("Calculator",), "linux": ("gnome-calculator", "kcalc")},
     "calc": {"win32": ("calc",), "darwin": ("Calculator",), "linux": ("gnome-calculator",)},
     "画图": {"win32": ("mspaint",), "darwin": ("Preview",), "linux": ("gimp", "kolourpaint")},

@@ -27,7 +27,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .. import apps
+from .. import apps, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo, tab_title
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, decode_image, encode_png_rgb, is_sensitive_field, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
@@ -624,7 +624,14 @@ class MacOSBackend(DesktopBackend):
         if op == "close":      # 等同于点左上角的红点：有没保存的内容时程序自己会问
             button = n.attr(el, "AXCloseButton")
             return button is not None and n.press(button) and self._until(lambda: n.box_of(el) is None, 1.5)
-        if op not in ("maximize", "restore", "left", "right"):
+        if op == "quit":      # 跟点菜单里的“退出”一样：没保存的它自己会问
+            from AppKit import NSRunningApplication
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+            return app is not None and bool(app.terminate()) and self._until(lambda: bool(app.isTerminated()), 3.0)
+        if op in ("fullscreen", "unfull"):
+            n.set_attr(el, "AXFullScreen", op == "fullscreen")
+            return self._until(lambda: bool(n.attr(el, "AXFullScreen")) is (op == "fullscreen"), 2.5)
+        if op not in ("maximize", "restore") and window_words.box(op, (0, 0, 1, 1), (0, 0, 1, 1)) is None:
             return False
         if n.attr(el, "AXMinimized"):
             n.set_attr(el, "AXMinimized", False)
@@ -638,7 +645,12 @@ class MacOSBackend(DesktopBackend):
                 return not n.attr(el, "AXMinimized")
         else:
             self._old_box.setdefault(win.hwnd, old)
-            want = {"maximize": (x, y, w, h), "left": (x, y, w / 2, h), "right": (x + w / 2, y, w / 2, h)}[op]
+            if op == "screen":
+                other = [a for a in n.areas() if a != (x, y, w, h)]
+                if not other:
+                    return False
+                x, y, w, h = other[0]
+            want = window_words.box(op, (x, y, w, h), old)
         n.put_window(el, *want)
         n.raise_window(pid, el, 0.3)
 

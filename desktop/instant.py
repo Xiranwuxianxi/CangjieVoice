@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
-from . import apps, everyday, sites
+from . import apps, editing, everyday, sites
 from .protocol import Platform
 
 REPEAT_WINDOW_S = 15.0
@@ -109,6 +109,10 @@ class InstantRouter:
             if move is not None and (keys := everyday.mac_dsl(move.label, proc or "") if mac else move.dsl):
                 return InstantMatch(move.label, keys)
 
+            typed = editing.match(raw, mac, text_here=not {"sheet", "ppt", "files"} & set(spot))      # 删几个字、挪光标、标点、右键
+            if typed is not None:
+                return InstantMatch(*typed)
+
         # ---- 极速语音打字 / 替换输入框（允许较长文本，优先于 MAX_LEN 与 _MULTI_STEP 截断）
         tm = re.match(
             r"^(?:请|麻烦|帮我|给我|你|please|can you)?\s*"
@@ -129,6 +133,8 @@ class InstantRouter:
         )
         if tm and len(raw) <= MAX_TYPE_LEN:
             val = tm.group(1).strip().strip("“”\"'「」")
+            if re.fullmatch(r"我的?(?:邮箱|邮箱地址|手机号?|手机号码|电话|电话号码|地址|名字|姓名|学校|公司)[。.]?", val):
+                return None      # 要的是记着的那个，不是这几个字
             if val:
                 self.state.last_type_at = self.clock()
                 return InstantMatch("type-text", [f"type {_q(val)}"])
