@@ -30,6 +30,17 @@ for i, s in enumerate(sys.argv[2:]):
 np.savez(sys.argv[1], **out)
 """
 MODELS = "import first_run; m = first_run.Models(); m._run(); assert m.ready(), m.error"
+# 有的版本第一次打开后会在后台备好一份载得快的模型：先替它备好，量的是平常那种打开
+READY = """
+import engine, talk
+engine.make_asr(2); talk.Voice(engine.default_tts(), 2, None)
+try:
+    import warmcopy
+except ImportError:
+    raise SystemExit
+for f in warmcopy._wanted:
+    warmcopy.build(f)
+"""
 PAPERS = ["singles", "daily", "dialogues", "negatives", "holdout"]
 RANK = ["HARM", "wrong", "model", "ok"]
 ROOM = itertools.count()
@@ -185,6 +196,8 @@ def compare(old, new, minutes):
     bad = run(old, PREPARE, str(waves), *SAY) and run(new, PREPARE, str(waves), *SAY)      # 两版听同一份录音；顺便把模型读进内存，头一次不吃亏
     if bad:
         raise NoGo(f"录音没做出来（{bad}）")
+    for tree in (old, new):
+        run(tree, READY)      # 备不成也照样比：那就是没备好的样子
     marks, tell2, lost = exams(old, new, sys.platform)
     runs, began, n = {"old": [], "new": []}, time.time(), 0
     for which in ("old", "new", "new", "old") * 2:      # 轮流来：机器越跑越热、越跑越慢也不偏向谁

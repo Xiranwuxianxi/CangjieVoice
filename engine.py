@@ -18,6 +18,7 @@ import asr_homophone
 import asr_names
 import asr_sound
 import heard
+import warmcopy
 import where
 
 ROOT = Path(__file__).resolve().parent
@@ -172,11 +173,11 @@ class XAsr(_SherpaOffline):
         enc, dec, join, tok, _ = (_p(XASR_DIR, f) for f in XASR_FILES)
         vocab = asr_names.ensure_vocab(M / XASR_DIR)
         with _inside(vocab.parent) as at:
-            super().__init__(sherpa_onnx.OfflineRecognizer.from_transducer(
+            super().__init__(warmcopy.load(lambda enc: sherpa_onnx.OfflineRecognizer.from_transducer(
                 encoder=enc, decoder=dec, joiner=join, tokens=tok, num_threads=min(self.THREADS_MAX, threads),
                 decoding_method="modified_beam_search", max_active_paths=8, modeling_unit="bpe",
                 bpe_vocab=at(vocab.name), hotwords_score=self.HOTWORDS_SCORE,
-                provider=_cpu()))
+                provider=_cpu()), enc))
         with open(tok, encoding="utf-8") as f:
             self._vocab = {ln.split(" ")[0] for ln in f}
         self._homo = asr_homophone.shared()
@@ -554,9 +555,9 @@ def _make_tts(name: str, threads: int, at) -> sherpa_onnx.OfflineTts:
             lex = lex + "," + str(en_lex)
             if NAMES_LEXICON.is_file():  # Kaggle、Microsoft 这些词典里没有的名字：不补上会被直接跳过不念
                 lex = lex + "," + str(NAMES_LEXICON)
-        model = sherpa_onnx.OfflineTtsModelConfig(
+        return warmcopy.load(lambda acoustic: sherpa_onnx.OfflineTts(_tts_config(sherpa_onnx.OfflineTtsModelConfig(
             matcha=sherpa_onnx.OfflineTtsMatchaModelConfig(
-                acoustic_model=_p(d, "model-steps-3.onnx"),
+                acoustic_model=acoustic,
                 vocoder=_p("vocos-16khz-univ.onnx"),
                 lexicon=lex,
                 tokens=_p(d, "tokens.txt"),
@@ -564,7 +565,7 @@ def _make_tts(name: str, threads: int, at) -> sherpa_onnx.OfflineTts:
             ),
             num_threads=threads,
             provider=_cpu(),
-        )
+        ), d, at)), _p(d, "model-steps-3.onnx"))
     elif name == "matcha":
         d = "matcha-icefall-zh-baker"
         model = sherpa_onnx.OfflineTtsModelConfig(
@@ -579,8 +580,11 @@ def _make_tts(name: str, threads: int, at) -> sherpa_onnx.OfflineTts:
         )
     else:
         raise ValueError(name)
-    cfg = sherpa_onnx.OfflineTtsConfig(model=model, rule_fsts=_fsts(d, at), max_num_sentences=1)
-    return sherpa_onnx.OfflineTts(cfg)
+    return sherpa_onnx.OfflineTts(_tts_config(model, d, at))
+
+
+def _tts_config(model, d: str, at) -> sherpa_onnx.OfflineTtsConfig:
+    return sherpa_onnx.OfflineTtsConfig(model=model, rule_fsts=_fsts(d, at), max_num_sentences=1)
 
 
 # kokoro v1.1 中文女声 zf_001 的 sid（见模型包说明，默认取一个中文音色）

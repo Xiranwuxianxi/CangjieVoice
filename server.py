@@ -84,6 +84,7 @@ import agents
 import smart_ack
 import memory as longterm
 from memory import SECRET
+import warmcopy
 import where
 from media_duck import MediaDucker, NoopAudioDucker
 from settings_store import SettingsError, SettingsStore
@@ -2594,6 +2595,7 @@ def main():
     threading.Thread(target=svc.updater.watch, name="update-watch", daemon=True).start()
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     threading.Thread(target=svc.watch_brain, name="brain-watch", daemon=True).start()
+    warmcopy.start(svc.quiet_for)
     srv.RequestHandlerClass = make_handler(svc)
     srv.daemon_threads = True
     print(f"CangjieVoice 就绪 http://127.0.0.1:{a.port}（模型加载 {svc.load_s:.1f}s）", flush=True)

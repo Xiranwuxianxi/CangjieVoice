@@ -57,7 +57,9 @@ jobs:
       - name: Speech models (kept between runs)
         uses: actions/cache@v5
         with:
-          path: data/models
+          path: |
+            data/models
+            !data/models/prepared
           key: speech-models-${{ hashFiles('new/first_run.py') }}
           restore-keys: speech-models-
       # 装不上也往下走：compare.py 会写“没得比”，不把合并请求标红
