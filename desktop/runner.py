@@ -1828,7 +1828,7 @@ class DesktopRunner:
 
     def _quit_unseen(self, name: str, rep: RunReport) -> Optional[RunReport]:
         """要退出的软件没有窗口：可能只在菜单栏里待着，按名字正常退。没开着就直说；不是软件的名字返回 None。"""
-        app = apps.default_index().resolve(name)
+        app = apps.default_index().resolve(name, wait=False)
         own = app.known and app.kind not in ("url", "path") and _called_that(name, app)
         keys = {norm_key(n) for p in ("win32", "darwin", "linux") for n in candidate_names(name, p)} | ({norm_key(app.target), norm_key(app.label)} if own else set())
         got = self.backend.quit_app(keys - {""})

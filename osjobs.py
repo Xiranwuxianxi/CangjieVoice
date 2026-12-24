@@ -621,7 +621,7 @@ def from_installer(name: str) -> Optional[Tuple[str, str, str, str]]:
         return None
     from desktop import apps
     from desktop.backends.macos import native
-    app, n = apps.default_index().resolve(name), native()
+    app, n = apps.default_index().resolve(name, wait=False), native()
     if not app.path or n is None or not n.trusted():
         return None
     there = [at for _, at in n.copies(app.path)]

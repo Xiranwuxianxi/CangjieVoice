@@ -101,7 +101,7 @@ def _same_thing(his: str, made: str) -> bool:
     if a in b or len(b) >= 2 and b in a:
         return True
     ix = apps.default_index()
-    one, two = ix.resolve(his), ix.resolve(made)
+    one, two = ix.resolve(his, wait=False), ix.resolve(made, wait=False)
     if one.known:      # 他说的是认得的软件、网站：就得还是它
         return two.known and one.target == two.target
     if phonetic.score(his, made) >= 0.6 or phonetic.cross_score(his, made) >= 0.6:
@@ -115,7 +115,7 @@ def _names_one(said: str) -> bool:
     from desktop import apps
     s = re.sub(r"(?:我|就)?(?:不要|不用|不想要|不看|用完|看完|弄掉|收掉|收起来).*$", "", str(said or "").strip()).strip()
     s = re.sub(rf"^{_POLITE}(?:把|将)?(?:那个|这个)?", "", s)
-    return bool(_LATIN.search(s)) or len(s) >= 2 and apps.default_index().resolve(s).known
+    return bool(_LATIN.search(s)) or len(s) >= 2 and apps.default_index().resolve(s, wait=False).known
 
 
 def kept(said: str, line: str) -> bool:
