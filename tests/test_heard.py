@@ -154,6 +154,12 @@ class LearnTests(unittest.TestCase):
         self.assertIn("青茶山IF", self.brain._known())
         self.assertIn("绝不要切到", self.brain._desktop_runner.run.call_args.kwargs["initial_history"][0])      # 没有就是没有，不拿别的顶替
 
+    def test_a_loose_de_is_not_part_of_the_name(self):
+        """真出过：“打开可二的。”，他打字说是 claude，结果去开一个叫“claude的”的软件。"""
+        self.assertIn("你打字告诉我", self.turn("打开可二的。", self.report("「可二」这个名字我没听准。")))
+        self.turn("claude", self.report("打开了。"), typed=True)
+        self.assertRegex(self.tasks[-1], r"打开claude。?$")
+
     def test_offer_first_then_ask(self):
         self.assertNotIn("打字", self.turn("我要看青茶山爱抚的视频", self.report("没看到青茶山爱抚的视频，要我去B站搜一下吗？")))
         self.assertIn("打字", self.turn("我要看青茶山爱抚的视频", self.report("没看到青茶山爱抚的视频，要我去B站搜一下吗？")))

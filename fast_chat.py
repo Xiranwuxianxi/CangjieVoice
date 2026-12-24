@@ -72,7 +72,7 @@ DEFAULT_SYSTEM_PROMPT = (
 )
 
 EXIT_RE = re.compile(r"^(?:结束语音|退出语音(?:模式)?|挂了吧|先挂了|关闭语音(?:对话)?)$")
-QUIT_RE = re.compile(r"^(?:那|请|帮我)?(?:把?你自己(?:给)?(?:关(?:掉|闭|了|上)?|退出)|(?:关掉|关闭|关了|退出)(?:你自己|仓颉|cangjie\s*voice|语音助手|(?:这个)?悬浮[窗球])|你(?:可以)?(?:退出|退下|关掉自己))(?:吧|了|呀|啊)*$", re.I)
+QUIT_RE = re.compile(r"^(?:那|请|帮我)?(?:把?你自己(?:给)?(?:关(?:掉|闭|了|上)?|退出)|(?:关掉|关闭|关了|退出)(?:你自己|仓颉|cangjie\s*voice|语音助手|(?:这个)?悬浮[窗球])|你(?:可以)?(?:退出|退下|关掉自己)|你?自我关闭|(?:你)?自己(?:关掉|退出)|关(?:闭|掉)自己)(?:吧|了|呀|啊)*$", re.I)
 FIRST_CLAUSE_BREAK = re.compile(r"[，。！？；：,!?;:\n]")
 NEXT_CLAUSE_BREAK = re.compile(r"[。！？!?；;\n]")
 SOFT_CLAUSE_BREAK = re.compile(r"[，,、：:]")
@@ -2049,7 +2049,7 @@ class FastVoiceBrain:
         self._name_asked = None
         name = text.strip().strip("「」“”\"。.")
         if asked is not None and now - asked["at"] <= NAME_TTL_S and heard.is_name(name):
-            again = asked["user"].replace(asked["heard"], name)
+            again = re.sub(re.escape(asked["heard"]) + r"(?:的(?=[\W_]*$))?", lambda _: name, asked["user"])      # “打开可二的。”那个“的”是顺口带的，不是名字
             self._exact = name
             kept = self._learn_name(heard=asked["heard"], word=name)
             say_fn(f"「{name}」，{'记住了' if kept else '知道了'}，我再找找。", False, True)

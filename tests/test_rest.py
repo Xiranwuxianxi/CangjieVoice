@@ -1,0 +1,132 @@
+"""它自己关掉：说一句就关，久了没人叫也关；网页里的视频按一次就停；眼前的文件说“打开”就双击。"""
+from __future__ import annotations
+
+import sys
+import types
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import attention  # noqa: E402
+import fast_chat  # noqa: E402
+import server  # noqa: E402
+import settings_store  # noqa: E402
+from desktop.backends.fake import FakeBackend  # noqa: E402
+from desktop.deepseek import FakePlanner  # noqa: E402
+from desktop.protocol import Platform  # noqa: E402
+from desktop.runner import _OPENS_NAMED, DesktopRunner  # noqa: E402
+
+
+class Rest(unittest.TestCase):
+    def test_ways_to_say_stop_listening(self):
+        for s in ("别听了", "把收音关掉", "收音关一下", "你自己静音", "把自己静音一下", "电脑，你先休息吧", "仓颉，休息吧", "电脑，静音一会儿"):
+            self.assertTrue(attention.wants_quiet(s), s)
+
+    def test_tv_lines_and_other_things_do_not_shut_it(self):
+        """关错了，他会以为它聋了：没叫名字的“休息吧”、电脑静音、会议软件的麦克风，都不算。"""
+        for s in ("休息吧", "你先休息吧", "退下吧", "静音", "把电脑静音", "关闭麦克风", "电脑休息一下再关机", "电脑，休息十分钟提醒我", "电脑睡觉"):
+            self.assertFalse(attention.wants_quiet(s), s)
+
+    def test_close_itself(self):
+        for s in ("自我关闭", "你自己关掉吧", "关闭自己", "把你自己关掉"):
+            self.assertTrue(fast_chat.QUIT_RE.match(s), s)
+        for s in ("自己关掉的窗口", "关闭自己的账号", "自己退出群聊"):
+            self.assertFalse(fast_chat.QUIT_RE.match(s), s)
+
+    def svc(self, mins, quiet, muted=False, mode="vad"):
+        store, done = settings_store.SettingsStore.memory(), []
+        if mins is not None:
+            store.update({"preferences": {"rest_min": mins}})
+        me = types.SimpleNamespace(settings=store, muted=muted, mode=mode, quiet_for=lambda: quiet, set_listening=done.append, emit_state=lambda: None)
+        return server.VoiceService.rest_if_idle(me), done
+
+    def test_idle_long_enough_turns_listening_off(self):
+        self.assertEqual(self.svc(10, 601), (True, [False]))
+        for case in ((None, 1e6), (0, 1e6), (10, 599), (10, 1e6, True), (10, 1e6, False, "ptt")):      # 没设过就一直听着；还没到点、已经关着、按住才说的，都不动
+            self.assertEqual(self.svc(*case), (False, []), case)
+
+    def test_only_offered_values_are_kept(self):
+        store = settings_store.SettingsStore.memory()
+        for bad in (5, -1, "10", True):
+            with self.assertRaises(settings_store.SettingsError):
+                store.update({"preferences": {"rest_min": bad}})
+
+
+class Page(FakeBackend):
+    """Safari 里一个网页视频：空格切换；画面在放才动；停了以后系统还要过一阵才说没声音。"""
+
+    def __init__(self, playing, deaf=False, box=False, muted=False):
+        super().__init__(300, 200, window_title="看剧AI - KANJU.AI", process_name="Safari")
+        self.platform, self.playing, self.deaf, self.box, self.muted, self.presses, self.n, self.lag = Platform.MACOS, playing, deaf, box, muted, 0, 0, playing
+
+    def in_a_box(self):
+        return self.box
+
+    def grab(self):
+        self.n += 1
+        return np.full((200, 300, 3), 40 + self.n * 37 % 180 if self.playing else 40, np.uint8)
+
+    def heard(self, _proc):
+        return (self.playing or self.lag) and not self.muted
+
+    def _apply(self, cmd, mode):
+        if cmd.verb == "press" and tuple(cmd.keys) == ("space",):
+            self.presses += 1
+            if not self.deaf:
+                self.playing = not self.playing
+                self.lag = True
+        return "ok"
+
+
+def play(page, said, *script):
+    p = FakePlanner(list(script) or ['done "好了。"\n'])
+    r = DesktopRunner(page, planner=p, mode="drive", input_guard_ms=0, max_rounds=3, text_first="off")
+    r.media, r.audible = types.SimpleNamespace(disabled=False, sessions=lambda: [], play=lambda *_: False, pause=lambda *_: False), page.heard
+    return r, r.run(said), p
+
+
+class WebVideo(unittest.TestCase):
+    def test_pressed_once_and_never_guessed(self):
+        for playing, said, done, presses in ((True, "暂停", "暂停了。", 1), (False, "播放。", "继续播了。", 1), (True, "播放", "在播了。", 0), (False, "暂停啊。", "已经停了。", 0)):
+            page = Page(playing)
+            _, rep, p = play(page, said)
+            self.assertEqual((rep.done, page.presses, len(p.requests)), (done, presses, 0), said)
+
+    def test_right_after_pausing_the_system_still_says_it_plays(self):
+        page = Page(True)
+        r, _, p = play(page, "暂停")
+        self.assertEqual((r.run("暂停").done, page.presses), ("已经停了。", 1))
+        self.assertEqual((r.run("播放").done, page.presses, page.playing), ("继续播了。", 2, True))
+        self.assertEqual(p.requests, [])
+
+    def test_a_muted_video_can_be_paused(self):
+        page = Page(True, muted=True)
+        self.assertEqual((play(page, "暂停")[1].done, page.presses), ("暂停了。", 1))
+
+    def test_when_space_does_nothing_the_model_looks_and_is_told(self):
+        page = Page(True, deaf=True)
+        _, _, p = play(page, "暂停")
+        self.assertEqual(page.presses, 1)
+        self.assertIn("不要再按空格", "".join(p.requests[0].history))
+
+    def test_space_is_not_typed_into_a_box(self):
+        page = Page(True, box=True)
+        play(page, "暂停")
+        self.assertEqual(page.presses, 0)
+
+    def test_other_systems_are_untouched(self):
+        page = Page(True)
+        page.platform = Platform.WINDOWS
+        self.assertNotEqual(play(page, "暂停")[1].done, "暂停了。")
+
+
+class Names(unittest.TestCase):
+    def test_open_plus_a_name_in_front(self):
+        self.assertEqual([m and m[1] for m in map(_OPENS_NAMED.fullmatch, ("打开四上", "帮我打开人教课本封面这个文件", "打开第三个", "打开这个", "四上"))],
+                         ["四上", "人教课本封面", None, None, None])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -608,6 +608,11 @@ def focused_value() -> Optional[str]:
     return str(v) if isinstance(v, str) else None
 
 
+def in_a_box() -> bool:
+    """光标是不是在一个能打字的框里：是的话，按空格是往里打字。"""
+    return _text(attr(focused(), "AXRole")) in ("AXTextArea", "AXTextField", "AXComboBox", "AXSearchField")
+
+
 def secure_focus() -> bool:
     el = focused()
     return el is not None and "AXSecureTextField" in (_text(attr(el, "AXSubrole")), _text(attr(el, "AXRole")))

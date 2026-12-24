@@ -751,6 +751,22 @@ class VoiceService:
             return 0.0
         return time.monotonic() - self.used_at
 
+    def rest_if_idle(self) -> bool:
+        """设置里定了“多久没叫它就自己关掉收音”，到点就关。没设过就一直听着。"""
+        mins = self.settings.get("preferences").get("rest_min") or 0
+        if not mins or self.muted or self.mode != "vad" or self.quiet_for() < mins * 60:
+            return False
+        print(f"{mins} 分钟没叫它，自己关掉收音了", flush=True)
+        self.set_listening(False)
+        self.emit_state()
+        return True
+
+    def _rest_loop(self) -> None:
+        while True:
+            time.sleep(15)
+            with contextlib.suppress(Exception):
+                self.rest_if_idle()
+
     def tell_update(self, type_: str, **kw) -> None:
         """新版本下好了。macOS 的悬浮窗自己会开小窗口问；别的系统用浏览器打开更新页。"""
         self.emit(type_, **kw)
@@ -1051,6 +1067,8 @@ class VoiceService:
         self._cancel_think_ack()
         if on and self.muted:
             self.gate.opened()      # 刚打开：他多半会先试一句“听得到吗”
+        if on:
+            self.used_at = time.monotonic()
         self.muted = not on
         self.voice_hot = self.user_speaking = False
         self.early_start = self.early_job = None
@@ -1655,7 +1673,7 @@ class VoiceService:
             self.history.add("user", text, agent="CangjieVoice", asr_ms=asr_ms)
             self.say_async("CangjieVoice", known)
             return
-        if attention.wants_quiet(text):      # “别听了”“把收音关掉”：马上关，不用回话
+        if attention.wants_quiet(text) or attention.wants_quiet(mine):      # “别听了”“电脑，你先休息吧”（名字在 mine 里）“把收音关掉”：马上关，不用回话
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=False)
             self.set_listening(False)
             self.emit_state()
@@ -2610,6 +2628,7 @@ def main():
     threading.Thread(target=svc.updater.watch, name="update-watch", daemon=True).start()
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     threading.Thread(target=svc.watch_brain, name="brain-watch", daemon=True).start()
+    threading.Thread(target=svc._rest_loop, name="rest", daemon=True).start()
     warmcopy.start(svc.quiet_for)
     srv.RequestHandlerClass = make_handler(svc)
     srv.daemon_threads = True

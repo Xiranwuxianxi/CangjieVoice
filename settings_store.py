@@ -84,7 +84,7 @@ _SMART_ACK_DEFAULT: Dict[str, Any] = {
 # None = 沿用服务当前值（prefs.json / 环境变量 / 内置默认）
 _PREFS_DEFAULT: Dict[str, Any] = {
     "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
-    "cursor_preset": None, "cursor_theme": None, "update_mode": None, "download_from": None, "hold_s": None, "learn_me": None,
+    "cursor_preset": None, "cursor_theme": None, "update_mode": None, "download_from": None, "rest_min": None, "hold_s": None, "learn_me": None,
     "ignore_playback": None,   # 不把电脑放的声音当成有人说话（loopback.py）；没设过：Mac 上关着，别的系统开着
     "token_prices": None,      # {型号: [发出去, 收回来, 命中缓存的]}，每一百万 token 多少钱；他自己填的，没填就不算钱
 }
@@ -94,6 +94,7 @@ _PREFS_DEFAULT: Dict[str, Any] = {
 ATTENTION_MODES = ("requests", "everything")
 # 新版本：ask = 下载好提醒（没设过就是它），auto = 没人用时自己换，off = 不自动检查
 UPDATE_MODES = ("ask", "auto", "off")
+REST_MINS = (0, 10, 30, 60)      # 多少分钟没叫它，就自己关掉收音；0 是一直听着
 
 
 def default_settings() -> Dict[str, Any]:
@@ -420,6 +421,10 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
         elif k == "download_from":
             if v not in mirrors.PICKS:
                 raise SettingsError(f"preferences.download_from 只能是 {' / '.join(mirrors.PICKS)}")
+            out[k] = v
+        elif k == "rest_min":
+            if isinstance(v, bool) or v not in REST_MINS:
+                raise SettingsError(f"preferences.rest_min 只能是 {' / '.join(map(str, REST_MINS))}（0 是一直听着）")
             out[k] = v
         elif k == "update_mode":
             v = _as_text(v, "preferences.update_mode", 10).lower()

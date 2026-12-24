@@ -359,7 +359,7 @@ def audible(proc: str, samples: int = 3, gap: float = 0.08, levels=audio_levels)
     if not name:
         return None
     seen = False
-    for k in range(max(1, samples)):
+    for k in range(1 if IS_MACOS and levels is audio_levels else max(1, samples)):      # Mac 上给的是“在不在放”，不是音量高低，问一次就够
         lv = levels()
         if lv is None:
             return None

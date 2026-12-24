@@ -330,6 +330,16 @@
           <div class="row"><input id="pVol" type="range" min="0" max="150" step="5"><span class="val" id="pVolV">100%</span></div>
         </div>
         <div class="field">
+          <span class="lbl">多久没叫它，就自己关掉收音</span>
+          <div class="seg" id="pRest">
+            <button type="button" data-v="0">一直听着</button>
+            <button type="button" data-v="10">10 分钟</button>
+            <button type="button" data-v="30">30 分钟</button>
+            <button type="button" data-v="60">1 小时</button>
+          </div>
+          <div class="hint">随时说“别听了”也会马上关。关了就听不见你说话，要用时点一下圆环。想整个退出，说“把你自己关掉”。</div>
+        </div>
+        <div class="field">
           <span class="lbl">你和它说话时，别的声音</span>
           <div class="seg" id="pDuck">
             <button type="button" data-v="duck">压低</button>
@@ -758,6 +768,17 @@ function setUpdateMode(v) {
 function setDownloadFrom(v) {
   document.querySelectorAll("#dFrom button").forEach((b) => { const on = b.dataset.v === (v || "auto"); b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
 }
+function setRest(v) {
+  document.querySelectorAll("#pRest button").forEach((b) => { const on = b.dataset.v === String(v || 0); b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
+}
+async function chooseRest(v) {
+  const was = (document.querySelector("#pRest .on") || { dataset: { v: "0" } }).dataset.v; setRest(v);
+  try {
+    const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ preferences: { rest_min: Number(v) } }) });
+    if (j.error || j.ok === false) throw new Error(j.error || "未知错误");
+    toast(Number(v) ? "记住了，没叫它就自己关 ✓" : "好，一直听着 ✓", "ok");
+  } catch (e) { setRest(was); toast("保存失败：" + e.message, "bad"); }
+}
 async function chooseDownloadFrom(v) {
   const was = (document.querySelector("#dFrom .on") || { dataset: { v: "auto" } }).dataset.v; setDownloadFrom(v);
   try {
@@ -958,7 +979,7 @@ function render() {
   $("pKeep").value = p.history_keep_days == null ? "" : p.history_keep_days;
   setCursorPreset(p.cursor_preset || "natural");
   setCursorTheme(p.cursor_theme || "cyan");
-  setUpdateMode(p.update_mode || "ask"); setDownloadFrom(p.download_from);
+  setUpdateMode(p.update_mode || "ask"); setDownloadFrom(p.download_from); setRest(p.rest_min);
   $("mLearn").checked = p.learn_me !== false;
   $("pIgnore").checked = p.ignore_playback !== false;
   drawMacSound();
@@ -1606,6 +1627,7 @@ document.querySelectorAll("#pDuck button").forEach((b) => { b.onclick = () => se
 document.querySelectorAll("#pCursor button").forEach((b) => { b.onclick = () => setCursorPreset(b.dataset.v); });
 document.querySelectorAll("#bHold button").forEach((b) => { b.onclick = () => setHold(b.dataset.v); });
 document.querySelectorAll("#uMode button").forEach((b) => { b.onclick = () => chooseUpdateMode(b.dataset.v); });
+document.querySelectorAll("#pRest button").forEach((b) => { b.onclick = () => chooseRest(b.dataset.v); });
 document.querySelectorAll("#dFrom button").forEach((b) => { b.onclick = () => chooseDownloadFrom(b.dataset.v); });
 $("uCheck").onclick = () => askUpdate("check"); $("uGo").onclick = () => askUpdate("install"); pollUpdate();
 document.querySelectorAll("#pCurTheme button").forEach((b) => { b.onclick = () => setCursorTheme(b.dataset.v); });

@@ -546,6 +546,10 @@ class MacOSBackend(DesktopBackend):
         n = native()
         return n.focused_value() if n is not None and n.trusted() else None
 
+    def in_a_box(self) -> bool:
+        n = native()
+        return n is not None and n.trusted() and n.in_a_box()
+
     def drop_last(self, text: str) -> Optional[bool]:
         """收回光标前面刚写的那几个字；这里不能直接改的返回 None（上层一个个退格）。"""
         n = native()

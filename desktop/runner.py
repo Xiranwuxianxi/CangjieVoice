@@ -304,6 +304,7 @@ _N_CN = r"[两俩二三四五六七八九十百几\d]"
 _ON_PURPOSE = re.compile(rf"来回|反复|轮流|轮着|一直|连续|不停|连点|{_N_CN}+\s*[次遍下回]")      # 他自己要来回点的
 # 要好几份（“加五份”，不是“第五个”）：加了一件提示一闪就没，画面跟没加一样，再点是对的
 _SOME = re.compile(rf"(?:加|减|来|要|买|点|按|翻|添|调)[^，。,.第]{{0,8}}{_N_CN}\s*[份个件瓶杯包张只盒斤箱袋颗本双页级格档]|多[点加按来买]|再[点加按来]")
+_OPENS_NAMED = re.compile(r"(?:帮我|给我|请)?(?:打开|点开)(?:一下)?(?!第|这个|那个|它)(.{2,24}?)(?:这个|那个)?(?:文件夹?|图片|文档)?[吧啊呀。.!！]*")
 # 要挑几样：“挑两件”“选三个”。“第三个”不是
 _HOW_MANY = re.compile(r"(?:挑|选|勾|加|拿)[^，。,.第]{0,5}?([两二三四五六七八九2-9])\s*[个件样张本门首双支款]")
 _MANY = "零一二三四五六七八九0123456789"
@@ -657,6 +658,7 @@ class DesktopRunner:
         self.router = InstantRouter() if instant else None
         # 系统媒体会话（desktop.media.MediaControl）：有则让播放/暂停幂等、点开视频后按真实播放状态立即完成
         self.media = None
+        self.web_paused_at = -1e9      # 上次替他把网页里的视频停下来是什么时候
         self.audible = None   # callable(进程名) → 是否真在出声（desktop.media.audible）；只作“在播”的正面证据
         self.media_poll_s = MEDIA_POLL_S
         self.page_wait_s, self.look_wait_s = PAGE_WAIT_S, LOOK_WAIT_S
@@ -1041,7 +1043,9 @@ class DesktopRunner:
         m = None
         if mode.executes and self._desk_fast(text, rep, t0):
             return rep
-        fast, skip_toggle = (None, False) if self.retry and not leaving(text) else self._media_fast(text, rep, mode, t0)
+        fast, skip_toggle = self._web_video(text, rep, mode, t0)
+        if fast is None and not skip_toggle and not (self.retry and not leaving(text)):
+            fast, skip_toggle = self._media_fast(text, rep, mode, t0)
         if self.retry:
             use_instant = False
         if fast is not None:
@@ -1349,6 +1353,60 @@ class DesktopRunner:
         if mine:
             return False, None
         return None, None
+
+    def _moving(self, gap: float = 0.3) -> bool:
+        """最前面那个窗口里的画面在不在动：隔一小会儿看两眼。"""
+        try:
+            a = self.backend.grab()
+            box = self.backend.front_box() or (0, 0, a.shape[1], a.shape[0])
+            time.sleep(gap)
+            b = self.backend.grab()
+        except Exception:  # noqa: BLE001 看不到就当不知道，由调用的人按没动处理
+            return False
+        l, t, r, d = (max(0, int(v)) for v in box)
+        a, b = (x[t:d:6, l:r:6, :3].astype(np.int16) for x in (a, b))
+        return a.shape == b.shape and a.size > 0 and float((np.abs(a - b).max(axis=2) > 10).mean()) > 0.02
+
+    def _web_video(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float):
+        """Mac 上网页里的“播放”“暂停”→ (报告或 None, 是否别再盲按)。空格是切换键：先弄清楚在不在放，最多按一次。
+
+        系统说得出哪个软件在出声：一出声 0.02 秒就知道；停下来却要 7 秒多才改口（WebKit 实测），所以停没停看画面还动不动。
+        以前不知道在不在放，模型看着图反复按空格，按停又按放，13 秒没个结果。"""
+        intent = media_intent(text)
+        if intent not in ("resume", "pause") or leaving(text) or not mode.executes or self.audible is None or getattr(self.backend, "platform", None) is not Platform.MACOS:
+            return None, False
+        title, proc = (self._foreground_fast() or ("", ""))[:2]
+        sound = self.audible(proc) if _is_browser(proc, title) else None
+        if sound is None:      # 不是浏览器，或者这个浏览器从没出过声
+            return None, False
+        stopped_by_me = time.monotonic() - self.web_paused_at < 9.0
+        moving = self._moving()
+        playing = moving if stopped_by_me or not sound else True      # 静了音的也会动；刚停的那几秒，系统还说它在出声
+        done = ("在播了。" if playing and sound else None) if intent == "resume" else None if playing else "已经停了。"
+        if done is None:
+            typing = getattr(self.backend, "in_a_box", None)
+            if typing is not None and typing():      # 光标在输入框里，按空格是打字
+                return None, True
+            ctx = _Ctx(self, rep, ExecutionMode.DRIVE, ScreenFrame(1, 1, platform=Platform.MACOS, window_title=title, process_name=proc), ElementTable(), t0)
+            ctx.handle(ActionCommand(verb="press", keys=("space",), raw="press space", source="instant"))
+            if not rep.results or rep.results[-1].status != "executed":
+                return None, True
+            self.invalidate_frame()
+            until = time.perf_counter() + 1.5
+            while done is None and time.perf_counter() < until:
+                if intent == "pause":
+                    done = None if self._moving(0.2) else "暂停了。"
+                elif self.audible(proc) if not sound else self._moving(0.2):
+                    done = "继续播了。"
+                else:
+                    time.sleep(0.05)
+            self.web_paused_at = time.monotonic() if intent == "pause" and done else -1e9
+        rep.timing["media_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        if done is None:
+            rep.extra["media_hint"] = f"[已经按过一次空格，没看出{'停下来' if intent == 'pause' else '开始放'}。看图：点一次画面里的{'暂停' if intent == 'pause' else '播放'}键就 done，不要再按空格，也不要重复点]"
+            return None, True
+        rep.route, rep.done = "media", done
+        return rep, False
 
     def _media_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float):
         """“播放 / 继续播放 / 暂停”这类不带目标的口令 → (报告或 None, 是否跳过空格快通道)。
@@ -2694,6 +2752,9 @@ class DesktopRunner:
         """屏幕上只有一个地方单独写着这几个字才点。点完没把握的不说做好了，记一笔交给看图的规划器接着做。"""
         name, said, elsewhere = spot.named_button(text), text, False
         bare = spot.bare_label(text) if name is None else None
+        if name is None and bare is None and _is_file_manager(ctx.frame.process_name or "", ctx.frame.window_title or ""):
+            opened = _OPENS_NAMED.fullmatch(_said_now(text).strip())      # “打开四上”：眼前就摆着这个文件，跟只念“四上”一样直接双击
+            bare = spot.bare_label(opened[1]) if opened else None
         if name is None and bare is None or self.aimer.reader is None or ctx.frame.pixels is None:
             return False
         t0 = time.perf_counter()
