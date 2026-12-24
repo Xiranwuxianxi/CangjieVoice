@@ -128,3 +128,11 @@
 ### 29. 第一次用，先做成一件
 不先摆一堆设置：一次只显示一步，准备好了就让他说一句、再做成一件事。
 测试：`test_manners.FirstUse.test_hear_once_then_do_one_thing`
+
+### 30. 派出去的 agent，管得住才派
+不能运行命令，写不出给它的文件夹，不带插件；看见它要运行命令，马上停掉。已有的文件夹先问一句，而且不给它上网。
+测试：`test_agents.Held.test_no_commands_no_plugins` `test_steward.Safe.test_running_a_command_is_stopped` `test_steward.Safe.test_existing_folder_is_asked_first_and_kept_offline`
+
+### 31. 派活说一句，汇报也说一句
+派完马上能接着聊；几个一起干的，都完了才说一次；他指着刚才聊的东西说“这两种”，要把前面的话一起交代过去。没弄成就说为什么。
+测试：`test_steward.Hand.test_two_at_once` `test_steward.Hand.test_what_was_just_said_goes_along` `test_steward.Watch.test_why_it_failed`

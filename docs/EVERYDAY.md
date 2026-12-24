@@ -141,6 +141,23 @@ Reminders are stored in `reminders.json` in the config folder and survive a rest
 
 You need to install Claude Code and log in first, and it uses your own quota. It cannot run commands, so the finished code has not been run, and it tells you so. The code in the folder is sent to Claude. Verified: writing something new and continuing to edit it are Real machine; the rest is Offline.
 
+## Putting other agents to work (the steward)
+
+| You can say | What happens |
+|---|---|
+| “你手下有哪些 agent” (which agents work for you?), “你能不能指挥别的 AI 帮我干活” (can you get other AIs to work for me?) | Lists the agents on this computer that can take work, and those that only have a window and can't |
+| “让 Claude 去查一下最近的显卡行情” (have Claude look up recent graphics card prices) | Hands it over and works in the background, so you can keep talking; reads out a short result when done |
+| “让 Claude 查资料，让 Codex 写一篇介绍” (have Claude do the research and Codex write an introduction) | They work at the same time, and you get one report when both are done |
+| “安排几个 agent，帮我做一份露营攻略” (get a few agents to put together a camping guide) | Splits the work first: independent parts run together, parts that need another's result wait for it |
+| “它们干得怎么样了” (how are they doing?), “让 Claude 停下” (tell Claude to stop), “都停下” (stop them all) | Reports progress or stops them; the floating window also shows who is doing what, and for how long |
+| “再让它加上预算” (have it add a budget), “结果念给我听” (read me the result), “打开看看” (open it) | Continues the same piece of work, reads more of it, or opens it |
+| “让 Claude 看看 autoPost 项目有什么问题” (have Claude look for problems in the autoPost project) | Asks whether this is the right folder, and starts only after you agree |
+
+Work can go to Claude Code, Codex, Gemini CLI and Qwen Code. Install them and sign in first; they use your own quota. At most three work at once, for up to half an hour each. Results are in the “管家派的活” folder on the desktop.
+None of them can run commands, write outside the folder they are given, or send and pay for you. When they look at an existing project they get no web access. The request and the contents of the folder are sent to the company behind that agent.
+Apps that only have a window, such as Doubao and Kimi, can't take background work; it opens them and asks there, as before.
+Verified: Claude Code on a real computer (research, writing, splitting and combining, continuing, being stopped at the boundary). Codex, Gemini CLI and Qwen Code follow their official documentation and have not been tried on a real computer yet.
+
 ## One phrase, one shortcut
 
 None of the phrases below ask a model. The key is pressed as soon as you finish speaking. Verified: Offline (a few have been pressed on a real machine).

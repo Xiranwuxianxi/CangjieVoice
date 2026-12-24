@@ -128,3 +128,11 @@ Tests: `test_manners.Window.test_opens_only_when_the_mouse_rests`
 ### 29. First run: get one thing done
 No wall of settings: one step at a time, then have him say one sentence and get one thing done.
 Tests: `test_manners.FirstUse.test_hear_once_then_do_one_thing`
+
+### 30. Only send out agents that can be held
+No running commands, no writing outside the given folder, no plug-ins; if one tries to run a command, it is stopped at once. An existing folder is confirmed first, and then the agent gets no web access.
+Tests: `test_agents.Held.test_no_commands_no_plugins` `test_steward.Safe.test_running_a_command_is_stopped` `test_steward.Safe.test_existing_folder_is_asked_first_and_kept_offline`
+
+### 31. One sentence to hand out, one to report
+The conversation goes on right after handing out work; several working together report once, when all are done; when the user says “这两种” (these two) about something just discussed, that context goes along. If it failed, say why.
+Tests: `test_steward.Hand.test_two_at_once` `test_steward.Hand.test_what_was_just_said_goes_along` `test_steward.Watch.test_why_it_failed`

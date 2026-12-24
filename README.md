@@ -30,6 +30,7 @@ It is a **standalone desktop app** that stays on your desktop, a bit like Jarvis
 | **Messages** | “给小雨发消息，今晚吃啥” (message Xiaoyu: what's for dinner tonight?), “跟第一个好友说我到了” (tell the first contact I've arrived) |
 | **Word, Excel, PowerPoint** | “标题改成黑体二号” (set the heading to Heiti, size 22 pt), “按总分从高到低排” (sort by total score, high to low), “给每页加上页码” (add page numbers) |
 | **The computer itself** | “把当前窗口最小化” (minimise this window), “声音小一点” (turn it down a bit), “十分钟后提醒我关火” (remind me to turn off the stove in ten minutes) |
+| **Running other agents** | “让 Claude 去查一下显卡行情” (have Claude look up graphics card prices), “安排几个 agent，帮我做一份露营攻略” (get a few agents to put together a camping guide) |
 | **Chat and ideas** | “帮我想个答辩开场白” (help me with an opening line for my thesis defence), “桌面上那份论文写到哪了” (how far along is the paper on my desktop?) |
 
 The full list, and how far each kind has been verified, is in [Everyday actions](docs/EVERYDAY.md).

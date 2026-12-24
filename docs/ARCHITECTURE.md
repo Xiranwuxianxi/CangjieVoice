@@ -575,6 +575,7 @@ Both layers rely on button text and shortcuts. A button that is only an icon is 
 - **Where the mouse stays after a click:** the voice assistant leaves it where it clicked, because some panels (such as notifications and messages on Douyin) show only while the mouse is over the icon. When another agent calls through MCP, the mouse is still returned to its original position. The environment variable `AV_RESTORE_CURSOR` changes this for all cases.
 - **It does not fight you for the mouse:** if you use the keyboard or mouse while it is working, it gives way, waits until you stop, looks at the screen again and carries on. If you keep using the computer, it stops and says so. Pressing Esc twice within 0.6 s triggers an emergency stop.
 - **Writing code in the background**: Claude Code gets only the tools for reading and writing files. It cannot run commands, cannot leave the specified folder, and does not load other MCP servers. Before changing an existing project, it asks whether this is the right folder. A whole drive, the desktop, the user directory and system directories are refused outright.
+- **Handing work to other agents**: the same three lines (no running commands, no writing outside the given folder, none of the user's plug-ins) are held by each agent's own switches (`agents.py`), plus one more check: the moment its output shows a command being run, it is stopped. New work may use the web; when an agent looks at an existing project the web is off, so text hidden in a web page cannot trick it into leaking the contents. With its command tool off, Codex cannot read existing files, so it only gets new work.
 - The content of password fields is not given to the model, and keys in logs are masked.
 
 ---
@@ -689,6 +690,8 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `manners.py` | Manners: say what is about to happen, stop after repeated failures, explain errors in plain words |
 | `reminders.py` | Timed reminders |
 | `coder.py` | Writing code in the background: understanding the request, starting Claude Code, reporting progress and results |
+| `steward.py` | The steward: understanding who should do what, splitting work, queueing, watching progress, reporting once |
+| `agents.py` | For each agent: how to find it, start it, hold it and read its output; add a new one here |
 | `desktop/page.py` | Organizing the text of a whole page locally: items, which number each one is, positions |
 | `desktop/spot.py` | Reading what is written on the button about to be pressed: blocking accidental purchases, clicking directly when a button name is read out, checking for proof of add to cart |
 | `desktop/steps.py` | Writing a completed step as a few words for the floating window |

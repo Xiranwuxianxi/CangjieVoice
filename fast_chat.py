@@ -51,6 +51,7 @@ import manners  # noqa: E402
 import pc  # noqa: E402
 import power  # noqa: E402
 import reminders  # noqa: E402
+import steward  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
 from desktop import everyday  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
@@ -277,6 +278,13 @@ _AGAIN_OK = re.compile(r"翻|滚|滑|下一|上一|下个|上个|再|继续|快�
 _CLEAR_ALONE = re.compile(r"(?:请|麻烦|帮我|给我)*(?:(?:关闭|关掉|关了|刷新)(?:一下)?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)"
                           r"|把?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)(?:给我)?(?:关闭|关掉|关了|关上))(?:吧|了|一下)*")
 _CONTRAST = ("左右", "上下", "大小", "开关", "前后", "一二两三四五六七八九十百零0123456789", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _place(name: str) -> str:
+    """这个名字是装着的软件（app）、有网页（url）还是都没有（空）。"""
+    from desktop import apps
+    got = apps.default_index().resolve(name)
+    return ("url" if got.kind == "url" else "app") if got.known else ""
 
 
 def _neat(text: str) -> str:
@@ -728,6 +736,7 @@ class FastVoiceBrain:
         self.pc = None                                  # 音量、亮度、蓝牙……（pc.py）；只有真实对话才接上
         self.reminders = None                           # 定时提醒；同上
         self.coder = None                               # 后台写代码（coder.py）；同上
+        self.steward = None                             # 给别的 agent 派活（steward.py）；同上
         self._sure_pc: Optional[tuple] = None           # (时刻, 要做的事)：清空回收站这类，等他点头
         self._asked: Optional[tuple] = None             # (时刻, 我问的, 他原来的要求)
         self._dropped: Tuple[float, str] = (-1e9, "")   # 卡在网络上、被下一句顶掉的那句
@@ -1072,14 +1081,37 @@ class FastVoiceBrain:
 
     def _code(self, text: str, say_fn, record_fn, t0: float, force: bool = False) -> Optional[dict]:
         """写代码、问写得怎么样、叫它停：交给后台，马上答一句，接着能聊别的。"""
-        if self.coder is None or self._ask is not None or self._sure is not None or self._sure_pc is not None:
+        return self._backstage([self.coder], "写代码", text, say_fn, record_fn, t0, force)
+
+    def _backstage(self, crews: list, what: str, text: str, say_fn, record_fn, t0: float, force: bool = False) -> Optional[dict]:
+        """后台干的活（写代码、给 agent 派活）：接得住就马上答一句，接不住返回 None。"""
+        if self._ask is not None or self._sure is not None or self._sure_pc is not None:
             return None
-        try:
-            got = self.coder.handle(text, force=force)
-        except Exception as e:  # noqa: BLE001
-            print(f"写代码那边出错：{type(e).__name__}: {str(e)[:120]}", flush=True)
-            got = "写代码那边出了点问题，没弄成。"
-        return None if got is None else self._answered(text, got, say_fn, record_fn, t0)
+        for crew in (c for c in crews if c is not None):
+            try:
+                got = crew.handle(text, force=force)
+            except Exception as e:  # noqa: BLE001
+                print(f"{what}那边出错：{type(e).__name__}: {str(e)[:120]}", flush=True)
+                got = f"{what}那边出了点问题，没弄成。"
+            if got is not None:
+                return self._answered(text, got, say_fn, record_fn, t0)
+        return None
+
+    def _hand_out(self, text: str, say_fn, record_fn, t0: float) -> Optional[dict]:
+        """派活和写代码。两边都在等他点头时，后问的那个先听。"""
+        crews = [self.steward, self.coder]
+        crews.sort(key=lambda c: -(c.waiting[0] if c is not None and c.waiting else -1e9))
+        return self._backstage(crews, "派活", text, say_fn, record_fn, t0)
+
+    def just_said(self) -> str:
+        """刚才聊的几句，给派出去的 agent 当背景。"""
+        return "\n".join(f"用户：{u[:300]}\n助手：{a[:500]}" for u, a in self._recent_dialogue()[-3:] if u and a)
+
+    def consider(self, prompt: str) -> str:
+        """不对着用户说的一次思考：分活用。"""
+        payload = {"model": self.config.model, "stream": True, "max_tokens": 1500, "temperature": 0.2,
+                   "messages": [{"role": "user", "content": prompt}], **self._thinking(False), **(self.config.extra_body or {})}
+        return "".join(self._model(payload))
 
     def _here(self) -> str:
         """最前面的文件夹窗口是哪个。"""
@@ -1088,12 +1120,14 @@ class FastVoiceBrain:
 
     def coding_news(self) -> List[str]:
         """后台写完了要说的话；正在答他的话时先压着，免得抢话。"""
-        if self.coder is None or self.busy:
+        if self.busy:
             return []
-        out = self.coder.due()
-        for line in out:
-            self._dialogue = (self._dialogue + [(self.clock(), "（后台写代码有结果了）", line)])[-DIALOGUE_TURNS * 2:]
-            self._remember("（程序说明：后台写代码有结果了，把结果告诉我）", line)
+        out: List[str] = []
+        for crew, what in ((self.coder, "后台写代码"), (self.steward, "派出去的活")):
+            for line in crew.due() if crew is not None else ():
+                self._dialogue = (self._dialogue + [(self.clock(), f"（{what}有结果了）", line)])[-DIALOGUE_TURNS * 2:]
+                self._remember(f"（程序说明：{what}有结果了，把结果告诉我）", line)
+                out.append(line)
         return out
 
     def _pc_jobs(self, text: str, say_fn, record_fn, t0: float) -> Optional[dict]:
@@ -1518,7 +1552,9 @@ class FastVoiceBrain:
                     got = self._hear_out({**{k: v for k, v in payload.items() if k != "thinking_budget"}, **self._thinking(False)}, full, speak)
             finally:
                 timer.cancel()
-            if got is not None:   # [做]、[写] 或 [静]
+            if got is not None:   # [做]、[写]、[派] 或 [静]
+                if got.startswith("[派]"):
+                    return self._backstage([self.steward], "派活", got[3:] or text, say_fn, record_fn, t0, force=True) or self._answered(text, "现在派不了活。", say_fn, record_fn, t0)
                 if got.startswith("[写]"):
                     return self._code(got[3:] or text, say_fn, record_fn, t0, force=True) or self._answered(text, "这边没接上写代码的工具，写不了。", say_fn, record_fn, t0)
                 if got:
@@ -1555,10 +1591,10 @@ class FastVoiceBrain:
             for clause in splitter.feed(delta):
                 speak(clause)
         if not opened and held.strip():
-            m = re.match(r"\s*[\[［【]\s*(做|写|静)\s*[\]］】]\s*[:：]?\s*(.*)", held, re.S)
+            m = re.match(r"\s*[\[［【]\s*(做|写|派|静)\s*[\]］】]\s*[:：]?\s*(.*)", held, re.S)
             if m:
-                if m.group(1) == "写":
-                    return "[写]" + m.group(2).strip()
+                if m.group(1) in "写派":
+                    return f"[{m.group(1)}]" + m.group(2).strip()
                 return (m.group(2).strip() or "照用户说的做") if m.group(1) == "做" else ""
             full.append(held)
             for clause in splitter.feed(held):
@@ -2028,7 +2064,7 @@ class FastVoiceBrain:
             follow = False
         if not agreed and not messaging and self._stray(user_text):
             return {"reply": "", "instant": True, "silent": True, "first_token_ms": 0.0, "first_clause_ms": 0.0, "total_ms": 0.0, "clauses": []}
-        done = None if agreed or messaging else self._code(user_text, say_fn, record_fn, t0) or self._pc_jobs(user_text, say_fn, record_fn, t0) or self._files(user_text, say_fn, record_fn, t0)
+        done = None if agreed or messaging else self._hand_out(user_text, say_fn, record_fn, t0) or self._pc_jobs(user_text, say_fn, record_fn, t0) or self._files(user_text, say_fn, record_fn, t0)
         if isinstance(done, dict):
             return done
         opened_note = ""
@@ -2468,6 +2504,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     brain._learn_name()      # 把记着的名字取过来
     if cfg.desktop_enabled:
         brain.coder = coder.Coder(find=finder.lookup, here=brain._here)
+        brain.steward = steward.Steward(find=finder.lookup, here=brain._here, think=brain.consider, talked=brain.just_said, helper=brain.coder, place=_place)
     try:  # 接上最近半天聊过的，重启不至于失忆
         for t in [t for t in mem.recent_turns(days=2) if t["reply"] and time.time() - t["ts"] < 12 * 3600][-6:]:
             brain._remember(t["user"], t["reply"])
@@ -2507,6 +2544,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
 
         threading.Thread(target=report, name="steps", daemon=True).start()
         brain.on_step = lambda text, live=False: todo.put(("step", {"text": text, "live": live}))
+        brain.steward.on_change = lambda crew: todo.put(("crew", crew))
+        todo.put(("crew", []))      # 上一个大脑派的活，跟着它一起停了
 
         def holding(what: str, seconds: float) -> None:
             todo.put(("hold", {"text": what, "s": seconds}))
@@ -2591,8 +2630,9 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         brain.learn_when_idle(0.0)
         if words is not None:
             words.stop()
-        if brain.coder is not None:
-            brain.coder.close()
+        for crew in (brain.steward, brain.coder):
+            if crew is not None:
+                crew.close()
         brain.close()
         client.close()
 

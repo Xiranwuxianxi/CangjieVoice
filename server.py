@@ -473,6 +473,7 @@ class VoiceService:
         self.interrupt = threading.Event()
         self.heard_during_say: str | None = None
         self.last_user_end = 0.0
+        self.crew: list = []      # 派出去的 agent 各在干什么
         self.turn_at = time.perf_counter()      # 他这句话说完的时刻，步骤用时从这儿算
         self.last_listen = 0.0
         self.say_text, self.say_end, self.say_start = "", 0.0, 0.0
@@ -694,15 +695,15 @@ class VoiceService:
     def emit(self, type_: str, **kw):
         if type_ == "user":
             self.turn_at = time.perf_counter()
-        if type_ in ("user", "agent", "step", "ptt", "ask_name"):
+        if type_ in ("user", "agent", "step", "ptt", "ask_name", "crew"):
             self.used_at = time.monotonic()
         ev = {"type": type_, "t": time.time(), **kw}
         for q in list(self.subs):
             offer(q, ev)
 
     def quiet_for(self) -> float:
-        """多久没人用了（秒）：没说话、没打字、没在办事。正在听、在想、在说都算有人用。"""
-        if self.user_speaking or self.speaking_agent or self.ptt_buf is not None or self._queue_for_active_mode().qsize():
+        """多久没人用了（秒）：没说话、没打字、没在办事。正在听、在想、在说、派出去的活没干完，都算有人用。"""
+        if self.user_speaking or self.speaking_agent or self.ptt_buf is not None or self.crew or self._queue_for_active_mode().qsize():
             return 0.0
         return time.monotonic() - self.used_at
 
@@ -768,7 +769,7 @@ class VoiceService:
                 "aec": bool(self.aec), "session_id": self.history.session_id,
                 "media_duck": self.ducker.status(),
                 "tts": getattr(self.voice, "engine_name", getattr(self.a, "tts", "")),
-                "volume": round(self.volume, 2), "volume_pct": round(self.volume * 100)}
+                "volume": round(self.volume, 2), "volume_pct": round(self.volume * 100), "crew": self.crew}
 
     def limit(self) -> str:
         """听得见，可是还不能照着做：差在哪。都齐了是空串（“在听”和“会动手”是两回事，得让他看得出来）。"""
@@ -1962,6 +1963,12 @@ class VoiceService:
             text = str(v.get("text") or "").strip()[:24]
             if text:
                 self.emit("step", text=text, live=bool(v.get("live")), s=round(max(0.0, time.perf_counter() - self.turn_at), 1))
+            return {"ok": True}
+        elif action == "crew":      # 派出去的 agent 各在干什么；空的就是都干完了
+            jobs = [j for j in value[:6] if isinstance(j, dict)] if isinstance(value, list) else []
+            now = time.time()
+            self.crew = [{**{k: str(j.get(k) or "")[:24] for k in ("who", "name", "state", "doing")}, "since": now - float(j.get("s") or 0)} for j in jobs]
+            self.emit("crew", jobs=self.crew)
             return {"ok": True}
         elif action == "plan":      # 动手之前：准备做什么、会不会切窗口或改眼前的文档
             v = value if isinstance(value, dict) else {}

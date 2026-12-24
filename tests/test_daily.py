@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import coder  # noqa: E402
+import steward  # noqa: E402
 import fast_chat  # noqa: E402
 import finder  # noqa: E402
 import pc  # noqa: E402
@@ -72,7 +73,9 @@ def outcome(front: str, said: str, tmp: Path):
         brain.reminders = reminders.Reminders(tmp / "r.json")
         brain.reminders.handle = noted(log, "remind", brain.reminders.handle)
         writer = coder.Coder(home=tmp, cli=["x"], popen=mock.Mock(side_effect=OSError("x")), opener=lambda *_: None, find=lambda n: [])
-        brain.coder = mock.Mock(handle=noted(log, "code", writer.handle))
+        brain.coder = mock.Mock(handle=noted(log, "code", writer.handle), waiting=None)
+        boss = steward.Steward(home=Path(tmp), installed=lambda: {"claude": ["x"]}, popen=mock.Mock(side_effect=OSError("x")), opener=lambda *_: None)
+        brain.steward = mock.Mock(handle=noted(log, "crew", boss.handle), waiting=None)
         brain.finder = lambda want, near="", **k: (log.append(f"file:{want.name}"),
                                                    [finder.Hit("E:/x/" + (want.name or "x"), 1.0, 0)] if want.sure or want.folder is not None else [])[1]
         brain.opener = lambda hit: True

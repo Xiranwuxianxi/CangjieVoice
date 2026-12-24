@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -59,8 +60,8 @@ def find_cli() -> List[str]:
             continue
         exe = Path(got).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
         return [str(exe if exe.is_file() else got)]
-    home = Path.home() / ".local" / "bin" / ("claude.exe" if os.name == "nt" else "claude")
-    return [str(home)] if home.is_file() else []
+    import agents
+    return agents.locate(agents.BY_ID["claude"])      # 不在 PATH 里：常见的安装位置再找一遍
 
 
 def clean_env(env: Optional[dict] = None) -> dict:
@@ -69,6 +70,14 @@ def clean_env(env: Optional[dict] = None) -> dict:
     nested = "CLAUDECODE" in env
     keep = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH") + (() if nested else ("CLAUDE_CODE_OAUTH_TOKEN",))
     return {k: v for k, v in env.items() if not (k.startswith("CLAUDE") and k not in keep) and not (nested and k.startswith("ANTHROPIC_"))}
+
+
+def show(path: str) -> None:
+    """用系统默认的程序打开文件或文件夹。"""
+    if os.name == "nt":
+        os.startfile(path)      # type: ignore[attr-defined]
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 
 def desktop_dir() -> Path:
@@ -134,7 +143,7 @@ class Coder:
         self.find, self.here, self.clock, self.popen = find, here, clock, popen
         self._cli = cli
         self.home = home
-        self.opener = opener or (lambda p: os.startfile(p))      # type: ignore[attr-defined]
+        self.opener = opener or show
         self._lock = threading.RLock()
         self.queue: List[Job] = []
         self.now: Optional[Job] = None

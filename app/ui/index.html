@@ -397,11 +397,20 @@ function holding(what, seconds) {
   if (MAC) { peek(seconds * 1000 + LINGER); expand(); }
 }
 function renderSteps() {
-  const c = $("cap"), n = c.textContent.length, long = n > 22;
-  c.className = "cap" + (c.dataset.kind === "wait" ? " wait" : c.dataset.kind === "err" ? " err" : "") + (long ? " long" : "") + (steps.length ? "" : " roomy");
-  $("steps").innerHTML = steps.slice(n > 11 ? -2 : -3).map((s) =>
-    `<li${s.live ? ' class="live"' : ""}><span>${esc(s.text)}${s.live && !s.hint ? "…" : ""}</span><b>${s.s < 600 ? Number(s.s).toFixed(1) + " 秒" : ""}</b></li>`).join("");
+  const c = $("cap"), n = c.textContent.length, long = n > 22, crew = st.crew || [];
+  c.className = "cap" + (c.dataset.kind === "wait" ? " wait" : c.dataset.kind === "err" ? " err" : "") + (long ? " long" : "") + (steps.length || crew.length ? "" : " roomy");
+  const room = n > 11 && steps.length ? 2 : 3;
+  $("steps").innerHTML = (steps.length || !crew.length) ? steps.slice(-room).map((s) =>
+    `<li${s.live ? ' class="live"' : ""}><span>${esc(s.text)}${s.live && !s.hint ? "…" : ""}</span><b>${s.s < 600 ? Number(s.s).toFixed(1) + " 秒" : ""}</b></li>`).join("") : crewRows(crew, room);
 }
+// 派出去的 agent 各在干什么：手上没别的事时显示在这里；放不下的合成一行
+function crewRows(crew, room) {
+  const show = crew.length > room ? room - 1 : room, now = Date.now() / 1000;
+  const took = (s) => s < 60 ? `${Math.max(0, Math.floor(s))} 秒` : `${Math.floor(s / 60)} 分 ${Math.floor(s % 60)} 秒`;
+  return crew.slice(0, show).map((j) => `<li${j.state === "running" ? ' class="live"' : ""}><span title="${esc(j.name)}">${esc(j.who)}　${esc(j.state === "running" ? j.doing || j.name : j.name)}</span><b>${j.state === "running" ? took(now - j.since) : "排着"}</b></li>`).join("")
+    + (crew.length > show ? `<li><span>还有 ${crew.length - show} 份</span><b></b></li>` : "");
+}
+setInterval(() => { if (!steps.length && !coach && (st.crew || []).length) renderSteps(); }, 1000);
 
 // ---------- 历史记录抽屉 + 独立打字开关 ----------
 let hist = { session_id: "", file_md: null, items: [] };
@@ -644,6 +653,7 @@ function connect() {
         if (MAC && e.queued) { working = true; clearTimeout(workTimer); workTimer = setTimeout(() => { working = false; }, 90000); if (e.sure !== false) peek(LINGER); } break;
       case "plan": caption("plan", `准备${e.text}`); if (e.effect) addStep({ text: e.effect, s: 1e9, live: true, hint: true }); if (MAC && (shown || e.effect)) peek(LINGER); break;      // 还没动手：先让他知道要做什么
       case "outcome": outcome(e); break;
+      case "crew": st = { ...st, crew: e.jobs || [] }; if (!coach) renderSteps(); break;
       case "step": addStep(e); if (MAC && (shown || !e.live)) peek(LINGER); break;
       case "hold": holding(e.text, Number(e.s) || 0); break;      // 收不回来的操作：倒数，能停
       case "ignored": if (e.why === "unsure") { thinkingAgent = ""; working = false; } break;
