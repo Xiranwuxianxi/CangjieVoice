@@ -546,6 +546,18 @@ class MacOSBackend(DesktopBackend):
         n = native()
         return n.focused_value() if n is not None and n.trusted() else None
 
+    def videos(self) -> set:
+        """正在放视频的软件，名字小写（macsys.videos）。问不到就当没有。"""
+        try:
+            import macsys
+            return macsys.videos()
+        except Exception:  # noqa: BLE001
+            return set()
+
+    def play_key(self) -> None:
+        import macsys
+        macsys.play_key()
+
     def in_a_box(self) -> bool:
         n = native()
         return n is not None and n.trusted() and n.in_a_box()

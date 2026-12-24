@@ -212,6 +212,43 @@ def _owner(pid: int) -> str:
         return ""
 
 
+_PLAYS = re.compile(r"HTMLMediaElement playback|Playing (?:audio|video)|Video Wake Lock", re.I)
+
+
+def videos() -> set:
+    """正在放视频的软件（名字小写）。放视频时浏览器会请系统别让屏幕睡，一停就撤回：比听声音、看画面都准，不到 1 毫秒。
+    只能证明“在放”；不在里面不等于没放（静音的、藏在后面的标签页可能不请）。"""
+    import objc
+    import psutil
+    io, ref = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit"), ctypes.c_void_p()
+    io.IOPMCopyAssertionsByProcess.argtypes = [ctypes.POINTER(ctypes.c_void_p)]
+    if io.IOPMCopyAssertionsByProcess(ctypes.byref(ref)) or not ref.value:
+        return set()
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    try:
+        pids = [int(p) for p, held in objc.objc_object(c_void_p=ref.value).items() if any(_PLAYS.search(str(h.get("AssertName") or "")) for h in held)]
+    finally:
+        cf.CFRelease(ref)
+    out = set()
+    for pid in pids:
+        try:
+            m = re.match(r".*?/([^/]+)\.app/", psutil.Process(pid).exe())
+        except (psutil.Error, OSError):
+            continue
+        out |= {m[1].lower()} if m else set()
+    return out
+
+
+def play_key() -> None:
+    """按一下键盘上的 播放/暂停 键：系统交给最近在放的那个软件，不用把它切到前面。"""
+    import Quartz
+    from AppKit import NSEvent
+    for state in (0xA, 0xB):
+        e = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(14, (0, 0), state << 8, 0, 0, None, 8, 16 << 16 | state << 8, -1)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, e.CGEvent())
+
+
 def audio_levels() -> Dict[str, Tuple[bool, float]]:
     """{软件名小写: (是否在出声, 1.0 / 0.0)}。浏览器的声音出自辅助进程，算到浏览器头上。"""
     import psutil

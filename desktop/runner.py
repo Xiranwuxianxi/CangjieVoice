@@ -660,6 +660,7 @@ class DesktopRunner:
         self.media = None
         self.web_paused_at = -1e9      # 上次替他把网页里的视频停下来是什么时候
         self.said_stopped_at = -1e9   # 上次说“停了”、其实没亲眼看见它停下来，是什么时候（静音的、一直是一张图的课件）
+        self.web_behind = -1e9       # 上次替他停下后面那个视频（最前面是别的窗口）是什么时候
         self.web_still = False        # 上次停的那个视频，在放的时候画面也不动
         self.audible = None   # callable(进程名) → 是否真在出声（desktop.media.audible）；只作“在播”的正面证据
         self.media_poll_s = MEDIA_POLL_S
@@ -1389,17 +1390,22 @@ class DesktopRunner:
         if intent not in ("resume", "pause") or leaving(text) or not mode.executes or self.audible is None or plat not in (Platform.MACOS, Platform.WINDOWS):
             return None, False
         title, proc = (self._foreground_fast() or ("", ""))[:2]
+        videos = getattr(self.backend, "videos", None) or set
+        seen = lambda: any(str(proc).lower().startswith(v) for v in videos())      # noqa: E731 系统说它正在放视频：一停就没了，最准
+        on, seen_now = videos(), seen()
+        if (on and not seen_now) if intent == "pause" else not on and time.monotonic() - self.web_behind < 1800 and not _is_browser(proc, title):
+            return self._video_behind(intent, videos, rep, t0)
         if plat is Platform.WINDOWS:
             playing, sound = self._page_playing(intent, title, proc) if _is_browser(proc, title) and self.media is not None else None, False
             if playing is None:
                 return None, False
         else:
-            sound = self.audible(proc) if _is_browser(proc, title) else None
+            sound = True if seen_now else self.audible(proc) if _is_browser(proc, title) else None
             if sound is None:      # 不是浏览器，或者这个浏览器从没出过声
                 return None, False
             stopped_by_me = time.monotonic() - self.web_paused_at < 9.0
-            moving = self._moving()
-            playing = moving if stopped_by_me or not sound else True      # 静了音的也会动；刚停的那几秒，系统还说它在出声
+            moving = seen_now or self._moving()
+            playing = moving if seen_now or stopped_by_me or not sound else True      # 静了音的也会动；刚停的那几秒，系统还说它在出声
             if intent == "pause" and not playing and time.monotonic() - self.said_stopped_at < 20.0:      # 说了“已经停了”他还喊停：多半是没看出来（静着音放课件），去看图
                 self.said_stopped_at = -1e9
                 rep.extra["media_hint"] = "[刚才以为视频已经停了，他又说了一遍暂停。看图：还在放（按钮是两条竖线）就点一次暂停；真停着就直接 done，说“看着是停着的”，别按空格]"
@@ -1417,8 +1423,11 @@ class DesktopRunner:
             until = time.perf_counter() + 1.5
             while done is None and time.perf_counter() < until:
                 if intent == "pause":
-                    done = None if self._moving(0.2) else "暂停了。"
-                elif (not sound and self.audible(proc)) or (sound or plat is Platform.WINDOWS) and self._moving(0.2):
+                    if not (seen() if seen_now else self._moving(0.2)):
+                        done = "暂停了。"
+                    elif seen_now:
+                        time.sleep(0.05)
+                elif seen() or (not sound and self.audible(proc)) or (sound or plat is Platform.WINDOWS) and self._moving(0.2):
                     done = "继续播了。"
                 else:
                     time.sleep(0.05)
@@ -1433,6 +1442,20 @@ class DesktopRunner:
             rep.extra["media_hint"] = f"[已经按过一次空格，没看出{'停下来' if intent == 'pause' else '开始放'}。看图：点一次画面里的{'暂停' if intent == 'pause' else '播放'}键就 done，不要再按空格，也不要重复点]"
             return None, True
         rep.route, rep.done = "media", done
+        return rep, False
+
+    def _video_behind(self, intent: str, videos, rep: RunReport, t0: float):
+        """视频在后面放，最前面是别的窗口：按系统的 播放/暂停 键，不用切过去。按完看系统那张清单，真变了才算。"""
+        self.backend.play_key()
+        until = time.perf_counter() + 1.5
+        while (changed := bool(videos()) == (intent == "resume")) is False and time.perf_counter() < until:
+            time.sleep(0.05)
+        rep.timing["media_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        self.web_behind = time.monotonic() if changed and intent == "pause" else -1e9
+        if not changed:
+            rep.extra["media_hint"] = "[已经按过一次系统的播放/暂停键，没起作用。切到放视频的那个窗口，点一次画面里的播放/暂停键]"
+            return None, True
+        rep.route, rep.done = "media", "暂停了。" if intent == "pause" else "继续播了。"
         return rep, False
 
     def _page_playing(self, intent: str, title: str, proc: str) -> Optional[bool]:

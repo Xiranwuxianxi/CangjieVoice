@@ -143,6 +143,27 @@ class WebVideo(unittest.TestCase):
         self.assertEqual((page.presses, len(p.requests)), (0, 1))
         self.assertIn("他又说了一遍暂停", "".join(p.requests[0].history))
 
+    def test_the_system_knows_who_is_playing(self):
+        """系统那张“谁在放视频”的清单最准：静音的课件也看得出来，停没停一问就知道。"""
+        page = Page(True, slide=True, muted=True)
+        page.videos = lambda: {"safari"} if page.playing else set()
+        r, rep, p = play(page, "暂停")
+        self.assertEqual((rep.done, page.playing, page.presses), ("暂停了。", False, 1))
+        self.assertEqual((r.run("暂停").done, r.run("播放").done, page.playing, page.presses, p.requests), ("已经停了。", "继续播了。", True, 2, []))
+
+    def test_a_video_behind_another_window(self):
+        for deaf in (False, True):
+            page, keys = Page(True), []
+            page.window_title, page.process_name = "聊天", "Claude"
+            page.videos = lambda: {"safari"} if page.playing else set()
+            page.play_key = lambda: (keys.append(1), None if deaf else setattr(page, "playing", not page.playing))
+            r, rep, p = play(page, "暂停")
+            self.assertEqual((page.playing, page.presses, len(keys)), (deaf, 0, 1))
+            if deaf:      # 按了没用：不说停了，去画面里点，也不再按
+                self.assertIn("已经按过一次系统的", "".join(p.requests[0].history))
+            else:
+                self.assertEqual((rep.done, r.run("播放").done, page.playing, len(keys), p.requests), ("暂停了。", "继续播了。", True, 2, []))
+
     @unittest.skipUnless(sys.platform == "darwin", "只有 Mac 要问")
     def test_the_helper_that_plays_for_safari_counts_as_safari(self):
         import macsys
