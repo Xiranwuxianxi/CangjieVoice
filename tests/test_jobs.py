@@ -277,7 +277,7 @@ class Guide(unittest.TestCase):
         said = [q for p in parts for q in re.findall("“([^”]+)”", p)]
         self.assertGreater(len(said), 60)
         for q in said:
-            self.assertTrue(pc.parse(q) or calc.answer(q) or calc.Stopwatch().handle(q) or editing.match(q, True) or window_words.parse(q) or window_words.pair(q) or window_words.only_here(q), q)
+            self.assertTrue(pc.parse(q) or calc.answer(q) or calc.Stopwatch().handle(q) or editing.match(q, True) or window_words.parse(q) or window_words.pair(q) or window_words.only_here(q) or window_words.back_again(q), q)
 
 
 class Editing(unittest.TestCase):
@@ -343,6 +343,20 @@ class Windows(unittest.TestCase):
             code = p.read_text(encoding="utf-8")
             for word in ("frontmostApplication()", ".runningApplications()"):
                 self.assertNotIn(word, code, p.name)
+
+    def test_put_them_all_back(self):
+        s = Screen(("记事本", "TextEdit"), ("微信", "WeChat"), ("访达", "Finder"))
+        r = DesktopRunner(s, planner=FakePlanner(['done "MODEL"\n'] * 3), mode="drive", input_guard_ms=0, max_rounds=1, confirm=lambda *_: True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIn("都放回来", r.run("把其他窗口都收起来").done)
+            hid = [w for op, w in s.ops if op == "minimize"]
+            was = s.scene
+            s.scene = lambda: Scene([WindowInfo(w.id, w.hwnd, w.title, w.process, w.process in hid, w.foreground) for w in was().windows])
+            s.ops.clear()
+            self.assertEqual(r.run("都放回来").done, "2 个窗口都放回来了。")
+        self.assertEqual(s.ops, [("go", "Finder"), ("go", "WeChat"), ("go", "TextEdit")])      # 眼前这个还在最前面
+        for said in ("放回来", "把文件放回来", "窗口"):
+            self.assertFalse(window_words.back_again(said), said)
 
     def test_a_window_that_cannot_change_size(self):
         with mock.patch.object(Screen, "window_op", lambda s, w, op: False):

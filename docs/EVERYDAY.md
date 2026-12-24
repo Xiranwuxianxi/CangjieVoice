@@ -61,7 +61,7 @@ Verified: pause, resume, jump and next song were done in Chrome on a real machin
 | “现在开着哪些窗口” (which windows are open) | Reads out their names |
 | “把窗口居中” (center the window), “窗口挪到左上角” (move it to the top left), “窗口调大一点” (a bit bigger), “窗口全屏” (full screen), “窗口移到另一个屏幕” (move it to the other screen) | Places the window directly and checks it |
 | “左右分屏” (split the screen), “把微信放左边文档放右边” (WeChat on the left, the document on the right) | Puts two windows side by side |
-| “把其他窗口都收起来” (minimize the other windows), “退出微信” (quit WeChat) | Leaves only the current one; quits normally, so an app with unsaved work asks by itself |
+| “把其他窗口都收起来” (minimize the other windows), “退出微信” (quit WeChat) | Leaves only the current one (say “都放回来”, put them all back, to undo it); quits normally, so an app with unsaved work asks by itself |
 
 Verified: minimizing, switching and tabs are Real machine. Centering, corners, resizing, side by side and minimizing the others were done on a Cloud machine (Windows and Linux). Full screen and the other screen are Offline.
 On Linux this needs an X11 desktop with `wmctrl` installed. Wayland does not let programs place other windows, so it falls back to looking at the screen.

@@ -613,6 +613,7 @@ class DesktopRunner:
         self._msg_ask: Optional[tuple] = None    # 发消息时问了一句，等他补：(时刻, 还差什么的消息, 候选名字)
         self._msg_last: Optional[tuple] = None   # 刚发的那条：(时刻, 消息, 哪个软件, 他原话里说的是谁)
         self.last_opened: Tuple[float, str] = (-1e9, "")      # 刚打开的是什么：接着说“放到前面来”指的就是它
+        self._stowed: List[int] = []      # 一起收起来的那些窗口：说“都放回来”时全放回来
         self._minimized = 0  # 刚按用户的话收起来的窗口：接着说“恢复窗口”时指的是它
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.can_talk = False  # 语音大脑有对话通道时设为真：规划器遇到该聊的话输出 talk 交回去
@@ -1491,11 +1492,12 @@ class DesktopRunner:
         if not mode.executes:
             return None
         want, two, rest = window_words.parse(text), window_words.pair(text), window_words.only_here(text)
-        sc = self._scene() if want is not None or two is not None or rest else None
+        back = bool(self._stowed) and window_words.back_again(text)
+        sc = self._scene() if want is not None or two is not None or rest or back else None
         if sc is None:
             return None
-        if two is not None or rest:
-            return self._windows_fast(two, sc, rep, mode, t0)
+        if two is not None or rest or back:
+            return self._windows_fast(two, sc, rep, mode, t0, back)
         op, name = want
         if op == "go" and name == window_words.HERE:
             at, name = self.last_opened
@@ -1547,10 +1549,14 @@ class DesktopRunner:
             rep.done = "还没关上，看看它是不是在问保存。"
         return rep
 
-    def _windows_fast(self, two, sc: Scene, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
-        """“左右分屏”“浏览器放左边文档放右边”（two）；“把其他窗口都收起来”（two 为 None）。"""
+    def _windows_fast(self, two, sc: Scene, rep: RunReport, mode: ExecutionMode, t0: float, back: bool = False) -> Optional[RunReport]:
+        """“左右分屏”“浏览器放左边文档放右边”（two）；“把其他窗口都收起来”（two 为 None）；“都放回来”（back）。"""
         shown = [w for w in sc.windows if not w.minimized]
-        if two is None:
+        if back:
+            at = {h: i for i, h in enumerate(self._stowed)}
+            jobs = [("go", w) for w in sorted((w for w in sc.windows if w.minimized and w.hwnd in at), key=lambda w: -at[w.hwnd])]
+            jobs += [("go", w) for w in shown if w.foreground] if jobs else []      # 眼前这个还在最前面
+        elif two is None:
             here = next((w for w in shown if w.foreground), None)
             if here is None:
                 return None
@@ -1576,7 +1582,16 @@ class DesktopRunner:
             ctx.handle(ActionCommand(verb=verb, text=w.ref, label=w.title[:60], raw=f"{verb} {w.ref}", source="tab"))
         ok = sum(r.status == "executed" for r in rep.results)
         rep.timing["window_ms"] = round((time.perf_counter() - t0) * 1000, 1)
-        rep.done = "本来就只有这一个。" if not jobs else f"{ok} 个窗口收起来了，只留了这个。" if two is None and ok == len(jobs) else "一左一右摆好了。" if ok == len(jobs) else f"有 {len(jobs) - ok} 个没动，它不让我挪。"
+        if back:
+            self._stowed = []
+            rep.done = f"{len(jobs) - sum(w.foreground for _, w in jobs)} 个窗口都放回来了。" if jobs and ok == len(jobs) else "有几个没放回来，它不让我动。" if jobs else "没有要放回来的，都开着。"
+            return rep
+        if two is None:
+            self._stowed = [w.hwnd for (_, w), r in zip(jobs, rep.results[-len(jobs):]) if r.status == "executed"] if jobs else self._stowed
+            if ok and ok == len(jobs):
+                rep.done = f"{ok} 个窗口收起来了，只留了这个。要用就说都放回来。"
+                return rep
+        rep.done = "本来就只有这一个。" if not jobs else "一左一右摆好了。" if ok == len(jobs) else f"有 {len(jobs) - ok} 个没动，它不让我挪。"
         return rep
 
     def force_quit(self, name: str) -> str:
