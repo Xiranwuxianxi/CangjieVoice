@@ -2,6 +2,7 @@
 // Windows / macOS / Linux 通用：平台相关部分用 #[cfg(windows)] / #[cfg(unix)] 隔离。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -35,6 +36,39 @@ fn addr() -> SocketAddr {
 
 fn server_up() -> bool {
     TcpStream::connect_timeout(&addr(), Duration::from_millis(300)).is_ok()
+}
+
+/// 那头答不答话。只看端口通不通不够：卡死的程序端口也是通的
+fn answers() -> bool {
+    let Ok(mut s) = TcpStream::connect_timeout(&addr(), Duration::from_secs(3)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut got = [0u8; 16];
+    s.write_all(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").is_ok() && matches!(s.read(&mut got), Ok(n) if n > 0)
+}
+
+/// 守到它退出为止。答过话以后连着半分多钟一声不吭，就是卡死了：结束它，外面会重开
+fn watch(child: &mut std::process::Child) {
+    let (mut alive, mut silent) = (false, 0u32);
+    loop {
+        for _ in 0..10 {
+            match child.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_secs(1)),
+                _ => return,
+            }
+        }
+        if answers() {
+            alive = true;
+            silent = 0;
+        } else if alive {
+            silent += 1;
+            if silent >= 4 && !LEAVING.load(Ordering::SeqCst) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
 }
 
 /// 从 start 开始逐级向上找含 server.py 的目录
@@ -142,7 +176,7 @@ fn keep_server() {
     while !LEAVING.load(Ordering::SeqCst) {
         let began = std::time::Instant::now();
         if let Some(mut child) = spawn_server() {
-            let _ = child.wait();
+            watch(&mut child);
             SPAWNED_PID.store(0, Ordering::SeqCst);
             quick = if began.elapsed() > Duration::from_secs(60) { 0 } else { (quick + 1).min(6) };
         } else {

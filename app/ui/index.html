@@ -663,6 +663,14 @@ async function post(action, value) {
   catch (e) { caption("err", `没生效：${e.message}`); if (MAC) peek(LINGER); expand(); render(); return null; }
 }
 
+// 有人答话、答的却不是我们的服务：口被别的程序占了，重启多少次都没用
+async function whyLost() {
+  const taken = await fetch(API + "/health", { mode: "no-cors", signal: AbortSignal.timeout(4000) }).then(() => true, () => false);
+  if (!lostAt) return;
+  caption("err", taken ? "8765 这个口被别的程序占着，我开不起来。把那个程序关掉，我会自己接上。" : "语音服务没起来，我还在重试。一直这样就重启一下电脑。");
+  if (MAC) peek(12000);
+  expand();
+}
 let lostAt = 0;      // 从什么时候起连不上；-1 = 已经说过了
 function connect() {
   const es = new EventSource(API + "/events");
@@ -705,7 +713,7 @@ function connect() {
   };
   es.onerror = () => { es.close(); st = { ...st, state: "offline", listening: [], speaking: "", pending: 0 }; thinkingAgent = ""; render(); setTimeout(connect, 1500);
     if (!lostAt) lostAt = performance.now();
-    else if (lostAt > 0 && performance.now() - lostAt > 45000) { lostAt = -1; caption("err", "语音服务没起来，我还在重试。一直这样就重启一下电脑。"); if (MAC) peek(12000); expand(); } };
+    else if (lostAt > 0 && performance.now() - lostAt > 45000) { lostAt = -1; whyLost(); } };
 }
 
 // 点圆环：静音 / 取消静音（默认一直在听）；按住拖：挪位置

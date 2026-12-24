@@ -94,6 +94,14 @@ class MainRsTest(unittest.TestCase):
             if "creation_flags(" in line and line.strip() not in win_bodies:
                 self.assertEqual(preceding_attr(self.src, line.strip()), "#[cfg(windows)]", line)
 
+    def test_a_frozen_service_is_replaced_but_a_slow_start_is_not(self):
+        """端口通着也可能是卡死了。没答过话的（还在载入模型）不算；答过又连着不吭声的才结束它。"""
+        watch = rust_fns(self.src, "watch")[None]
+        self.assertIn("else if alive", watch)
+        self.assertRegex(watch, r"silent >= [3-9]")
+        self.assertIn("watch(&mut child)", rust_fns(self.src, "keep_server")[None])
+        self.assertIn("GET /health", rust_fns(self.src, "answers")[None])
+
     def test_find_python_per_platform(self):
         fns = rust_fns(self.src, "find_python")
         self.assertEqual(set(fns), {"windows", "unix"})

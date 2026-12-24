@@ -54,6 +54,7 @@ import json
 import os
 import queue
 import re
+import socketserver
 import sys
 import threading
 import time
@@ -2434,6 +2435,13 @@ def utf8_stdio():
                 pass
 
 
+class LocalServer(ThreadingHTTPServer):
+    def server_bind(self):
+        """标准库在这里会去查“127.0.0.1 叫什么名字”，有的电脑上一查就是几秒；用不着，跳过。"""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8765)
@@ -2459,12 +2467,12 @@ def main():
         faulthandler.enable(f)
     if not (a.wav or a.out):
         if first_run.wait_for_models(a.port, VoiceService._make_settings(a, True),
-                                     lambda store, models: make_handler(Starting(a.port, store, models)), ThreadingHTTPServer):
+                                     lambda store, models: make_handler(Starting(a.port, store, models)), LocalServer):
             if os.name == "posix":      # 有些东西启动时就按“有哪些模型”定下来了：下好以后从头来一遍（还是这个进程号）
                 os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
             elif not any(x.startswith("--tts") for x in sys.argv):
                 a.tts = engine.default_tts()
-    class Server(ThreadingHTTPServer):
+    class Server(LocalServer):
         allow_reuse_address = os.name != "nt"      # Windows 上开着它，两份能占同一个端口
         request_queue_size = 32                    # 载入模型的工夫里来的都先排着
 
