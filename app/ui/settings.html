@@ -1270,7 +1270,10 @@ $("profSave").onclick = () => {
   if (!nav) return;
   const btns = Array.from(nav.querySelectorAll("button[data-target]"));
   const secs = btns.map((b) => document.getElementById(b.dataset.target)).filter(Boolean);
+  let picked = null;      // 点了哪个就亮哪个，直到自己滚动
+  ["wheel", "touchmove", "keydown", "pointerdown"].forEach((e) => window.addEventListener(e, () => { picked = null; }, { passive: true }));
   btns.forEach((b) => b.addEventListener("click", () => {
+    picked = b.dataset.target; spy();
     const s = document.getElementById(b.dataset.target);
     if (s) s.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth", block: "start" });
   }));
@@ -1283,7 +1286,7 @@ $("profSave").onclick = () => {
       if (s.getBoundingClientRect().top + window.scrollY <= y) cur = s;
     }
     if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) cur = secs[secs.length - 1] || cur;
-    btns.forEach((b) => b.classList.toggle("on", !!cur && b.dataset.target === cur.id));
+    btns.forEach((b) => b.classList.toggle("on", b.dataset.target === (picked || (cur && cur.id))));
   }
   window.addEventListener("scroll", () => { if (!tick) { tick = true; requestAnimationFrame(spy); } }, { passive: true });
   window.addEventListener("resize", () => { if (!tick) { tick = true; requestAnimationFrame(spy); } }, { passive: true });
