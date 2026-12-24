@@ -999,8 +999,32 @@ class VoiceService:
     def _hear_computer(self, on: bool) -> None:
         """跟着麦克风开关：收音关了，电脑放的声音也不拿。"""
         if hasattr(self.aec, "listen"):
-            want = self.settings.get("preferences").get("ignore_playback") is not False and flag(os.environ.get("AV_LOOPBACK"), True)
-            self.aec.listen(on and want)      # 设置里和环境变量，关了哪个都算关
+            self.aec.listen(on and self._wants_computer() and flag(os.environ.get("AV_LOOPBACK"), True))      # 设置里和环境变量，关了哪个都算关
+
+    def _wants_computer(self) -> bool:
+        """设置里的开关。没设过：Mac 上算关着（系统要问一次能不能录），别的系统算开着。"""
+        want = self.settings.get("preferences").get("ignore_playback")
+        return sys.platform != "darwin" if want is None else want
+
+    def _ask_mac_sound(self) -> None:
+        """Mac 上用户刚打开这个开关：系统这时候问他一次。答应了马上用上；没答应就跟没开一样。"""
+        import macloop
+        try:
+            macloop.ask()
+        except Exception as e:  # noqa: BLE001 问不成就当没有
+            print(f"没问成能不能录系统声音：{e!r}", flush=True)
+        finally:
+            self.asking_sound = False
+        with self.mic_lock:
+            self._hear_computer(False)
+            self._hear_computer(getattr(self, "mic_stream", None) is not None)
+
+    def _mac_sound(self) -> str:
+        """给设置页看的：Mac 上开了这个开关以后，录不录得到。别的情况是空的。"""
+        if sys.platform != "darwin" or not self._wants_computer():
+            return ""
+        import macloop
+        return "asking" if getattr(self, "asking_sound", False) else macloop.state()
 
     def _only_computer(self, start: int, end: int) -> bool:
         """这一段（ring 里的位置）是不是只有电脑放的声音，没有人在说话。"""
@@ -1364,6 +1388,7 @@ class VoiceService:
             pub["preferences"]["media_duck_level"] = duck.get("level")
         if pub["preferences"].get("history_keep_days") is None and self.housekeeper is not None:
             pub["preferences"]["history_keep_days"] = self.housekeeper.history_keep_days
+        pub["preferences"]["ignore_playback"] = self._wants_computer()
         ep = self.smart_ack.endpoint() or settings_store.resolve_chat_endpoint(
             self.settings, env={}, opencode_cfg=False)
         found = agents.installed()
@@ -1379,12 +1404,13 @@ class VoiceService:
                        "smart_ack": {"ai_available": self.smart_ack.ai_available(),
                                      "last_phrase": self.smart_ack.last_phrase,
                                      "last_source": self.smart_ack.last_source, "stats": dict(self.smart_ack.stats)},
-                       "port": self.port},
+                       "mac_sound": self._mac_sound(), "port": self.port},
         }
 
     def apply_settings(self, patch: dict) -> dict:
         """POST /api/settings：校验落盘后热更新运行状态（拟人承接每次读取最新配置，无需额外处理）。"""
         before = [self.settings.get(k) for k in settings_store.ENDPOINT_SECTIONS]
+        wanted = self._wants_computer()
         self.settings.update(patch)
         if before != [self.settings.get(k) for k in settings_store.ENDPOINT_SECTIONS]:
             self.restart_brain()
@@ -1399,6 +1425,9 @@ class VoiceService:
         if "ignore_playback" in prefs_patch:
             with self.mic_lock:
                 self._hear_computer(getattr(self, "mic_stream", None) is not None)
+            if sys.platform == "darwin" and self._wants_computer() and not wanted and not getattr(self, "asking_sound", False):
+                self.asking_sound = True
+                threading.Thread(target=self._ask_mac_sound, name="ask-mac-sound", daemon=True).start()
         if "history_keep_days" in prefs_patch and prefs.get("history_keep_days") is not None \
                 and self.housekeeper is not None:
             self.housekeeper.history_keep_days = int(prefs["history_keep_days"])

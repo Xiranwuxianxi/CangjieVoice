@@ -220,7 +220,14 @@ People talking in a video must not be taken for you, and you must still be under
 1. **Subtract it.** A linear frequency-domain Kalman filter first removes the video from the microphone, then AEC3 cleans up. AEC3 alone also damages the voice of someone talking over the video.
 2. **Compare each sentence once more.** If its rise and fall is almost the same as what the computer played, and what is left after subtracting still resembles it, it is the video leaking in, and it is dropped.
 
-Windows uses the system's own WASAPI loopback. Linux uses the monitor of the default output (needs `parec` or `pw-record`). macOS is not covered yet, so nothing changes there.
+Windows uses the system's own WASAPI loopback. Linux uses the monitor of the default output (needs `parec` or `pw-record`). macOS 14.2 and later use a Core Audio process tap (`macloop.py`); it is off until the user turns it on in settings. ScreenCaptureKit is not used: other developers report that while it runs, macOS treats the screen as shared and may hide notifications.
+
+On a Mac:
+
+- Only turning the switch on lets the system ask, once, whether system audio may be recorded. A refusal gives no error, only silence, so the answer is read from the system (`TCCAccessPreflight`, which is not a public interface; if it ever disappears, the feature is simply absent).
+- It records only while another program is really playing sound, and stops 10 s after that ends. A purple dot shows in the menu bar meanwhile. It only takes a copy; the sound itself does not change.
+- Recording runs in a small separate process. If the service crashes, that process sees the pipe close and removes the tap and the temporary device, which only it can see.
+- So far it has been tested only against a stand-in for the sound system, not by recording on a real Mac.
 
 - It captures only while listening is on. The sound itself is kept for at most 2 s and is never written to a file, logged or sent anywhere.
 - When the computer is silent, when only the assistant is speaking, or when capture is unavailable, everything is exactly as it was without this layer.
@@ -721,7 +728,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `asr_homophone.py` | Homophone correction |
 | `asr_context.py` | Guessing from context: picks rare words out of the recent conversation, and uses one when a character was unclear and sounds the same |
 | `aec.py` | Echo cancellation wrapper |
-| `loopback.py` | Compares the microphone with what the computer is playing, so a video is not taken for a person |
+| `loopback.py`, `macloop.py` | Compares the microphone with what the computer is playing, so a video is not taken for a person; `macloop.py` captures it on a Mac |
 | `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |
 | `converse.py` | Conversation channel: routing rules, personality and speaking style, preparing reference material, the prompt for organizing memory |

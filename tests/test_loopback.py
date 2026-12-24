@@ -1,7 +1,13 @@
 """拿电脑正在放的声音对照：放视频时只减视频、不减人；拿不到、没在放时跟原来一个点都不差。不碰声卡，不出声。"""
 from __future__ import annotations
 
+import ctypes as ct
+import io
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -14,9 +20,20 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import aec  # noqa: E402
 import loopback  # noqa: E402
+import macloop  # noqa: E402
 import server  # noqa: E402
+from settings_store import SettingsStore  # noqa: E402
 
 SR = 16000
+_blocked = mock.patch.object(macloop, "_child", side_effect=AssertionError("测试里不许真的录系统声音"))
+
+
+def setUpModule():
+    _blocked.start()      # 在用户的 Mac 上跑测试：绝不能建 tap、弹窗
+
+
+def tearDownModule():
+    _blocked.stop()
 
 
 def voice(seed: int, secs: float) -> np.ndarray:
@@ -202,6 +219,175 @@ class CaptureTests(unittest.TestCase):
         self.assertLess(len(e.play), 1600)
 
 
+_HELPER = """import sys, struct, threading, time, os
+threading.Thread(target=lambda: (os.read(0, 1), open(sys.argv[1], "a").write("end "), os._exit(0)), daemon=True).start()
+open(sys.argv[1], "a").write("start ")
+if sys.argv[2] == "broken": os._exit(1)
+while True:
+    raw = struct.pack("<480f", *[float(sys.argv[2])] * 480)
+    sys.stdout.buffer.write(struct.pack("<ddI", time.monotonic(), 48000.0, len(raw)) + raw)
+    sys.stdout.buffer.flush()
+    time.sleep(0.01)
+"""
+
+
+class FakeCoreAudio:
+    """记下叫过什么，不碰真的声音系统。"""
+
+    def __init__(self, fail_first=False):
+        self.did, self.fail, self.proc, self.dicts = [], fail_first, None, []
+
+    def __getattr__(self, name):
+        def call(*a):
+            self.did.append(name)
+            if name in ("AudioHardwareCreateProcessTap", "AudioHardwareCreateAggregateDevice"):
+                a[1]._obj.value = 70 + len(self.did)
+            if name == "AudioDeviceCreateIOProcID":
+                self.proc = a[1]
+            if name == "AudioDeviceStart" and self.fail:
+                self.fail = False
+                return 1852797029
+            return 0
+        return call
+
+
+@unittest.skipUnless(sys.platform == "darwin", "只有 Mac 上有")
+class MacTests(unittest.TestCase):
+    """全用假的：不建 tap，不录声音，不会弹窗。"""
+
+    def setUp(self):
+        self.m, self.dir = macloop, Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.log = self.dir / "log"
+        self.log.touch()
+        self.playing, self.status = False, (0, True)
+        for name, fake in (("others_playing", lambda: self.playing), ("_status", lambda: self.status), ("_mark", lambda: self.dir / "mark")):
+            p = mock.patch.object(macloop, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def helper(self, level="0.1"):
+        p = mock.patch.object(self.m, "_child", lambda: subprocess.Popen([sys.executable, "-c", _HELPER, str(self.log), level], stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def until(self, ok, secs=8.0):
+        end = time.monotonic() + secs
+        while not ok() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(ok())
+
+    def test_records_only_while_something_else_plays(self):
+        self.helper()
+        src, stop, got = self.m.MacSource(), threading.Event(), []
+        src.LOOK, src.REST = 0.05, 0.5
+        t = threading.Thread(target=src.run, args=(lambda x, rate, at: got.append((len(x), rate, at)), stop, lambda: None))
+        t.start()
+        time.sleep(0.4)
+        self.assertEqual(self.log.read_text(), "")      # 没人放：什么都没开
+        self.playing = True
+        self.until(lambda: len(got) > 5)
+        self.assertEqual(got[0][:2], (480, 48000))
+        self.playing = False
+        self.until(lambda: self.log.read_text() == "start end ")
+        self.playing = True
+        self.until(lambda: self.log.read_text() == "start end start ")
+        stop.set()      # 收音关了：马上收
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(self.log.read_text(), "start end start end ")
+
+    def test_no_permission_means_nothing_happens(self):
+        self.playing = True
+        for status, says in (((1, True), "no"), ((2, True), "ask"), ((2, False), "ask"), ((-1, False), "ask")):
+            self.status = status
+            self.assertEqual(self.m.state(), says)
+            with self.assertRaises(OSError):      # 小进程一次都没开（_child 在这个文件里是堵死的）
+                self.m.MacSource().run(None, threading.Event(), self.fail)
+        with mock.patch.object(self.m, "others_playing", side_effect=OSError):
+            self.assertEqual(self.m.state(), "old")
+            self.assertEqual(self.m.ask(), "old")
+
+    def test_a_helper_that_dies_is_reported(self):
+        self.helper("broken")
+        self.playing, src = True, self.m.MacSource()
+        src.LOOK = 0.05
+        with self.assertRaises(OSError):
+            src.run(None, threading.Event(), lambda: None)
+
+    def test_asks_once_and_only_when_not_answered(self):
+        for status in ((0, False), (1, False)):      # 答过了：不再问（_child 是堵死的，开了就会报错）
+            self.status = status
+            self.m.ask()
+        self.helper("0")      # 没给之前只有一片安静
+        self.status = (2, False)
+        threading.Timer(0.5, lambda: setattr(self, "status", (1, False))).start()
+        self.assertEqual(self.m.ask(10), "no")
+        self.assertEqual(self.log.read_text(), "start end ")
+        self.assertFalse((self.dir / "mark").exists())      # 一片安静不能当成录得到
+
+    def test_real_sound_counts_when_the_system_does_not_say(self):
+        self.status = (2, True)
+        self.assertEqual(self.m.state(), "ask")
+        self.helper()
+        self.assertEqual(self.m.ask(10), "yes")
+        self.assertEqual(self.m.state(), "yes")
+        self.status = (2, False)      # 后来录屏也关了：不能再去碰，免得又弹窗
+        self.assertEqual(self.m.state(), "ask")
+
+    def test_copies_everything_and_changes_nothing(self):
+        d = self.m._description()
+        self.assertTrue(d.isPrivate() and d.isMono() and d.isExclusive())
+        self.assertEqual((d.isMuted(), list(d.processes())), (0, []))      # 0 = 照常放出来；一个都不排除
+
+    def record(self, ca, mic=False):
+        """拿假的声音系统走一遍小进程。返回 (写出来的, 建临时设备用的说明)。"""
+        f = self.m._Format(rate=48000.0, kind=0x6C70636D, flags=9, packet=4, frames=1, frame=4, channels=1, bits=32)
+        read = lambda obj, sel, scope="glob": bytes(f) if sel == "tfmt" else b"\1\0\0\0" if sel == "stm#" and mic else b""
+        made = []
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        out = io.BytesIO()
+        raw = np.full(4, 0.5, np.float32)
+
+        def play():
+            self.until(lambda: "AudioDeviceStart" in ca.did and not ca.fail)
+            b = self.m._Buffers(1, self.m._Buffer(1, raw.nbytes, raw.ctypes.data))
+            ca.proc(0, None, ct.byref(b), ct.byref(self.m._Stamp(host=24000000, flags=2)), None, None, None)
+            os.close(w)      # 服务没了
+        with mock.patch.multiple(self.m, _ca=lambda: (ca, None), _read=read, _now=lambda: 5, _name=lambda *a: "speaker-uid",
+                                 _dictionary=lambda stack, d: made.append(d) or ct.c_void_p()):
+            threading.Thread(target=play, daemon=True).start()
+            self.m._hear(out, open(r, "rb", closefd=False))
+        return out.getvalue(), made
+
+    def test_everything_is_removed_in_order(self):
+        ca = FakeCoreAudio()
+        out, made = self.record(ca)
+        (_, rate, raw), = self.m._packets(io.BytesIO(out))
+        self.assertEqual((rate, np.frombuffer(raw, "<f4").tolist()), (48000.0, [0.5] * 4))
+        self.assertEqual(ca.did[-4:], ["AudioDeviceStop", "AudioDeviceDestroyIOProcID", "AudioHardwareDestroyAggregateDevice", "AudioHardwareDestroyProcessTap"])
+        self.assertEqual((made[0]["private"], "subdevices" in made[0]), (1, False))
+
+    def test_needs_the_speaker_on_some_macs_but_never_opens_a_microphone(self):
+        ca = FakeCoreAudio(fail_first=True)
+        _, made = self.record(ca)
+        self.assertEqual([d.get("subdevices") for d in made], [None, [{"uid": "speaker-uid"}]])
+        self.assertEqual(ca.did.count("AudioHardwareCreateAggregateDevice"), ca.did.count("AudioHardwareDestroyAggregateDevice"))
+        ca = FakeCoreAudio(fail_first=True)
+        with self.assertRaises(OSError):
+            self.record(ca, mic=True)
+        self.assertEqual(ca.did[-1], "AudioHardwareDestroyProcessTap")
+
+    def test_only_our_own_leftovers_are_removed(self):
+        gone = mock.Mock()
+        names = {1: "BuiltInSpeaker", 2: self.m.OURS + "999999999", 3: f"{self.m.OURS}{os.getpid()}"}
+        with mock.patch.multiple(self.m, _ca=lambda: (gone, None), _name=lambda dev, sel: names[dev],
+                                 _read=lambda *a: b"".join(i.to_bytes(4, "little") for i in names)):
+            self.m._sweep()
+        self.assertEqual([c.args[0].value for c in gone.AudioHardwareDestroyAggregateDevice.call_args_list], [2])
+
+
 class ServiceTests(unittest.TestCase):
     """接在语音服务里：只有电脑在放的那一句不往下走，别的照旧。"""
 
@@ -231,20 +417,45 @@ class ServiceTests(unittest.TestCase):
 
     def test_follows_the_microphone_and_can_be_turned_off(self):
         s = self.service(False)
+        s.settings.update({"preferences": {"ignore_playback": True}})      # Mac 上没设过算关着
         s._hear_computer(True), s._hear_computer(False)
         with mock.patch.dict(server.os.environ, {"AV_LOOPBACK": "0"}):
             s._hear_computer(True)
         self.assertEqual([c.args[0] for c in s.aec.listen.call_args_list], [True, False, False])
         s.aec.listen.reset_mock()
         s.mic_stream = object()      # 收音开着：设置里一关马上不拿，再打开马上接着拿
+        s.settings_payload = dict
+        s._ask_mac_sound = lambda: None      # Mac 上打开时会去问系统，测试里不问
         s.apply_settings({"preferences": {"ignore_playback": False}})
         s.apply_settings({"preferences": {"ignore_playback": True}})
         self.assertEqual([c.args[0] for c in s.aec.listen.call_args_list], [False, True])
         s.mic_stream = None
         s._hear_computer(False)
-        s.aec = None      # 关了回声消除：什么都不做
+        s.aec, s.settings = None, SettingsStore(persist=False)      # 关了回声消除：什么都不做
         s._hear_computer(True)
         self.assertFalse(s._only_computer(0, 1))
+
+    def test_a_mac_asks_once_when_switched_on(self):
+        s, asked = self.service(False), threading.Event()
+        s.settings_payload, s.mic_stream = dict, object()
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(macloop, "ask", asked.set), mock.patch.object(macloop, "state", lambda: "no"):
+            self.assertEqual((s._wants_computer(), s._mac_sound()), (False, ""))      # 没设过就是关着，什么都不问
+            s._hear_computer(True)
+            s.aec.listen.assert_called_once_with(False)
+            s.apply_settings({"preferences": {"ignore_playback": False}})
+            self.assertFalse(asked.is_set())
+            s.apply_settings({"preferences": {"ignore_playback": True}})
+            self.assertTrue(asked.wait(3))
+            end = time.monotonic() + 3
+            while s.asking_sound and time.monotonic() < end:
+                time.sleep(0.01)
+            asked.clear()
+            s.apply_settings({"preferences": {"ignore_playback": True}})      # 再存一次别的设置：不再问
+            time.sleep(0.1)
+            self.assertEqual((asked.is_set(), s._mac_sound()), (False, "no"))
+        with mock.patch.object(sys, "platform", "win32"):
+            s.settings = SettingsStore(persist=False)
+            self.assertTrue(s._wants_computer())
 
 
 if __name__ == "__main__":

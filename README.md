@@ -202,7 +202,7 @@ Does it keep mishearing a name or a technical term? It learns:
 ## Where your data goes
 
 - **Sound**: recognised on your computer only. It is not uploaded and no recording is kept.
-- **What the computer is playing**: while a video plays, its sound is compared with the microphone, so words in the video are not taken for yours. That sound is never saved or sent. You can turn this off under 「声音和鼠标」 (sound and mouse) on the settings page.
+- **What the computer is playing**: while a video plays, its sound is compared with the microphone, so words in the video are not taken for yours. That sound is never saved or sent. You can turn this off under 「声音和鼠标」 (sound and mouse) on the settings page. On a Mac (macOS 14.2 or later) it is off until you turn it on there; the system then asks once whether system audio may be recorded, and a purple dot shows in the menu bar while it is.
 - **Text and screenshots**: when it has to think or look at the screen, your words, a screenshot taken at that moment and the text read from the screen go to **the model service you configured**, and to nobody else. Anything it can handle locally is not sent.
 - **Chat apps**: “给某某发消息” (message so-and-so) runs locally, and chat content is not sent to the model. If you ask it to “看看妈妈发了什么” (see what Mum sent), it has to look at the screen, so a screenshot is sent.
 - **What it remembers about you**: stored on your computer in `memory.json`. When you talk to it or have it do something, these entries are sent along to the model service you configured.

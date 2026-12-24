@@ -299,6 +299,7 @@
         <div class="field">
           <label class="switch"><input id="pIgnore" type="checkbox"><span class="tr"></span><span>电脑放的声音，不当成有人说话</span></label>
           <div class="hint">放视频时，拿电脑正在放的声音对照一下，视频里的话就不会被当成你说的。这些声音不存、不上传。</div>
+          <div class="hint hidden" id="pIgnoreMac"></div>
         </div>
         <div class="field">
           <span class="lbl">它替你点的时候，小箭头走多快</span>
@@ -849,6 +850,7 @@ function render() {
   setUpdateMode(p.update_mode || "ask");
   $("mLearn").checked = p.learn_me !== false;
   $("pIgnore").checked = p.ignore_playback !== false;
+  drawMacSound();
   setHold(p.hold_s == null ? 3 : p.hold_s);
   $("pPath").textContent = data.config_path || "（仅内存，未落盘）";
   $("pPathHint").textContent = data.load_error || (data.persist ? "升级或重装程序不会丢失这里的配置。" : "当前为测试 / 隔离模式，配置不会写入磁盘。");
@@ -1029,13 +1031,30 @@ setInterval(() => { if (!document.hidden && spent) loadSpent(); }, 15000);
 const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secUp, #secUse, #aTry, #profName, .mp-search")) document.body.classList.add("dirty"); };
 document.addEventListener("input", touched);
 document.addEventListener("click", (e) => { if (e.target.closest(".seg button, .preset, .model-chip, .mp-status button, #cKeyClear, #dKeyClear")) touched(e); });
-$("pDuckMac").classList.toggle("hidden", !/Mac/.test(navigator.platform));
+for (const id of ["pDuckMac", "pIgnoreMac"]) $(id).classList.toggle("hidden", !/Mac/.test(navigator.platform));
 // 这张卡说的是“改完马上生效”，这个开关也得是
 $("mLearn").addEventListener("change", async () => {
   const on = $("mLearn").checked;
   try { const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ preferences: { learn_me: on } }) }); if (j.error || j.ok === false) throw new Error(j.error || "未知错误"); toast("好了，马上生效 ✓", "ok"); }
   catch (e) { $("mLearn").checked = !on; toast("没改成：" + e.message, "bad"); }
 });
+
+// Mac 上打开这个开关时，系统会问一次能不能录系统声音：问之前先说明白，不答应也说清楚
+function drawMacSound() {
+  const st = (data.status && data.status.mac_sound) || "", where = "系统设置 › 隐私与安全性 › 录屏与系统录音";
+  $("pIgnoreMac").textContent = {
+    asking: "Mac 正在问你能不能录系统声音，点“允许”就行。",
+    yes: "已经在用了。别的软件出声时，菜单栏会有个紫点。",
+    no: `你没允许录系统声音，所以现在跟没开一样。想用的话，到 ${where} 里打开 CangjieVoice。`,
+    ask: "还没等到你允许，所以现在跟没开一样。关掉、保存，再打开、保存，Mac 会再问一次。",
+    old: "这个功能要 macOS 14.2 或更新，现在跟没开一样。",
+  }[st] || "打开并保存后，Mac 会问你一次能不能录系统声音。不允许也没关系，就跟没开一样。";
+  clearTimeout(drawMacSound.t);
+  if (st === "asking") drawMacSound.t = setTimeout(async () => {
+    try { const j = await api("/api/settings"); if (j.status) data.status = j.status; } catch (_) { /* 服务没起来时上面已经提示过 */ }
+    drawMacSound();
+  }, 1500);
+}
 
 async function load() {
   try {

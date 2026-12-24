@@ -38,8 +38,8 @@ def _read(obj: int, sel: str, scope: str = "glob") -> bytes:
     return buf.raw[:n.value]
 
 
-def _name(obj: int) -> str:
-    raw = _read(obj, "lnam")
+def _name(obj: int, sel: str = "lnam") -> str:
+    raw = _read(obj, sel)
     if len(raw) != 8:
         return ""
     _, cf = _ca()

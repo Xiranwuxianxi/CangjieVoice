@@ -173,8 +173,8 @@ class _Addr(ctypes.Structure):
     _fields_ = [("selector", ctypes.c_uint32), ("scope", ctypes.c_uint32), ("element", ctypes.c_uint32)]
 
 
-def audio_processes() -> List[Tuple[int, bool]]:
-    """[(进程号, 是不是正在往扬声器送声音)]。要 macOS 14.2 以上。"""
+def audio_processes(playing: bool = False) -> List[Tuple[int, bool]]:
+    """[(进程号, 是不是正在往扬声器送声音)]。要 macOS 14.2 以上。playing：只要正在送的（少问系统一半的话）。"""
     ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
     glob = _fourcc("glob")
 
@@ -192,7 +192,9 @@ def audio_processes() -> List[Tuple[int, bool]]:
     for i in range(0, len(raw), 4):
         obj = int.from_bytes(raw[i:i + 4], "little")
         try:
-            out.append((int.from_bytes(read(obj, "ppid", 4), "little"), read(obj, "piro", 4) != b"\0\0\0\0"))
+            on = read(obj, "piro", 4) != b"\0\0\0\0"
+            if on or not playing:
+                out.append((int.from_bytes(read(obj, "ppid", 4), "little"), on))
         except OSError:
             continue
     return out

@@ -7,7 +7,7 @@
 怎么拿到电脑放的声音：
 - Windows：WASAPI 回录默认播放设备。走系统自带的接口，不用装别的。
 - Linux：默认播放设备的 monitor，用系统里的 parec（PulseAudio / PipeWire 都行）或 pw-record。
-- macOS：还没接，等于没有。
+- macOS：CoreAudio 的 process tap（macloop.py，14.2 以上），设置里打开才用。
 拿不到（没有设备、没有命令、系统不给）就跟没有这个文件一样，只减助手自己的声音。
 
 隐私：只在收音开着时拿；声音本身最多留 2 秒，用过就扔；留得久一点的只有“每个频段多响”（24 秒），还原不成声音。
@@ -160,6 +160,9 @@ def source() -> Optional[Source]:
         return WindowsSource()
     if sys.platform.startswith("linux") and LinuxSource.command():
         return LinuxSource()
+    if sys.platform == "darwin":
+        from macloop import MacSource
+        return MacSource()
     return None
 
 
