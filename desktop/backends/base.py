@@ -11,7 +11,7 @@ import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -74,6 +74,39 @@ def jpeg_encoder_name() -> Optional[str]:
 
 
 _JPEG_ENCODER: Optional[str] = None
+
+
+def rounded(pts, each: int = 12) -> List[Tuple[float, float]]:
+    """过这几个点的圆滑弯线（向心 Catmull-Rom：每个点都经过，不打圈、不冲过头）。"""
+    p = [np.asarray(q, float) for i, q in enumerate(pts) if i == 0 or tuple(q) != tuple(pts[i - 1])]
+    if len(p) < 3:
+        return [tuple(q) for q in p]
+    p = [2 * p[0] - p[1], *p, 2 * p[-1] - p[-2]]
+    out: List[Tuple[float, float]] = [tuple(p[1])]
+    for a, b, c, d in zip(p, p[1:], p[2:], p[3:]):
+        t1 = float(np.hypot(*(b - a))) ** 0.5
+        t2 = t1 + float(np.hypot(*(c - b))) ** 0.5
+        t3 = t2 + float(np.hypot(*(d - c))) ** 0.5
+        for i in range(1, each + 1):
+            t = t1 + (t2 - t1) * i / each
+            u, v, w = a + (b - a) * t / t1, b + (c - b) * (t - t1) / (t2 - t1), c + (d - c) * (t - t2) / (t3 - t2)
+            m, n = u + (v - u) * t / t2, v + (w - v) * (t - t1) / (t3 - t1)
+            out.append(tuple(m + (n - m) * (t - t1) / (t2 - t1)))
+    return out
+
+
+def stroke(cmd, gap: float = 16.0, most: int = 260) -> List[Tuple[float, float]]:
+    """一笔画过去要经过的点（不含起点）：每段按长短匀开，拐点一个不漏。"""
+    pts = list(cmd.path) or [(cmd.x, cmd.y), (cmd.x2, cmd.y2)]
+    if cmd.direction == "curve" and len(pts) > 2:
+        pts = rounded(pts)
+    legs = [(a, b, float(np.hypot(b[0] - a[0], b[1] - a[1]))) for a, b in zip(pts, pts[1:])]
+    gap = max(gap, sum(d for *_, d in legs) / most)
+    out: List[Tuple[float, float]] = []
+    for a, b, d in legs:
+        n = max(3, int(np.ceil(d / gap)))
+        out += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(1, n + 1)]
+    return out
 
 
 def encode_jpeg_rgb(pixels, quality: int = 80) -> Optional[bytes]:

@@ -170,10 +170,12 @@ class ScreenWatch:
         views = [s.view for s in old[-1:]] + [s.view for s in gone[::step]]
         return views + ([shrink(last[1], self.side)] if last is not None else [])
 
-    def longer(self, n: int = 20) -> None:
-        """长活里多留几张：要把上次看完以后发生的事连着给模型看。"""
+    def pace(self, every_s: float, n: int, side: int) -> None:
+        """长活里看多勤、留几张、小图多大：要把上次看完以后发生的事连着给模型看。"""
         with self._lock:
-            self._shots = deque(self._shots, maxlen=n)
+            self.every_s, self.side = every_s, side
+            if n > (self._shots.maxlen or 0):
+                self._shots = deque(self._shots, maxlen=n)
 
     def film(self, at: float, most: int = 6, until: float = float("inf")) -> List[np.ndarray]:
         """at 之后（到 until 为止）画面一路怎么变的，挑几张，按时间排好；没变过就是空的。"""

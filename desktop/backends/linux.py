@@ -34,7 +34,7 @@ import numpy as np
 from .. import apps, sites, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_WINDOWS, Scene, WindowInfo
-from .base import (BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb,  # noqa: F401
+from .base import (stroke, BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb,  # noqa: F401
                    has_modifier, is_sensitive_field, which)  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_LINUX = sys.platform.startswith("linux")
@@ -680,9 +680,9 @@ class LinuxBackend(DesktopBackend):
             return f"xdotool move {cmd.x},{cmd.y}"
         if v == "drag":
             x("mousemove", cmd.x, cmd.y, "mousedown", "1")
-            for t in (0.25, 0.5, 0.75, 1.0):
-                x("mousemove", int(cmd.x + (cmd.x2 - cmd.x) * t), int(cmd.y + (cmd.y2 - cmd.y) * t))
-                time.sleep(0.02)
+            for px, py in stroke(cmd, 24.0, 120) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.25, 0.5, 0.75, 1.0)]:
+                x("mousemove", int(px), int(py))
+                time.sleep(0.008 if cmd.path else 0.02)
             x("mouseup", "1")
             return f"xdotool drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
         if v == "scroll":
@@ -725,7 +725,8 @@ class LinuxBackend(DesktopBackend):
         if v == "drag":
             y("mousemove", "--absolute", "-x", cmd.x, "-y", cmd.y)
             y("click", hex(0x40))
-            y("mousemove", "--absolute", "-x", cmd.x2, "-y", cmd.y2)
+            for px, py in stroke(cmd, 24.0, 120):
+                y("mousemove", "--absolute", "-x", int(px), "-y", int(py))
             y("click", hex(0x80))
             return f"ydotool drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
         if v == "scroll":

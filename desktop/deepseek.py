@@ -123,6 +123,8 @@ class PlanRequest:
     coding: bool = False                # 写代码、改代码：只求对，不赶时间，每一轮都想够了再写
     long: bool = False                  # 长活：一直做到他说的终点（desktop.longjob）
     code: Optional[str] = None          # 要写代码时：代码框里现在的内容（没读到是空串）；None = 不是在写代码
+    pace: str = ""                     # 长活的画面传多密：fast / slow / off（longjob.PACES）
+    lean: bool = False                 # 连着盯画面的后几轮：换成短说明，一次省四千多 token
     clip: List[np.ndarray] = field(default_factory=list)     # 上一步之后屏幕闪过的样子（小图，从旧到新）；模型收视频才发
 
 
@@ -221,7 +223,7 @@ SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前�
 
 坐标系：norm1000——屏幕左上角 0,0，右下角 1000,1000，与截图实际分辨率无关。
 命令（每行一条）：
-  click #N | double #N（元素表里有就用编号） | click X Y "目标上的字"（X Y 是数字，如 click 250 80 "下一集"；右键 click 250 80 right "下一集"） | double X Y "目标上的字" | move X Y | drag X1 Y1 X2 Y2 "拖的那个上的字" "拖到的地方上的字"
+  click #N | double #N（元素表里有就用编号） | click X Y "目标上的字"（X Y 是数字，如 click 250 80 "下一集"；右键 click 250 80 right "下一集"） | double X Y "目标上的字" | move X Y | drag X1 Y1 X2 Y2 "拖的那个上的字" "拖到的地方上的字"（画线：后面接着多写几个 X Y，就是按住一笔画过这些点。直线、斜线只写两头，别在中间加点；折线写上每个拐点；弯线只写两头、每个最高处最低处和它们中间的点，末尾加 curve，程序会画圆滑）
   scroll up|down|left|right [格数] | scroll X Y up|down|left|right [格数]
   click #N ctrl（按住 ctrl 点，多选；shift 是连选） | find "名字" | find "名字" E
   pick #N "选项" | pick X Y "选项"（选下拉框里的一项，X Y 是那个下拉框；程序会点开、滚动着找、点中并核对。如 pick #7 "14:00"）
@@ -417,6 +419,8 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
                    max_side: int = MAX_IMAGE_SIDE, quality: int = JPEG_QUALITY,
                    elements: Optional[ElementTable] = None, annotate: bool = False, clips: bool = False) -> List[dict]:
     nonce = nonce or new_nonce()
+    if req.lean and vision and req.vision is not False:
+        return _lean_messages(req, nonce, image_format, max_side, quality, elements, annotate, clips)
     f = req.frame
     plat = f.platform.value if isinstance(f.platform, Platform) else str(f.platform)
     ctx = [f"平台：{plat}；执行模式：{ExecutionMode.parse(req.mode).value}；第 {req.round} 轮；"
@@ -479,6 +483,10 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
         ctx.append("（截图上已给元素表里的控件画了彩色框，框角的数字就是 #N：目标有框时直接用 click #N / type #N，"
                    "执行时会自动命中控件中心并校验没被遮挡；只有没框的目标才用坐标）")
     text = "\n\n".join(ctx)
+    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": _with_pictures(req, text, img, clips)}]
+
+
+def _with_pictures(req: PlanRequest, text: str, img, clips: bool) -> Union[str, List[dict]]:
     if img:
         mime, data = img
         url = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
@@ -491,10 +499,23 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
             few = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(s).decode("ascii")}} for s in (encode_jpeg_rgb(v, 50) for v in req.clip[-3:]) if s]
             if few:
                 text += "\n\n（前面几张小图是你上次看完以后屏幕上连着发生的，已经过去了；最后那张大的才是现在，坐标只按它来。看过就行，别描述，第一个字就写命令）"
-        content: Union[str, List[dict]] = [{"type": "text", "text": text}, *([film] if film else few), {"type": "image_url", "image_url": {"url": url}}]
-    else:
-        content = text
-    return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": content}]
+        return [{"type": "text", "text": text}, *([film] if film else few), {"type": "image_url", "image_url": {"url": url}}]
+    return text
+
+
+def _lean_messages(req: PlanRequest, nonce: str, image_format: str, max_side: int, quality: int, elements, annotate: bool, clips: bool) -> List[dict]:
+    """连着盯画面时用的短说明：规矩头一轮都讲过了，这里只留做事要的。"""
+    f, ctx = req.frame, []
+    shown = _without_listed_tabs(req.elements, req.scene)
+    if len(shown):
+        ctx.append(fence_untrusted("元素表", "\n".join(shown.to_prompt(f.width, f.height).splitlines()[:60]), nonce))
+    if req.history:
+        ctx.append(fence_untrusted("历史动作与结果", "\n".join(req.history[-10:]), nonce))
+    ctx.append("用户指令（可信，来自用户本人）：" + req.task.strip())
+    if elements is not None:
+        elements = _without_listed_tabs(elements, req.scene)
+    img = frame_image(f, max_side, image_format, quality, elements, annotate)
+    return [{"role": "system", "content": longjob.LEAN}, {"role": "user", "content": _with_pictures(req, "\n\n".join(ctx), img, clips)}]
 
 
 # ---------------------------------------------------------------- 配置
@@ -997,7 +1018,7 @@ class DeepSeekFlashPlanner:
         timing = PlanTiming(model=self.config.model, kind="screen" if self.config.vision and req.vision is not False else "words")
         self.last_payload = payload
         if hasattr(self.transport, "eager"):
-            self.transport.eager = bool(req.long)
+            self.transport.eager = req.pace == "fast"
         return PlanStream(self._run(payload, timing), timing)
 
     def point(self, pixels: np.ndarray, name: str) -> Optional[Tuple[float, float]]:

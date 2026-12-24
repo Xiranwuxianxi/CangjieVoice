@@ -4,7 +4,7 @@
 
   click X Y [left|right|middle]   click #N      click（原地）；click / double 末尾可带目标上的字 "…"
   double X Y                      double #N     double（原地）
-  move X Y                        drag X1 Y1 X2 Y2 ["拖的那个" "拖到哪"]
+  move X Y                        drag X1 Y1 X2 Y2 ["拖的那个" "拖到哪"]（后面再多写几个 X Y：按住一笔画过这些点；末尾写 curve 就画成圆滑的弯线）
   scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]
   type "文本"                     type #N "文本"（先聚焦 #N 再输入）
   code "整份代码"                  code X Y "整份代码"（把代码框里的内容整份换掉，并读回来核对，见 desktop.codebox）
@@ -73,6 +73,7 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
         return " ".join(x for x in (verb, first("x1", "x"), first("y1", "y"), first("x2"), first("y2")) if x)
     return " ".join(x for x in (verb, eid or xy, "" if eid else p.get("button", "")) if x)
 MAX_SCROLL = 50
+MAX_STROKE = 60          # 一笔最多几个点
 
 # 千问一类的模型会写成另一种工具调用：<tool_call> <function=open> <parameter=url> … </parameter> </function> </tool_call>，或者里面放一段 JSON
 _CALL_OPEN = re.compile(r"<\s*(?:tool_call|function\s*=)", re.I)
@@ -332,10 +333,11 @@ class LineParser:
             return mk(verb=verb, x=x, y=y, button=button, label=label, keys=held)
 
         if verb == "drag":
-            a = _nums(toks, 4, line)
-            x, y = self._pt(a[0], a[1])
-            x2, y2 = self._pt(a[2], a[3])
-            return mk(verb="drag", x=x, y=y, x2=x2, y2=y2, label=label, text=onto or None)
+            bent = toks.pop().lower() if len(toks) > 4 and toks[-1].lower() == "curve" else None
+            n = len(toks) if 4 < len(toks) <= 2 * MAX_STROKE and len(toks) % 2 == 0 else 4
+            a = _nums(toks, n, line)
+            pts = tuple(self._pt(a[i], a[i + 1]) for i in range(0, n, 2))
+            return mk(verb="drag", x=pts[0][0], y=pts[0][1], x2=pts[-1][0], y2=pts[-1][1], path=pts if n > 4 else (), direction=bent, label=label, text=onto or None)
 
         if verb == "scroll":
             pt = None
@@ -447,6 +449,11 @@ class LineParser:
 
         if verb == "talk":      # 后面写的话不念，只用来看它是不是光说打算、没动手
             return mk(verb=verb, text=_unquote(rest) if rest.startswith('"') else rest)
+        if verb == "watch":      # 接下来画面要传多密：fast 连着传，slow 隔一会儿传几张，off 只看截图
+            how = rest.strip('" ').lower()
+            if how not in ("fast", "slow", "off"):
+                raise DSLError(f"watch 后面要写 fast、slow 或 off：{line!r}")
+            return mk(verb="watch", text=how)
         if verb == "look":
             return mk(verb=verb)
 

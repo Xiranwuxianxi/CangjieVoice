@@ -30,7 +30,7 @@ import numpy as np
 from .. import apps, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo, tab_title
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb, is_sensitive_field, which  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb, is_sensitive_field, which, stroke  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_MACOS = sys.platform == "darwin"
 EVENT_MARK = 0x43414E47      # 自己发的键鼠事件都盖这个戳
@@ -879,9 +879,9 @@ class MacOSBackend(DesktopBackend):
             self._mouse_event(EV_MOVED, cmd.x, cmd.y)
             self._mouse_event(EV_LEFT_DOWN, cmd.x, cmd.y)
             time.sleep(0.12)      # 访达等软件要按住一小会儿才认成拖动
-            for i in range(1, 13):
-                self._mouse_event(EV_LEFT_DRAGGED, cmd.x + (cmd.x2 - cmd.x) * i / 12, cmd.y + (cmd.y2 - cmd.y) * i / 12)
-                time.sleep(0.012)
+            for x, y in stroke(cmd) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * i / 12, cmd.y + (cmd.y2 - cmd.y) * i / 12) for i in range(1, 13)]:
+                self._mouse_event(EV_LEFT_DRAGGED, x, y)
+                time.sleep(0.008 if cmd.path else 0.012)
             time.sleep(0.1)
             self._mouse_event(EV_LEFT_UP, cmd.x2, cmd.y2)
             return f"Quartz drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"

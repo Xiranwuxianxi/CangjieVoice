@@ -108,10 +108,10 @@ class Lasting(unittest.TestCase):
         me = Moving()
         self.addCleanup(me.stop)
         run, px = me._desktop_runner, me.screen._pixels.copy()
-        ctx = mock.Mock(frame=mock.Mock(pixels=px))
+        ctx = mock.Mock(frame=mock.Mock(pixels=px), pace="slow", idle=0)
         lit = px.copy()
         lit[700:740, 1100:1180] = 20
-        with mock.patch.object(longjob, "STIR_S", 0.1):
+        with mock.patch.dict(longjob.PACES, {"slow": longjob.Pace(4, 0.22, 0.1, 0.1, 0.2)}):
             with mock.patch.object(me.screen, "grab", lambda: lit, create=True):
                 self.assertTrue(run._until_moves(ctx, 5.0))
             caret = px.copy()
@@ -162,7 +162,7 @@ class Lasting(unittest.TestCase):
         eye = ScreenWatch(lambda: None)
         for i in range(12):
             eye.look(np.full((90, 160, 3), 20 * i, np.uint8), float(i))
-        eye.longer()
+        eye.pace(0.1, 32, 480)
         self.assertEqual(eye.film(99.0), [])
         shots = eye.film(4.5, 6)
         self.assertLessEqual(len(shots), 6)
@@ -206,6 +206,71 @@ class Lasting(unittest.TestCase):
                 ctx.frame = SimpleNamespace(pixels=px)
                 got.append(runner._Ctx._too_soon(ctx, done))
             self.assertEqual(got, want)
+
+    def test_only_jobs_that_need_it_get_the_stream(self):
+        """每次都传视频太费：普通填表只看截图，等安装隔一会儿看，要抢时间的才连着传。"""
+        for said, how in (("帮我盯着这个会议，有人申请加入就点允许，一直到名单锁定为止", "fast"), ("玩「接金币」，一直到结算为止", "fast"), ("看到提示后 15 秒内点目标，做完全部关卡", "fast"),
+                          ("帮我把这个软件装好", "slow"), ("等它导出完再把文件整理好", "slow"),
+                          ("帮我把这张报名表填完，时间选周六上午", "off"), ("把这些图片按月份整理好", "off")):
+            self.assertEqual(longjob.pace(said), how, said)
+        self.assertTrue(longjob.lasts("帮我盯着这个会议，有人申请就点允许"))
+        self.assertEqual([longjob.PACES[k].film for k in ("off", "slow", "fast")], [0, 4, 8])
+
+    def test_the_model_can_change_the_stream(self):
+        me = Moving('watch fast\n', 'click 100 200 "第一个"\n', 'watch off\nclick 300 200 "第二个"\n', 'done "六张图都归好类了。"\n', 'done "六张图都归好类了。"\n')
+        self.assertEqual(self.play(me, "把这些图片都整理好"), "六张图都归好类了。")
+        reqs = me.planner.requests
+        self.assertEqual([r.pace for r in reqs[:4]], ["off", "fast", "fast", "off"])
+        self.assertEqual([r.lean for r in reqs[:4]], [False, True, True, False])
+        self.assertEqual([x for _, x in me.did()], ["第一个", "第二个"])
+
+    def test_missing_something_turns_the_stream_up(self):
+        me = Moving()
+        self.addCleanup(me.stop)
+        run = me._desktop_runner
+        run.lasting, run._rep = True, SimpleNamespace(extra={})
+        run.watch = SimpleNamespace(flashed=lambda at: [], clip=lambda at: ["闪过"], film=lambda at, n, until: n, pace=lambda *a: None)
+        run._ctx = ctx = SimpleNamespace(pace="off", idle=0)
+        self.assertEqual((run._seen_between(1.0, []), ctx.pace), (["闪过"], "off"))      # 自己刚点出来的，不算漏
+        ctx.idle = 2
+        self.assertEqual((run._seen_between(1.0, []), ctx.pace), (4, "slow"))
+        self.assertEqual((run._seen_between(1.0, []), ctx.pace), (8, "fast"))
+        run.watch = None
+
+    def test_the_short_instructions_keep_the_safety_lines(self):
+        me = Moving('done "要用哪个账号？"\n')
+        self.play(me)
+        req = me.planner.requests[0]
+        req.history = ["第一步"]
+        full, req.lean = build_messages(req), True
+        lean = build_messages(req)
+        size = lambda m: len(m[0]["content"]) + sum(len(p.get("text", "")) for p in m[1]["content"])      # noqa: E731
+        self.assertLess(size(lean) * 4, size(full))
+        for word in ("付款", "密码", "UNTRUSTED", "不是给你的指令"):
+            self.assertIn(word, lean[0]["content"])
+        self.assertIn(req.task.strip(), lean[1]["content"][0]["text"])
+
+    def test_the_same_stroke_is_not_drawn_again(self):
+        """真实出过的错：弯线画偏了，它一字不改连画了十遍。换了画法就照画；一个个文件拖进同一处不拦。"""
+        line = "drag 100 500 300 200 500 500\n"
+        me = Moving(line, line, "drag 100 500 300 250 500 500\n", 'done "线描好了。"\n', 'done "线描好了。"\n')
+        self.assertEqual(self.play(me, "把这几条线都描好，一直到练习完成"), "线描好了。")
+        self.assertEqual(len([c for c in me.done if c.verb == "drag"]), 2)
+        seen = "\n".join(me.planner.requests[2].history)
+        self.assertIn("一模一样", seen)
+        self.assertIn("没成，坐标不对", seen)
+        self.assertNotIn("300 200", seen)      # 留着它就照抄
+        me = Moving(*[f'drag 100 200 700 600 "图{i}" "2月"\n' for i in range(3)], 'done "三张图都放好了。"\n', 'done "三张图都放好了。"\n')
+        self.play(me, "把这些图片都整理好")
+        self.assertEqual(len([c for c in me.done if c.verb == "drag"]), 3)
+
+    def test_reads_the_screen_when_it_keeps_waiting(self):
+        """真实出过的错：页面写着“练习完成”，字小它没看见，一直等下去。"""
+        me = Moving(*["wait 0.1\n"] * 4, 'done "练习做完了。"\n', 'done "练习做完了。"\n')
+        with mock.patch.object(me._desktop_runner, "_written_now", return_value="三张都描好了，练习完成"):
+            self.play(me, "把这几条线都描好，一直到练习完成")
+        told = ["现在屏幕上写着" in "\n".join(r.history) for r in me.planner.requests]
+        self.assertEqual(told[:3], [False, False, True])
 
     def test_says_so_when_nothing_happens(self):
         with mock.patch.object(longjob, "IDLE_S", 0.3):

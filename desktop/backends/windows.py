@@ -34,7 +34,7 @@ from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from . import winapps
 from .winclip import WinClipboard
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier  # noqa: F401
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier, stroke  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
 from .uia import drop_occluded, occlusion_suspects, visible_point  # noqa: F401
 
@@ -1374,10 +1374,10 @@ class WindowsBackend(DesktopBackend):
             self._send([self._mouse(down)])
             time.sleep(0.08)      # 太快的拖动，文件管理器和网页都不认：按住一下、慢慢走、到了停一下再松
             w, h = self.screen_size()
-            for t in (0.03, 0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1.0):
-                ax, ay = absolute_coords(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t, w, h)
+            for px, py in stroke(cmd) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.03, 0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1.0)]:
+                ax, ay = absolute_coords(px, py, w, h)
                 self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)])
-                time.sleep(0.03)
+                time.sleep(0.008 if cmd.path else 0.03)
             time.sleep(0.12)
             self._send([self._mouse(up)])
             return f"SendInput drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"

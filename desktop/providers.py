@@ -517,6 +517,9 @@ def action_to_dsl(a: Any, space: str = "norm1000") -> List[str]:
     if act == "drag":
         start = _point(a, space, arr_keys=("start_coordinate", "from", "start"))
         end = _point(a, space, "x2", "y2", ("end_coordinate", "to", "end", "coordinate"))
+        path = a.get("path") or a.get("points")
+        if isinstance(path, list) and len(path) > 2 and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in path):
+            return ["drag " + " ".join(f"{p[0]} {p[1]}" for p in path)]
         if start and end and not start.startswith("#") and len(start.split()) == 2:
             return [f"drag {start} {end}"]
         return []
