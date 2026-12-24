@@ -483,7 +483,7 @@ def list_open_folders(
     """列出当前屏幕已打开的文件管理器窗口路径与选中项（Win / macOS / Linux 通用）。
 
     Windows：ctypes 枚举顶层窗口拿真实 Z 序 → 可见 Arke 窗口按标题 + settings.json 会话补齐完整路径与标签（app=arke）；
-    只有存在 Explorer 窗口（CabinetWClass）时才跑 Shell.Application 查询（app=explorer），只用 Arke 时 <50ms。
+    只有存在 Explorer 窗口（CabinetWClass）时才去问它（app=explorer）：直接问，几毫秒；问不出来才开 PowerShell。
     窗口枚举不可用（如注入了 runner 的离线测试）时退回原来的 Explorer 查询。"""
     plat = (platform_name or sys.platform).lower()
 
@@ -508,9 +508,14 @@ def list_open_folders(
             settings = arke_settings if arke_settings is not None else load_arke_settings()
             arke = arke_open_folders(windows, settings)
         need_shell = (not windows) or any(is_explorer_window(w) for w in windows)
-        explorer_wins = parse_windows_explorer_json(
-            _run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _WIN_OPEN_EXPLORER_PS])
-        ) if need_shell else []
+        explorer_wins = None
+        if need_shell and runner is None:
+            from .backends import winshell
+            explorer_wins = winshell.folders()
+        if need_shell and explorer_wins is None:
+            explorer_wins = parse_windows_explorer_json(
+                _run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _WIN_OPEN_EXPLORER_PS]))
+        explorer_wins = explorer_wins or []
         return merge_open_folders(arke, explorer_wins, windows)
     if plat == "darwin":
         if runner is None:      # 直接看窗口：几十毫秒，也不用另要“控制访达”的权限（没给时脚本会一直卡着）

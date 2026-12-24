@@ -112,11 +112,6 @@ def shot() -> Path:
 
 # ---------------------------------------------------------------- 眼前的文件夹窗口：在哪、选中了什么
 
-_WIN_SEL = r"""$sig='[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();'
-$h=(Add-Type -MemberDefinition $sig -Name F -Namespace W -PassThru)::GetForegroundWindow().ToInt64()
-foreach($w in (New-Object -ComObject Shell.Application).Windows()){if($w.HWND -eq $h){$w.Document.Folder.Self.Path;foreach($i in $w.Document.SelectedItems()){$i.Path};break}}"""
-
-
 def front() -> Tuple[Optional[Path], List[Path]]:
     """(最前面的文件夹窗口在哪, 选中的)；最前面不是文件夹窗口就是 (None, [])。"""
     if MAC:
@@ -132,8 +127,9 @@ def front() -> Tuple[Optional[Path], List[Path]]:
         rows = macsys.script('tell application "Finder"\nset o to POSIX path of (insertion location as alias)\nrepeat with f in (get selection)\n'
                              'set o to o & linefeed & POSIX path of (f as alias)\nend repeat\nreturn o\nend tell', timeout=3.0).split("\n")
     elif WIN:
-        import pc
-        rows = pc._ps(_WIN_SEL).splitlines()
+        from desktop.backends import winshell
+        got = winshell.front()
+        rows = [got["path"], *got["selected"]] if got else []
     else:
         return None, []
     rows = [r.rstrip("/\\") if len(r) > 3 else r for r in (x.strip() for x in rows) if r]

@@ -179,7 +179,7 @@ class Screen(FakeBackend):
         return None
 
     def quit_app(self, names):      # 没窗口的软件：装了就是没开着，没装的不认得（跟 macOS 那边一样）
-        return "off" if self.plat == "mac" and any(e in names for e, _ in index(self.plat)._entries) else ""
+        return "off" if self.plat in ("mac", "win") and any(e in names for e, _ in index(self.plat)._entries) else ""
 
     def do_open(self, name):
         app = index(self.plat).resolve(name)

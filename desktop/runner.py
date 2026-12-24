@@ -43,7 +43,7 @@ from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
 from .deepseek import PlannerError, PlanRequest
 from .dsl import LineParser, StreamGuard
 from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
-from .instant import InstantRouter, _is_browser, _is_file_manager
+from .instant import _VIDEO, InstantRouter, _is_browser, _is_file_manager
 from .aim import Aimer
 from .dropdown import Dropdown
 from . import spot
@@ -937,6 +937,9 @@ class DesktopRunner:
         rep.rounds = 1
         rep.timing["route_ms"] = round(m.elapsed_ms, 3)
         rep.timing["instant"] = m.label
+        if m.label == "show-desktop" and ctx.mode.executes and self.backend.at_desktop():      # 这个快捷键按第二次会把窗口又翻回来
+            rep.done = "已经在桌面了。"
+            return rep
         parser = None
         try:
             if cmds is None:
@@ -1047,6 +1050,10 @@ class DesktopRunner:
         if fast is None and not skip_toggle and not (self.retry and not leaving(text)):
             fast, skip_toggle = self._media_fast(text, rep, mode, t0)
         if self.retry:
+            if mode.executes and self.router is not None and self.backend.at_desktop() \
+                    and getattr(self.router.route(_said_now(text), Platform.parse(self.backend.platform), "", ""), "label", "") == "show-desktop":
+                rep.route, rep.done = "instant", "已经在桌面了。"      # 又说一遍也不用再试别的办法：桌面就在眼前
+                return rep
             use_instant = False
         if fast is not None:
             return fast
@@ -1186,6 +1193,9 @@ class DesktopRunner:
             rep.done = "这台电脑没有摊开所有窗口的快捷键。"
             return True
         if op in ("overview", "windows"):
+            if op == "windows" and self.backend.at_desktop():
+                rep.done = "已经在桌面了。"
+                return True
             keys = {"overview": "ctrl+up" if mac else "win+tab", "windows": "ctrl+down" if mac else "win+d"}[op]
             if self._press_now("press", keys=tuple(keys.split("+"))):
                 rep.done = "开着的都在这儿。" if op == "overview" or mac else "回到桌面了。"
@@ -1368,26 +1378,32 @@ class DesktopRunner:
         return a.shape == b.shape and a.size > 0 and float((np.abs(a - b).max(axis=2) > 10).mean()) > 0.02
 
     def _web_video(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float):
-        """Mac 上网页里的“播放”“暂停”→ (报告或 None, 是否别再盲按)。空格是切换键：先弄清楚在不在放，最多按一次。
+        """网页里的“播放”“暂停”（Mac；Windows 上系统不知道的静音视频）→ (报告或 None, 是否别再盲按)。空格是切换键：先弄清楚在不在放，最多按一次。
 
         系统说得出哪个软件在出声：一出声 0.02 秒就知道；停下来却要 7 秒多才改口（WebKit 实测），所以停没停看画面还动不动。
         以前不知道在不在放，模型看着图反复按空格，按停又按放，13 秒没个结果。"""
         intent = media_intent(text)
-        if intent not in ("resume", "pause") or leaving(text) or not mode.executes or self.audible is None or getattr(self.backend, "platform", None) is not Platform.MACOS:
+        plat = getattr(self.backend, "platform", None)
+        if intent not in ("resume", "pause") or leaving(text) or not mode.executes or self.audible is None or plat not in (Platform.MACOS, Platform.WINDOWS):
             return None, False
         title, proc = (self._foreground_fast() or ("", ""))[:2]
-        sound = self.audible(proc) if _is_browser(proc, title) else None
-        if sound is None:      # 不是浏览器，或者这个浏览器从没出过声
-            return None, False
-        stopped_by_me = time.monotonic() - self.web_paused_at < 9.0
-        moving = self._moving()
-        playing = moving if stopped_by_me or not sound else True      # 静了音的也会动；刚停的那几秒，系统还说它在出声
-        done = ("在播了。" if playing and sound else None) if intent == "resume" else None if playing else "已经停了。"
+        if plat is Platform.WINDOWS:
+            playing, sound = self._page_playing(intent, title, proc) if _is_browser(proc, title) and self.media is not None else None, False
+            if playing is None:
+                return None, False
+        else:
+            sound = self.audible(proc) if _is_browser(proc, title) else None
+            if sound is None:      # 不是浏览器，或者这个浏览器从没出过声
+                return None, False
+            stopped_by_me = time.monotonic() - self.web_paused_at < 9.0
+            moving = self._moving()
+            playing = moving if stopped_by_me or not sound else True      # 静了音的也会动；刚停的那几秒，系统还说它在出声
+        done = ("在播了。" if playing and (sound or plat is Platform.WINDOWS) else None) if intent == "resume" else None if playing else "已经停了。"
         if done is None:
             typing = getattr(self.backend, "in_a_box", None)
             if typing is not None and typing():      # 光标在输入框里，按空格是打字
                 return None, True
-            ctx = _Ctx(self, rep, ExecutionMode.DRIVE, ScreenFrame(1, 1, platform=Platform.MACOS, window_title=title, process_name=proc), ElementTable(), t0)
+            ctx = _Ctx(self, rep, ExecutionMode.DRIVE, ScreenFrame(1, 1, platform=plat, window_title=title, process_name=proc), ElementTable(), t0)
             ctx.handle(ActionCommand(verb="press", keys=("space",), raw="press space", source="instant"))
             if not rep.results or rep.results[-1].status != "executed":
                 return None, True
@@ -1396,7 +1412,7 @@ class DesktopRunner:
             while done is None and time.perf_counter() < until:
                 if intent == "pause":
                     done = None if self._moving(0.2) else "暂停了。"
-                elif self.audible(proc) if not sound else self._moving(0.2):
+                elif (not sound and self.audible(proc)) or (sound or plat is Platform.WINDOWS) and self._moving(0.2):
                     done = "继续播了。"
                 else:
                     time.sleep(0.05)
@@ -1407,6 +1423,18 @@ class DesktopRunner:
             return None, True
         rep.route, rep.done = "media", done
         return rep, False
+
+    def _page_playing(self, intent: str, title: str, proc: str) -> Optional[bool]:
+        """Windows：眼前这页的视频，系统的媒体清单里没有（静着音的、从没出过声的），或者清单里那个是别的标签页的：看画面动不动。
+        True 在放 / False 停着 / None 不用看，清单说了算。以前这时直接按空格：停着的说“暂停”，反倒放起来了。"""
+        flat = lambda s: re.sub(r"[\W_]+", "", s or "").lower()      # noqa: E731
+        sessions, page = self._media_sessions() or [], flat(title)
+        mine = [x for x in sessions if _media_hint(proc) and _media_hint(proc) in x.app.lower()]
+        if any(flat(x.title)[:8] in page for x in mine) or self.audible(proc):
+            return None
+        if intent == "pause":
+            return None if any(x.playing for x in sessions) else self._moving()
+        return self._moving() if _VIDEO.search(title) else None
 
     def _media_fast(self, text: str, rep: RunReport, mode: ExecutionMode, t0: float):
         """“播放 / 继续播放 / 暂停”这类不带目标的口令 → (报告或 None, 是否跳过空格快通道)。
@@ -1438,12 +1466,12 @@ class DesktopRunner:
         if intent == "resume":
             if state:
                 done = "在播了。"
-            elif self.media.play(proc) and self._wait_state(proc, True, 0.6):
+            elif self.media.play(proc) and self._wait_state(proc, True, 1.5):
                 done = "继续播了。"
         else:
             if not state:
                 done = "已经停了。"
-            elif self.media.pause(proc) and self._wait_state(proc, False, 0.6):
+            elif self.media.pause(proc) and self._wait_state(proc, False, 1.5):
                 done = "暂停了。"
         rep.timing["media_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         if done is None:
@@ -2365,6 +2393,9 @@ class DesktopRunner:
 
     def _new_note(self) -> bool:
         """新建一份，等到光标真落在空白的地方。只按一次：多按一次就多一份。"""
+        window, was = self.backend.new_page_keys(), self.backend.front_hwnd()
+        if window:      # 老记事本一个窗口只放一份，ctrl+n 会弹出“要不要保存”挡在前面：另开一个窗口
+            return self._press_now("press", keys=window) and self._until(lambda: self.backend.front_hwnd() != was and self.backend.typed_text() == "", 3.0)
         if not self._press_now("press", keys=(self._mod(), "n")):
             return False
         end = time.monotonic() + 2.0

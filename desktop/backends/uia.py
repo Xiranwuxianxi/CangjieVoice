@@ -616,6 +616,17 @@ class UIAClient:
             release(box)
             release(root)
 
+    def in_a_box(self) -> Optional[bool]:
+        """光标是不是在一个输入框里（这时按空格是打字，不是播放暂停）。"""
+        el = VP()
+        if failed(vcall(self.uia, 8, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(el))) or not el.value:
+            return None
+        try:
+            kind = ctypes.c_int(0)
+            return None if failed(vcall(el, 21, HRESULT_T, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(kind))) else kind.value == 50004      # Edit
+        finally:
+            release(el)
+
     def close_tab(self, hwnd: int, title: str, index: int, wait: float = 1.5) -> Optional[bool]:
         """关掉一页：先选中它并核对，再按它自己的关闭按钮，最后看标签页真的少了一个。
         竖排标签栏只有选中的那一页才有关闭按钮。None = 找不到 / 没有关闭按钮；False = 按了但没关掉（可能在问要不要离开）。"""
@@ -862,6 +873,9 @@ class UIAFinder:
 
     def close_tab(self, hwnd: int, title: str, index: int, timeout: float = 5.0) -> Optional[bool]:
         return self._run_pattern("close_tab", (int(hwnd), str(title), int(index)), timeout=timeout)
+
+    def in_a_box(self, timeout: float = 0.4) -> Optional[bool]:
+        return self._run_pattern("in_a_box", (), timeout=timeout)
 
     def page_url(self, hwnd: int, timeout: float = 0.8) -> str:
         return self._run_pattern("page_url", (int(hwnd),), timeout=timeout) or ""

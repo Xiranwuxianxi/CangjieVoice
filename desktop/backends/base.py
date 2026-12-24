@@ -573,6 +573,10 @@ class DesktopBackend(abc.ABC):
         """光标所在的地方现在写着什么；读不了返回 None。"""
         return None
 
+    def new_page_keys(self) -> Tuple[str, ...]:
+        """眼前这个写字的软件，新建一份不能按平常的 ctrl+n 时该按什么；平常的就是空的。"""
+        return ()
+
     def drop_last(self, text: str) -> Optional[bool]:
         return None
 
@@ -608,6 +612,10 @@ class DesktopBackend(abc.ABC):
     def shut_out(self) -> str:
         """系统还不让按键、点鼠标时（权限没开），这里返回该跟用户说的一句话；能用就是空串。"""
         return ""
+
+    def at_desktop(self) -> bool:
+        """桌面已经露在外面、没有窗口挡着；说不准就是 False。“显示桌面”的快捷键按第二次会翻回来的系统才用得着。"""
+        return False
 
     def desks(self) -> Optional[Tuple[int, List[bool]]]:
         """虚拟桌面：(现在是第几个，从 0 数；从左到右每一个是不是普通桌面，全屏软件自己占的那种是 False)。数不出来返回 None。"""

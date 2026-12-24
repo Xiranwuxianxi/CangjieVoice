@@ -32,6 +32,7 @@ import numpy as np
 from .. import apps, sites, window_words
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
+from . import winapps
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
 from .uia import drop_occluded, occlusion_suspects, visible_point  # noqa: F401
@@ -848,12 +849,14 @@ class WindowsBackend(DesktopBackend):
         if op == "quit":      # 这个程序的每个窗口都点一下叉
             pid = ctypes.c_ulong(0)
             u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            for h in self._top_windows():
+            shared = self._process_name(pid.value).lower() == "applicationframehost.exe"      # 计算器、设置这些的窗口都归它管：只关说的这个
+            for h in [] if shared else self._top_windows():
                 p = ctypes.c_ulong(0)
                 u.GetWindowThreadProcessId(h, ctypes.byref(p))
                 if h != hwnd and p.value == pid.value and u.IsWindowVisible(h) and self._window_text(h):
                     u.PostMessageW(h, WM_CLOSE, 0, 0)
-        if op in ("close", "quit"):  # 等同于点右上角的叉：有没保存的内容时程序自己会问
+            return self._gone_after(hwnd, pid.value)
+        if op == "close":  # 等同于点右上角的叉：有没保存的内容时程序自己会问
             if not u.PostMessageW(hwnd, WM_CLOSE, 0, 0):
                 return False
             check = lambda: not u.IsWindow(hwnd) or not u.IsWindowVisible(hwnd)  # noqa: E731
@@ -867,6 +870,58 @@ class WindowsBackend(DesktopBackend):
                 return True
             time.sleep(0.05)
         return False
+
+    def _gone_after(self, hwnd: int, pid: int) -> bool:
+        """点了叉以后等它真退出。微信、QQ 这类点叉只是藏到右下角：窗口没了、程序还在，就再请它退一次。"""
+        u = self.w.user32
+        if not u.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+            return False
+        shut = lambda: not u.IsWindow(hwnd) or not u.IsWindowVisible(hwnd)      # noqa: E731
+        if not self._until(shut, 1.5):
+            return False
+        if self._process_name(pid).lower() in winapps.NEVER:
+            return True
+        import psutil
+        if self._until(lambda: not psutil.pid_exists(pid), 0.8):
+            return True
+        return winapps.ask_out([pid])
+
+    @staticmethod
+    def _until(ok, wait: float) -> bool:
+        end = time.monotonic() + wait
+        while not ok():
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def quit_app(self, names) -> str:
+        try:
+            pids = winapps.pick(winapps.running(), names, winapps.described, os.environ.get("SystemRoot", ""), os.getpid())
+        except Exception as e:  # noqa: BLE001 看不到就当没这个本事，交给后面的办法
+            print(f"看开着的软件失败：{type(e).__name__}: {e}", flush=True)
+            return ""
+        if not pids:
+            return "" if pids is None else "off"
+        return "done" if winapps.ask_out(pids) else "still"
+
+    def shut_out(self) -> str:
+        try:
+            pid = ctypes.c_ulong(0)
+            self.w.user32.GetWindowThreadProcessId(self.w.user32.GetForegroundWindow(), ctypes.byref(pid))
+            above = winapps.above_me(pid.value)
+        except Exception:  # noqa: BLE001 说不准就照常按
+            return ""
+        return "眼前这个窗口是用管理员身份开的，系统不许别的软件替你按。你自己点一下，或者切到别的窗口再说。" if above else ""
+
+    def at_desktop(self) -> bool:
+        """桌面是不是已经露出来了：屏幕上挑九个地方看，底下都是桌面。win+d 按第二次会把窗口又翻回来。"""
+        try:
+            w, h = self.screen_size()
+            roots = [self._root_at(w * i // 4, h * j // 4) for i in (1, 2, 3) for j in (1, 2, 3)]
+            return sum(self._class_name(r).casefold() in SHELL_CLASSES for r in roots) >= 8      # 自己的悬浮球可能正好压着一处
+        except Exception:  # noqa: BLE001
+            return False
 
     def _place_box(self, hwnd: int, op: str) -> bool:
         """居中、四个角、上下半边、大一点小一点、换个屏幕。"""
@@ -1158,15 +1213,49 @@ class WindowsBackend(DesktopBackend):
         except Exception:
             return None
 
-    def _read_box(self, box: int) -> Optional[str]:
-        """读输入框里的字（去掉换行）；对方卡住时最多等 0.5 秒。"""
+    def _raw_box(self, box: int) -> Optional[str]:
+        """输入框里的字，原样；对方卡住时最多等 0.5 秒。"""
         u, out, h = self._place, ctypes.c_size_t(), ctypes.c_void_p(box)
         if not u.SendMessageTimeoutW(h, 0x000E, ctypes.c_size_t(0), None, 2, 500, ctypes.byref(out)) or out.value > 200_000:
             return None
         buf = ctypes.create_unicode_buffer(out.value + 2)
         if not u.SendMessageTimeoutW(h, 0x000D, ctypes.c_size_t(out.value + 1), buf, 2, 500, ctypes.byref(out)):
             return None
-        return buf.value.replace("\r", "").replace("\n", "")
+        return buf.value
+
+    def _read_box(self, box: int) -> Optional[str]:
+        """读输入框里的字（去掉换行）。"""
+        raw = self._raw_box(box)
+        return None if raw is None else raw.replace("\r", "").replace("\n", "")
+
+    def typed_text(self) -> Optional[str]:
+        box = self._text_box()
+        raw = self._raw_box(box) if box else None
+        return None if raw is None else raw.replace("\r\n", "\n").replace("\r", "\n")
+
+    def new_page_keys(self) -> Tuple[str, ...]:
+        box = self._text_box()
+        return ("ctrl", "shift", "n") if box and self._class_name(box) == "Edit" and self.foreground_info()[1].lower() == "notepad.exe" else ()
+
+    def in_a_box(self) -> bool:
+        return bool(self._text_box()) or self._uia is not None and bool(self._uia.in_a_box())
+
+    def drop_last(self, text: str) -> Optional[bool]:
+        """收回刚写在最后的那句：一次选中、删掉，再读回来核对。中间有换行的交给退格一个个删。"""
+        box = self._text_box()
+        raw = self._raw_box(box) if box and text and not re.search(r"[\r\n]", text) else None
+        if raw is None or not raw.endswith(text):
+            return None
+        size = lambda s: len(s.encode("utf-16-le")) // 2      # noqa: E731
+        end = size(raw) - (0 if self._class_name(box) == "Edit" else raw.count("\r\n"))      # 新版记事本把换行算一个字，老的算两个
+        u, out, h = self._place, ctypes.c_size_t(), ctypes.c_void_p(box)
+        if not u.SendMessageTimeoutW(h, 0x00B1, ctypes.c_size_t(end - size(text)), ctypes.c_ssize_t(end), 2, 500, ctypes.byref(out)):
+            return None
+        u.SendMessageTimeoutW(h, 0x00C2, ctypes.c_size_t(1), ctypes.create_unicode_buffer(""), 2, 500, ctypes.byref(out))      # 1 = 能撤销
+        if self._raw_box(box) == raw[:-len(text)]:
+            return True
+        u.SendMessageTimeoutW(h, 0x00B1, ctypes.c_size_t(end), ctypes.c_ssize_t(end), 2, 500, ctypes.byref(out))      # 没删成：别留着一段选中的，下一个键会把它盖掉
+        return False
 
     def _push_keys(self, count: int) -> None:
         self._send([self._key(self._VK_NOTHING), self._key(self._VK_NOTHING, 0, KEYEVENTF_KEYUP)] * count)

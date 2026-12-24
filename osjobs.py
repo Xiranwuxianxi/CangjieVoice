@@ -315,7 +315,9 @@ def _awake_off() -> bool:
     return had
 
 
-_WIN_AWAKE = "import ctypes,time,sys\nctypes.windll.kernel32.SetThreadExecutionState(0x80000003)\ntime.sleep(float(sys.argv[1]))"
+# 守着我的进程：我退出了它也跟着退，不会让电脑从此不睡（跟 Mac 上的 -w 一样）
+_WIN_AWAKE = ("import ctypes,sys\nk=ctypes.windll.kernel32\nk.OpenProcess.restype=ctypes.c_void_p\nk.SetThreadExecutionState(0x80000003)\n"
+              "h=k.OpenProcess(0x100000,False,int(sys.argv[2]))\nk.WaitForSingleObject(ctypes.c_void_p(h),int(float(sys.argv[1])*1000))")
 
 
 def _awake_on(sec: float) -> None:
@@ -323,7 +325,7 @@ def _awake_on(sec: float) -> None:
     if MAC:      # -w：我退出了它也跟着退，不会让电脑从此不睡
         _awake.append(subprocess.Popen(["/usr/bin/caffeinate", "-di", "-w", str(os.getpid())] + (["-t", str(int(sec))] if sec else [])))
     elif WIN:
-        _awake.append(subprocess.Popen([sys.executable, "-I", "-c", _WIN_AWAKE, str(sec or 86400)], creationflags=_HIDDEN))
+        _awake.append(subprocess.Popen([sys.executable, "-I", "-c", _WIN_AWAKE, str(sec or 86400), str(os.getpid())], creationflags=_HIDDEN))
     else:
         import linuxsys
         _awake.append(linuxsys.awake(int(sec)))

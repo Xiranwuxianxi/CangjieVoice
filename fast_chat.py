@@ -1422,6 +1422,8 @@ class FastVoiceBrain:
                 if have and want.drive not in have:
                     return self._answered(text, f"这台电脑没有 {want.drive} 盘，有 {'、'.join(have)}。" if have != ["/"] else f"{want.drive} 盘是 Windows 上的，这台电脑不分盘。直接说文件夹的名字，我来打开。", say_fn, record_fn, t0)
                 hit = finder.Hit(root, 1.0, 0)
+            elif not want.sure and want.folder is None and not want.rest and (here := finder.children(self._front_folder(), text)) is not None:
+                hit, want = here, finder.Want(name=here.name, folder=here.folder)      # 眼前的文件夹里就有：不去翻整个硬盘，也不用认屏幕上的字
             else:
                 timer = threading.Timer(1.2, lambda: say_fn("我找找。", False, False))
                 timer.daemon = True
