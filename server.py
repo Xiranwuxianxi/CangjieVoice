@@ -2474,7 +2474,7 @@ def main():
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--tts", default=engine.default_tts(), choices=["auto"] + engine.TTS_NAMES)
     ap.add_argument("--speed", type=float, default=1.15)
-    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--threads", type=int, default=engine.threads())
     ap.add_argument("--mic", type=int, default=None)
     ap.add_argument("--barge-in", action="store_true", help="关闭回声消除时仍允许打断（戴耳机时用）")
     ap.add_argument("--log", default="", help="把输出写到文件（无控制台启动时用）")

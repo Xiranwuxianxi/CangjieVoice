@@ -74,6 +74,17 @@ def _cpu() -> str:
     return f"cpu:{conf}"
 
 
+def threads(cores: "int | None" = None) -> int:
+    """模型用几个线程：有几个真核用几个，最多四个。只有两个真核的旧电脑硬开四个，反而更慢，CPU 还多用三成。"""
+    if cores is None:
+        try:
+            import psutil
+            cores = psutil.cpu_count(logical=False)
+        except Exception:  # noqa: BLE001 查不出来就按四个核算
+            cores = None
+    return max(1, min(4, cores or 4))
+
+
 def make_vad(min_silence: float = MIN_SILENCE, min_speech: float = 0.25, threshold: float = 0.5) -> sherpa_onnx.VoiceActivityDetector:
     cfg = sherpa_onnx.VadModelConfig()
     cfg.silero_vad.model = _p("silero_vad.onnx")
@@ -148,6 +159,7 @@ class XAsr(_SherpaOffline):
     """X-ASR zipformer（中英）+ 热词。实测同一批中英混说录音：英文词 155/179，SenseVoice 105/179；中文持平，单句约快三成。"""
 
     name = "local_xasr"
+    THREADS_MAX = 2       # 再多几乎不快（四个真核上 99 → 91 毫秒），电脑正忙时最慢的那几句反而慢一大截；把握分偶尔有出入，错字总数一样
     HOTWORDS_SCORE = 2.0  # 再高会把普通中文硬听成名单里的英文名
 
     def __init__(self, threads: int = 2, lang: str = "auto"):
@@ -156,7 +168,7 @@ class XAsr(_SherpaOffline):
         vocab = asr_names.ensure_vocab(M / XASR_DIR)
         with _inside(vocab.parent) as at:
             super().__init__(sherpa_onnx.OfflineRecognizer.from_transducer(
-                encoder=enc, decoder=dec, joiner=join, tokens=tok, num_threads=threads,
+                encoder=enc, decoder=dec, joiner=join, tokens=tok, num_threads=min(self.THREADS_MAX, threads),
                 decoding_method="modified_beam_search", max_active_paths=8, modeling_unit="bpe",
                 bpe_vocab=at(vocab.name), hotwords_score=self.HOTWORDS_SCORE,
                 provider=_cpu()))

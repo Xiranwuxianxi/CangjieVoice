@@ -162,5 +162,12 @@ class ReaderRestTests(unittest.TestCase):
             r.close()
 
 
+class ThreadTests(unittest.TestCase):
+    def test_as_many_as_real_cores_but_never_more_than_four(self):
+        import engine
+        self.assertEqual([engine.threads(n) for n in (1, 2, 4, 6, 16)], [1, 2, 4, 4, 4])
+        self.assertIn(engine.threads(), (1, 2, 3, 4))
+
+
 if __name__ == "__main__":
     unittest.main()
