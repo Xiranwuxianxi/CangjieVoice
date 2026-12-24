@@ -1,7 +1,10 @@
 """一直看着屏幕、动手前核对、倒数、让鼠标。假屏幕 + 假模型，不联网。"""
 from __future__ import annotations
 
+import io
+import json
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -13,11 +16,14 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from desktop import guard, watch  # noqa: E402
+from desktop import guard, prefs, watch  # noqa: E402
 from desktop.aim import Aimer  # noqa: E402
 from desktop.backends.base import _block_mean  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, PlanRequest, build_messages, takes_video  # noqa: E402
 from desktop.protocol import ActionCommand, ElementTable, Platform, ScreenFrame  # noqa: E402
+from desktop.deepseek import PlannerError  # noqa: E402
+from desktop.providers import DualModelPlanner, ProviderPlanner  # noqa: E402
+from settings_store import SettingsStore  # noqa: E402
 from tests.test_app_steps import App, at  # noqa: E402
 from tests.test_page import H, W, Screen, line, runner  # noqa: E402
 
@@ -119,6 +125,17 @@ class HoldTests(unittest.TestCase):
         r.on_hold = lambda *a: held.append(a)
         r.run("点一下打开")
         self.assertEqual((s.state, held), ("open", []))
+
+
+class HoldSettingTests(unittest.TestCase):
+    def test_seconds_are_really_saved(self):
+        path = Path(tempfile.mkdtemp()) / "config.json"
+        store = SettingsStore(path)
+        self.assertIsNone(store.get("preferences")["hold_s"])
+        for given, kept in ((5, 5.0), (0, 0.0), (99, 10.0), (None, None)):
+            store.update({"preferences": {"hold_s": given}})
+            self.assertEqual(SettingsStore(path).get("preferences")["hold_s"], kept)
+            self.assertEqual(prefs.read_desktop_prefs(store=SettingsStore(path))["hold_s"], kept)
 
 
 class YieldTests(unittest.TestCase):
@@ -307,6 +324,47 @@ class VideoTests(unittest.TestCase):
         self.assertFalse(takes_video("https://api.deepseek.com", "deepseek-chat"))
         self.assertIn("video", self.kinds(build_messages(self.req(), clips=True)))
         self.assertNotIn("video", self.kinds(build_messages(self.req())))
+
+
+REPLIES = {
+    "openai_chat": [{"choices": [{"delta": {"content": "对，"}}]}, {"choices": [{"delta": {"content": "就是他要的"}, "finish_reason": "stop"}]}],
+    "openai_responses": [{"type": "response.output_text.delta", "delta": "对，"}, {"type": "response.output_text.delta", "delta": "就是他要的"},
+                         {"type": "response.completed", "response": {"status": "completed"}}],
+    "anthropic": [{"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "对，"}},
+                  {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "就是他要的"}},
+                  {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}, {"type": "message_stop"}],
+    "gemini": [{"candidates": [{"content": {"parts": [{"text": "对，"}]}}]},
+               {"candidates": [{"content": {"parts": [{"text": "就是他要的"}]}, "finishReason": "STOP"}]}],
+}
+
+
+class AskTests(unittest.TestCase):
+    """别家的模型也要能做第二层核对，不然删除、付款没人把关。"""
+
+    def planner(self, wire, protocol="streaming_dsl", events=None):
+        self.sent = []
+
+        def urlopen(req, timeout=0):
+            self.sent.append(json.loads(req.data))
+            return io.BytesIO("".join(f"data: {json.dumps(e)}\n\n" for e in (REPLIES[wire] if events is None else events)).encode())
+
+        return ProviderPlanner({"name": "t", "wire_format": wire, "base_url": "https://x.invalid/v1", "model": "m", "api_key": "k", "action_protocol": protocol}, urlopen=urlopen)
+
+    def test_every_format_answers(self):
+        for wire in REPLIES:
+            for protocol in ("streaming_dsl", "json_actions", "tool_call"):
+                p = self.planner(wire, protocol)
+                self.assertEqual(p.ask("这一步对吗"), "对，就是他要的", (wire, protocol))
+                self.assertNotIn("tools", self.sent[0], (wire, protocol))
+                self.assertIn("这一步对吗", json.dumps(self.sent[0], ensure_ascii=False))
+
+    def test_silence_is_not_a_yes(self):
+        with self.assertRaises(PlannerError):
+            self.planner("openai_chat", events=[]).ask("这一步对吗")
+
+    def test_pair_falls_back_to_the_strong_one(self):
+        pair = DualModelPlanner(self.planner("openai_chat", events=[]), self.planner("anthropic"))
+        self.assertEqual(pair.ask("这一步对吗"), "对，就是他要的")
 
 
 class ShrinkTests(unittest.TestCase):

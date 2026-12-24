@@ -382,7 +382,7 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
                 raise SettingsError(f"preferences.cursor_theme 只能是 {' / '.join(CURSOR_THEMES)}")
             out[k] = v
         elif k == "hold_s":
-            v = _as_float(v, "preferences.hold_s", 0, 10)
+            out[k] = _as_float(v, "preferences.hold_s", 0, 10)
         elif k == "update_mode":
             v = _as_text(v, "preferences.update_mode", 10).lower()
             if v not in UPDATE_MODES:

@@ -26,7 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
@@ -1285,14 +1285,17 @@ class ProviderPlanner:
         body = self.adapter.body(spec, model, system, user, img)
         if spec.extra_body:
             body = _deep_merge(body, spec.extra_body)
-        base = spec.resolve_base_url(self.env)
+        return self._request(spec, body), mapper, img is not None
+
+    def _request(self, spec: CustomModelSpec, body: Dict[str, Any]) -> Prepared:
+        base, model = spec.resolve_base_url(self.env), self.model
         url = (spec.endpoint.replace("{model}", model) if spec.endpoint
                else self.adapter.default_endpoint(spec, base, model))
         headers = {"Content-Type": "application/json", "User-Agent": "agentvoice-desktop/1.0",
                    "Accept": "text/event-stream" if spec.stream else "application/json"}
         headers.update({str(k): str(v) for k, v in (spec.extra_headers or {}).items()})
         url = apply_auth(spec, url, headers, self.key())
-        return Prepared(url, headers, body), mapper, img is not None
+        return Prepared(url, headers, body)
 
     def stream(self, req: PlanRequest) -> PlanStream:
         if not self.available():
@@ -1303,6 +1306,21 @@ class ProviderPlanner:
         timing = PlanTiming(model=self.model)
         return PlanStream(self._run(prep, timing, mapper), timing, coordinate_space=mapper.space,
                           image_size=(mapper.image_w, mapper.image_h), planner_name=self.spec.name)
+
+    def ask(self, prompt: str, max_tokens: int = 60) -> str:
+        """问一句、要一句短答（动手前的安全核对用），不带截图、不带动作协议；没答上来抛 PlannerError。"""
+        if not self.available():
+            raise PlannerError(f"模型 {self.spec.name} 未设置 API Key（{self.spec.api_key_env or 'api_key'}）")
+        spec = replace(self.spec, action_protocol="streaming_dsl", max_tokens=max(max_tokens, 256))     # 有的模型先想再答，给够；答完它自己会停
+        body = self.adapter.body(spec, self.model, "只按要求回答，不要解释。", prompt, None)
+        if spec.extra_body:
+            body = _deep_merge(body, spec.extra_body)
+        prep = self._request(spec, body)
+        timing = PlanTiming(model=self.model)
+        text = "".join(t for _, t in self._run(prep, timing, CoordMapper(spec.coord_space, 1, 1, (1, 1)), spec)).strip()
+        if not text or timing.incomplete:
+            raise PlannerError("没答上来")
+        return text
 
     def _open(self, prep: Prepared):
         spec, key = self.spec, self.key()
@@ -1333,10 +1351,12 @@ class ProviderPlanner:
             if line:
                 yield line[5:].strip() if line.startswith("data:") else line
 
-    def _run(self, prep: Prepared, timing: PlanTiming, mapper: CoordMapper) -> Iterator[Tuple[int, str]]:
-        spec, key = self.spec, self.key()
+    def _run(self, prep: Prepared, timing: PlanTiming, mapper: CoordMapper,
+             spec: Optional[CustomModelSpec] = None) -> Iterator[Tuple[int, str]]:
+        asking, spec, key = spec is not None, spec or self.spec, self.key()
         emitter = DslEmitter(spec.action_protocol, mapper.space, repair=self.capability.repair_output)
-        self.last_emitter = emitter
+        if not asking:
+            self.last_emitter = emitter
         tools: Dict[Any, List[str]] = {}       # 槽位 → [名字, 参数缓冲]
         order: List[Any] = []
         st: Dict[str, Any] = {"spec": spec, "streaming": spec.stream}
@@ -1517,6 +1537,18 @@ class DualModelPlanner:
         fb = getattr(self.fast, "feedback", None)
         if callable(fb):
             fb(progress)
+
+    def ask(self, prompt: str, max_tokens: int = 60) -> str:
+        """安全核对：快的先答，答不上来再问强的。"""
+        error: Optional[PlannerError] = None
+        for p in (self.fast, self.strong):
+            fn = getattr(p, "ask", None)
+            if callable(fn):
+                try:
+                    return fn(prompt, max_tokens=max_tokens)
+                except PlannerError as e:
+                    error = e
+        raise error or PlannerError("这个模型不会答短问题")
 
     def stream(self, req: PlanRequest) -> PlanStream:
         which, why = self.choose(req)
