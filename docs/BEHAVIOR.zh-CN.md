@@ -264,3 +264,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 63. 飘来的话不打断活，猜的不关窗口，开着的不点关
 办长活时听到一句话，话里真有停的意思才停；正听着的那个窗口自己放出来的话，不当成他说的。没听准、靠猜的一句，要是会关窗口、退软件、删东西，先问他，不直接做。按钮上写着“声音 开”，说的是现在已经开着，不再点它。会让整件事提前收场的按钮（“结束并结算”），他没说要结束就先拦下，看清楚了还要点才点。说“等几秒自动进下一关”是还没完，接着做。
 测试：`test_stray_words.StrayWords.test_words_drifting_by_do_not_end_a_long_job` `test_stray_words.StrayWords.test_what_the_window_says_is_not_his_order` `test_stray_words.StrayWords.test_a_guess_never_closes_his_window` `test_stray_words.StrayWords.test_what_is_on_is_not_clicked_off` `test_stray_words.StrayWords.test_does_not_end_the_whole_thing_early` `test_stray_words.StrayWords.test_waiting_for_the_next_one_is_not_done`
+
+### 64. 说的是眼前这个窗口，就只在这个窗口里办
+他说“把这张表填完”“玩当前网页这个游戏”，要的都在眼前。不切去别的窗口，不打开别的软件，也不点浏览器顶上那排标签页和窗口按钮。跑到别处了，先切回来再接着做。那个窗口或那一页没了，就停下来告诉他，不去别的软件里乱点。他说了要记到哪里、去网上查、要下载安装的，照常去。
+测试：`test_stay_here.StayHere.test_the_page_is_gone_so_it_stops` `test_stay_here.StayHere.test_it_comes_back_when_it_wandered_off` `test_stay_here.StayHere.test_it_does_not_leave_or_touch_the_tabs` `test_stay_here.StayHere.test_a_page_that_renames_itself_is_still_here` `test_stay_here.StayHere.test_jobs_across_windows_go_where_they_need_to`

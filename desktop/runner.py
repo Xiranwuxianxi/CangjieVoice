@@ -3226,6 +3226,9 @@ class DesktopRunner:
             ctx.scene = self._scene()
             if ctx.had is None:
                 ctx.had = ctx.scene or Scene()
+            if ctx.lasting and ctx.gone(text):
+                rep.done = longjob.GONE
+                break
             ctx.mismatch = ""
             rep.rounds = rnd
             round_text_only = text_only
@@ -3711,6 +3714,8 @@ class _Ctx:
         self.wrote = False
         self.scene: Optional[Scene] = None   # 本轮给规划器看的窗口 / 标签页清单
         self.had: Optional[Scene] = None     # 这件事开始时就开着的：不是他要的，不能关
+        self.home: Optional[list] = None     # 他说的就是眼前这个窗口里的事：[窗口, 标签页名字, 几个标签页]
+        self.strayed = 0                     # 离开它、又切回来几次
         self.just_opened: Optional[tuple] = None  # 这一轮刚 open 的：(目标, 打开前的前台窗口)
         self.notes: List[str] = []     # 本轮查到的事实 / 没看懂的行，下一轮告诉规划器
         self.held = 0                  # 前一步没成，跟着没做的步数
@@ -4517,6 +4522,95 @@ class _Ctx:
         self._add(ActionResult(cmd, "skipped", "跟上一笔一模一样，换个画法", "L0"))
         return True
 
+    def _where(self) -> str:
+        """现在在不在他说的那个窗口里：here 在，away 跑到别处了，gone 那个窗口（那一页）没了。顺手记下网页自己换的标题。"""
+        now = self.r._scene()
+        if self.home is None or now is None or not now.windows:
+            return "here"
+        win, tab, count = self.home
+        if not any(w.hwnd == win.hwnd for w in now.windows):
+            return "gone"
+        tabs = [t for t in now.tabs if t.hwnd == win.hwnd]
+        sel = next((t for t in tabs if t.selected), None)
+        if sel is not None and tab and sel.name != tab:
+            others = {t.name for t in self.had.tabs if t.hwnd == win.hwnd and not t.selected}
+            if any(t.name == tab for t in tabs):
+                return "away"
+            if longjob.NEW_TAB.match(sel.name) or len(tabs) < count and sel.name in others:
+                return "gone"
+        front = next((w for w in now.windows if w.foreground), None)
+        if front is not None and front.hwnd != win.hwnd and front.process != win.process:      # 它自己弹出来的选文件、确认框还算在里面
+            return "away"
+        if sel is not None:
+            self.home[1:] = [sel.name, len(tabs)]
+        return "here"
+
+    def gone(self, text: str) -> bool:
+        """他说的那个窗口还在不在。没了就别去别处找，更不能逮着什么点什么。"""
+        if not longjob.stays(text, tuple(self.added)):
+            self.home = None
+            return False
+        if self.home is None and self.had is not None and self.strayed == 0:
+            win = next((w for w in self.had.windows if w.foreground), None)
+            tabs = [t for t in self.had.tabs if win is not None and t.hwnd == win.hwnd]
+            self.home = [win, next((t.name for t in tabs if t.selected), ""), len(tabs)] if win is not None else None
+        if self._where() != "gone":
+            return False
+        time.sleep(0.4)      # 换页、重画的那一下可能正好读不到
+        self.r.invalidate_frame()
+        return self._where() == "gone"
+
+    def _on_tab_strip(self, cmd: ActionCommand) -> bool:
+        """这一下落在浏览器顶上那排标签页、窗口按钮里，不在网页里。"""
+        if cmd.verb not in ("click", "double") or not cmd.has_point or not _is_browser(self.frame.process_name or "", self.frame.window_title or ""):
+            return False
+        high = self.frame.height
+        if any(e.role == "tab" and e.center[1] < 0.12 * high and abs(e.center[1] - cmd.y) <= 0.015 * high for e in self.elements):
+            return True
+        box = self.r.backend.front_box()
+        return box is not None and (box[1] > 0 or box[3] < high) and 0 <= cmd.y - box[1] <= 0.03 * high      # 全屏放着的没有这一排
+
+    def _leaves(self, cmd: ActionCommand) -> bool:
+        """他说的就是眼前这个窗口里的事：不切走、不点标签栏；已经走丢了，先切回来再说。返回这一步是不是不做了。"""
+        if self.home is None or not cmd.is_write:
+            return False
+        win, tab, _ = self.home
+        at, why = self._where(), ""
+        if at == "gone" and self.gone(self.rep.text):
+            self.rep.done, self.finished = longjob.GONE, True
+            self._add(ActionResult(cmd, "skipped", "他说的那个窗口不见了，先停下", "L0"))
+            return True
+        if at == "away":
+            now = self.r._scene()
+            here = next((w for w in now.windows if w.hwnd == win.hwnd), None)
+            page = next((t for t in now.tabs if t.hwnd == win.hwnd and t.name == tab), None)
+            self.strayed += 1
+            try:
+                ok = self.strayed <= 4 and here is not None and (here.foreground or self.r.backend.window_op(here, "go")) \
+                    and (page is None or page.selected or self.r.backend.switch_tab(page) is not False)
+            except Exception as e:  # noqa: BLE001
+                self.r.log(f"切回原来的窗口失败：{type(e).__name__}: {e}")
+                ok = False
+            self.r.invalidate_frame()
+            if not ok:
+                self.rep.done, self.finished = "一直回不到你说的那个窗口，我先停下，你看一眼。", True
+                self._add(ActionResult(cmd, "skipped", "切不回他说的那个窗口", "L0"))
+                return True
+            why = longjob.BROUGHT_BACK
+        elif cmd.verb in ("go", "open"):
+            item = self.scene.get(cmd.text) if cmd.verb == "go" and self.scene is not None else None
+            if item is None or item.hwnd != win.hwnd or tab and hasattr(item, "selected") and item.name != tab:
+                why = longjob.ELSEWHERE
+        elif self._on_tab_strip(cmd):
+            why = longjob.TABS_ONCE
+        if not why:
+            return False
+        self.round_failed = True
+        self.held += 1
+        self.notes.append(f"[{why}]")
+        self._add(ActionResult(cmd, "skipped", why.split("。")[0].split("：")[0], "L0"))
+        return True
+
     def _wrong_home(self, cmd: ActionCommand) -> bool:
         """名字里写着“2月”，旁边就有“2月”，却要放进“1月”：多半看串行了。放进去就看不见了，所以放之前拦一次；它再写一遍就照办。"""
         what, where = (cmd.label or "").strip(), (cmd.text or "").strip()
@@ -5319,6 +5413,8 @@ class _Ctx:
                 self._add(ActionResult(cmd, "skipped", why, "L0"))
                 return
         if self.mode.executes and cmd.is_write and not self._give_way(cmd):
+            return
+        if self.mode.executes and cmd.source == "model" and self._leaves(cmd):
             return
         if self.mode.executes and cmd.source == "model" and self._after_scroll(cmd):
             return
