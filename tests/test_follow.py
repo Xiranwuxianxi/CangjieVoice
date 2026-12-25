@@ -233,6 +233,15 @@ class InTheJob(unittest.TestCase):
         self.assertTrue(run._until_moves(ctx, 5.0))
         self.assertLess(time.perf_counter() - t, 1.0)
 
+    def test_saying_it_again_is_just_waiting(self):
+        """真机上出过的错：已经在听了还一轮一轮写 listen on，一秒问一次模型。没有新动静就等着，别再问。"""
+        me, asked = Moving('listen on\n', *['listen on\n', 'watch fast\n'] * 2, 'done "全部结束了。"\n', 'done "全部结束了。"\n'), []
+        run = me._desktop_runner
+        run.ears.ask = lambda pid: {}
+        run._until_moves = lambda ctx, most: asked.append(most) or False
+        self.play(me, "玩「听声音点按钮」，照页面里说的点，一直到全部结束为止")
+        self.assertGreaterEqual(len(asked), 4)
+
     def test_a_progress_report_is_not_the_end(self):
         """真实出过的错：说了句“第 5 回合开始”就收工了。"""
         for s in ("L3 第 5 回合开始。", "第 5 回合开始", "正在等下一关", "第三题进行中", "准备开始", "已点开始"):

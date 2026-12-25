@@ -3409,7 +3409,7 @@ class DesktopRunner:
                     if line and line not in history[-3:]:
                         self.remember(history, line, NOTE_CHARS)
                 ctx.idle, budget = ctx.idle + 1, budget + 1      # 只是在盯着，不占步数
-                if mute and ctx.mute <= 2 or not (self.gaze is not None and self.gaze.on) and any(r.command.verb == "watch" for r in round_results) and not any(r.command.verb == "wait" for r in round_results):
+                if mute and ctx.mute <= 2 or not (self.gaze is not None and self.gaze.on) and any(r.command.verb == "watch" and r.status == "executed" for r in round_results) and not any(r.command.verb == "wait" for r in round_results):
                     pass      # 光写了一段分析：该做的还没做，马上再问，别等画面动
                 elif self._until_moves(ctx, 1.0 if ctx.claims else 2.0 if mute else min(longjob.WATCH_MOST_S, longjob.WATCH_S * 2 ** ctx.quiet)):
                     busy_at, ctx.quiet = time.perf_counter(), 0      # 进度条还在走：没停住，接着等
@@ -5002,19 +5002,21 @@ class _Ctx:
             self._add(ActionResult(cmd, "skipped", "光看文字定不了，换成截图", "L0"))
             return
         if cmd.verb == "watch" and (cmd.text or "").startswith("listen"):
-            if self.lasting and cmd.text.endswith("on"):
+            was, on = self.r.ears.on, self.lasting and cmd.text.endswith("on")
+            if on:
                 self.r.ears.start(stay=True)
             else:
                 self.r.ears.stop()
-            self._add(ActionResult(cmd, "executed", "", "L0"))
+            self._add(ActionResult(cmd, "executed" if was != on else "skipped", "" if was != on else "本来就是这样，不用再写", "L0"))
             return
         if cmd.verb == "watch" and (cmd.text or "").startswith("follow"):
             self._follow(cmd)
             return
         if cmd.verb == "watch":
+            was = self.pace
             if self.lasting:
                 self.r._set_pace(self, cmd.text or "off")
-            self._add(ActionResult(cmd, "executed", "", "L0"))
+            self._add(ActionResult(cmd, "skipped" if self.lasting and was == self.pace else "executed", "本来就是这样，不用再写" if self.lasting and was == self.pace else "", "L0"))
             return
         if cmd.verb == "look":
             self._add(ActionResult(cmd, "skipped", "", "L0"))
