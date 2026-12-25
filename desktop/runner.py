@@ -3821,7 +3821,7 @@ class _Ctx:
     def time_left(self) -> float:
         """一步都没做成时还能再试多久；做成过、或者还没好好试过两轮的不限。"""
         took = self.rep.timing.get("plan_ms") or []
-        if not self.mode.executes or len(took) < 2 or self.got_somewhere():
+        if not self.mode.executes or len(took) < 2 or self.lasting or self.got_somewhere():
             return float("inf")
         return max(self.r.nothing_s, 4 * min(took) / 1000) + self.waited - (time.perf_counter() - self.t0)
 

@@ -126,6 +126,13 @@ class Lasting(unittest.TestCase):
         self.assertEqual(self.play(me, "帮我盯着这个会议，有人申请就点允许，一直到名单锁定为止"), "名单锁定了。")
         self.assertIn(("click", "允许"), me.did())
 
+    def test_a_slow_start_does_not_end_it(self):
+        """开头等了几回、一步都还没做成：短活到点就算了，长活不能就这么收工。"""
+        me = Moving("wait 1\n", "wait 1\n", "wait 1\n", NEXT, 'done "全部都好了。"\n', 'done "全部都好了。"\n')
+        me._desktop_runner.nothing_s = 0.0
+        self.assertEqual(self.play(me), "全部都好了。")
+        self.assertEqual(me.did(), [("click", "完成这一步")])
+
     def test_a_network_blip_does_not_end_it(self):
         from desktop.deepseek import PlannerError
         me = Moving('click 100 200 "第一个"\n', 'click 300 200 "第二个"\n', 'done "都弄好了，你看看。"\n', 'done "都弄好了，你看看。"\n')
