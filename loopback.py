@@ -32,6 +32,8 @@ from aec import SR, EchoCanceller, F, Resampler
 class Source:
     """一路“电脑正在放的声音”。give(单声道 float32, 采样率, 第一个点是什么时刻放的，0 是不知道)。拿不到就抛 OSError。"""
 
+    blind = (0.0, 0.0)      # (别的软件从什么时候起在出声, 什么时候才真录到)：Mac 上别人出声了才开始录，中间这一小段没东西可对照
+
     def run(self, give: Callable[[np.ndarray, int, float], None], stop: threading.Event, ready: Callable[[], None]) -> None:
         raise OSError("这个系统上拿不到电脑放的声音")
 
@@ -492,6 +494,7 @@ class Listener(EchoCanceller):
         super().__init__(*a, **k)
         self.lock = threading.RLock()
         self.source, self.stop, self.error = source, None, ""
+        self.src: Optional[Source] = None
         self.live = False
         self.pace = 0.0                 # 两边的钟差多少：量出来就一直记着
         self.cleaner = Cleaner()
@@ -511,7 +514,7 @@ class Listener(EchoCanceller):
             return
         if not on:
             self.stop.set()
-            self.stop = None
+            self.stop = self.src = None
             self.live = False
             with self.lock:
                 self._drop()
@@ -520,7 +523,7 @@ class Listener(EchoCanceller):
         src = self.source()
         if src is None:
             return
-        self.stop = threading.Event()
+        self.stop, self.src = threading.Event(), src
         threading.Thread(target=self._capture, args=(src, self.stop), name="loopback", daemon=True).start()
 
     def _capture(self, src: Source, stop: threading.Event) -> None:
@@ -641,6 +644,12 @@ class Listener(EchoCanceller):
         """begin、end：离现在多少个采样点（16k）。这一段里只有电脑放的声音、没有人在说话，才是 True；拿不准就是 False。"""
         if not self.live:
             return False
+        since, got = getattr(self.src, "blind", (0.0, 0.0))
+        now = time.monotonic()
+        if since and since <= now - begin / SR < (got or now) + 0.1:      # 别的软件刚出声、还没录到的那一小会儿开的口：多半就是它
+            begin = int((now - got - 0.1) * SR) if got else end
+            if begin - end < 0.7 * SR:      # 剩下的太短，对照不出来
+                return True
         c = self.cleaner
         f = c.compare(c.n - -(-begin // B), c.n - end // B)
         return f is not None and only_playback(*f)

@@ -316,14 +316,19 @@ def _finish(p: subprocess.Popen) -> None:
 
 
 class MacSource:
+    blind = (0.0, 0.0)          # 见 loopback.Source
     LOOK, REST = 0.5, 10.0      # 多久看一眼有没有别的软件在出声；都不响了，再等多久就收
 
     def run(self, give, stop: threading.Event, ready) -> None:
         if (now := state()) != "yes":
             raise OSError(f"录不了系统声音：{now}")
+        self.blind = (0.0, 0.0)
         ready()
-        while not stop.wait(self.LOOK):
+        wait = 0.0      # 收音刚打开，马上看一眼：可能早就在放了
+        while not stop.wait(wait):
+            wait = self.LOOK
             if others_playing():
+                self.blind = (time.monotonic() - self.LOOK - 0.2, 0.0)
                 self._while_playing(give, stop)
 
     def _while_playing(self, give, stop: threading.Event) -> None:
@@ -348,6 +353,8 @@ class MacSource:
         t.start()
         try:
             for at, rate, raw in _packets(p.stdout):
+                if not self.blind[1]:
+                    self.blind = (self.blind[0], time.monotonic())
                 give(np.frombuffer(raw, "<f4"), int(rate), at)
         finally:
             over.set()
