@@ -25,7 +25,7 @@
   GET  /api/settings                  → 脱敏配置 + 预设 + 配置文件路径 + 服务状态
   POST /api/settings                  → 校验并保存，热更新拟人承接 / 媒体避让 / 音量 / 清理策略
   POST /api/settings/words {"text","words"} → 一次加一批词：收了哪些、没收哪些和为什么（不存盘）
-  POST /api/settings/test             → 测试 URL + Key + Model 连通与首响延迟
+  POST /api/settings/test             → 测试 URL + Key + Model 连通与首响延迟；带 "look": true 再出一道看图题，看不了图的 unfit=true
   POST /api/settings/models           → 检测该地址可用模型列表并校验当前填入的模型
   POST /api/settings/preview_ack      → 试一句 AI 实时承接
   POST /api/settings/profiles {"action":"save|switch","name"} / DELETE /api/settings/profiles {"name"}
@@ -853,8 +853,11 @@ class VoiceService:
         why = ""
         try:
             ep = self.settings.endpoint_for("chat")
+            bad = getattr(self, "_unfit", None)
             if not (ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none")):
                 why = "设置文件坏了，密钥要重新填一下" if getattr(self.settings, "load_error", "") else "听得到，还没接模型：只会做简单的事"
+            elif bad and bad == (ep.get("base_url"), ep.get("model")):
+                why = first_run.UNFIT
             elif sys.platform == "darwin" and not getattr(self.a, "no_mic", False):
                 got = first_run.permissions()
                 why = "听得到，还不能替你点和打字：差“辅助功能”" if not got.get("ax", True) else "听得到，还看不见屏幕：差“屏幕录制”" if not got.get("screen", True) else ""
@@ -866,11 +869,41 @@ class VoiceService:
     def emit_state(self):
         self.emit("state", **self.state())
 
+    def exam_model(self) -> None:
+        """直连模式：看看现在用的型号能不能看图（配置里直接改的、切换来的也算）。考过的记一个月，不重考；没连上的不下结论。"""
+        ep = dict(self.settings.endpoint_for("chat"))
+        if not self.settings.persist or self.settings.get("brain_mode") != "direct" or ep.get("wire_format") == "custom_http" \
+                or not (ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none")):
+            return
+        path, who = where.DATA / "model-exam.json", (ep["base_url"], ep["model"])
+
+        def go():
+            try:
+                old = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                old = {}
+            was = old.get("|".join(who)) or {}
+            fit = was.get("fit") if time.time() - float(was.get("at") or 0) < 30 * 86400 else None
+            if fit is None:
+                e = first_run.exam(ep, self.settings_transport)
+                if not e["ok"] and not e["unfit"]:
+                    return
+                fit = e["ok"]
+                with contextlib.suppress(OSError):
+                    path.write_text(json.dumps({**old, "|".join(who): {"fit": fit, "at": time.time()}}, ensure_ascii=False), "utf-8")
+            self._unfit = None if fit else who
+            self._limit = (-1e9, "")
+            if not fit:
+                print(f"{who[1]}：{first_run.UNFIT}", flush=True)
+                self.emit_state()
+        threading.Thread(target=go, name="exam-model", daemon=True).start()
+
     def restart_brain(self) -> None:
         """换了模型或密钥：大脑只在启动时读一次，重开它才用得上。没在跑就不用管。"""
         proc = getattr(self, "_brain_process", None)
         if self.settings.get("brain_mode") != "direct" or proc is None or proc.poll() is not None:
             return
+        self.exam_model()
         proc.terminate()
         try:
             proc.wait(timeout=5)
@@ -1530,6 +1563,9 @@ class VoiceService:
         except SettingsError as e:
             return {"ok": False, "latency_ms": 0.0, "reply": "", "error": str(e)}
         r = settings_store.test_connection(cfg, transport=self.settings_transport)
+        if body.get("look") and cfg.get("wire_format") != "custom_http" and (r["ok"] or r["error"].startswith("HTTP 4")):      # 要它看屏幕办事的：连得上还不够，得真能看图
+            e = first_run.exam(cfg, self.settings_transport)
+            r.update(ok=e["ok"], unfit=e["unfit"], error=e["error"] if e["unfit"] or r["ok"] else r["error"], look_ms=e["ms"])
         secrets = tuple(x for x in (str(cfg.get("api_key") or ""), str(saved.get("api_key") or "")) if x)
         return {k: (settings_store.redact(v, secrets) if isinstance(v, str) else v) for k, v in r.items()}
 
@@ -2702,6 +2738,7 @@ def main():
     threading.Thread(target=svc.updater.watch, name="update-watch", daemon=True).start()
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     threading.Thread(target=svc.watch_brain, name="brain-watch", daemon=True).start()
+    svc.exam_model()
     threading.Thread(target=svc._rest_loop, name="rest", daemon=True).start()
     warmcopy.start(svc.quiet_for)
     srv.RequestHandlerClass = make_handler(svc)

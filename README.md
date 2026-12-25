@@ -181,15 +181,19 @@ The program is `app\src-tauri\target\release\cangjievoice.exe`. Double-click it 
 
 ### 4. Set up a model that can see images
 
-This step decides how smart and how fast it is. Click the gear on the floating window, or open `http://127.0.0.1:8765/settings`, and fill in three things under 「模型与 API」 (Model and API):
+This step decides how smart and how fast it is. Click the gear on the floating window, or open `http://127.0.0.1:8765/settings`, and fill in three things under 「模型」 (Model):
 
 | Field | What it is |
 |---|---|
 | Base URL | The address of the model service. OpenAI-compatible, Anthropic and Gemini interfaces all work |
 | API Key | Your own key, stored only in a configuration file on this computer |
-| 模型名 (model name) | **Must be a multimodal model that accepts images.** A text-only model can't see the screen, so it can only chat and do the actions the computer already knows |
+| 型号 (model name) | **Must be a multimodal model that accepts images.** Not a speech model, and not a text-only one |
 
-When choosing a model, **fast matters more than big**. It acts as soon as it has looked at the screen, so the time to the first token is time you spend waiting. Pick a model with a name like "flash" or "mini" that supports image input and streaming, and turn off extended thinking. If the name says it is a large model (max, pro and the like), the settings page mentions it, but never changes it for you. The author uses `deepseek-v4.1-flash-1214` day to day, with a first token in about 1.5 s. Note that some presets (Bailian, DeepSeek official and Ollama) fill in a text-only model. Click 「检测模型列表」 (detect models) and choose one that can see images. Then click 「测试连接」 (test connection), and 「保存并立即生效」 (save and apply).
+**This is the only model you fill in.** It looks at the screen and decides what to do. Hearing you, noticing when you have finished and speaking the reply are done by a few small models on your own computer. They come with the app, never go online, use no tokens and need no setup.
+
+**When you click Save, the model you entered gets a question about a picture.** If it cannot answer, the page says "此模型不可用，请更换多模态模型" (this model cannot be used, please choose a multimodal one) and nothing is saved. A wrong key, a network problem or a model that does not exist is reported as what it is.
+
+When choosing a model, **fast matters more than big**. It acts as soon as it has looked at the screen, so the time to the first token is time you spend waiting. Pick a model with a name like "flash" or "mini" that supports image input and streaming, and turn off extended thinking. If the name says it is a large model (max, pro and the like), the settings page mentions it, but never changes it for you. The author uses `deepseek-v4.1-flash-1214` day to day, with a first token in about 1.5 s. Note that some presets (Bailian, DeepSeek official and Ollama) fill in a text-only model. Click 「看看有哪些」 (see what there is) and choose one that can see images. Then click 「保存」 (Save).
 
 Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极速直连模式** (Direct mode), which is the default. Now just talk.
 

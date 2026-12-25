@@ -758,6 +758,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `asr_context.py` | Guessing from context: picks rare words out of the recent conversation, and uses one when a character was unclear and sounds the same |
 | `aec.py` | Echo cancellation wrapper |
 | `ear.py`, `desktop/ears.py` | During a long job, hears only the window being operated: the first captures and recognizes in the voice service, the second collects the text in the brain |
+| `desktop/ponder.py` | Stops to think when it should: gives the pictures from before and after, the steps taken and the user's words to the cloud model with thinking on, and gets back what to do next |
 | `loopback.py`, `macloop.py` | Compares the microphone with what the computer is playing, so a video is not taken for a person; `macloop.py` captures it on a Mac |
 | `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |

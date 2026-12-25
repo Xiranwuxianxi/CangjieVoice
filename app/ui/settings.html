@@ -397,7 +397,7 @@
       <!-- ================= 模型与 API ================= -->
       <section class="card" id="secChat">
         <h2><span class="dot"></span>模型</h2>
-        <div class="desc">它靠这个想事情。选一家，贴上那家的密钥。型号<b>必须能看图</b>，不然看不见屏幕；不知道填哪个，<a href="/welcome">让它自己挑</a>。</div>
+        <div class="desc">它靠这个想事情。选一家，贴上那家的密钥。型号<b>必须是能看图的多模态模型</b>，存的时候会出一道看图题考它。语音模型、只会文字的都不行；听你说话、念给你听都在这台电脑里做，不用另外配。不知道填哪个，<a href="/welcome">让它自己挑</a>。</div>
         <div class="presets" id="presets"></div>
         <div class="field">
           <label for="cBase">接口地址（选了上面哪家会自动填）</label>
@@ -1307,6 +1307,7 @@ async function save(btn) {
   }
   if (btn) btn.disabled = true;
   try {
+    if (!await examine()) return null;
     const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify(patch) });
     if (j.error || j.ok === false) { toast("没存上：" + (j.error || "未知错误"), "bad"); return null; }
     data = j; render();
@@ -1317,6 +1318,22 @@ async function save(btn) {
   } catch (e) {
     toast("保存失败：" + e.message, "bad"); return null;
   } finally { if (btn) btn.disabled = false; }
+}
+
+const needsEyes = (target) => target === "desktop" || brainMode === "direct";      // 要替你看屏幕办事的，型号得能看图
+const UNFIT = "此模型不可用，请更换多模态模型";
+
+// 换了接口、型号或密钥：存之前先出一道看图题。看不了图的不存；密钥不对、网不通的照存，把原因摆出来
+async function examine() {
+  for (const target of ["chat", "desktop"]) {
+    if (target === "chat" ? !needsEyes("chat") : $("dReuse").checked) continue;
+    const p = modelPrefix(target), sec = data.settings[target] || {}, v = (id) => $(p + id).value.trim();
+    if (!v("Base") || !v("Model") || $(p + "Wire").value === "custom_http") continue;
+    if (!v("Key") && v("Base") === (sec.base_url || "") && v("Model") === (sec.model || "") && data.settings.brain_mode === brainMode) continue;
+    toast("正在出一道看图题考考这个型号…");
+    if (await testConn(target) === "unfit") { $(p + "Result").scrollIntoView({ block: "center", behavior: "smooth" }); toast(UNFIT + "，没有保存", "bad"); return false; }
+  }
+  return true;
 }
 
 async function testConn(target) {
@@ -1336,10 +1353,12 @@ async function testConn(target) {
     }
   } catch (e) { out.className = "result bad"; out.textContent = e.message; return; }
   btn.disabled = true;
-  out.className = "result"; out.textContent = "测试中…";
+  body.look = needsEyes(target);
+  out.className = "result"; out.textContent = body.look ? "正在连，再出一道看图题考考它…" : "测试中…";
   try {
     const r = await api("/api/settings/test", { method: "POST", body: JSON.stringify(body) });
-    if (r.ok) { out.className = "result ok"; out.textContent = `✓ 连通，首响 ${Math.round(r.latency_ms)} ms · 模型回复：${r.reply || "（空）"}`; }
+    if (r.ok) { out.className = "result ok"; out.textContent = body.look && r.look_ms ? `✓ 能用：看得懂图，看一张 ${(r.look_ms / 1000).toFixed(1)} 秒` : `✓ 连通，首响 ${Math.round(r.latency_ms)} ms · 模型回复：${r.reply || "（空）"}`; }
+    else if (r.unfit) { out.className = "result bad"; out.textContent = "✗ " + r.error; return "unfit"; }
     else { out.className = "result bad"; out.textContent = `✗ ${r.error || "失败"}${r.latency_ms ? `（${Math.round(r.latency_ms)} ms）` : ""}`; }
   } catch (e) { out.className = "result bad"; out.textContent = "✗ " + e.message; }
   finally { btn.disabled = false; }

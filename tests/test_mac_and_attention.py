@@ -158,7 +158,7 @@ class FakeProvider:
         png = base64.b64decode(part["image_url"]["url"].split(",")[1])
         i = png.index(b"IDAT")
         row = zlib.decompress(png[i + 4:i + 4 + int.from_bytes(png[i - 4:i], "big")])
-        names = {(220, 30, 30): "红", (30, 160, 60): "绿", (30, 80, 220): "蓝", (245, 210, 30): "黄"}
+        names = {(220, 30, 30): "红", (30, 160, 60): "绿", (30, 80, 220): "蓝", (245, 210, 30): "黄", (140, 50, 180): "紫", (20, 20, 20): "黑"}
         ask = next(p["text"] for p in body["messages"][-1]["content"] if p.get("type") == "text")
         if "中心在哪" in ask:
             w, h = (int.from_bytes(png[k:k + 4], "big") for k in (16, 20))
@@ -168,7 +168,7 @@ class FakeProvider:
             x = (rows[y * (w * 3 + 1) + 1:(y + 1) * (w * 3 + 1)].index(want)) // 3
             off = 200 if "blur" in body["model"] else 0
             return Reply({"choices": [{"message": {"content": f"{(x + 15) * 1000 // w + off} {(y + 15) * 1000 // h}"}}]})
-        return Reply({"choices": [{"message": {"content": names[tuple(row[1:4])] + names[tuple(row[1 + 3 * 127:1 + 3 * 128])]}}]})
+        return Reply({"choices": [{"message": {"content": "".join(names[tuple(row[1 + 3 * x:4 + 3 * x])] for x in (0, 64, 128, 192))}}]})
 
 
 class ConnectTests(unittest.TestCase):

@@ -256,3 +256,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 61. 该想的时候停下来，让云端模型认真想
 本机只管两件事：看出“该想一想了”，和照想好的去做。要多步才办得完的活，动手前先把画面上的规则读明白、一直记着；同一个地方要点第二下、连着几步没动静、做错了、干等了好几回、准备收工的时候，把前后几张画面、做过的步骤和他的原话一起交给云端模型，开着思考判断：为什么没成、接下来怎么办、这一下该不该再点。它说再点也没用，就不再点，换办法。规则绕的，每一步都想过再点；拼手快的，边做边想，不停下来等。一次大约多花四到十几秒。没想成就照平常那样做；一两步的小事不想，跟以前一样快；想的时候他喊停，马上停。
 测试：`test_ponder.Working.test_reads_the_rules_first_and_keeps_them` `test_ponder.Working.test_same_spot_again_is_judged_by_the_model` `test_ponder.Working.test_same_button_that_works_is_not_asked_every_time` `test_ponder.Working.test_done_is_checked_against_what_he_asked` `test_ponder.Working.test_each_step_is_thought_over_when_the_rules_need_it` `test_ponder.Working.test_short_jobs_do_not_stop_to_think` `test_ponder.Reading.test_rules_seen_once_are_kept` `test_ponder.Reading.test_he_can_stop_it_while_it_thinks` `test_ponder.Reading.test_a_failed_think_changes_nothing`
+
+### 62. 填的模型得真能看图，不行当场说
+存模型的时候先出一道看图题：四个色块，说对颜色才算。语音模型、只会文字的模型答不上来，直接显示“此模型不可用，请更换多模态模型”，不保存，原来能用的还在。密钥不对、网不通、没这个型号，照实说原因，不冤枉它。配置文件里直接改的、换方案换来的，用的时候也会考一次，不行就在圆环上写明。只把它接给外部 Agent 说话时不用看图，不考。
+测试：`test_model_exam.Exam.test_one_that_sees_passes` `test_model_exam.Exam.test_voice_and_text_models_are_turned_down` `test_model_exam.Exam.test_other_trouble_is_not_blamed_on_the_model` `test_model_exam.Exam.test_a_slip_gets_a_second_chance` `test_model_exam.Service.test_the_test_button_asks_about_a_picture` `test_model_exam.Service.test_the_one_in_use_is_checked_once`
