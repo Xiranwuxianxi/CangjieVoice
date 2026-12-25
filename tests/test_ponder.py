@@ -128,8 +128,11 @@ class Working(unittest.TestCase):
 
     def test_each_step_is_thought_over_when_the_rules_need_it(self):
         me = Thinks(NEXT, END, END, answers=(PLAN.replace("细想：不要", "细想：要"),))
-        self.play(me)
+        self.play(me, "把这张报名表填完")
         self.assertTrue(all(r.think for r in me.planner.requests))
+        hurry = Thinks(NEXT, END, END, answers=(PLAN.replace("细想：不要", "细想：要"),))
+        self.play(hurry)      # 他说了要盯着、抢时间的：一步多想几秒就错过了
+        self.assertFalse(any(r.think for r in hurry.planner.requests))
 
     def test_short_jobs_do_not_stop_to_think(self):
         me = Thinks('click 100 200 "晨光"\ndone "换好了。"\n')
