@@ -34,7 +34,7 @@ import numpy as np
 from .. import apps, sites, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_WINDOWS, Scene, WindowInfo
-from .base import (stroke, BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb,  # noqa: F401
+from .base import (stroke, thin, BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb,  # noqa: F401
                    has_modifier, is_sensitive_field, which)  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_LINUX = sys.platform.startswith("linux")
@@ -295,7 +295,7 @@ class _Xlib:
     def size(self) -> Tuple[int, int]:
         return self.x.XDisplayWidth(self.display, self.screen), self.x.XDisplayHeight(self.display, self.screen)
 
-    def grab(self) -> np.ndarray:
+    def grab(self, take=None) -> np.ndarray:
         w, h = self.size()
         root = self.x.XRootWindow(self.display, self.screen)
         img = self.x.XGetImage(self.display, root, 0, 0, w, h, 0xFFFFFFFF, ZPIXMAP)
@@ -308,7 +308,7 @@ class _Xlib:
             buf = ctypes.string_at(im.data, im.bytes_per_line * im.height)
             rows = np.frombuffer(buf, dtype=np.uint8).reshape(im.height, im.bytes_per_line)
             bgrx = rows[:, :im.width * 4].reshape(im.height, im.width, 4)
-            return np.ascontiguousarray(bgrx[..., 2::-1])
+            return np.ascontiguousarray(bgrx[..., 2::-1]) if take is None else take(bgrx)
         finally:
             self.x.XDestroyImage(img)
 
@@ -414,6 +414,10 @@ class LinuxBackend(DesktopBackend):
         return which(self.input_tool) is not None
 
     # -- 截屏
+    def glimpse(self, wide: int = 480):
+        xl = self.xlib() if IS_LINUX and self.session == "x11" else None
+        return super().glimpse(wide) if xl is None else xl.grab(lambda bgrx: thin(bgrx[..., 1], wide))
+
     def grab(self) -> np.ndarray:
         if not IS_LINUX:
             raise BackendUnavailable("Linux 后端只能在 Linux 上运行")

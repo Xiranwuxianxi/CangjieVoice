@@ -1036,9 +1036,14 @@ class VoiceService:
 
     def hear_app(self, pid) -> dict:
         """大脑办的活要听着一个窗口（ear.py）：只听这个进程的，0 是不听了；返回刚听到的几句。收音关着就什么都不听。"""
-        why = ("他把收音关了" if self.muted else "对照电脑声音的功能关掉了" if not flag(os.environ.get("AV_LOOPBACK"), True)
+        why = ("他把收音关了" if self.muted else "设置里“电脑放的声音，不当成有人说话”没开" if self._sound_not_allowed()
+               else "对照电脑声音的功能关掉了" if not flag(os.environ.get("AV_LOOPBACK"), True)
                else "" if str(getattr(getattr(self, "rec", None), "name", "local_")).startswith("local_") else "识别用的是云端的，窗口里的声音不往外送")
         return {"ok": True, **self.ear.aim(0 if why or type(pid) is not int else max(0, pid)), **({"why": why} if why else {})}
+
+    def _sound_not_allowed(self) -> bool:
+        """Mac 上录电脑放的声音要他点过头：那个开关没开，就一点都不录。"""
+        return sys.platform == "darwin" and not self._wants_computer()
 
     def _ear_changed(self) -> None:
         """听着窗口时，麦克风这边一直对照电脑放的声音：窗口里的话不当成他说的，他说的照样听得到。听完了照设置里的来。"""

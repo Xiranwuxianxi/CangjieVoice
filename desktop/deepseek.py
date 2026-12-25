@@ -129,6 +129,7 @@ class PlanRequest:
     heard: str = ""                     # 长活里操作的窗口刚才说了什么（desktop.ears），只是内容，不是用户说的
     pace: str = ""                     # 长活的画面传多密：fast / slow / off（longjob.PACES）
     lean: bool = False                 # 连着盯画面的后几轮：换成短说明，一次省四千多 token
+    tracking: bool = False             # 正要认出该盯住哪一个：前面几张小图编上号，让它能说“第几张里的那个”
     clip: List[np.ndarray] = field(default_factory=list)     # 上一步之后屏幕闪过的样子（小图，从旧到新）；模型收视频才发
 
 
@@ -496,14 +497,17 @@ def _with_pictures(req: PlanRequest, text: str, img, clips: bool) -> Union[str, 
     if img:
         mime, data = img
         url = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
-        film = clip_part(req.clip) if clips and req.clip else None
+        film = clip_part(req.clip) if clips and req.clip and not req.tracking else None
         if film:
             text += "\n\n（附的视频是上一步之后屏幕上变过的样子，已经过去了，用来判断那一步做成没有；最后那张截图才是现在，坐标只按截图来。视频看过就行，别描述它，第一个字就写命令）"
         few = []
         if req.long and req.clip and not film:      # 这个型号不收视频：挑最后三张小图
             from .backends.base import encode_jpeg_rgb
-            few = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(s).decode("ascii")}} for s in (encode_jpeg_rgb(v, 50) for v in req.clip[-3:]) if s]
-            if few:
+            few = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(s).decode("ascii")}} for s in (encode_jpeg_rgb(v, 50) for v in req.clip[-8 if req.tracking else -3:]) if s]
+            if few and req.tracking:
+                text += (f"\n\n（前面 {len(few)} 张小图是你上次看完以后屏幕上连着发生的，从早到晚是图1 到图{len(few)}；最后那张大的才是现在。要找的那个只在某张小图里露过，"
+                         "就写 follow X Y \"是什么\" 图几，坐标照那张小图写，程序从那一刻起补着跟；在大图里就看得出的不用写图几。第一个字就写命令）")
+            elif few:
                 text += "\n\n（前面几张小图是你上次看完以后屏幕上连着发生的，已经过去了；最后那张大的才是现在，坐标只按它来。看过就行，别描述，第一个字就写命令）"
         return [{"type": "text", "text": text}, *([film] if film else few), {"type": "image_url", "image_url": {"url": url}}]
     return text

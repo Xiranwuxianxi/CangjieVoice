@@ -564,6 +564,20 @@ def is_sensitive_field(role: str, name: str) -> bool:
     return role in ("edit", "combobox", "searchbox") and bool(SENSITIVE_NAME.search(name or ""))
 
 
+def thin(green: np.ndarray, wide: int) -> Tuple[np.ndarray, int]:
+    """隔点取，每格平均四到九个点：一两毫秒，细条纹也不会花。"""
+    k = max(1, round(green.shape[1] / wide))
+    h, w = green.shape[0] // k, green.shape[1] // k
+    if k < 3:
+        return np.ascontiguousarray(green[:h * k:k, :w * k:k]), k
+    at = (k // 4, k - 1 - k // 4) if k < 5 else (k // 6, k // 2, k - 1 - k // 6)
+    sum_ = np.zeros((h, w), np.uint16)
+    for i in at:
+        for j in at:
+            sum_ += green[i:h * k:k, j:w * k:k]
+    return (sum_ // len(at) ** 2).astype(np.uint8), k
+
+
 class DesktopBackend(abc.ABC):
     """所有平台后端的统一接口。execute() 负责按模式分派，子类实现 _drive / _background。
 
@@ -601,6 +615,11 @@ class DesktopBackend(abc.ABC):
         """极轻量的前台窗口信息 (标题, 进程名)：不截屏、不编码，供 instant 快通道零截屏路由。
         默认回退到 foreground()；子类可以覆盖成更快的实现（如带进程名缓存）。"""
         return self.foreground()
+
+    def glimpse(self, wide: int = 480) -> Tuple[np.ndarray, int]:
+        """扫一眼屏幕：(缩小的灰度图, 缩了几倍)。一秒要看三十来次，所以各系统直接从原始画面上隔点取，不做整张转换。"""
+        px = self.grab()
+        return thin(px[..., 1], wide)
 
     def front_pid(self) -> int:
         """最前面那个窗口是哪个进程的（助手自己的不算）；看不出来是 0。"""

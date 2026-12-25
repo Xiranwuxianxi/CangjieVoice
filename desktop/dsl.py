@@ -454,6 +454,14 @@ class LineParser:
             if how not in ("fast", "slow", "off"):
                 raise DSLError(f"watch 后面要写 fast、slow 或 off：{line!r}")
             return mk(verb="watch", text=how)
+        if verb == "follow":      # 盯住这个东西，它怎么动都在本机跟着（follow.py）；不算动手
+            if rest.strip('" ').lower() == "off":
+                return mk(verb="watch", text="follow off")
+            m = re.match(rf'(?:#(\d+)|({_NUM})[\s,，]+({_NUM}))\s*(?:"([^"]*)")?\s*(?:图\s*(\d+))?', rest)
+            if not m:
+                raise DSLError(f'follow 需要位置：follow X Y "是什么"：{line!r}')
+            x, y = self._element_center(int(m.group(1)), line) if m.group(1) else self._pt(float(m.group(2)), float(m.group(3)))
+            return mk(verb="watch", text="follow" + (f" {m.group(5)}" if m.group(5) else ""), x=x, y=y, label=(m.group(4) or "").strip()[:20])
         if verb == "listen":      # 听不听窗口里说什么：跟 watch 一样只改怎么看怎么听，不算动手
             how = rest.strip('" ').lower() or "on"
             if how not in ("on", "off"):

@@ -111,6 +111,7 @@ class Service(unittest.TestCase):
         s.init_state(SimpleNamespace(out="", speed=1.0, barge_in=False, port=8765, no_history=True), realtime=False)
         s.settings.update({"preferences": {"ignore_playback": False}})
         s.aec, s.mic_stream, self.apps = mock.Mock(), object(), Apps()
+        s._sound_not_allowed = lambda: False      # 哪个系统上跑都一样；Mac 上的规矩另有一条测
         s.ear.source, s.ear.vad = self.apps.source, Vad
         s.recognize = lambda x: f"响度{round(float(np.abs(x).max()) * 10)}"
         s.got_speech, s.submit_segment, s.submit_text = mock.Mock(), mock.Mock(), mock.Mock()
@@ -129,6 +130,16 @@ class Service(unittest.TestCase):
             f.assert_not_called()
         self.assertTrue(s.utter.empty() and s._direct_utter.empty() and s.asr_q.empty())
         self.assertEqual(s.words_n, 0)
+
+    def test_on_a_mac_only_when_he_allowed_it(self):
+        """Mac 上录电脑放的声音，得是他自己打开过那个开关；没开就不录，也照实说为什么。"""
+        s = self.service()
+        del s._sound_not_allowed
+        with mock.patch.object(server.sys, "platform", "darwin"):
+            self.assertIn("没开", s.control("ear", 7)["why"])
+            self.assertFalse(self.apps.live)
+            s.settings.update({"preferences": {"ignore_playback": True}})
+            self.assertNotIn("why", {k: v for k, v in s.control("ear", 7).items() if v})
 
     def test_the_microphone_keeps_ignoring_playback_meanwhile(self):
         """设置里关着“电脑放的声音不当成有人说话”：听窗口这段时间照样对照，听完照他设的来。"""

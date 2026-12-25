@@ -30,7 +30,7 @@ import numpy as np
 from .. import apps, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo, tab_title
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb, is_sensitive_field, which, stroke  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb, is_sensitive_field, which, stroke, thin  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_MACOS = sys.platform == "darwin"
 EVENT_MARK = 0x43414E47      # 自己发的键鼠事件都盖这个戳
@@ -374,6 +374,25 @@ class MacOSBackend(DesktopBackend):
                 q.cf.CFRelease(data)
             return bgra_to_rgb(buf, w, h, bpr)
         finally:
+            q.cg.CGImageRelease(img)
+
+    def glimpse(self, wide: int = 480):
+        q = self.q
+        img = q.cg.CGDisplayCreateImage(q.cg.CGMainDisplayID())
+        if not img:
+            raise OSError("CGDisplayCreateImage 失败（检查“屏幕录制”权限）")
+        data = None
+        try:
+            w, h, row = q.cg.CGImageGetWidth(img), q.cg.CGImageGetHeight(img), q.cg.CGImageGetBytesPerRow(img)
+            data = q.cg.CGDataProviderCopyData(q.cg.CGImageGetDataProvider(img))
+            if not data or q.cg.CGImageGetBitsPerPixel(img) != 32:
+                return super().glimpse(wide)
+            n = q.cf.CFDataGetLength(data)
+            raw = np.ctypeslib.as_array(ctypes.cast(q.cf.CFDataGetBytePtr(data), ctypes.POINTER(ctypes.c_uint8)), (n,))
+            return thin(raw[:row * h].reshape(h, row)[:, 1:w * 4:4], wide)      # 直接看原始画面，不抄出来
+        finally:
+            if data:
+                q.cf.CFRelease(data)
             q.cg.CGImageRelease(img)
 
     def _grab_screencapture(self) -> np.ndarray:

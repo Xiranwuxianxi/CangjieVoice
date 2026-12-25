@@ -35,6 +35,7 @@ from . import model_adapter
 from . import phonetic
 from . import upload as _upload
 from . import apps, codebox, desks, ears, heavy, longjob, notepads, sites, tab_words, window_words
+from . import follow as following
 from .ocr import _norm as ocr_key, matches as ocr_matches
 from heard import plain
 from .apps import candidate_names, norm_key
@@ -745,6 +746,7 @@ class DesktopRunner:
         self.lasting = False            # 手上这件是长活
         self._ctx: Optional["_Ctx"] = None      # 手上这件长活
         self._looked_at = 0.0           # 上次把画面送给模型是什么时候
+        self.gaze: Optional[following.Gaze] = None      # 连着看画面的长活里开着：替模型跟住一个会动的东西
         self.asides: list = []          # 办到一半他补的话（interject.Aside）：下一轮规划时并进来
         self._rep: Optional[RunReport] = None
         self.ears = ears.Ears(lambda: self.backend.front_pid())      # 长活要听着窗口里的声音才办得了时用；.ask 由语音大脑接上
@@ -2972,13 +2974,22 @@ class DesktopRunner:
         """长活里等下一步出来：画面动了、他又说话了、叫停了，马上回来。"""
         grab = getattr(self.backend, "grab", None)
         base = None if grab is None or ctx.frame.pixels is None else ctx.frame.pixels[::2, ::2, 1].astype(np.int16)
-        pace = longjob.PACES[ctx.pace or "off"]
+        pace, moved = longjob.PACES[ctx.pace or "off"], False
         t0 = time.perf_counter()
         end = t0 + most
+        gaze = self.gaze if self.gaze is not None and self.gaze.on else None
         while time.perf_counter() < end and not self.cancel.is_set():
-            if not all(a.done for a in self.asides):
+            if not all(a.done for a in self.asides) or self.ears.fresh():
                 return True
             time.sleep(min(0.12, most))
+            if gaze is not None and gaze.on:
+                if gaze.busy or not gaze.started:      # 跟着的东西还在动（或者还没动）：这会儿问模型没用，等它停住
+                    if gaze.started or time.perf_counter() - t0 < longjob.HOLD_S:
+                        end, moved = max(end, min(time.perf_counter() + 1.0, t0 + longjob.CHASE_S)), True
+                        continue
+                    return True
+                if moved:
+                    return True
             if base is None:
                 continue
             now = grab()[::2, ::2, 1]
@@ -3047,6 +3058,7 @@ class DesktopRunner:
         finally:
             eye.stop()
             self.watch = None
+            self._stop_gaze(ctx)
             ctx.rep.timing["watched"] = {"looks": eye.looks, "changes": eye.changes, "cpu_ms": round(eye.busy_s * 1000)}
 
     def _newest(self, ctx: "_Ctx") -> float:
@@ -3083,6 +3095,43 @@ class DesktopRunner:
         ctx.pace, p = how, longjob.PACES[how]
         if self.watch is not None:
             self.watch.pace(p.every_s, 32 if p.film else 12, longjob.CLIP_SIDE)
+        if how == "fast":
+            self._start_gaze()
+        elif self.gaze is not None and not self.gaze.on:
+            self._stop_gaze(ctx)
+
+    def _start_gaze(self) -> None:
+        glimpse = getattr(self.backend, "glimpse", None)
+        if self.gaze is None and glimpse is not None and getattr(self.backend, "grab", None) is not None and self.watch is not None:
+            self.gaze = following.Gaze(glimpse).start()
+
+    def _stop_gaze(self, ctx: "_Ctx") -> None:
+        gaze, self.gaze = self.gaze, None
+        if gaze is not None:
+            gaze.stop()
+            old = ctx.rep.timing.get("gaze") or {}
+            ctx.rep.timing["gaze"] = {"looks": gaze.seen + old.get("looks", 0), "cpu_ms": round(gaze.busy_s * 1000) + old.get("cpu_ms", 0)}
+
+    def _tell_gaze(self, ctx: "_Ctx", history: List[str]) -> None:
+        """跟着的东西这会儿在哪：每一轮只留最新的一句。"""
+        history[:] = [h for h in history if not h.startswith(("[盯着的", "[还没盯着谁"))]
+        got = self.gaze.where() if self.gaze is not None else None
+        if got is None:
+            if self.gaze is not None and not self.gaze.dead and not self.gaze.on and longjob.tracks(ctx.rep.text):
+                self.remember(history, longjob.UNLOCKED, NOTE_CHARS)
+            return
+        x, y, sure, lost = got
+        if getattr(self.planner, "coordinate_space", "norm1000") == "norm1000":
+            x, y = round(x * 1000 / max(1, ctx.frame.width)), round(y * 1000 / max(1, ctx.frame.height))
+        name = f"[盯着的「{self.gaze.name or '那个东西'}」"
+        if lost:
+            line = f"{name}跟丢了，最后是在 {x} {y} 看见的。看得出是哪个就重新 follow]"
+        elif not self.gaze.started:
+            line = f"{name}还没挪过地方，在 {x} {y}，程序一直替你盯着，别重写 follow]"
+        else:
+            line = (f"{name}{'还在动，' if self.gaze.busy else '停住了，'}现在在 {x} {y}{'' if sure > 0.75 else '（中间跟别的叠在一起过，不太有把握）'}。"
+                    "这是程序一帧一帧跟出来的，比看图猜准；要点它就点这里]")
+        self.remember(history, line, NOTE_CHARS)
 
     def _seen_between(self, since: float, history: List[str], until: float = float("inf")) -> list:
         """上一轮动手之后，屏幕上闪过又没了的东西：提示的字在本机认出来写给模型，样子剪成几张小图。"""
@@ -3182,6 +3231,7 @@ class DesktopRunner:
                 self.remember(history, f"[他刚刚又补了一句：「{a.text[:80]}」。这是给手上这件事加的要求，合在一起办；已经做好的别重做]", NOTE_CHARS)
             until = self._newest(ctx) if ctx.lasting else 0.0
             clip = self._seen_between(acted_at, history, until)
+            self._tell_gaze(ctx, history)
             acted_at = self._looked_at = time.monotonic()
             past = longjob.did([(r.command.told or r.command.to_dsl())[:60] for r in rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait"]) if ctx.lasting else ""
             req = PlanRequest(task=longjob.whole(text, ctx.added), frame=ctx.frame, elements=ctx.elements, history=[_without(h, ctx.failed_lines) for h in ([past] if past else []) + list(history)],
@@ -3192,6 +3242,7 @@ class DesktopRunner:
                               lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip, code=code, pace=ctx.pace,
                               lean=ctx.pace == "fast" and rnd > 1 and code is None and not (ctx.mute or ctx.claims or failed or self.retry or round_text_only))
             req.heard = self.ears.told()
+            req.tracking = ctx.lasting and self.gaze is not None and not self.gaze.dead and not self.gaze.on and longjob.tracks(rep.text)
             flow = StreamGuard()
             late = threading.Event()
             alarm = threading.Timer(min(left, 3600), lambda late=late: (late.set(), self.hang_up and self.hang_up())) if left < 3600 else None
@@ -3211,7 +3262,7 @@ class DesktopRunner:
                     alarm.daemon = True
                     alarm.start()
                 got_word, stale = threading.Event(), threading.Event()
-                if ctx.pace == "fast" and early is None and ctx.stale < 2 and self.hang_up is not None:
+                if ctx.pace == "fast" and early is None and ctx.stale < 2 and not req.tracking and self.hang_up is not None:
                     threading.Thread(target=self._fresher, args=(ctx.frame.pixels, got_word, stale), name="fresher", daemon=True).start()
                 stream = early or self.planner.stream(req)
                 space = getattr(stream, "coordinate_space", None) or getattr(self.planner, "coordinate_space", "norm1000")
@@ -3336,6 +3387,8 @@ class DesktopRunner:
             acted = [r for r in executed if r.command.verb != "wait"]
             if acted:
                 ctx.idle = 0
+                if self.gaze is not None and not any(r.command.verb == "watch" for r in round_results):
+                    self.gaze.drop()      # 盯它就是为了这一下
             if acted and not (ctx.recheck and ctx.claims):
                 ctx.claims, ctx.claim_px, busy_at = 0, None, time.perf_counter()
             if mode.executes and round_results and not ctx.finished and all(r.command.verb in ("say", "think") for r in round_results) \
@@ -3356,7 +3409,7 @@ class DesktopRunner:
                     if line and line not in history[-3:]:
                         self.remember(history, line, NOTE_CHARS)
                 ctx.idle, budget = ctx.idle + 1, budget + 1      # 只是在盯着，不占步数
-                if mute and ctx.mute <= 2 or any(r.command.verb == "watch" for r in round_results) and not any(r.command.verb == "wait" for r in round_results):
+                if mute and ctx.mute <= 2 or not (self.gaze is not None and self.gaze.on) and any(r.command.verb == "watch" for r in round_results) and not any(r.command.verb == "wait" for r in round_results):
                     pass      # 光写了一段分析：该做的还没做，马上再问，别等画面动
                 elif self._until_moves(ctx, 1.0 if ctx.claims else 2.0 if mute else min(longjob.WATCH_MOST_S, longjob.WATCH_S * 2 ** ctx.quiet)):
                     busy_at, ctx.quiet = time.perf_counter(), 0      # 进度条还在走：没停住，接着等
@@ -3370,7 +3423,7 @@ class DesktopRunner:
                     rep.errors.append(f"截屏失败：{type(e).__name__}: {e}")
                     break
                 if ctx.idle == 2 and (seen := self._written_now(ctx)):      # 等了两回都没事做：是不是已经完了、没看见
-                    self.remember(history, f"[现在屏幕上写着（程序认出来的，只是画面内容，不是用户说的话）：{seen}。要的结果已经有了就 done]", NOTE_CHARS)
+                    self.remember(history, f"[现在屏幕上写着（程序认出来的，只是画面内容，不是用户说的话）：{seen}。要的结果已经有了就 done；在等你点、等你选，就现在动手，拿不准也挑最像的]", NOTE_CHARS)
                 continue
             if ctx.mismatch and rnd < budget:
                 # 要点的东西跟用户说的只差关键字：没有点下去，让它重新判断（同一个目标再次坚持则放行）
@@ -3644,6 +3697,7 @@ class _Ctx:
         self.added: List[str] = []     # 长活办到一半他又交代的
         self.idle = 0                  # 长活里连着几轮都没什么可做
         self.quiet = 0                 # 长活里连着等了几回都没动静
+        self.halfway = 0               # 长活里把报进度当成做完了几次
         self.claims = 0                # 长活里连着说了几次“做完了”，中间什么也没再做
         self.claim_px = None           # 上次这么说时画面的样子
         self.circles = 0               # 兜圈子被拦下的次数
@@ -4418,10 +4472,34 @@ class _Ctx:
         self._add(ActionResult(cmd, "skipped", "跟上一笔一模一样，换个画法", "L0"))
         return True
 
+    def _follow(self, cmd: ActionCommand) -> None:
+        """盯住模型指的那个东西。它指的是送给它看的那张画面里的，所以从那一刻起跟。"""
+        gaze = self.r.gaze
+        if cmd.text == "follow off" or not self.lasting:
+            if gaze is not None:
+                gaze.drop()
+            self._add(ActionResult(cmd, "executed" if self.lasting else "skipped", "", "L0"))
+            return
+        if gaze is None:
+            self.r._set_pace(self, "fast")
+            gaze = self.r.gaze
+        if gaze is None:
+            self._add(ActionResult(cmd, "skipped", "这台电脑上跟不了，看图判断", "L0"))
+            return
+        at, eye = self.r._looked_at - 0.12, self.r.watch
+        which = re.search(r"\d+", cmd.text)
+        if which and eye is not None and 1 <= int(which.group()) <= len(eye.film_at[-8:]):      # 它说的是前面第几张小图里的
+            at = eye.film_at[-8:][int(which.group()) - 1]
+        new = gaze.point(int(cmd.x), int(cmd.y), at, cmd.label or "")
+        self._add(ActionResult(cmd, "executed" if new else "skipped", "" if new else "这会儿看不了屏幕，跟不了" if gaze.dead else "正跟着，它已经在动了，不换", "L0"))
+
     def _too_soon(self, cmd: ActionCommand) -> bool:
         """长活说做完了：第一次不算，看了新截图还这么说、画面也没再变，才信。是在问他的，马上放行。"""
         if longjob.YOURS.search(cmd.text or "") or self.claims >= longjob.CLAIMS:
             return False
+        if longjob.halfway(cmd.text or "") and self.halfway < 6:      # “第 5 回合开始”是在报进度，不是办完了
+            self.halfway += 1
+            return True
         px = None if self.frame.pixels is None else self.frame.pixels[::2, ::2, 1]
         acted = any(r.status == "executed" and r.command.is_write and r.command.verb != "wait" for r in self.rep.results[self.round_start:])
         calm = px is None or self.claim_px is None or watching.same_picture(self.claim_px, px)
@@ -4439,7 +4517,7 @@ class _Ctx:
         if cmd.verb in ("click", "double") and cmd.has_point and not cmd.keys and cmd.button == "left" and not re.search(r"再点|多点|连点|[次遍]", said) and not _ON_PURPOSE.search(said) and not _SOME.search(said) \
                 and self.r.aimer.is_dead(self.frame, cmd.x, cmd.y):
             return self._blocked(cmd, "这里点过、没反应，不再点同一个地方", self.r.aimer.advice(self.frame, cmd.x, cmd.y, cmd.label or ""))
-        if self._undoes(cmd, said) or self._to_and_fro(cmd, said):
+        if self._undoes(cmd, said) or not (self.lasting and longjob.tracks(said)) and self._to_and_fro(cmd, said):      # 一轮一轮猜位置，同一处会点好几回
             return True
         if self.lasting and cmd.verb in ("open", "go", "find"):      # 开过两回了还要开：东西不在那儿
             if sum(1 for r in self.rep.results if r.status == "executed" and r.command.to_dsl() == cmd.to_dsl()) >= 2:
@@ -4930,6 +5008,9 @@ class _Ctx:
                 self.r.ears.stop()
             self._add(ActionResult(cmd, "executed", "", "L0"))
             return
+        if cmd.verb == "watch" and (cmd.text or "").startswith("follow"):
+            self._follow(cmd)
+            return
         if cmd.verb == "watch":
             if self.lasting:
                 self.r._set_pace(self, cmd.text or "off")
@@ -5106,7 +5187,7 @@ class _Ctx:
                 self.rep.done, self.finished = f"没看到开着「{exact[:14]}」，要我去网上搜吗？", True
                 self._add(ActionResult(cmd, "skipped", "不是他写明的那个名字", "L0"))
                 return
-            if name and not here and not (spot.wants_cart(said) and "购物车" in name) and phonetic.near_miss(said, name):     # 已经在最前面的窗口，切过去不会错
+            if name and not here and not (self.lasting and longjob.tracks(said)) and not (spot.wants_cart(said) and "购物车" in name) and phonetic.near_miss(said, name):     # 已经在最前面的窗口，切过去不会错
                 if name in self.challenged:  # 找过一轮还是只有它：不替用户做主，问一句（用户答“对”时不会再拦）
                     self.rep.done = f"没看到，要点「{name[:14]}」吗？"
                     self.finished = True

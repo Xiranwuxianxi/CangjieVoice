@@ -177,6 +177,8 @@ class ScreenWatch:
             if n > (self._shots.maxlen or 0):
                 self._shots = deque(self._shots, maxlen=n)
 
+    film_at: List[float] = []
+
     def film(self, at: float, most: int = 6, until: float = float("inf")) -> List[np.ndarray]:
         """at 之后（到 until 为止）画面一路怎么变的，挑几张，按时间排好；没变过就是空的。"""
         with self._lock:
@@ -185,6 +187,7 @@ class ScreenWatch:
             return []
         shots = old + new
         pick = sorted({round(i * (len(shots) - 1) / max(1, most - 1)) for i in range(most)}) if len(shots) > most else range(len(shots))
+        self.film_at = [shots[i].at for i in pick]      # 每一张是什么时候的：要盯的东西可能只在其中一张里看得见
         return [shots[i].view for i in pick]
 
     def flashed(self, at: float, most: int = 2) -> List[np.ndarray]:

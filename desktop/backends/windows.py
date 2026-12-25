@@ -34,7 +34,7 @@ from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from . import winapps
 from .winclip import WinClipboard
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier, stroke  # noqa: F401
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier, stroke, thin  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
 from .uia import drop_occluded, occlusion_suspects, visible_point  # noqa: F401
 
@@ -631,7 +631,11 @@ class WindowsBackend(DesktopBackend):
         fix(out)
         return out
 
-    def _grab_screen(self, width: int, height: int) -> np.ndarray:
+    def glimpse(self, wide: int = 480):
+        width, height = self.screen_size()
+        return self._grab_screen(width, height, lambda bgra: thin(bgra[..., 1], wide))
+
+    def _grab_screen(self, width: int, height: int, take=None):
         u, g = self.w.user32, self.w.gdi32
         with self._gdi_lock:
             st = self._ensure_gdi(width, height)
@@ -643,6 +647,8 @@ class WindowsBackend(DesktopBackend):
                 u.ReleaseDC(None, hdc)
             g.GdiFlush()
             bgra = st["bgra"]
+            if take is not None:
+                return take(bgra)
             out = np.empty((height, width, 3), dtype=np.uint8)  # 必须拷出：DIB 下一次截屏会被覆盖
             out[..., 0] = bgra[..., 2]
             out[..., 1] = bgra[..., 1]
