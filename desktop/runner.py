@@ -3261,7 +3261,7 @@ class DesktopRunner:
                               lean=ctx.pace == "fast" and rnd > 1 and code is None and not (ctx.mute or ctx.claims or failed or self.retry or round_text_only))
             if hint := ctx.advised():
                 req.history.append(hint)      # 放最后：短说明只带最近几条
-            req.think = ctx.lasting and ctx.ponder.advice is not None and ctx.ponder.advice.careful
+            req.think = ctx.lasting and ctx.ponder.advice is not None and ctx.ponder.advice.careful and longjob.pace(text) != "fast"      # 他说了要盯着、抢时间的，一步多想几秒就错过了
             req.heard = self.ears.told()
             req.tracking = ctx.lasting and self.gaze is not None and not self.gaze.dead and not self.gaze.on and longjob.tracks(rep.text)
             flow = StreamGuard()
@@ -4571,13 +4571,13 @@ class _Ctx:
         return p.advice is not was
 
     def advised(self) -> str:
-        """刚想出来的那几句；做过四步以后只留规则。"""
+        """刚想出来的那几句；做过四步以后只留规则。盯着变的画面时，想的那几秒里早换了样，也只留规则。"""
         p, n = self.ponder, sum(1 for r in self.rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait")
         if p.advice is None:
             return ""
         if p.advice is not self._advice:
             self._advice, self.advice_at = p.advice, n
-        return p.advice.told(n - self.advice_at < 4)
+        return p.advice.told(n - self.advice_at < 4 and self.pace != "fast")
 
     def _again(self, cmd: ActionCommand) -> bool:
         """连着点同一处：起没起作用、该不该接着点，光比画面比不出来（旁边有东西在动就都算“变了”），交给云端看前后画面定。"""

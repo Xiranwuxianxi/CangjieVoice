@@ -1017,7 +1017,7 @@ class DeepSeekFlashPlanner:
             payload["thinking"] = {"type": c.thinking}
         if req.coding or req.code is not None:
             payload.update({"max_tokens": max(int(c.max_tokens), c.code_max_tokens), **c.code_extra})
-        elif req.think and c.think_extra:
+        elif req.think and not req.tracking and c.think_extra:
             payload.update({"max_tokens": max(int(c.max_tokens), c.hard_max_tokens), **c.think_extra, **({"thinking_budget": 600} if "thinking_budget" in c.think_extra else {})})
         elif req.hard:
             payload.update({"max_tokens": max(int(c.max_tokens), c.hard_max_tokens), **(c.hard_extra if req.round == 1 else {})})
