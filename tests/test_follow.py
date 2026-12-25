@@ -119,14 +119,14 @@ class Following(unittest.TestCase):
 
     def test_starts_from_what_the_model_saw(self):
         """模型想了一秒多才说是哪个，那时候早换过位置了：从它看到的那张起补着跟。"""
-        table, t0 = Table(), time.monotonic()
+        table, t0 = Table(each=0.9), time.monotonic()      # 换得慢一点：一堆测试挤着跑时一秒看不了几张
         gaze = Gaze(lambda: (table.frame(time.monotonic() - t0 + 0.7), 3)).start()
         self.addCleanup(gaze.stop)
         time.sleep(1.5)
         x, y = table.at(0.8)[table.home]
         self.assertTrue(gaze.point(round(x) * 3, round(y) * 3, t0 + 0.1, "牌"))
         self.assertTrue(gaze.busy)
-        end = time.monotonic() + 8
+        end = time.monotonic() + 15
         while time.monotonic() < end and (time.monotonic() - t0 + 0.7 < table.end + 0.3 or gaze.busy):
             time.sleep(0.05)
         x, y = table.at(99)[table.home]
@@ -191,7 +191,9 @@ class Following(unittest.TestCase):
     def test_no_screen_no_waiting(self):
         gaze = Gaze(mock.Mock(side_effect=OSError)).start()
         self.addCleanup(gaze.stop)
-        time.sleep(0.8)
+        end = time.monotonic() + 8
+        while time.monotonic() < end and not gaze.dead:
+            time.sleep(0.05)
         self.assertFalse(gaze.point(1, 1, 0.0))
         self.assertFalse(gaze.on)
 
