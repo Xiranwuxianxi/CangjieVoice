@@ -87,6 +87,11 @@ class Ears:
         """听到了新的，还没给模型看。"""
         return bool(self._got)
 
+    def lately(self) -> List[str]:
+        """这阵子窗口里说过的：麦克风又听进来一遍的，拿它一对就认得出来。"""
+        with self._lock:
+            return [self._was[-300:], *self._now, *self._got]
+
     def follow(self) -> bool:
         """新的一轮：换了窗口就跟过去听，把刚听到的摆出来。返回有没有新的。"""
         if self.on and not self.stay:

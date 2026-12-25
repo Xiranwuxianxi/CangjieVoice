@@ -90,7 +90,7 @@ GO_ON = re.compile(r"(?:那|你|就|请|快|嗯|好|赶紧|给我|[，,\s])*(?:�
 YOURS = re.compile(r"[？?]\s*$|(?:要|得|等|请|该|需要)你(?!的)|你(?:自己|来|先|亲自)|登录|密码|验证码|付款|支付|扫码|授权|权限")      # 轮到他了：不催它往下点
 
 
-_HALFWAY = re.compile(r"第\s*[\d一二三四五六七八九十]+\s*(?:回合|轮|关|局|步|题|页|个|张|份|组|场)[^，,。]{0,6}(?:开始|中|进行|了?$)|(?:正在|进行中|还在|等待|等着|即将|马上就?要|准备)|(?:开始|继续)了?[。.!！]*$")
+_HALFWAY = re.compile(r"第\s*[\d一二三四五六七八九十]+\s*(?:回合|轮|关|局|步|题|页|个|张|份|组|场)[^，,。]{0,6}(?:开始|中|进行|了?$)|(?:正在|进行中|还在|等待|等着|即将|马上就?要|准备)|(?:开始|继续)了?[。.!！]*$|等\s*[\d一二两三四五六七八九十]+\s*秒|自动(?:进|开始|跳|切|播|换)|(?:进|到)入?(?:下一|\s*(?:L|Level\s*)\d)", re.I)
 _OVER = re.compile(r"完成|结束|结算|全部|全都|都.{0,8}(?:好|了|完)|最后|(?:做|弄|考|玩|填|装|办|处理|整理)(?:好|完)|成功")
 
 
@@ -132,6 +132,26 @@ def starts_over(said: str, name: str) -> bool:
     """这个按钮会把正办着的退掉、从头再来，而他没让这么干。他说了“做完就退出”“重新开始”的不算。"""
     m = _AGAIN.search(str(name or ""))
     return bool(m) and not _AGAIN.search(_DONT.sub("", str(said or "").rsplit("当前用户要求：", 1)[-1]))
+
+
+_ENDS = re.compile(r"结束(?:并|本局|这局|游戏|考试|测试|答题|练习|会议|通话|直播|录制|任务)|结束$|提前(?:结束|交卷|提交)|\bend (?:game|test|exam|meeting|call|session|run)\b", re.I)
+
+
+def ends_it(said: str, name: str) -> bool:
+    """这个按钮会让整件事提前收场（“结束并结算”“结束会议”），他没说要结束。"""
+    return bool(_ENDS.search(str(name or "").strip())) and not re.search(r"结束|交卷|挂断|挂掉|散会|停止|\b(?:end|finish)\b", _DONT.sub("", str(said or "").rsplit("当前用户要求：", 1)[-1]), re.I)
+
+
+_NOW_ON = re.compile(r"^\W*(声音|音效|音乐|音量|麦克风|话筒|摄像头|视频|字幕|通知|提醒|蓝牙|无线|网络|定位|共享|录音|录像|自动\S{1,4}|\S{1,8}(?=[\s:：·]))[\s:：·]*(?:已?开(?:启|着)?|on)\W*$", re.I)
+
+
+def already_on(said: str, name: str) -> str:
+    """按钮上写着“声音 开”：写的是现在的样子，已经开着，再点就关了。返回开着的是什么；他就是要关它的不算。"""
+    m = _NOW_ON.match(str(name or "").strip())
+    if m is None:
+        return ""
+    what, s = m[1], _DONT.sub("", str(said or "").rsplit("当前用户要求：", 1)[-1])
+    return "" if re.search(rf"(?:关|停用|禁用|取消).{{0,4}}{re.escape(what)}|{re.escape(what)}.{{0,3}}(?:关|停)|静音|切换", s) else what
 
 
 def once_on(said: str) -> list:

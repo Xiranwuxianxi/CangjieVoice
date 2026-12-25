@@ -3766,6 +3766,7 @@ class _Ctx:
         self.doubted = False           # 已经让模型重新想过一次“已经开着了”
         self.typed = ""                # 刚打进去、还没发出去的字
         self.under = ""                # 刚才在要点的位置认出来的字：模型说的名字不算准
+        self.kept: list = []           # 拦下来过的：开着的开关、提前收场的按钮，各拦几回
         self.sent = False              # 做过收不回来的事：不再为“核对一遍”多绕一轮，免得做两次
         self.moved_on = 0              # 点之前发现画面已经变了，重看过几次
         self.did_at = 0.0          # 上一下是什么时候动的手
@@ -4535,8 +4536,18 @@ class _Ctx:
         target, said = self._target(cmd), self.rep.text
         name = f"{cmd.label or ''} {target.name if target is not None else ''}".strip()
         why = ""
+        on = next((w for n in (cmd.label, target.name if target is not None else "") if (w := longjob.already_on(said, n or ""))), "")
+        if on and self.kept.count(on) < 3:
+            self.kept.append(on)
+            self.held += 1
+            self.notes.append(f"[没有点：按钮上写的是现在的样子，「{on}」已经开着，再点就关掉了。不用管它，接着办]")
+            self._add(ActionResult(cmd, "skipped", f"「{on}」已经开着，再点就关了", "L0"))
+            return True
         if longjob.starts_over(said, name):
             why = "他没让退出，也没让重来"
+        elif longjob.ends_it(said, name) and self.kept.count("end") < 2:      # 真该点的，看清楚再写两回就让它点
+            self.kept.append("end")
+            why = f"「{name[:12]}」会让整件事提前收场，他没说要结束"
         else:
             for word in longjob.once_on(said):
                 if word not in name:

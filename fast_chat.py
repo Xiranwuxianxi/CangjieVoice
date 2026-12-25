@@ -97,6 +97,9 @@ STILL_AT_IT_S = 7   # 干活超过这么久还没吭声，说一句“还在弄�
 WRONG_ONE_S = 60    # 打开之后多久内说“不是这个”，算是要换同名的另一个
 
 # 正在动手时又说话：叫停、改口，马上停手；别的话排队，做完手上的接着做
+ECHO_S = 1.2          # 正听着窗口时，他说的话等这么久，对一下是不是窗口里放出来的
+_GONE = re.compile(r"关(?!注|于|联|键|系|心)|退出|删|清空|注销|锁屏|睡眠|休眠|重启|卸载|还原|\b(?:close|quit|delete|exit)\b", re.I)
+_GONE_SAID = re.compile(r"关(?:掉|闭|了|上|一下|机)|关.{0,6}(?:窗|页|标签|软件|程序|灯|声)|退出|退掉|叉掉|删|清空|注销|锁屏|锁定|睡眠|休眠|重启|卸载|还原|\b(?:close|quit|delete|exit|shut)\b", re.I)
 _HALT = re.compile(r"(?:(?:停|停下来?|停一下|别动|别弄|别点|别搞|住手|算了|取消|不用|不弄|不要|等等|等一?下|等会儿?|先别[动弄点]?|先等等|stop|wait|hold on|cancel)[了吧啊呀，,。.!！\s]*)+", re.I)
 _CHANGE = re.compile(r"^(?:啊|哦|诶|哎|嗯|，|,|\s)*(?:不对|不是|错了|搞错|弄错|点错|换成|改成|我说的是|我是说|我要的是|应该是|不要|别(?!人|的)|先别|停|算了)")
 _NOT_THERE = re.compile(r"没(?:有)?(?:给我)?(?:打开|开|看[到见]|出来|反应|动静|弹出来)|哪儿?呢|在哪[里儿]?[啊呀]?$|看不[到见]")
@@ -1175,12 +1178,34 @@ class FastVoiceBrain:
                 one = self.asides.add(text)
                 if lasting and hasattr(self._desktop_runner, "asides"):      # 长活里听到的就是口令：马上并进去，不等模型认；认出来是“停”再停
                     one.kind = interject.ADD
-                    self._desktop_runner.asides.append(one)
+                    if not self._listening():
+                        self._desktop_runner.asides.append(one)
                 threading.Thread(target=self._weigh, args=(one, self._began, lasting), name="aside", daemon=True).start()
+
+    def _listening(self) -> bool:
+        """正听着一个窗口：那里面说的话，麦克风可能又听进来一遍。"""
+        return getattr(getattr(self._desktop_runner, "ears", None), "on", False) is True
+
+    def _its_own(self, text: str) -> bool:
+        """这句是那个窗口自己放出来的，不是他说的。两边认字有先后，等它一小会儿。"""
+        until = time.monotonic() + ECHO_S
+        while True:
+            if interject.echoed(text, self._desktop_runner.ears.lately()):
+                return True
+            if time.monotonic() >= until or not self._listening():
+                return False
+            time.sleep(0.1)
 
     def _weigh(self, one: "interject.Aside", began: float, lasting: bool = False) -> None:
         """请模型认一下这句跟手上的事是什么关系，再决定停、并进去、还是排着。"""
         runner, stop, kind = self._desktop_runner, threading.Event(), None
+        if lasting and hasattr(runner, "asides") and self._listening():
+            if self._its_own(one.text):
+                one.done = True
+                return
+            if self._began != began or not self._acting:
+                return
+            runner.asides.append(one)
         timer = threading.Timer(interject.WAIT_S, stop.set)
         timer.daemon = True
         timer.start()
@@ -1203,7 +1228,7 @@ class FastVoiceBrain:
             if self._began != began or not self._acting:      # 手上那件已经办完了：这句轮到它自己办
                 return
             if lasting:
-                if kind != interject.STOP:
+                if kind != interject.STOP or not interject.says_stop(one.text):
                     return
                 one.done = True
             one.kind = kind or interject.NEW
@@ -1667,6 +1692,8 @@ class FastVoiceBrain:
     def _as_meant(self, said: str, got: Tuple[str, str], say_fn, record_fn, is_interrupted, on_clause, t0: float) -> dict:
         """模型听懂了：照它翻的那句再走一遍本机的路。记下来的还是他的原话。"""
         kind, line = got
+        if kind == "do" and _GONE.search(line) and not _GONE_SAID.search(said):      # 没听准、靠猜的：关窗口、退软件这种先问，猜错了他的东西就没了
+            kind, line = "ask", f"刚才那句没听准，是要「{line}」吗？"
         if self.trace:
             print(f"（模型听成：{'问他' if kind == 'ask' else '做'}「{line}」）", flush=True)
         if kind == "ask":

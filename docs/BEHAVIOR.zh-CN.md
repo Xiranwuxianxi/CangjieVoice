@@ -260,3 +260,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 62. 填的模型得真能看图，不行当场说
 存模型的时候先出一道看图题：四个色块，说对颜色才算。语音模型、只会文字的模型答不上来，直接显示“此模型不可用，请更换多模态模型”，不保存，原来能用的还在。密钥不对、网不通、没这个型号，照实说原因，不冤枉它。配置文件里直接改的、换方案换来的，用的时候也会考一次，不行就在圆环上写明。只把它接给外部 Agent 说话时不用看图，不考。
 测试：`test_model_exam.Exam.test_one_that_sees_passes` `test_model_exam.Exam.test_voice_and_text_models_are_turned_down` `test_model_exam.Exam.test_other_trouble_is_not_blamed_on_the_model` `test_model_exam.Exam.test_a_slip_gets_a_second_chance` `test_model_exam.Service.test_the_test_button_asks_about_a_picture` `test_model_exam.Service.test_the_one_in_use_is_checked_once`
+
+### 63. 飘来的话不打断活，猜的不关窗口，开着的不点关
+办长活时听到一句话，话里真有停的意思才停；正听着的那个窗口自己放出来的话，不当成他说的。没听准、靠猜的一句，要是会关窗口、退软件、删东西，先问他，不直接做。按钮上写着“声音 开”，说的是现在已经开着，不再点它。会让整件事提前收场的按钮（“结束并结算”），他没说要结束就先拦下，看清楚了还要点才点。说“等几秒自动进下一关”是还没完，接着做。
+测试：`test_stray_words.StrayWords.test_words_drifting_by_do_not_end_a_long_job` `test_stray_words.StrayWords.test_what_the_window_says_is_not_his_order` `test_stray_words.StrayWords.test_a_guess_never_closes_his_window` `test_stray_words.StrayWords.test_what_is_on_is_not_clicked_off` `test_stray_words.StrayWords.test_does_not_end_the_whole_thing_early` `test_stray_words.StrayWords.test_waiting_for_the_next_one_is_not_done`
