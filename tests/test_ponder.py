@@ -83,7 +83,7 @@ class Thinks(Moving):
             def still(cmd, mode, real=self.screen.execute):
                 res = real(cmd, mode)
                 self.screen._pixels = np.full((self.screen.height, self.screen.width, 3), 90, np.uint8)
-                self.screen._pixels[-60:] = 90 + 60 * (len(self.done) % 3)      # 底下有条滚动的广告：光看画面动没动，会当成点成了
+                self.screen._pixels[-30:] = 90 + 60 * (len(self.done) % 3)      # 底下有条滚动的广告：光看画面动没动，会当成点成了
                 return res
             self.screen.execute = still
 

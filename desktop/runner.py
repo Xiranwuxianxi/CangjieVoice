@@ -4594,7 +4594,7 @@ class _Ctx:
         shots, px = self.ponder.shots, self.frame.pixels
         if n < 2 and shots and px is not None:      # 整页都换了（安装向导的“下一步”）：不是在原地点
             was, now = shots[-1][1], _downscale(px, pondering.SIDE)
-            if was.shape == now.shape and float(np.mean(np.abs(was[::4, ::4, 1].astype(np.int16) - now[::4, ::4, 1]) > 24)) > 0.03:
+            if was.shape == now.shape and float(np.mean(np.abs(was[::4, ::4, 1].astype(np.int16) - now[::4, ::4, 1]) > 24)) > 0.06:
                 return False
         ok = next((f for f in self.fine if near(f[0], f[1])), None)
         if ok is not None and n < ok[2]:
