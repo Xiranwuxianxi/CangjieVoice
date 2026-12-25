@@ -474,6 +474,10 @@ class MacOSBackend(DesktopBackend):
         app, title, _ = self._ax()
         return title, app
 
+    def front_pid(self) -> int:
+        n = native()
+        return n.front_app()[0] if n is not None else 0
+
     def foreground_info(self) -> Tuple[str, str]:
         """只问前台应用名和窗口标题（不遍历元素、不截屏），0.3 秒内复用。"""
         now = time.monotonic()

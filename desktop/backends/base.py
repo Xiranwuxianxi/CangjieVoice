@@ -602,6 +602,10 @@ class DesktopBackend(abc.ABC):
         默认回退到 foreground()；子类可以覆盖成更快的实现（如带进程名缓存）。"""
         return self.foreground()
 
+    def front_pid(self) -> int:
+        """最前面那个窗口是哪个进程的（助手自己的不算）；看不出来是 0。"""
+        return 0
+
     def typed_text(self) -> Optional[str]:
         """光标所在的地方现在写着什么；读不了返回 None。"""
         return None

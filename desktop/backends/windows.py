@@ -437,6 +437,22 @@ class WindowsBackend(DesktopBackend):
         self.w.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return self._window_text(hwnd), self._process_name(pid.value)
 
+    def front_pid(self) -> int:
+        u, hwnd = self.w.user32, self._target_foreground_hwnd()
+        if not hwnd:
+            return 0
+        pid, inner = ctypes.c_ulong(0), ctypes.c_ulong(0)
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+
+        def visit(child, _):      # 应用商店装的软件，外面那层框是系统的，里面那块才是它自己
+            if self._class_name(child) != "Windows.UI.Core.CoreWindow":
+                return 1
+            u.GetWindowThreadProcessId(child, ctypes.byref(inner))
+            return 0
+        if self._class_name(hwnd) == "ApplicationFrameWindow":
+            u.EnumChildWindows(hwnd, self.w.EnumProc(visit), 0)
+        return inner.value or pid.value
+
     def foreground_info(self) -> Tuple[str, str]:
         """零截屏快通道用：GetForegroundWindow + 标题 + 缓存的进程名，通常 < 0.2ms。"""
         return self.foreground()

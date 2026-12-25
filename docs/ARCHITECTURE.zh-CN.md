@@ -222,6 +222,8 @@ flowchart LR
 
 Windows 用系统自带的 WASAPI 回录，Linux 用默认播放设备的 monitor（要有 `parec` 或 `pw-record`）。macOS 14.2 以上用 CoreAudio 的 process tap（`macloop.py`），默认关着，在设置里打开才用。没用 ScreenCaptureKit：据别的开发者说，它一开，系统就当成在共享屏幕，通知可能都不弹。
 
+办长活要听着一个窗口时（`ear.py`，[行为](BEHAVIOR.zh-CN.md) 第 59 条），另开一路，只拿那个软件和它开的进程的声音：Windows 10 2004 以上用按进程回录，macOS 用只含这几个进程的 process tap，Linux 用 `parec --monitor-stream`。断句、识别用本机同一套模型；认出来的字由大脑隔 0.4 秒来取，放进 UNTRUSTED 围栏，不进他说话的那条路。
+
 Mac 上还有几条：
 
 - 只在用户打开开关时让系统问一次“能不能录系统声音”。没允许时系统不报错，只给一片安静，所以给没给是直接问系统的（`TCCAccessPreflight`，不是公开接口；哪天没了就当没有这个功能）。
@@ -755,6 +757,7 @@ python bench/words.py 型号一 型号二
 | `asr_homophone.py` | 同音字纠正 |
 | `asr_context.py` | 看上下文猜字：从刚聊过的话里挑少见的词，没听准又同音时换过去 |
 | `aec.py` | 回声消除封装 |
+| `ear.py`、`desktop/ears.py` | 办长活时只听正在操作的那个窗口在说什么：前一个在语音服务里拿声音、认成字，后一个在大脑里取回来 |
 | `loopback.py`、`macloop.py` | 拿电脑正在放的声音跟麦克风对照，旁边放视频不当成有人说话；`macloop.py` 是 Mac 上怎么拿 |
 | `talk.py` | 早期单机原型；`Player`/`Voice` 被服务复用 |
 | `av.py` / `av` / `av.cmd` | 命令行与 stdio MCP 服务器（仅标准库）；`av` 给 macOS / Linux / Git Bash，`av.cmd` 给 Windows |

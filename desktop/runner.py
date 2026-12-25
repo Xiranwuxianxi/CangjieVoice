@@ -34,7 +34,7 @@ from . import guard
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
-from . import apps, codebox, desks, heavy, longjob, notepads, sites, tab_words, window_words
+from . import apps, codebox, desks, ears, heavy, longjob, notepads, sites, tab_words, window_words
 from .ocr import _norm as ocr_key, matches as ocr_matches
 from heard import plain
 from .apps import candidate_names, norm_key
@@ -747,6 +747,7 @@ class DesktopRunner:
         self._looked_at = 0.0           # 上次把画面送给模型是什么时候
         self.asides: list = []          # 办到一半他补的话（interject.Aside）：下一轮规划时并进来
         self._rep: Optional[RunReport] = None
+        self.ears = ears.Ears(lambda: self.backend.front_pid())      # 长活要听着窗口里的声音才办得了时用；.ask 由语音大脑接上
         self.told = ""                  # 正照着模型翻好的那句办：他的原话。算不算他点过头，只看这个
         self.reword = None              # 本机听不懂时，请模型翻成一句明白口令：reword(原话) → 一个等结果的函数，或者 None
         self.page: Optional[pages.Page] = None      # 最近一次页面分析
@@ -1028,6 +1029,7 @@ class DesktopRunner:
             rep = RunReport(text=text, mode=(ExecutionMode.parse(mode) if mode is not None else self.mode).value)
         finally:
             self._drop_meant()
+            self.ears.forget()
         if self._shut:      # 按不出去还说办好了，就是骗他；说“没弄成”他也不知道怎么办
             rep.route, rep.done, rep.stopped, rep.errors = "shut-out", self._shut, False, []
             rep.results = [r for r in rep.results if r.ok]
@@ -3126,6 +3128,8 @@ class DesktopRunner:
             self._set_pace(ctx, longjob.pace(text))
             self._looked_at = time.monotonic()
             budget, text_only = max(budget, longjob.ROUNDS), False      # 走到哪一步得看着图
+        if ctx.lasting and longjob.listens(text):
+            self.ears.start()
         began = busy_at = time.perf_counter()
         rnd, acted_at = 0, 0.0
         no_change_streak = text_rounds = 0
@@ -3163,6 +3167,10 @@ class DesktopRunner:
             if code is not None:
                 text_only = round_text_only = False      # 题目、函数签名要看着图才写得对
             ctx.page, ctx.look = (page if round_text_only and self.text_first == "page" else None), False
+            if self.ears.follow():
+                busy_at, ctx.quiet = time.perf_counter(), 0      # 画面不动，可是一直有人在说：不算没动静
+            if deaf := self.ears.trouble():
+                self.remember(history, deaf, NOTE_CHARS)
             for a in [x for x in self.asides if not x.done]:
                 a.done = True
                 if ctx.lasting:
@@ -3183,6 +3191,7 @@ class DesktopRunner:
                               page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "",
                               lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip, code=code, pace=ctx.pace,
                               lean=ctx.pace == "fast" and rnd > 1 and code is None and not (ctx.mute or ctx.claims or failed or self.retry or round_text_only))
+            req.heard = self.ears.told()
             flow = StreamGuard()
             late = threading.Event()
             alarm = threading.Timer(min(left, 3600), lambda late=late: (late.set(), self.hang_up and self.hang_up())) if left < 3600 else None
@@ -4913,6 +4922,13 @@ class _Ctx:
         if self.page is not None and self._needs_eyes(cmd):
             self.look = self.round_failed = True
             self._add(ActionResult(cmd, "skipped", "光看文字定不了，换成截图", "L0"))
+            return
+        if cmd.verb == "watch" and (cmd.text or "").startswith("listen"):
+            if self.lasting and cmd.text.endswith("on"):
+                self.r.ears.start(stay=True)
+            else:
+                self.r.ears.stop()
+            self._add(ActionResult(cmd, "executed", "", "L0"))
             return
         if cmd.verb == "watch":
             if self.lasting:

@@ -6,6 +6,8 @@
 权限（录屏与系统录音）只在用户自己打开设置里那个开关时问一次，见 ask()。别的时候没有权限就当没有这个功能，绝不弹窗。
 没给权限时系统不报错，只给一片安静，所以给没给要直接问系统，不能靠听。
 
+也能只录一个软件（--hear 后面带它的进程号）：长活里要听它操作的那个窗口时用，见 ear.py。别的软件的声音一点都不进来。
+
 录音放在一个单独的小进程里（python macloop.py --hear），跟 Linux 上用 parec 一样：服务崩了它自己就收；
 临时设备只有它看得见，不会混进语音服务自己的设备列表。
 """
@@ -65,14 +67,41 @@ def _dictionary(stack: ExitStack, d: dict) -> ct.c_void_p:
     return out
 
 
-def _description():
-    """录哪些：所有软件，混成一路。不静音（放出来的照旧），只有自己看得见。"""
+def _description(only=()):
+    """录哪些：所有软件，或者只要 only 这几个（CoreAudio 里的编号），混成一路。不静音（放出来的照旧），只有自己看得见。"""
     import objc
-    d = objc.lookUpClass("CATapDescription").alloc().initMonoGlobalTapButExcludeProcesses_([])
+    d = objc.lookUpClass("CATapDescription").alloc()
+    d = d.initMonoMixdownOfProcesses_(list(only)) if only else d.initMonoGlobalTapButExcludeProcesses_([])
     d.setPrivate_(True)
     d.setMuteBehavior_(0)      # CATapUnmuted
     d.setName_("CangjieVoice")
     return d
+
+
+def _belongs(p: int, pid: int) -> bool:
+    """p 是不是这个软件的：它自己、它开的、替它干活的（浏览器的声音是辅助进程放的）。助手自己永远不算。"""
+    import psutil
+
+    import macsys
+    if p in (os.getpid(), os.getppid()):
+        return False
+    if p == pid:
+        return True
+    try:
+        return macsys.works_for(p) == pid or any(x.pid == pid for x in psutil.Process(p).parents())
+    except (AttributeError, psutil.Error, OSError):
+        return False
+
+
+def _family(pid: int, known: dict) -> list:
+    """这个软件能出声的那几个进程，在 CoreAudio 里的编号。known 记着问过的，不用每次都查一遍家谱。"""
+    raw, now = _read(_SYSTEM, "prs#"), {}
+    for i in range(0, len(raw), 4):
+        obj = int.from_bytes(raw[i:i + 4], "little")
+        now[obj] = known[obj] if obj in known else _belongs(int.from_bytes(_read(obj, "ppid"), "little"), pid)
+    known.clear()
+    known.update(now)
+    return sorted(obj for obj, ours in now.items() if ours)
 
 
 def _sweep() -> None:
@@ -103,11 +132,11 @@ def _format(tap: int) -> _Format:
     return f
 
 
-def _start(stack: ExitStack, put) -> int:
+def _start(stack: ExitStack, put, only=()) -> int:
     """建好、开始录。put(时刻的计数, 一段声音)。返回 tap 的编号。收的顺序和建的反过来，建到一半出错也收得干净。"""
     import objc
     ca = _ca()[0]
-    desc, tap = _description(), ct.c_uint32(0)
+    desc, tap = _description(only), ct.c_uint32(0)
     _ok(ca.AudioHardwareCreateProcessTap(ct.c_void_p(objc.pyobjc_id(desc)), ct.byref(tap)), "建 tap")
     stack.callback(ca.AudioHardwareDestroyProcessTap, tap)
     _format(tap.value)
@@ -143,15 +172,31 @@ def _start(stack: ExitStack, put) -> int:
     return tap.value
 
 
-def _hear(out, inp) -> None:
-    """一直录到 inp 关上（服务关了它，或者服务没了）。换了播放设备就先结束，外面会再开。"""
+def _hear(out, inp, pid: int = 0) -> None:
+    """一直录到 inp 关上（服务关了它，或者服务没了）。换了播放设备就先结束，外面会再开。
+    pid：只录这个软件。它还没出过声就先等着；多了、少了一个出声的进程，马上照新的重接，不用外面再开一个，免得漏掉开头几个字。"""
     base = (ct.c_uint32 * 2)()
     ct.CDLL(None).mach_timebase_info(base)
     q: queue.SimpleQueue = queue.SimpleQueue()
     threading.Thread(target=lambda: (os.read(inp.fileno(), 1), q.put(None)), daemon=True).start()
     _sweep()
+    known: dict = {}
+    while True:
+        only = _family(pid, known) if pid else []
+        if pid and not only:
+            try:
+                if q.get(timeout=0.2) is None:
+                    return
+            except queue.Empty:
+                pass
+        elif _record(out, q, base, only, lambda: not pid or _family(pid, known) == only) or not pid:
+            return
+
+
+def _record(out, q, base, only, same) -> bool:
+    """录到叫停（True），或者播放设备、要录的进程变了（False）。"""
     with ExitStack() as stack:
-        tap = _start(stack, q.put)
+        tap = _start(stack, q.put, only)
         first = _now(), _format(tap).rate
         look = time.monotonic() + 1
         while True:
@@ -160,14 +205,14 @@ def _hear(out, inp) -> None:
             except queue.Empty:
                 got = ()
             if got is None:
-                return
+                return True
             if got:
                 out.write(HEAD.pack(got[0] * base[0] / base[1] / 1e9, first[1], len(got[1])) + got[1])
                 out.flush()
             if time.monotonic() > look:
                 look = time.monotonic() + 1
-                if (_now(), _format(tap).rate) != first:
-                    return
+                if (_now(), _format(tap).rate) != first or not same():
+                    return False
 
 
 # ---------------------------------------------------------------- 给没给权限
@@ -243,8 +288,8 @@ def others_playing() -> bool:
     return any(pid != me for pid, _ in macsys.audio_processes(playing=True))
 
 
-def _child() -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-B", "-u", os.path.abspath(__file__), "--hear"],
+def _child(pid: int = 0) -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-B", "-u", os.path.abspath(__file__), "--hear", *([str(pid)] if pid else [])],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
 
@@ -312,8 +357,38 @@ class MacSource:
             raise OSError("录系统声音的小进程没开起来")
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--hear"]:
+class MacAppSource:
+    """只录一个软件。没给过权限就直说没有，绝不去问。"""
+
+    def __init__(self, pid: int):
+        self.pid = pid
+
+    def run(self, give, stop: threading.Event, ready) -> None:
+        import numpy as np
+        if (now := state()) != "yes":
+            raise OSError("系统太旧，要 macOS 14.2 以上" if now == "old" else "系统还没允许录电脑的声音，要他自己在设置里打开「电脑放的声音，不当成有人说话」")
+        p, over = _child(self.pid), threading.Event()
+
+        def watch():
+            while not over.is_set() and not stop.wait(0.1):
+                pass
+            _finish(p)
+        t = threading.Thread(target=watch, name="mac-ear-watch", daemon=True)
+        t.start()
+        ready()
+        try:
+            for at, rate, raw in _packets(p.stdout):
+                give(np.frombuffer(raw, "<f4"), int(rate), at)
+        finally:
+            over.set()
+            t.join(5)
+            p.stdout.close()
+        if not stop.is_set():
+            raise OSError("录声音的小进程停了")
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--hear"]:
     import signal
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    _hear(sys.stdout.buffer, sys.stdin.buffer)
+    _hear(sys.stdout.buffer, sys.stdin.buffer, int(sys.argv[2]) if len(sys.argv) > 2 else 0)

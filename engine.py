@@ -91,13 +91,13 @@ def threads(cores: "int | None" = None) -> int:
     return max(1, min(4, cores or 4))
 
 
-def make_vad(min_silence: float = MIN_SILENCE, min_speech: float = 0.25, threshold: float = 0.5) -> sherpa_onnx.VoiceActivityDetector:
+def make_vad(min_silence: float = MIN_SILENCE, min_speech: float = 0.25, threshold: float = 0.5, max_speech: float = 20) -> sherpa_onnx.VoiceActivityDetector:
     cfg = sherpa_onnx.VadModelConfig()
     cfg.silero_vad.model = _p("silero_vad.onnx")
     cfg.silero_vad.threshold = threshold
     cfg.silero_vad.min_silence_duration = min_silence  # 说完后静音多久算一句结束
     cfg.silero_vad.min_speech_duration = min_speech
-    cfg.silero_vad.max_speech_duration = 20
+    cfg.silero_vad.max_speech_duration = max_speech
     cfg.sample_rate = SR
     cfg.num_threads = 1
     return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=60)

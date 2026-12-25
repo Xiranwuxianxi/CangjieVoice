@@ -732,6 +732,7 @@ class FastVoiceBrain:
 
     _long: Optional[Tuple[str, float]] = None      # 最近一件长活（原话, 时刻）：说“继续”就接着办它
     _resuming = False
+    hear_app: Optional[Callable[[int], dict]] = None      # 办长活时听一个软件在说什么（服务那边的 ear.py）；没接上就是听不了
 
     def __init__(
         self,
@@ -922,6 +923,7 @@ class FastVoiceBrain:
         self._desktop_runner.on_hold = lambda what, seconds: self.on_hold(what, seconds)
         self._desktop_runner.hold_s = self.config.hold_s
         self._desktop_runner.hang_up = lambda: self.transport.abort()
+        self._desktop_runner.ears.ask = self.hear_app
         self._desktop_runner.gives_way = self._desktop_runner.keeps_watching = True
         try:  # 认字找按钮：本机的文字识别，提前启动好
             from desktop.ocr import ScreenReader
@@ -2978,6 +2980,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         control_fn=lambda action, value: client.call("/control", {"action": action, "value": value}, timeout=5.0),
         confirm_fn=confirm_fn if cfg.require_confirm else lambda cmd, reason: True,
     )
+    ear = LocalAVClient(av_url)      # 自己一条连接：主循环那条常占着
+    brain.hear_app = lambda pid: ear.call("/control", {"action": "ear", "value": pid}, timeout=3.0)
     brain.trace = True
     usage.start()
     brain.finder = finder.search

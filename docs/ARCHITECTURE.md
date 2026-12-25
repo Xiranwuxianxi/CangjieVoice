@@ -222,6 +222,8 @@ People talking in a video must not be taken for you, and you must still be under
 
 Windows uses the system's own WASAPI loopback. Linux uses the monitor of the default output (needs `parec` or `pw-record`). macOS 14.2 and later use a Core Audio process tap (`macloop.py`); it is off until the user turns it on in settings. ScreenCaptureKit is not used: other developers report that while it runs, macOS treats the screen as shared and may hide notifications.
 
+When a long job needs to hear one window (`ear.py`, rule 59 in [Behavior](BEHAVIOR.md)), a separate capture takes only the sound of that app and the processes it started: process loopback on Windows 10 2004 and later, a process tap holding only those processes on macOS, `parec --monitor-stream` on Linux. The same local models cut and recognize it; the assistant's brain collects the text every 0.4 seconds and puts it inside an UNTRUSTED fence, never on the path the user's own words take.
+
 On a Mac:
 
 - Only turning the switch on lets the system ask, once, whether system audio may be recorded. A refusal gives no error, only silence, so the answer is read from the system (`TCCAccessPreflight`, which is not a public interface; if it ever disappears, the feature is simply absent).
@@ -755,6 +757,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `asr_homophone.py` | Homophone correction |
 | `asr_context.py` | Guessing from context: picks rare words out of the recent conversation, and uses one when a character was unclear and sounds the same |
 | `aec.py` | Echo cancellation wrapper |
+| `ear.py`, `desktop/ears.py` | During a long job, hears only the window being operated: the first captures and recognizes in the voice service, the second collects the text in the brain |
 | `loopback.py`, `macloop.py` | Compares the microphone with what the computer is playing, so a video is not taken for a person; `macloop.py` captures it on a Mac |
 | `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |

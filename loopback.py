@@ -75,24 +75,101 @@ class WindowsSource(Source):
             ready()
             look = time.monotonic() + self.LOOK
             while not stop.wait(self.POLL):
-                while _get(cap, 5, _U):
-                    data, n, flags, at = _P(), _U(), _U(), ct.c_uint64()
-                    _call(cap, 3, ct.pointer(data), ct.pointer(n), ct.pointer(flags), _P(), ct.pointer(at))
-                    try:
-                        if flags.value & 2 or not n.value:      # 静音包：里面的内容不作数
-                            x = np.zeros(n.value, np.float32)
-                        else:
-                            raw = np.frombuffer(ct.string_at(data, n.value * ch * bits // 8), kind).reshape(-1, ch)
-                            x = raw.mean(axis=1, dtype=np.float32) / (1.0 if kind is np.float32 else float(np.iinfo(kind).max))
-                    finally:
-                        _call(cap, 4, n)
-                    if len(x):
-                        give(x, rate, at.value / 1e7)      # 跟 time.perf_counter 是同一个钟
+                self._drain(cap, give, kind, ch, rate)
                 if time.monotonic() > look:
                     look = time.monotonic() + self.LOOK
                     with ExitStack() as now:
                         if _wstr(ole, _interface(now, devices, 4, _I(0), _I(0)), 5) != name:
                             return      # 换设备了：重新接
+
+    @staticmethod
+    def _drain(cap, give, kind, ch: int, rate: int) -> None:
+        """把攒着的都取走。"""
+        import ctypes as ct
+
+        from media_duck import _P, _U, _call, _get
+        while _get(cap, 5, _U):
+            data, n, flags, at = _P(), _U(), _U(), ct.c_uint64()
+            _call(cap, 3, ct.pointer(data), ct.pointer(n), ct.pointer(flags), _P(), ct.pointer(at))
+            try:
+                if flags.value & 2 or not n.value:      # 静音包：里面的内容不作数
+                    x = np.zeros(n.value, np.float32)
+                else:
+                    raw = np.frombuffer(ct.string_at(data, n.value * ch * np.dtype(kind).itemsize), kind).reshape(-1, ch)
+                    x = raw.mean(axis=1, dtype=np.float32) / (1.0 if kind is np.float32 else float(np.iinfo(kind).max))
+            finally:
+                _call(cap, 4, n)
+            if len(x):
+                give(x, rate, at.value / 1e7)      # 跟 time.perf_counter 是同一个钟
+
+
+class WindowsAppSource(WindowsSource):
+    """只录一个软件和它开的进程（Windows 10 2004 以上的“按进程回录”）。照微软的 ApplicationLoopback 例子来。"""
+    BUILD, RATE, CH = 19041, 44100, 2
+
+    def __init__(self, pid: int):
+        self.pid = pid
+
+    def run(self, give, stop, ready):
+        import ctypes as ct
+        from contextlib import ExitStack
+
+        from media_duck import _I, _P, _U, _call, _com, _guid, _interface
+        if sys.getwindowsversion().build < self.BUILD:
+            raise OSError("系统太旧，要 Windows 10 2004 以上")
+        q, k32 = ct.c_int64, ct.WinDLL("kernel32")
+        k32.CreateEventW.restype = _P
+        with _com(), ExitStack() as stack:
+            client = self._client(stack, k32)
+            fmt = ct.create_string_buffer(b"".join(v.to_bytes(n, "little") for v, n in (
+                (1, 2), (self.CH, 2), (self.RATE, 4), (self.RATE * self.CH * 2, 4), (self.CH * 2, 2), (16, 2), (0, 2))))
+            _call(client, 3, _I(0), _U(0x80060000), q(0), q(0), ct.cast(fmt, _P), _P())      # 共享；回录、有声音就叫一声、格式让系统转
+            cap = _interface(stack, client, 14, ct.pointer(_guid("c8adbd64-e71e-48a0-a4de-185c395cd317")))
+            rang = _P(k32.CreateEventW(None, False, False, None))
+            stack.callback(k32.CloseHandle, rang)
+            _call(client, 13, rang)
+            _call(client, 10)
+            stack.callback(_call, client, 11)
+            ready()
+            while not stop.is_set():
+                k32.WaitForSingleObject(rang, 100)
+                self._drain(cap, give, np.int16, self.CH, self.RATE)
+
+    def _client(self, stack, k32):
+        """请系统开一路只有这个进程树的回录，等它开好。开好了是系统来叫我们，所以要给它一个会接电话的 COM 对象。"""
+        import ctypes as ct
+
+        from media_duck import _I, _P, _U, _call, _check, _guid
+        done, W = threading.Event(), ct.WINFUNCTYPE
+        ours = {bytes(_guid(g)) for g in ("00000000-0000-0000-c000-000000000046", "94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90",      # IUnknown、IAgileObject、开好了叫谁
+                                          "41d949ab-9862-444a-80f6-c261334da5eb")}
+
+        def query(me, iid, out):
+            ok = ct.string_at(iid, 16) in ours
+            ct.cast(out, ct.POINTER(_P))[0] = me if ok else None
+            return 0 if ok else -2147467262      # E_NOINTERFACE
+        slots = (W(_I, _P, _P, _P)(query), W(_U, _P)(lambda me: 2), W(_U, _P)(lambda me: 1), W(_I, _P, _P)(lambda me, op: done.set() or 0))
+        table = (_P * 4)(*(ct.cast(f, _P) for f in slots))
+        me = (_P * 1)(ct.addressof(table))
+        what = (_U * 3)(1, self.pid, 0)      # 按进程回录；哪个进程；连它开的一起
+        box = (ct.c_uint64 * 3)(65, ct.sizeof(what), ct.addressof(what))      # PROPVARIANT，装的是一块数据
+        op = _P()
+        start = ct.WinDLL("Mmdevapi").ActivateAudioInterfaceAsync
+        start.argtypes, start.restype = [ct.c_wchar_p, _P, _P, _P, _P], _I
+        _check(start("VAD\\Process_Loopback", ct.byref(_guid("1cb9ad4c-dbfa-4c32-b178-c2f568a703b2")), ct.byref(box), ct.byref(me), ct.byref(op)))
+        self._kept = slots, table, me, what, box      # 系统随时可能还拿着，录完之前不能被回收
+        stack.callback(_call, op, 2)
+        if not done.wait(5):
+            _LATE.append(self._kept)      # 没等到，它以后还可能来叫：一直留着，不能让它叫到一块空地上
+            raise OSError("系统没把这个软件的声音接过来")
+        hr, client = _I(), _P()
+        _call(op, 3, ct.pointer(hr), ct.pointer(client))
+        _check(hr.value)
+        stack.callback(_call, client, 2)
+        return client
+
+
+_LATE: list = []
 
 
 class LinuxSource(Source):
@@ -118,40 +195,79 @@ class LinuxSource(Source):
         if not cmd:
             raise OSError("没有 parec 也没有 pw-record")
         while not stop.is_set():
-            name = self._speaker()
-            p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-            over = threading.Event()
-
-            def watch():
-                look = time.monotonic() + self.LOOK
-                while not over.wait(0.1):
-                    if not stop.is_set() and time.monotonic() > look:
-                        look = time.monotonic() + self.LOOK
-                        if self._speaker() == name:
-                            continue
-                    elif not stop.is_set():
-                        continue
-                    break
-                p.kill()
-            threading.Thread(target=watch, name="loopback-watch", daemon=True).start()
-            got, rest, t0 = False, b"", time.monotonic()
-            try:
-                while raw := p.stdout.read1(8192):
-                    raw = rest + raw
-                    cut = len(raw) // 4 * 4
-                    raw, rest = raw[:cut], raw[cut:]
-                    if not got:
-                        got = True
-                        ready()
-                    if raw:
-                        give(np.frombuffer(raw, "<f4"), SR, 0.0)      # monitor 不停地给，没有空档
-            finally:
-                over.set()
-                p.kill()
-                p.wait()
-                p.stdout.close()
+            name, t0 = self._speaker(), time.monotonic()
+            got = self._listen(cmd, give, stop, ready, lambda: self._speaker() == name)
             if not stop.is_set() and (not got or time.monotonic() - t0 < 1.0):
                 raise OSError("接不上播放设备的 monitor")
+
+    def _listen(self, cmd, give, stop, ready, same) -> bool:
+        """开一次录音命令，录到叫停、命令自己停了、或者 same() 说要录的换了。返回有没有录到过。"""
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        over = threading.Event()
+
+        def watch():
+            look = time.monotonic() + self.LOOK
+            while not over.wait(0.1):
+                if not stop.is_set() and time.monotonic() > look:
+                    look = time.monotonic() + self.LOOK
+                    if same():
+                        continue
+                elif not stop.is_set():
+                    continue
+                break
+            p.kill()
+        threading.Thread(target=watch, name="loopback-watch", daemon=True).start()
+        got, rest = False, b""
+        try:
+            while raw := p.stdout.read1(8192):
+                raw = rest + raw
+                cut = len(raw) // 4 * 4
+                raw, rest = raw[:cut], raw[cut:]
+                if not got:
+                    got = True
+                    ready()
+                if raw:
+                    give(np.frombuffer(raw, "<f4"), SR, 0.0)      # monitor 不停地给，没有空档
+        finally:
+            over.set()
+            p.kill()
+            p.wait()
+            p.stdout.close()
+        return got
+
+
+class LinuxAppSource(LinuxSource):
+    """只录一个软件：它自己、它开的进程正在放的那一路。同时放着好几路时录最新开的那路。"""
+    LOOK = 0.5
+
+    def __init__(self, pid: int):
+        self.pid = pid
+
+    def _stream(self) -> int:
+        """它正在放的那一路的编号；没在放就是 -1。"""
+        import psutil
+
+        from media_duck import _run, parse_pactl_sink_inputs
+        def ours(p):
+            try:
+                return p == self.pid or any(x.pid == self.pid for x in psutil.Process(p).parents())
+            except psutil.Error:
+                return False
+        try:
+            rows = parse_pactl_sink_inputs(_run("pactl", "list", "sink-inputs"))
+        except (OSError, subprocess.SubprocessError):
+            return -1
+        return max((r["index"] for r in rows if r["pid"] and r["corked"] is not True and ours(r["pid"])), default=-1)
+
+    def run(self, give, stop, ready):
+        if not (shutil.which("parec") and shutil.which("pactl")):
+            raise OSError("没有 parec 和 pactl（装 pulseaudio-utils 就有）")
+        ready()
+        while not stop.wait(0.2):
+            n = self._stream()
+            if n >= 0 and not self._listen(["parec", f"--monitor-stream={n}", "--format=float32le", f"--rate={SR}", "--channels=1", "--latency-msec=20", "--raw"],
+                                           give, stop, lambda: None, lambda: self._stream() == n):
+                stop.wait(2)      # 接不上：别一秒试五回
 
 
 def source() -> Optional[Source]:
@@ -164,6 +280,16 @@ def source() -> Optional[Source]:
         from macloop import MacSource
         return MacSource()
     return None
+
+
+def app_source(pid: int) -> Source:
+    """只拿一个软件（连它开的进程）放的声音，别的软件的一点都不进来。拿不到时 run 会照实说为什么。"""
+    if sys.platform == "win32":
+        return WindowsAppSource(pid)
+    if sys.platform == "darwin":
+        from macloop import MacAppSource
+        return MacAppSource(pid)
+    return LinuxAppSource(pid) if sys.platform.startswith("linux") else Source()
 
 
 # ---------------------------------------------------------------- 从麦克风里减掉

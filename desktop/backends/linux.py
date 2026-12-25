@@ -531,6 +531,18 @@ class LinuxBackend(DesktopBackend):
             return "", ""
         return "", ""
 
+    def front_pid(self) -> int:
+        try:
+            if self.session == "x11":
+                return int(self._run(["xdotool", "getactivewindow", "getwindowpid"]).decode().strip())
+            if which("hyprctl"):
+                return int(json.loads(self._run(["hyprctl", "activewindow", "-j"]).decode("utf-8", "replace") or "{}").get("pid") or 0)
+            if which("swaymsg"):
+                return int((find_focused(json.loads(self._run(["swaymsg", "-t", "get_tree"]).decode("utf-8", "replace"))) or {}).get("pid") or 0)
+        except (OSError, ValueError, BackendUnavailable, subprocess.TimeoutExpired):
+            pass
+        return 0
+
     # -- 全部窗口（X11，靠 wmctrl；没装就返回 None，交给看屏幕的那一路）
     def _wm(self, *args: str) -> str:
         return self._run(["wmctrl", *args]).decode("utf-8", "replace")

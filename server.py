@@ -16,6 +16,7 @@
   POST /reply   {"text","agent","timeout"} = say + listen
   POST /control {"action": mute|unmute|stop|ptt_down|ptt_up|mode|media_duck|new_session|clear_history|open_settings,
                  "value":...}
+                                        ear（value 是进程号）：只听这个软件放出来的声音，返回刚听到的几句；0 是不听了（ear.py）
   GET  /history?limit=&agent=&session=&format=json|md
                                       → 对话记录（session=current 表示当前会话）
 
@@ -74,6 +75,7 @@ import attention
 import dictation
 import asr_context
 import engine
+from ear import Ear
 from history import HistoryStore
 from housekeeper import Housekeeper
 import certs
@@ -489,6 +491,7 @@ class VoiceService:
         self.ducker = MediaDucker(backend=None if realtime and not a.out else NoopAudioDucker())
         self.load_s = 0.0
         self.aec = None
+        self.ear = Ear(self.recognize_window, lambda: engine.make_vad(0.4, max_speech=8), self._ear_changed)      # 办长活时听一个窗口在说什么
         self.history = HistoryStore(getattr(a, "history_dir", "") or None, persist=not getattr(a, "no_history", False),
                                     on_change=self._history_changed)
         self.last_agent = ""  # 最近一个来听的 agent：排队的话记在它名下
@@ -542,6 +545,7 @@ class VoiceService:
         self.level_t = 0.0
         self.asr_q: queue.PriorityQueue = queue.PriorityQueue()
         self.asr_seq = itertools.count()
+        self.rec_lock = threading.Lock()      # 听窗口（ear.py）和听他说话用的是同一个识别器
         self.asr_worker: threading.Thread | None = None
         self.probe_pending = False
         self.early_vad = None     # 更灵敏的断句：停顿一下就先识别着，确认说完时结果已经在手里
@@ -1028,7 +1032,25 @@ class VoiceService:
     def _hear_computer(self, on: bool) -> None:
         """跟着麦克风开关：收音关了，电脑放的声音也不拿。"""
         if hasattr(self.aec, "listen"):
-            self.aec.listen(on and self._wants_computer() and flag(os.environ.get("AV_LOOPBACK"), True))      # 设置里和环境变量，关了哪个都算关
+            self.aec.listen(on and (self._wants_computer() or self.ear.on) and flag(os.environ.get("AV_LOOPBACK"), True))      # 设置里和环境变量，关了哪个都算关
+
+    def hear_app(self, pid) -> dict:
+        """大脑办的活要听着一个窗口（ear.py）：只听这个进程的，0 是不听了；返回刚听到的几句。收音关着就什么都不听。"""
+        why = ("他把收音关了" if self.muted else "对照电脑声音的功能关掉了" if not flag(os.environ.get("AV_LOOPBACK"), True)
+               else "" if str(getattr(getattr(self, "rec", None), "name", "local_")).startswith("local_") else "识别用的是云端的，窗口里的声音不往外送")
+        return {"ok": True, **self.ear.aim(0 if why or type(pid) is not int else max(0, pid)), **({"why": why} if why else {})}
+
+    def _ear_changed(self) -> None:
+        """听着窗口时，麦克风这边一直对照电脑放的声音：窗口里的话不当成他说的，他说的照样听得到。听完了照设置里的来。"""
+        with self.mic_lock:
+            self._hear_computer(getattr(self, "mic_stream", None) is not None)
+
+    def recognize_window(self, seg: np.ndarray) -> str:
+        """窗口里说的一句：他的话先认，这个等着。不进他说话排的那条队，也就不会被当成口令。"""
+        end = time.monotonic() + 5.0
+        while self.asr_q.unfinished_tasks and time.monotonic() < end:
+            time.sleep(0.02)
+        return self.recognize(seg)
 
     def _wants_computer(self) -> bool:
         """设置里的开关。没设过：Mac 上算关着（系统要问一次能不能录），别的系统算开着。"""
@@ -1076,6 +1098,8 @@ class VoiceService:
         if on:
             self.used_at = time.monotonic()
         self.muted = not on
+        if self.muted:
+            self.ear.aim(0)
         self.voice_hot = self.user_speaking = False
         self.early_start = self.early_job = None
         if getattr(self.player, "paused", False):
@@ -1304,18 +1328,20 @@ class VoiceService:
 
     def recognize(self, samples: np.ndarray) -> str:
         """识别一段声音；用户登记的热词、刚聊过的词和屏幕上的名字一起交给识别器参考。"""
-        if hasattr(self.rec, "set_words"):
-            said = self.talk.words(time.monotonic()) if self.talk else ()
-            own = tuple((self.settings.get("hotwords") or {}).values())
-            self.rec.set_words((*own, *said, *self.screen_words), own=own)
-            if hasattr(self.rec, "set_more"):
-                self.rec.set_more(wordbook.words(self.settings.get("word_packs")), wordbook.command)
-        return engine.transcribe(self.rec, samples)
+        with self.rec_lock:
+            if hasattr(self.rec, "set_words"):
+                said = self.talk.words(time.monotonic()) if self.talk else ()
+                own = tuple((self.settings.get("hotwords") or {}).values())
+                self.rec.set_words((*own, *said, *self.screen_words), own=own)
+                if hasattr(self.rec, "set_more"):
+                    self.rec.set_more(wordbook.words(self.settings.get("word_packs")), wordbook.command)
+            return engine.transcribe(self.rec, samples)
 
     def handle_probe(self, samples: np.ndarray, say_start: float):
         if self.interrupt.is_set() or not self.speaking_agent or say_start != self.say_start:
             return  # 已经打断过 / 这句已经说完 / 已经换了一句
-        probe = engine.transcribe(self.rec, samples)
+        with self.rec_lock:
+            probe = engine.transcribe(self.rec, samples)
         if not probe:
             return
         if self.quick_stop_hit(probe) or (self.meaningful(probe) and not self.is_echo(probe)):
@@ -2147,6 +2173,8 @@ class VoiceService:
         if action == "chat":      # 接下来说的是聊天还是办事：聊天里的反问，不能让旁边随便一句话都成了回答
             self.chatting = value is True
             return {"ok": True}
+        if action == "ear":
+            return self.hear_app(value)
         if action == "words":  # 直连大脑在前台窗口变化时报来：屏幕上的名字（只留在内存里）
             words = value if isinstance(value, list) else []
             self.screen_words = tuple(w.strip() for w in words[:200] if isinstance(w, str) and 2 <= len(w.strip()) <= 40)

@@ -454,6 +454,11 @@ class LineParser:
             if how not in ("fast", "slow", "off"):
                 raise DSLError(f"watch 后面要写 fast、slow 或 off：{line!r}")
             return mk(verb="watch", text=how)
+        if verb == "listen":      # 听不听窗口里说什么：跟 watch 一样只改怎么看怎么听，不算动手
+            how = rest.strip('" ').lower() or "on"
+            if how not in ("on", "off"):
+                raise DSLError(f"listen 后面要写 on 或 off：{line!r}")
+            return mk(verb="watch", text=f"listen {how}")
         if verb == "look":
             return mk(verb=verb)
 
