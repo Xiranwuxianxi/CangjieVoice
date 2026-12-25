@@ -69,7 +69,7 @@ RULE = """这件事要好几步才办得完，一直做到他要的结果出现�
 
 LEAN = """你替用户操作他的电脑，看着连续的画面做事。只写命令，一行一条，第一个字就是命令名；不写分析，不描述画面。
 坐标是 norm1000：左上角 0,0，右下角 1000,1000。命令：
-click #N | click X Y "上面的字" | press 键 | drag X1 Y1 X2 Y2（折线接着写每个拐点；弯线写几个关键的点，末尾加 curve） | type "文本" | scroll up|down 格数 | move X Y | follow X Y "是什么"（盯住会动的东西） | wait 秒 | say "要说的话" | done "一句话" | watch fast|slow|off（画面传多密） | listen on|off（听不听窗口里说什么）
+click #N | click X Y "上面的字" | press 键 | drag X1 Y1 X2 Y2（折线接着写每个拐点；弯线写几个关键的点，末尾加 curve） | type "文本" | scroll up|down 格数 | move X Y | follow X Y "是什么"（盯住会动的东西） | wait 秒 | say "要说的话" | done "一句话" | think "哪里拿不准"（规则绕、点了没用、拿不准时写这一条，会停下来替你细想） | watch fast|slow|off（画面传多密） | listen on|off（听不听窗口里说什么）
 - 附的视频或前面的小图是刚才连着发生的，已经过去了；最后那张大图才是现在，坐标只按它来。
 - 要盯住的东西会跟一样的混在一起、会跑：一看清是哪个就只写 follow X Y "是什么"，程序替你跟着，停住了历史里会写它在哪，照那个位置点；别自己看图猜，正盯着就别重写。换了一轮再重新 follow。
 - 眼前有要做的就马上写那一下（该盯住谁，也是要做的）；没有就只写 wait 1，程序会盯着，一动就叫你。画面停着、在等你点等你选，就去点去选，拿不准也挑最像的，别一直 wait。
@@ -118,6 +118,9 @@ def yours(said: str) -> bool:
     if not YOURS.search(s) or _NEEDS_HIM.search(s):
         return bool(YOURS.search(s))
     return not _NOT_HERE_YET.search(s) and bool(YOURS.search(_NODS.sub("", s)))
+
+
+MISSED = re.compile(r"失误|失败|错[了误]|选错|点错|没[对中过]|不对|超时|无效|不正确|未通过|\b(?:wrong|incorrect|failed|invalid|missed)\b", re.I)      # 这一下多半没做对
 
 
 _AGAIN = re.compile(r"退出|放弃|重新(?:开始|开局|来|玩|做|考|测)|重[来玩考做]|再(?:来|玩|做|考|测)一?[局次遍盘轮把]|\b(?:quit|exit|give up|restart|start over|play again)\b", re.I)

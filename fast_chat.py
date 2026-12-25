@@ -869,6 +869,7 @@ class FastVoiceBrain:
             dcfg.hard_extra = self._thinking(True)
             dcfg.code_extra = {**dcfg.hard_extra, "thinking_budget": 4000}
             dcfg.code_max_tokens += 4000      # 他说的：写代码不求快，只求准
+        dcfg.think_extra = {**self._thinking(True), **({"thinking_budget": 1500} if "aliyuncs.com" in dcfg.base_url else {})}      # 该想的时候才想
         planner = DeepSeekFlashPlanner(dcfg, transport=self.transport)
         planner.meter = usage.watch
         return planner

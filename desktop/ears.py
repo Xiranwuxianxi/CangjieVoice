@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import threading
+import time
 from typing import Callable, List, Optional
 
 EVERY_S = 0.4        # 多久去取一次
+SILENT_S = 15.0      # 听了这么久一个字都没有：告诉它一声
 NEW_CHARS, OLD_CHARS = 1500, 1500      # 给模型看的：刚听到的、更早的，各最多这么多字
 
 
@@ -28,6 +30,7 @@ class Ears:
         self._got: List[str] = []         # 取回来、还没给模型看的
         self._now: List[str] = []         # 这一轮给它看的
         self._was = ""                    # 更早的
+        self._since = time.monotonic()    # 从什么时候起就没听到字了
 
     @property
     def on(self) -> bool:
@@ -39,7 +42,7 @@ class Ears:
             if stay:
                 self.pid, self.stay = self._front(), True
             return
-        self.pid, self.stay, self._stop = self._front(), stay, threading.Event()
+        self.pid, self.stay, self._stop, self._since = self._front(), stay, threading.Event(), time.monotonic()
         threading.Thread(target=self._fetch, args=(self._stop,), name="ears", daemon=True).start()
 
     def stop(self) -> None:
@@ -92,6 +95,8 @@ class Ears:
             new, self._got = self._got, []
         self._was = (self._was + _quoted(self._now))[-OLD_CHARS:]
         self._now = new
+        if new:
+            self._since = time.monotonic()
         return bool(new)
 
     def trouble(self) -> str:
@@ -102,4 +107,6 @@ class Ears:
 
     def told(self) -> str:
         """给模型看的那一栏。"""
-        return "\n".join(x for x in (self._was and f"[更早说过的：{self._was}]", self._now and f"[这个窗口刚才说：{_quoted(self._now)[-NEW_CHARS:]}]") if x)
+        still = int(time.monotonic() - self._since)
+        silent = self.on and not self.why and still >= SILENT_S and f"[一直听着，这 {still} 秒里窗口没有传出说话声。多半是还没开始说，或者窗口里的声音没打开]"
+        return "\n".join(x for x in (silent, self._was and f"[更早说过的：{self._was}]", self._now and f"[这个窗口刚才说：{_quoted(self._now)[-NEW_CHARS:]}]") if x)

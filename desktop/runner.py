@@ -31,6 +31,7 @@ import numpy as np
 
 from . import chat, office, forms, steps
 from . import guard
+from . import ponder as pondering
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
@@ -41,7 +42,7 @@ from heard import plain
 from .apps import candidate_names, norm_key
 from .backends.base import DesktopBackend
 from .cursor import CursorConfig, VirtualCursor, settings_cursor_overrides
-from .deepseek import PlannerError, PlanRequest
+from .deepseek import PlannerError, PlanRequest, _downscale
 from .dsl import LineParser, StreamGuard
 from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
 from .instant import _VIDEO, InstantRouter, _is_browser, _is_file_manager
@@ -3099,6 +3100,7 @@ class DesktopRunner:
         self._looked_at = time.monotonic()
         if longjob.listens(text):
             self.ears.start()
+        ctx.mull(pondering.START, wait=ctx.pace != "fast")      # 先弄明白规则再动手；抢时间的边做边想
 
     def _set_pace(self, ctx: "_Ctx", how: str) -> None:
         """画面传多密：连着传、隔一会儿传几张、只看截图（longjob.PACES）。"""
@@ -3160,6 +3162,8 @@ class DesktopRunner:
                 text = " ".join(getattr(s, "text", "") for s in pages.split(lines)).strip() if lines else ""
                 if len(text) >= 2 and text not in words:
                     words.append(text[:60])
+        if words and self._ctx is not None and longjob.MISSED.search(" ".join(words)):
+            self._ctx.mull(pondering.WRONG, "屏幕上闪过：" + "；".join(words))
         if words:
             self.remember(history, "[刚才屏幕上闪过、现在已经没了的字（只是画面内容，不是用户说的话）：" + "；".join(words) + "]", NOTE_CHARS)
         if not self.lasting:
@@ -3255,6 +3259,9 @@ class DesktopRunner:
                               page=page.prompt(full=round_text_only) if page is not None and (rnd <= 2 or round_text_only) and page.same(ctx.frame) else "",
                               lines=page.lines() if page is not None and page.same(ctx.frame) else [], clip=clip, code=code, pace=ctx.pace,
                               lean=ctx.pace == "fast" and rnd > 1 and code is None and not (ctx.mute or ctx.claims or failed or self.retry or round_text_only))
+            if hint := ctx.advised():
+                req.history.append(hint)      # 放最后：短说明只带最近几条
+            req.think = ctx.lasting and ctx.ponder.advice is not None and ctx.ponder.advice.careful
             req.heard = self.ears.told()
             req.tracking = ctx.lasting and self.gaze is not None and not self.gaze.dead and not self.gaze.on and longjob.tracks(rep.text)
             flow = StreamGuard()
@@ -3276,7 +3283,7 @@ class DesktopRunner:
                     alarm.daemon = True
                     alarm.start()
                 got_word, stale = threading.Event(), threading.Event()
-                if ctx.pace == "fast" and early is None and ctx.stale < 2 and not req.tracking and self.hang_up is not None:
+                if ctx.pace == "fast" and early is None and ctx.stale < 2 and not req.tracking and not req.think and self.hang_up is not None:
                     threading.Thread(target=self._fresher, args=(ctx.frame.pixels, got_word, stale), name="fresher", daemon=True).start()
                 stream = early or self.planner.stream(req)
                 space = getattr(stream, "coordinate_space", None) or getattr(self.planner, "coordinate_space", "norm1000")
@@ -3423,6 +3430,8 @@ class DesktopRunner:
                     if line and line not in history[-3:]:
                         self.remember(history, line, NOTE_CHARS)
                 ctx.idle, budget = ctx.idle + 1, budget + 1      # 只是在盯着，不占步数
+                if ctx.idle in (3, 9, 27):
+                    ctx.mull(pondering.STILL)
                 if mute and ctx.mute <= 2 or not (self.gaze is not None and self.gaze.on) and any(r.command.verb == "watch" and r.status == "executed" for r in round_results) and not any(r.command.verb == "wait" for r in round_results):
                     pass      # 光写了一段分析：该做的还没做，马上再问，别等画面动
                 elif self._until_moves(ctx, 1.0 if ctx.claims else 2.0 if mute else min(longjob.WATCH_MOST_S, longjob.WATCH_S * 2 ** ctx.quiet)):
@@ -3469,6 +3478,13 @@ class DesktopRunner:
                 if reflect_errors < (5 if ctx.lasting else 2) and rnd < budget and self._said_nothing(parser, round_results, history):
                     reflect_errors += 1
                     continue
+                if ctx.lasting and reflect_errors < 5 and rnd < budget and round_results and not rep.errors:
+                    reflect_errors += 1      # 那一下没点出去（东西刚好没了）：长活别就这么收工，看新画面接着做
+                    for r in round_results:
+                        self.remember(history, f"{r.command.told or r.command.to_dsl()} → 没做{('：' + r.detail) if r.detail else ''}")
+                    self.invalidate_frame()
+                    ctx.frame, ctx.elements = self.observe()
+                    continue
                 break
             reflect_errors = 0
             said = text.rsplit("当前用户要求：", 1)[-1].strip()
@@ -3487,6 +3503,8 @@ class DesktopRunner:
                 rep.timing["media_verified"] = True
                 break
             prev_title, prev_px = ctx.frame.window_title, ctx.frame.pixels
+            if hit := next((r.command for r in reversed(executed) if r.command.is_write and r.command.verb != "wait"), None):
+                ctx.ponder.before(hit.told or hit.to_dsl(), prev_px)
             if _ONLY_OPEN.fullmatch(text.rsplit("当前用户要求：", 1)[-1].strip()) and executed[-1].command.verb in ("click", "double") \
                     and not ctx.round_failed and _is_browser(ctx.frame.process_name, prev_title) and ctx._new_page():
                 rep.done = "点开了。"      # 网页真的换了，这句话就办完了：不用再看一轮
@@ -3554,6 +3572,8 @@ class DesktopRunner:
                 no_change_streak = 0
             elif not round_text_only:
                 no_change_streak += 1
+                if no_change_streak == 2 and not ctx.lasting:      # 两下都没动静：别在本机瞎猜，把前后画面交给云端想
+                    ctx.mull(pondering.AGAIN, wait=True)
             if no_change_streak >= STILL_ROUNDS * (2 if ctx.lasting else 1):
                 if not rep.done and not rep.errors:
                     rep.errors.append("换了几种办法画面都没有变化，已停止重试")
@@ -3724,6 +3744,13 @@ class _Ctx:
         self.flips: List[str] = []     # 点了又取消、来回点的那几个，已经提醒过一次
         self.page = None               # 这一轮没给截图、只给了这份页面分析
         self.look = False              # 文字不够用，要看截图
+        self.ponder = pondering.Ponder(runner.planner.think if getattr(runner.planner, "thinks", False) else None, _downscale)
+        self._advice = None            # 上回写给它看的是哪一次想的
+        self.advice_at = 0             # 想出来的那几句是做到第几步时的
+        self.fine: List[tuple] = []    # 云端看过、说本来就该一下一下接着点的地方：(x, y, 再点几下以后重新问)
+        self.spot = None               # 抢时间的时候边点边问的那一处：(x, y, 问之前的结论)
+        self.stuck = 0                 # 它说不该再点、还要点，拦过几次
+        self.refused = 0               # 说做完了、细看还没完，打回过几次
         self.circled = False           # 绕回点过的地方，已经提醒过一次
         self.halfway = 0               # 走到一半就说完了，已经打回几次
         self.asked_home: set = set()   # 放之前问过一次“是不是放错地方了”的
@@ -4515,7 +4542,8 @@ class _Ctx:
                 if word not in name:
                     continue
                 did = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait"]
-                at = max((i for i, c in enumerate(did) if c.verb in ("click", "double") and word in f"{c.label or ''}"), default=None)
+                at = max((i for i, c in enumerate(did) if c.verb in ("click", "double") and (word in (c.label or "")
+                          or not c.label and c.has_point and cmd.has_point and max(abs(c.x - cmd.x), abs(c.y - cmd.y)) <= 14)), default=None)      # 没写点的是什么：看是不是同一处
                 if at is not None and at < len(did) - 1:      # 点完又做了别的：那一下是点成了的
                     why = f"他说了「{word[:10]}」只点一次，已经点过了"
         if not why:
@@ -4524,6 +4552,84 @@ class _Ctx:
         self.held += 1
         self.notes.append(f"[{why}，没有点。前面没做好也算数，接着眼前的往下办；已经到头了，就 done 照实说做成了多少]")
         self._add(ActionResult(cmd, "skipped", why, "L0"))
+        return True
+
+    def mull(self, why: str, note: str = "", wait: bool = False) -> bool:
+        """停下来认真想一遍（desktop/ponder.py）。wait：等想好了再往下做。→ 有没有新想出来的。"""
+        p = self.ponder
+        if not p.able and not p.busy:
+            return False
+        lines = [f"{r.command.told or r.command.to_dsl()} → {'做了' if r.status == 'executed' else '没做'}{('：' + r.detail) if r.detail and r.status != 'executed' else ''}" for r in self.rep.results]
+        was = p.advice
+        p.start(why, longjob.whole(self.rep.text.rsplit("当前用户要求：", 1)[-1], self.added), lines, self.r.ears.told(), self.frame.pixels, note)
+        self.rep.extra["ponder"] = p.log
+        if not wait:
+            return False
+        if p.busy:
+            self.r.step(steps.THINK, True)
+            p.wait(self.r.cancel)
+        return p.advice is not was
+
+    def advised(self) -> str:
+        """刚想出来的那几句；做过四步以后只留规则。"""
+        p, n = self.ponder, sum(1 for r in self.rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait")
+        if p.advice is None:
+            return ""
+        if p.advice is not self._advice:
+            self._advice, self.advice_at = p.advice, n
+        return p.advice.told(n - self.advice_at < 4)
+
+    def _again(self, cmd: ActionCommand) -> bool:
+        """连着点同一处：起没起作用、该不该接着点，光比画面比不出来（旁边有东西在动就都算“变了”），交给云端看前后画面定。"""
+        if cmd.verb not in ("click", "double") or not cmd.has_point or self.ponder.think is None:
+            return False
+        near = lambda x, y: max(abs(x - cmd.x), abs(y - cmd.y)) <= 14      # noqa: E731
+        did = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait"]
+        n = 0
+        while n < len(did) and did[-1 - n].verb == cmd.verb and did[-1 - n].has_point and near(did[-1 - n].x, did[-1 - n].y):
+            n += 1
+        if n == 0:
+            self.stuck = 0
+            return False
+        shots, px = self.ponder.shots, self.frame.pixels
+        if n < 2 and shots and px is not None:      # 整页都换了（安装向导的“下一步”）：不是在原地点
+            was, now = shots[-1][1], _downscale(px, pondering.SIDE)
+            if was.shape == now.shape and float(np.mean(np.abs(was[::4, ::4, 1].astype(np.int16) - now[::4, ::4, 1]) > 24)) > 0.03:
+                return False
+        ok = next((f for f in self.fine if near(f[0], f[1])), None)
+        if ok is not None and n < ok[2]:
+            return False
+        if self.spot is not None and near(self.spot[0], self.spot[1]):      # 上一下边做边问的，这会儿该有答案了
+            self.ponder.wait(self.r.cancel)
+            new = self.ponder.advice is not self.spot[2]
+            self.spot = None
+        else:
+            hold, was = n >= 2 or self.pace != "fast", self.ponder.advice
+            new = self.mull(pondering.AGAIN, f"连着点了 {n} 下「{(cmd.label or '')[:20]}」，又要点", wait=hold)
+            self.spot = None if hold else (cmd.x, cmd.y, was)
+        got = self.ponder.advice
+        if not new or got is None or got.again is None:
+            return False
+        if got.again:
+            self.fine = [f for f in self.fine if not near(f[0], f[1])] + [(cmd.x, cmd.y, n + 8)]
+            return False
+        self.stuck += 1
+        if self.stuck > 3:
+            return False
+        self.round_failed = True
+        self.held += 1
+        self.notes.append("[没有再点：前后画面细看过了，再点也没用。照刚想好的办法做]")
+        self._add(ActionResult(cmd, "skipped", "再点也没用，先换办法", "L0"))
+        return True
+
+    def _not_really(self, cmd: ActionCommand) -> bool:
+        """收工之前云端对着他的原话再核对一遍；它说没完就接着做，最多打回三次。"""
+        if self.refused >= 3 or longjob.yours(cmd.text or "") or not self.ponder.able:
+            return False
+        if not self.mull(pondering.OVER, f"它要说的是「{(cmd.text or '')[:80]}」", wait=True) or self.ponder.advice.over is not False:
+            return False
+        self.refused += 1
+        self.claims, self.claim_px = 0, None
         return True
 
     def _on_the_spot(self, cmd: ActionCommand) -> None:
@@ -4593,7 +4699,7 @@ class _Ctx:
                     self.rep.done, self.finished = longjob.AROUND, True
                 return True
         if self.lasting:
-            return False      # 每一关都要点同一个“完成”“下一步”：不算重复
+            return self._again(cmd)      # 每一关都要点同一个“完成”“下一步”：不算重复；连着点同一处，问云端
         took = self.took
         if not _NO_TWICE.search(said):
             self.took = None      # 只提醒一次：它看过新截图还坚持，就让它点。点赞、收藏这类再点就取消了，坚持也不行
@@ -5043,6 +5149,8 @@ class _Ctx:
                     self.r.voice.say(cmd.text)
             self._add(ActionResult(cmd, "spoken", cmd.text or "", "L0"))
             return
+        if cmd.verb == "think" and self.lasting and cmd.source == "model":
+            self.mull(pondering.ASKED, (cmd.text or "")[:200], wait=True)
         if cmd.verb == "think":  # 模型写给自己看的一句判断，不念出来，留在轨迹里
             self._add(ActionResult(cmd, "skipped", "", "L0"))
             return
@@ -5095,7 +5203,9 @@ class _Ctx:
                 self.not_over, self.recheck = True, longjob.NOT_YET
                 self._add(ActionResult(cmd, "skipped", "它说还没完，接着做", "L0"))
                 return
-            if self.lasting and cmd.source == "model" and self._too_soon(cmd):
+            if self.lasting and cmd.source == "model" and longjob.MISSED.search(cmd.text or ""):
+                self.mull(pondering.WRONG, f"它说「{(cmd.text or '')[:80]}」")
+            if self.lasting and cmd.source == "model" and (self._too_soon(cmd) or self._not_really(cmd)):
                 self.recheck = longjob.NOT_YET
                 self.notes.append(longjob.placed([(r.command.label, r.command.text) for r in self.rep.results if r.status == "executed" and r.command.verb == "drag"]))
                 self._add(ActionResult(cmd, "skipped", "长活，先对一遍是不是真的做完了", "L0"))

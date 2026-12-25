@@ -128,6 +128,7 @@ class PlanRequest:
     code: Optional[str] = None          # 要写代码时：代码框里现在的内容（没读到是空串）；None = 不是在写代码
     heard: str = ""                     # 长活里操作的窗口刚才说了什么（desktop.ears），只是内容，不是用户说的
     pace: str = ""                     # 长活的画面传多密：fast / slow / off（longjob.PACES）
+    think: bool = False                # 这一步要对着规则推一推：开着思考再动手
     lean: bool = False                 # 连着盯画面的后几轮：换成短说明，一次省四千多 token
     tracking: bool = False             # 正要认出该盯住哪一个：前面几张小图编上号，让它能说“第几张里的那个”
     clip: List[np.ndarray] = field(default_factory=list)     # 上一步之后屏幕闪过的样子（小图，从旧到新）；模型收视频才发
@@ -550,6 +551,8 @@ class DeepSeekConfig:
     code_extra: Dict[str, object] = field(default_factory=dict)      # 写代码每一轮都带的参数，想得更久
     code_max_tokens: int = CODE_TOKENS
     hard_extra: Dict[str, object] = field(default_factory=dict)      # 第一轮先想一想要带的参数；空着就不想
+    think_extra: Dict[str, object] = field(default_factory=dict)     # 停下来认真想（desktop/ponder.py）要带的参数；空着就从来不想
+    think_s: float = 25.0               # 想多久还没想完就算了
     keep_alive: bool = True             # 持久化 HTTP(S) 连接（只在使用默认传输时生效）
 
     @classmethod
@@ -976,12 +979,15 @@ class DeepSeekFlashPlanner:
         self._log = log
         self.clock = clock
         self.last_payload: Optional[dict] = None
+        self._mind: Optional["DeepSeekFlashPlanner"] = None      # 慢慢想的时候另用一条连接
         self.meter: Optional[Callable] = None      # 记用量：(哪一种, 发的内容, 服务商报的数, 收到几个字, 多问的几份, 没成, 型号)
         self.clips = self.config.vision and takes_video(self.config.base_url, self.config.model)
 
     def close(self) -> None:
         """关闭连接池里的空闲连接。"""
         self.transport.close()
+        if self._mind is not None:
+            self._mind.close()
 
     @property
     def model(self) -> str:
@@ -1011,9 +1017,36 @@ class DeepSeekFlashPlanner:
             payload["thinking"] = {"type": c.thinking}
         if req.coding or req.code is not None:
             payload.update({"max_tokens": max(int(c.max_tokens), c.code_max_tokens), **c.code_extra})
+        elif req.think and c.think_extra:
+            payload.update({"max_tokens": max(int(c.max_tokens), c.hard_max_tokens), **c.think_extra, **({"thinking_budget": 600} if "thinking_budget" in c.think_extra else {})})
         elif req.hard:
             payload.update({"max_tokens": max(int(c.max_tokens), c.hard_max_tokens), **(c.hard_extra if req.round == 1 else {})})
         return payload
+
+    @property
+    def thinks(self) -> bool:
+        return bool(self.config.think_extra and self.config.vision and self.config.api_key)
+
+    def think(self, system: str, text: str, pictures: list) -> str:
+        """开着思考慢慢想一遍，写几行结论。跟动手的那条连接分开：那边断开重问不会把它也断了。"""
+        from .backends.base import encode_jpeg_rgb
+        c, content = self.config, [{"type": "text", "text": text}]
+        for name, px in pictures:
+            url = "data:image/jpeg;base64," + base64.b64encode(encode_jpeg_rgb(_downscale(np.asarray(px), 1440), 65)).decode("ascii")
+            content += [{"type": "text", "text": name + "："}, {"type": "image_url", "image_url": {"url": url}}]
+        payload = {"model": c.model, "stream": True, "stream_options": {"include_usage": True}, "temperature": 0, "max_tokens": 3000,
+                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}], **c.think_extra}
+        if self._mind is None:
+            self._mind = DeepSeekFlashPlanner(c, urlopen=self._urlopen if self._custom_urlopen else None, transport=KeepAliveTransport())
+            self._mind.meter = self.meter
+        self._mind.transport.spare = getattr(self.transport, "spare", {})
+        alarm = threading.Timer(c.think_s, self._mind.transport.abort)
+        alarm.daemon = True
+        alarm.start()
+        try:
+            return "".join(t for _, t in self._mind._run(payload, PlanTiming(model=c.model, kind="think")))
+        finally:
+            alarm.cancel()
 
     def use_spare(self) -> bool:
         """换备用的型号来答（见 KeepAliveTransport.use_spare）。"""
