@@ -359,9 +359,15 @@ class Lasting(unittest.TestCase):
 
     def test_waiting_for_a_nod_is_not_his_turn(self):
         """真实出过的错：第 2 轮做对就说“还没看到结算，先停下等你确认”，剩下三轮没做。真要他登录、要他选的照旧马上停。"""
-        for s in ("第2轮选对了，但还没看到结算，先停下等你确认。", "这一页填好了，要继续下一页吗？", "还没出现成功提示，是否继续？"):
+        for s in ("第2轮选对了，但还没看到结算，先停下等你确认。", "这一页填好了，要继续下一页吗？", "还没出现成功提示，是否继续？", "这一轮选错了，需要我重新开始一局吗？", "没点上，要再试一次吗？"):
             self.assertFalse(longjob.yours(s), s)
             self.assertTrue(longjob.halfway(s), s)
+        for s in ("游戏已显示超时，本轮结束，先停下等你确认。", "这一轮失误，已停下，等你决定下一步。", "这一页弄完了，等你吩咐。"):
+            self.assertFalse(longjob.yours(s), s)
+        for s in ("游戏已显示超时，本轮结束，先停下等你确认。", "这一轮失误，已停下，等你决定下一步。"):
+            self.assertTrue(longjob.halfway(s), s)
+        for s in ("要存到哪儿，请你决定。", "付款前等你确认。", "删掉之前要你确认。", "有两个张伟，等你确认是哪个。", "要重新下单吗？"):
+            self.assertTrue(longjob.yours(s), s)
         for s in ("要用哪个账号？", "要你登录一下，还没看到结果。", "都填好了，提交了就收不回，要继续提交吗？", "请你扫码。", "报名要花钱，要提交吗？",
                   "邮件写好了，是否继续发送？", "还没看到结果，要继续下单吗？", "是否继续卸载？", "要不要继续覆盖原来的文件？"):
             self.assertTrue(longjob.yours(s), s)

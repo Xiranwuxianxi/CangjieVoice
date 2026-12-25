@@ -24,6 +24,7 @@ WAYS = 40            # 同时留几种分法
 GAP = 15             # 连着这么多帧看不见：跟丢了
 BEND = 0.4           # 一帧里拐多大的弯算平常（跟它自己多大比）
 REACH, GROW = 1.6, 0.3       # 一帧最远找到哪儿；没看见的每多一帧放宽多少
+SWIFT = 0.6          # 正跑着的，这一帧跑出去多远，就再放宽它的几成
 HID, BARE = 1.2, 3.0      # 一帧没看见扣多少：被一样的挡着 / 那儿空着
 EVERY_S = 0.028      # 多久看一眼
 KEEP_S = 7.0         # 留最近几秒：模型要想一两秒，服务慢的时候三四秒
@@ -63,6 +64,21 @@ def soft(gray: np.ndarray) -> np.ndarray:
     return g
 
 
+def _backdrop(part: np.ndarray) -> np.ndarray:
+    """底色中间亮四角暗、深一块浅一块的：配一张平滑的曲面当底色，离得远的（东西本身）不算，反复几回。"""
+    h, w = part.shape
+    v, u = np.mgrid[-1:1:h * 1j, -1:1:w * 1j]
+    terms = np.stack([np.ones_like(u), u, v, u * u, u * v, v * v], axis=-1).reshape(-1, 6)
+    flat = part.reshape(-1).astype(np.float64)
+    some = np.arange(0, flat.size, 5)
+    keep = np.ones(some.size, bool)
+    for _ in range(5):
+        fit = np.linalg.lstsq(terms[some][keep], flat[some][keep], rcond=None)[0]
+        off = np.abs(terms[some] @ fit - flat[some])
+        keep = off <= max(4.0, 1.5 * float(np.median(off)))
+    return (terms @ fit).reshape(h, w)
+
+
 def outline(gray: np.ndarray, x: int, y: int, sure: bool = False) -> Optional[Tuple[int, int, int, int]]:
     """指的那一处的东西有多大：从那一点往外，把跟四周底色不一样、又连在一起的圈起来。圈不出来就取一小方块（sure：圈不出来就是 None，那儿没东西）。"""
     h, w = gray.shape
@@ -75,7 +91,10 @@ def outline(gray: np.ndarray, x: int, y: int, sure: bool = False) -> Optional[Tu
     top, foot = np.median(part[:edge]), np.median(part[-edge:])
     ends = top * (1 - k) + foot * k     # 一排东西挨得很紧，一行里大半都不是底色：拿上下两头当底色；有一头被别的窗口挡着就只信另一头
     least = max(6, w // 90)
-    for base in (ends, foot, top, rows):
+    even = soft(part)
+    steep = np.zeros(part.shape, np.float32)
+    steep[1:-1, 1:-1] = np.maximum(np.abs(even[2:, 1:-1] - even[:-2, 1:-1]), np.abs(even[1:-1, 2:] - even[1:-1, :-2]))
+    for base in (_backdrop(part), ends, foot, top, rows):
         for level in (18, 10, 32):
             blank = np.abs(part - base) <= level
             rim = np.zeros_like(blank)
@@ -86,6 +105,10 @@ def outline(gray: np.ndarray, x: int, y: int, sure: bool = False) -> Optional[Tu
             if (inside & seed).sum() < 0.5 * seed.sum():
                 continue
             seen = _spread(seed & inside, inside)
+            body = np.zeros_like(seen)
+            body[1:-1, 1:-1] = seen[2:, 1:-1] & seen[:-2, 1:-1] & seen[1:-1, 2:] & seen[1:-1, :-2]
+            if float(np.median(steep[seen & ~body])) < 5:      # 真东西的边是突变的；慢慢变亮变暗的是背景
+                continue
             tall, wide = seen.sum(axis=1), seen.sum(axis=0)
             ys, xs = np.flatnonzero(tall > 1), np.flatnonzero(wide > 1)
             if len(ys) and len(xs):
@@ -135,7 +158,7 @@ def alike(found: list) -> list:
     """停着的时候哪些算一伙：从最像的往下数，忽然差出一截的地方断开。"""
     vs = [v for _, _, v in found if v >= SAME]
     cut = max(range(1, len(vs)), key=lambda i: vs[i - 1] - vs[i], default=0)
-    if cut and vs[cut - 1] - vs[cut] > 0.06:
+    if cut and vs[cut - 1] - vs[cut] > 0.06 and vs[cut] < 0.87:      # 光线暗一点的那个也是一伙的
         return found[:cut]
     return [f for f in found if f[2] >= ALIKE]
 
@@ -230,7 +253,7 @@ class _Crowd:
                 d = min(at - t, 0.4)
                 k = 0.5 * min(d, 0.045) ** 2      # 隔得久了就别再按刚才的加速往前推：它多半已经慢下来了
                 ahead.append((x + vx * d + ax * k, y + vy * d + ay * k))
-            choices = [self._choices(i, ahead, things[i][5], found) for i in range(len(things))]
+            choices = [self._choices(i, ahead, things[i][5], found, SWIFT * hypot(ahead[i][0] - things[i][0], ahead[i][1] - things[i][1])) for i in range(len(things))]
             for c, pick in self._share(choices):
                 out.append((cost + c, [self._moved(t, found[j] if j >= 0 else None, at) for t, j in zip(things, pick)]))
         out.sort(key=lambda z: z[0])
@@ -262,13 +285,13 @@ class _Crowd:
             still = [(x, y, 0.0, 0.0, self.at, 0, 0.0, 0.0) for x, y, _ in there]
             self.ways = sorted(((c - least, [still[i], *still[:i], *still[i + 1:]]) for i, c in ways.items()), key=lambda z: z[0])
 
-    def _choices(self, i: int, ahead, missed: int, found) -> List[Tuple[float, int]]:
+    def _choices(self, i: int, ahead, missed: int, found, gone: float = 0.0) -> List[Tuple[float, int]]:
         """第 i 个可能是看到的哪一个，各扣多少分；-1 是这一帧没看见它。"""
         px, py = ahead[i]
-        loose, out = BEND * self.size * (1 + GROW * min(missed, 8)), []
+        loose, out = (BEND * self.size + gone) * (1 + GROW * min(missed, 8)), []      # 跑得越快，一帧里差得越远
         for j, (x, y, v) in enumerate(found):
             e = hypot(x - px, y - py)
-            if e < REACH * self.size * (1 + 0.15 * min(missed, 8)):
+            if e < (REACH * self.size + gone) * (1 + 0.15 * min(missed, 8)):
                 out.append(((e / loose) ** 2 + 1.5 * (1 - v), j))
         hid = any(k != i and abs(q[0] - px) < 0.9 * self.w and abs(q[1] - py) < 0.9 * self.h for k, q in enumerate(ahead))
         out.append((HID if hid else BARE, -1))      # 旁边有个一样的挡着，看不见才说得过去
@@ -379,8 +402,9 @@ class Follower:
 
     def _settled(self, found: list) -> None:
         there, was = alike(found), alike(self._found)
-        self._found = found
-        same = len(there) == len(was) > 0 and all(any(abs(a[0] - b[0]) < 1.5 and abs(a[1] - b[1]) < 1.5 for b in was) for a in there)
+        old, self._found = self._found, found
+        still = len(old) == len(found) and all(any(abs(a[0] - b[0]) < 1.5 and abs(a[1] - b[1]) < 1.5 for b in old) for a in found)      # 有一个还在动就不算：大小变了、不太像了的也是它们一伙的
+        same = still and len(there) == len(was) > 0 and all(any(abs(a[0] - b[0]) < 1.5 and abs(a[1] - b[1]) < 1.5 for b in was) for a in there)
         self._same = self._same + 1 if same else 0
         if self._same == (2 if len(there) >= len(self.crowd.ways[0][1]) else 9):      # 少了几个：可能正叠在一起，多等等
             self.crowd.regroup(there)

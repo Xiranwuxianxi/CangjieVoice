@@ -153,6 +153,41 @@ class Following(unittest.TestCase):
         self.assertTrue(flat.missed)
         self.assertFalse(flat.on)
 
+    @staticmethod
+    def dim(cups, gem=None, mid=80, drop=70, cy=0.0):
+        """深色台面：中间亮、四角暗；几只深色罐子有两道亮边。cups 是每只的中心，gem 是露在外面的亮珠子。"""
+        v, u = np.mgrid[-1:1:H * 1j, -1:1:W * 1j]
+        im = mid - drop * (u * u * 0.8 + (v - cy) ** 2)
+        for x, y in cups:
+            im[y - 17:y + 17, x - 14:x + 14] = mid * 0.45 + 18 * np.sin(np.linspace(0, np.pi, 28))
+            im[y - 17:y - 14, x - 6:x + 6] = im[y + 9:y + 13, x - 14:x + 14] = 170
+        if gem:
+            yy, xx = np.mgrid[0:H, 0:W]
+            im[(xx - gem[0]) ** 2 + (yy - gem[1]) ** 2 <= 49] = 235
+        return np.clip(im, 0, 255).astype(np.uint8)
+
+    def test_uneven_light_is_not_the_thing(self):
+        """真实出过的错：台面中间亮四角暗，亮的那片也被圈了进去，框偏到两只中间，点了三回都点在空处。"""
+        row = [(70, 170), (156, 170), (242, 170), (328, 170)]
+        for light in ((60, 50, 0.0), (80, 70, 0.0), (100, 70, 0.4)):
+            for x in (156, 328):
+                l, t, r, b = outline(self.dim(row, None, *light), x, 170)
+                self.assertLess(abs((l + r) / 2 - x) + abs((t + b) / 2 - 170), 8, (light, x, (l, t, r, b)))
+                self.assertLess(r - l, 45)
+            l, t, r, b = outline(self.dim([(70, 170), (285, 130)], (285, 179), *light), 285, 179)
+            self.assertLess(abs((l + r) / 2 - 285) + abs((t + b) / 2 - 179), 8, (light, (l, t, r, b)))
+
+    def test_one_still_moving_is_not_settled(self):
+        """有一只还在走、只是变小了不太像，就别当成都停稳了重新点数。"""
+        f = Follower(self.dim([(90, 170), (240, 170)]), 90, 170, 0.0)
+        f._found, f._same = [(90, 170, 1.0), (240, 170, 0.95), (300, 160, 0.8)], 0
+        for k in range(1, 6):
+            f._settled([(90, 170, 1.0), (240, 170, 0.95), (300 + 9 * k, 160, 0.8)])
+        self.assertEqual(f._same, 0)
+        for _ in range(3):
+            f._settled([(90, 170, 1.0), (240, 170, 0.95), (345, 160, 0.8)])
+        self.assertGreaterEqual(f._same, 2)
+
     def test_no_screen_no_waiting(self):
         gaze = Gaze(mock.Mock(side_effect=OSError)).start()
         self.addCleanup(gaze.stop)
