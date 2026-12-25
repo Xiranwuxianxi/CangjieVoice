@@ -273,6 +273,34 @@ class Lasting(unittest.TestCase):
         told = ["现在屏幕上写着" in "\n".join(r.history) for r in me.planner.requests]
         self.assertEqual(told[:3], [False, False, True])
 
+    def test_does_not_quit_and_start_over(self):
+        """真实出过的错：前几轮没做好，它点了“退出”“确定”又点“开始”，从头来了三回；他说的是只点一次开始。"""
+        say = "玩这个猜杯子：点击“开始”一次，盯住藏球的杯子，换完了点它，每轮自动开始，看到结算画面就停下"
+        me = Moving('click 100 200 "开始 ▸"\n', 'click 300 300 "左边的杯子"\n', 'click 900 100 "退出"\n', 'click 100 200 "开始 ▸"\n', 'click 500 300 "右边的杯子"\n',
+                    *['done "结算出来了，对了 1 轮。"\n'] * 3)
+        self.play(me, say)
+        did = [str(x) for x in me.did()]
+        self.assertEqual((len(did), sum("退出" in x for x in did)), (3, 0), did)
+        self.assertIn("右边的杯子", did[-1])
+        told = "\n".join("\n".join(r.history) for r in me.planner.requests)
+        self.assertIn("他没让退出", told)
+        self.assertIn("只点一次", told)
+
+    def test_a_name_that_sounds_close_does_not_end_a_long_job(self):
+        """长活里要点的多半不在他那句话里：核对过一回还要点就点，不能拿“没看到，要点…吗”收了工。"""
+        me = Moving(*['click 300 300 "左边的杯子"\n'] * 2, *['done "全部弄完了。"\n'] * 3)
+        self.assertIn("弄完了", self.play(me, "玩这个猜杯子：点击“开始”一次，每轮自动开始，看到结算画面就停下"))
+        self.assertEqual(me.did(), [("click", "左边的杯子")])
+
+    def test_quitting_is_fine_when_he_said_so(self):
+        for said, name in (("做完五题就退出", "退出"), ("这局不行，重新开始，打到通关", "重新开始"), ("一直等到装完", "完成"), ("一直等到装完", "重试"), ("把这些都导出来", "导出")):
+            self.assertFalse(longjob.starts_over(said, name), (said, name))
+        for said, name in (("看到结算就停下，不要重来", "重来"), ("一直玩到结算", "再来一局"), ("一直做到最后", "退出"), ("keep going to the end", "Restart")):
+            self.assertTrue(longjob.starts_over(said, name), (said, name))
+        for said in ("点击“开始”一次。只看屏幕", "点一次开始，罐子抬起来时记住", "点击开始按钮一次。只根据屏幕"):
+            self.assertEqual(longjob.once_on(said), ["开始"], said)
+        self.assertEqual(longjob.once_on("一直点下一步，直到装好"), [])
+
     def test_goes_over_what_went_where(self):
         """真实出过的错：把“滑雪 2月”拖进了“1月”，文件进了文件夹就看不见了，收工前没发现。"""
         me = Moving('drag 100 100 300 500 "合影 1月.jpg" "1月"\n', 'drag 200 100 300 500 "滑雪 2月.jpg" "1月"\n', *['done "都归好了。"\n'] * 3)

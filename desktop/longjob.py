@@ -120,6 +120,23 @@ def yours(said: str) -> bool:
     return not _NOT_HERE_YET.search(s) and bool(YOURS.search(_NODS.sub("", s)))
 
 
+_AGAIN = re.compile(r"退出|放弃|重新(?:开始|开局|来|玩|做|考|测)|重[来玩考做]|再(?:来|玩|做|考|测)一?[局次遍盘轮把]|\b(?:quit|exit|give up|restart|start over|play again)\b", re.I)
+_ONCE_ON = re.compile(r"点(?:击|按)?一?下?\s*[“「『\"']?([^，。,、；;“”「」\"'\n一]{1,10}?)[”」』\"']?(?:按钮|按键)?\s*(?:只)?一次(?!次)|(?:点|按)(?:击)?一次\s*[“「『\"']?([^，。,、；;：:“”「」\"'\n]{1,10})")
+_DONT = re.compile(r"(?:不要|不能|不许|不用|别|不)[^，。；;！!\n]*")
+
+
+def starts_over(said: str, name: str) -> bool:
+    """这个按钮会把正办着的退掉、从头再来，而他没让这么干。他说了“做完就退出”“重新开始”的不算。"""
+    m = _AGAIN.search(str(name or ""))
+    return bool(m) and not _AGAIN.search(_DONT.sub("", str(said or "").rsplit("当前用户要求：", 1)[-1]))
+
+
+def once_on(said: str) -> list:
+    """他说了只点一次的：“点击开始一次”“点一次开始”→ ["开始"]。"""
+    s = str(said or "").rsplit("当前用户要求：", 1)[-1]
+    return [(a or b).strip() for a, b in _ONCE_ON.findall(s) if (a or b).strip()]
+
+
 def halfway(said: str) -> bool:
     """done 后面写的是走到哪一步了，不是办完了。只说了这一轮怎么样（“这一轮失误”），后面多半还有。"""
     s = str(said or "").strip()

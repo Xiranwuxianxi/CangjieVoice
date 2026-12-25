@@ -4501,6 +4501,31 @@ class _Ctx:
         self._add(ActionResult(cmd, "skipped", f"名字里写的是「{right[:16]}」，再看一眼", "L0"))
         return True
 
+    def _starts_over(self, cmd: ActionCommand) -> bool:
+        """真实出过的错：前几轮没做好，它自己点了“退出”又重新开始。退不退、重不重来是他的事；他说了只点一次的，点成了就不再点。"""
+        if not self.lasting:
+            return False
+        target, said = self._target(cmd), self.rep.text
+        name = f"{cmd.label or ''} {target.name if target is not None else ''}".strip()
+        why = ""
+        if longjob.starts_over(said, name):
+            why = "他没让退出，也没让重来"
+        else:
+            for word in longjob.once_on(said):
+                if word not in name:
+                    continue
+                did = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write and r.command.verb != "wait"]
+                at = max((i for i, c in enumerate(did) if c.verb in ("click", "double") and word in f"{c.label or ''}"), default=None)
+                if at is not None and at < len(did) - 1:      # 点完又做了别的：那一下是点成了的
+                    why = f"他说了「{word[:10]}」只点一次，已经点过了"
+        if not why:
+            return False
+        self.round_failed = True
+        self.held += 1
+        self.notes.append(f"[{why}，没有点。前面没做好也算数，接着眼前的往下办；已经到头了，就 done 照实说做成了多少]")
+        self._add(ActionResult(cmd, "skipped", why, "L0"))
+        return True
+
     def _on_the_spot(self, cmd: ActionCommand) -> None:
         """点的就是正盯着的那个：程序跟出来的位置比模型写的准，照程序的点。"""
         gaze = self.r.gaze
@@ -5198,6 +5223,8 @@ class _Ctx:
             return
         if self.mode.executes and cmd.source == "model" and self._moved_on(cmd):      # 上面认字也要花零点几秒，所以放在最后核对
             return
+        if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and self._starts_over(cmd):
+            return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double", "go", "open") and self._going_round(cmd):
             return
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and self._clicks_blindly(cmd):
@@ -5237,7 +5264,7 @@ class _Ctx:
                 self.rep.done, self.finished = f"没看到开着「{exact[:14]}」，要我去网上搜吗？", True
                 self._add(ActionResult(cmd, "skipped", "不是他写明的那个名字", "L0"))
                 return
-            if name and not here and not (self.lasting and longjob.tracks(said)) and not (spot.wants_cart(said) and "购物车" in name) and phonetic.near_miss(said, name):     # 已经在最前面的窗口，切过去不会错
+            if name and not here and not (self.lasting and longjob.tracks(said)) and not (spot.wants_cart(said) and "购物车" in name) and not (self.lasting and name in self.challenged) and phonetic.near_miss(said, name):     # 已经在最前面的窗口，切过去不会错；长活里要点的多半不在他那句话里，核对过一回还要点就让它点
                 if name in self.challenged:  # 找过一轮还是只有它：不替用户做主，问一句（用户答“对”时不会再拦）
                     self.rep.done = f"没看到，要点「{name[:14]}」吗？"
                     self.finished = True
