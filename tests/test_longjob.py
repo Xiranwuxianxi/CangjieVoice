@@ -21,9 +21,10 @@ NEXT = 'click 900 900 "完成这一步"\n'
 
 class Which(unittest.TestCase):
     def test_which_jobs_last(self):
-        for s in (GAME, "把这一页的题一直做到交卷为止", "一直点下一步直到安装完成", "帮我把这个软件装好", "把这张报名表填完", "把下载文件夹里的图片按月份整理好", "这些照片都按日期改名", "打开表格，然后把第一列加粗，最后存一份到桌面", "把这些文件全部整理完，每一步都做完再告诉我"):
+        for s in (GAME, "把这一页的题一直做到交卷为止", "一直点下一步直到安装完成", "帮我把这个软件装好", "把这张报名表填完", "把下载文件夹里的图片按月份整理好", "这些照片都按日期改名", "打开表格，然后把第一列加粗，最后存一份到桌面", "把这些文件全部整理完，每一步都做完再告诉我",
+                  "点一次开始，每轮自动开始，看到结算就停下", "帮我一页一页看过去，把有名字的记下来", "把这几张发票的数填进去，出现成功提示再结束"):
             self.assertTrue(longjob.lasts(s), s)
-        for s in ("打开微信", "音量调到最大", "把背景换成晨光色", "一直往下滑到底", "帮我写封请假邮件，理由是发烧，明天请一天，后天回来上班，语气客气一点", "下一步", "全部关掉", "打开下载文件夹", "装好了吗", "打开设置，再大一点", "这个怎么安装好", "把它下载下来", "播放下一集"):
+        for s in ("打开微信", "音量调到最大", "把背景换成晨光色", "一直往下滑到底", "帮我写封请假邮件，理由是发烧，明天请一天，后天回来上班，语气客气一点", "下一步", "全部关掉", "打开下载文件夹", "装好了吗", "打开设置，再大一点", "这个怎么安装好", "把它下载下来", "播放下一集", "每天早上八点提醒我", "翻到第一页", "看到了吗", "打开每日推荐"):
             self.assertFalse(longjob.lasts(s), s)
 
     def test_go_on(self):
@@ -272,6 +273,21 @@ class Lasting(unittest.TestCase):
         told = ["现在屏幕上写着" in "\n".join(r.history) for r in me.planner.requests]
         self.assertEqual(told[:3], [False, False, True])
 
+    def test_goes_over_what_went_where(self):
+        """真实出过的错：把“滑雪 2月”拖进了“1月”，文件进了文件夹就看不见了，收工前没发现。"""
+        me = Moving('drag 100 100 300 500 "合影 1月.jpg" "1月"\n', 'drag 200 100 300 500 "滑雪 2月.jpg" "1月"\n', *['done "都归好了。"\n'] * 3)
+        self.play(me, "把这些图片按月份整理好")
+        self.assertIn("滑雪 2月.jpg → 1月", "\n".join(me.planner.requests[-1].history))
+        self.assertEqual(longjob.placed([("一张图", "")]), "")
+
+    def test_is_told_again_when_the_words_change(self):
+        """真实出过的错：“换位置中”说过一次就不再说了，后来屏幕写着“请选一个”，它还在等。钟走字不算变。"""
+        me, seen = Moving(*["wait 0.1\n"] * 7, 'done "练习做完了。"\n', 'done "练习做完了。"\n'), iter(["换位置中 10:01"] * 2 + ["换位置中 10:02"] * 2 + ["请选一个 10:03"] * 20)
+        with mock.patch.object(me._desktop_runner, "_written_now", side_effect=lambda ctx: next(seen)):
+            self.play(me, "把这几条线都描好，一直到练习完成")
+        told = [h for h in me.planner.requests[-1].history if "现在屏幕上写着" in h]
+        self.assertEqual(["请选一个" in h for h in told], [False, True])
+
     def test_says_so_when_nothing_happens(self):
         with mock.patch.object(longjob, "IDLE_S", 0.3):
             me = Moving('click 100 200 "开始"\n', *["wait 0.1\n"] * 60)
@@ -340,6 +356,26 @@ class Lasting(unittest.TestCase):
         again = me.planner.requests[1]
         self.assertIn("看到最终成绩为止", again.task)
         self.assertTrue(any("继续" in h for h in again.history))
+
+    def test_waiting_for_a_nod_is_not_his_turn(self):
+        """真实出过的错：第 2 轮做对就说“还没看到结算，先停下等你确认”，剩下三轮没做。真要他登录、要他选的照旧马上停。"""
+        for s in ("第2轮选对了，但还没看到结算，先停下等你确认。", "这一页填好了，要继续下一页吗？", "还没出现成功提示，是否继续？"):
+            self.assertFalse(longjob.yours(s), s)
+            self.assertTrue(longjob.halfway(s), s)
+        for s in ("要用哪个账号？", "要你登录一下，还没看到结果。", "都填好了，提交了就收不回，要继续提交吗？", "请你扫码。", "报名要花钱，要提交吗？",
+                  "邮件写好了，是否继续发送？", "还没看到结果，要继续下单吗？", "是否继续卸载？", "要不要继续覆盖原来的文件？"):
+            self.assertTrue(longjob.yours(s), s)
+
+    def test_a_job_that_turns_out_long(self):
+        """他换了种说法、开头没听出是长活：它做了一步说“还在准备”，不能就此收工。"""
+        self.assertFalse(longjob.lasts("把这个装一下"))
+        me = Moving('click 500 500 "安装"\n', 'done "正在安装，进度到一半。"\n', NEXT, 'done "装好了，能用了。"\n', 'done "装好了，能用了。"\n')
+        self.play(me, "把这个装一下")
+        self.assertGreaterEqual(len(me.planner.requests), 5)
+        for s in ("正在安装，进度到一半。", "第1轮准备中，碗还没抬起来。", "还没加载完。", "第 2 题开始"):
+            self.assertTrue(longjob.unfinished(s), s)
+        for s in ("在播了。", "正在播放周杰伦的歌。", "还没登录，你先登录一下。", "没找到这个软件。", "打开了。", "装好了。", "还没有找到叫这个名字的文件。", "正在下载，要等一会儿。", "全部处理完了。"):
+            self.assertFalse(longjob.unfinished(s), s)
 
     def test_a_short_job_is_as_quick_as_before(self):
         me = Moving('click 100 200 "晨光"\ndone "换好了。"\n')

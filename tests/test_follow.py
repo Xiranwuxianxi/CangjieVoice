@@ -133,6 +133,25 @@ class Following(unittest.TestCase):
         gx, gy, sure, lost = gaze.where()
         self.assertFalse(lost)
         self.assertLess(abs(gx - x * 3) + abs(gy - y * 3), 30)
+        self.assertFalse(gaze.point(gx + 12, gy, time.monotonic(), "牌"))      # 又指了一遍同一个：接着跟，不从头认
+        self.assertTrue(gaze.started)
+
+    def test_pointing_a_little_off(self):
+        """真实出过的错：模型看小图指偏了，落在两张牌中间的空地上，程序就老老实实盯着空地。"""
+        table = Table()
+        first, (x, y) = table.frame(0.0), table.at(0.0)[table.home]
+        for dx, dy in ((0, -40), (0, 42), (26, 38)):
+            who = Follower(first, round(x + dx), round(y + dy), 0.0)
+            self.assertLess(abs(who.home[0] - x) + abs(who.home[1] - y), 6, (dx, dy))
+        flat = Gaze(lambda: (np.full((300, 480), 200, np.uint8), 2)).start()
+        self.addCleanup(flat.stop)
+        time.sleep(0.3)
+        flat.point(300, 300, time.monotonic(), "牌")
+        end = time.monotonic() + 3
+        while time.monotonic() < end and not flat.missed:
+            time.sleep(0.02)
+        self.assertTrue(flat.missed)
+        self.assertFalse(flat.on)
 
     def test_no_screen_no_waiting(self):
         gaze = Gaze(mock.Mock(side_effect=OSError)).start()
@@ -191,7 +210,7 @@ class InTheJob(unittest.TestCase):
         states = []
 
         class Stub:
-            name, dead, seen, busy_s, started, on = "", False, 0, 0.0, False, False
+            name, dead, seen, busy_s, started, on, missed = "", False, 0, 0.0, False, False, False
             busy = property(lambda s: s.on and time.monotonic() < s.until)
 
             def point(self, x, y, at, name):
@@ -206,10 +225,13 @@ class InTheJob(unittest.TestCase):
             def where(self):
                 return (640, 200, 0.95, False) if self.on else None
 
+            def size(self):
+                return 80, 80
+
             def stop(self):
                 states.append("stop")
 
-        me = Moving('follow 300 250 "红杯子"\n', 'click 500 250 "红杯子"\n', 'done "找到了，全部结束。"\n', 'done "找到了，全部结束。"\n')
+        me = Moving('follow 300 250 "红杯子"\n', 'click 530 260 "红杯子"\n', 'done "找到了，全部结束。"\n', 'done "找到了，全部结束。"\n')      # 写偏了一点
         run, asked = me._desktop_runner, []
         me.screen.grab, run.keeps_watching = lambda: me.screen._pixels, True
         run._start_gaze = lambda: setattr(run, "gaze", run.gaze or Stub())
@@ -220,6 +242,7 @@ class InTheJob(unittest.TestCase):
         self.assertEqual(len(told), 1)
         self.assertIn("停住了，现在在 500 250", told[0])
         self.assertIn("drop", states)      # 点过了就不用再盯
+        self.assertEqual([(c.x, c.y) for c in me.done if c.verb == "click"], [(640, 200)])      # 照程序跟到的位置点，不照模型写偏的
         self.assertEqual(states[-1], "stop")
         self.assertIsNone(run.gaze)
 

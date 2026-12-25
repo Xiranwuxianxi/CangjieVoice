@@ -69,6 +69,7 @@ class ScreenWatch:
         self._small: Optional[np.ndarray] = None
         self.looks = self.changes = 0
         self.busy_s = 0.0
+        self.calm: Callable[[], bool] = lambda: False      # 有东西正盯着（follow.Gaze）：两边抢着截屏会互相拖慢，这边看慢一半
 
     def start(self) -> "ScreenWatch":
         self._thread = threading.Thread(target=self._loop, name="screen-watch", daemon=True)
@@ -94,7 +95,7 @@ class ScreenWatch:
                     return
             took, used = time.perf_counter() - t0, time.thread_time() - cpu
             self.busy_s += used
-            self._stop.wait(max(0.03, self.every_s - took, used / SHARE - took))
+            self._stop.wait(max(0.03, self.every_s * (2 if self.calm() else 1) - took, used / SHARE - took))
 
     def look(self, px: np.ndarray, at: float) -> bool:
         """记一张；返回画面变了没有。"""

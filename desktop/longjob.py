@@ -16,6 +16,7 @@ STIR = 0.00012        # 只变了一小块（按钮亮了、钟走了一秒）
 BLIPS = 4             # 网断一下、服务忙：接着办，连着这么多次才停
 MUTE = 12             # 连着这么多轮只说不写命令：不再等它
 HOLD_S = 6.0          # 盯着的东西一直没动：过这么久再问一次模型
+CALM_S = 0.35         # 停了这么久才算真停住
 CHASE_S = 60.0        # 盯着的东西一直在动：最多等这么久
 CLIP_SIDE = 480       # 连着送的小图多大：只看怎么动的，字看最后那张大图
 
@@ -42,6 +43,8 @@ _HEAR = re.compile(r"听(?!说|话|我|起来|歌|音乐|众|筒)(?:力|写|题|
 CLAIMS = 4            # 连着说了这么多次做完了，中间什么也没再做：信它
 
 _UNTIL = re.compile(r"直到.{2,}|.{2,}为止|(?:一直|接着|继续|连着).{0,6}(?:做|弄|点|走|跑)(?:完|到(?!底|头|最)).{1,}|(?:全部|所有|每一?[步题项页份个张]).{0,8}(?:做完|弄完|完成|走完|过完|填完|处理完)|until\b.{4,}", re.I | re.S)
+# 说了什么时候停、说了一轮一轮来：不管是哪种活，都是要一直做的
+_STOP_AT = re.compile(r"(?:看到|看见|出现|弹出|显示|到了?)[^，,。；;]{1,14}(?:就|才|再)(?:停|结束|收工|算完)|每(?:一?[轮回局关题页次步]|回合)[^。；;]{0,16}(?:自动|都|重新|再)|一[轮局关题页步](?:接着?)?一[轮局关题页步]")
 _GUARD = re.compile(r"(?:盯|守|看)[着住紧].{2,}(?:就|马上|立刻)")
 # 说的是最后要的样子，不是点哪一下：装好、填完、整理好
 _WHOLE = re.compile(r"(?:安?装|填|整理|归类|分类|设置|配置|注册|处理|清理|收拾|备份|登记|核对|改名|重命名|搬|下载)(?:[^，,。]{0,12})(?:好|完|齐|到位|干净)(?!.{0,2}(?:没|吗|了吗|了没))|(?:都|全部?|逐个|一个个|挨个)[^，,。]{0,8}(?:整理|归类|分类|改名|重命名|填|处理|登记|核对)")
@@ -91,9 +94,36 @@ _HALFWAY = re.compile(r"第\s*[\d一二三四五六七八九十]+\s*(?:回合|�
 _OVER = re.compile(r"完成|结束|结算|全部|全都|都.{0,8}(?:好|了|完)|最后|(?:做|弄|考|玩|填|装|办|处理|整理)(?:好|完)|成功")
 
 
-def halfway(said: str) -> bool:
-    """done 后面写的是走到哪一步了，不是办完了。"""
+# 开头没听出是长活，它做了一步自己说“还没完、在等”：那就是长活，接着做。没找到、没登录是办不成，不是没办完
+_WAITING = re.compile(r"(?:还|尚|并)(?:没有?|未)[^，,。]{0,8}(?:开始|完|好|结束|出来|抬|弹|加载|轮到)|准备中|(?:加载|安装|处理|进行|转换|解压|换位置|洗牌)中|正在(?:加载|安装|处理|转换|解压|进行|准备|生成)|第\s*[\d一二三四五六七八九十]+\s*(?:回合|轮|关|局|步|题|页|组)[^，,。]{0,6}(?:开始|中|进行)")
+
+
+def unfinished(said: str) -> bool:
+    """它收工的时候说的是还没完、在等。轮到他动手的不算。"""
     s = str(said or "").strip()
+    return bool(_WAITING.search(s)) and not _OVER.search(s) and not YOURS.search(s) and not re.search(r"没(?:有)?(?:找到|看到|登录|装上)|失败|不了", s)
+
+
+_ONE = re.compile(r"(?:这|本|上|当前这?|第\s*[\d一二三四五六七八九十]+)\s*一?(?:回合|轮|关|局|题)")
+
+
+_NEEDS_HIM = re.compile(r"登录|密码|验证码|付款|支付|扫码|授权|权限|账号|哪[个一种]|收不回|删|提交|发送|发[出给布]|下单|购买|花钱|转账|覆盖|卸载|格式化|清空|退款|订")      # 收不回来的，它问了就得等他点头
+_NOT_HERE_YET = re.compile(r"(?:还|尚|并)?没(?:有)?(?:看到|看见|出现|到|显示)[^，,。]{0,8}(?:结算|结果|结束|完成|成功|最后)|是否(?:要)?(?:继续|接着|进行)|要(?:不要)?(?:继续|接着)")
+
+
+def yours(said: str) -> bool:
+    """真轮到他了：要他登录、要他选。自己说还没到头、问要不要继续的不算：他早说了做到哪儿为止。"""
+    s = str(said or "")
+    return bool(YOURS.search(s)) and (bool(_NEEDS_HIM.search(s)) or not _NOT_HERE_YET.search(s))
+
+
+def halfway(said: str) -> bool:
+    """done 后面写的是走到哪一步了，不是办完了。只说了这一轮怎么样（“这一轮失误”），后面多半还有。"""
+    s = str(said or "").strip()
+    if _NOT_HERE_YET.search(s) and not _NEEDS_HIM.search(s):
+        return True
+    if _ONE.search(s) and not re.search(r"全部|全都|都.{0,8}(?:好|了|完)|最后|最终|结算|总(?:分|成绩)|成绩", s):
+        return True
     return bool(_HALFWAY.search(s)) and not _OVER.search(s)
 
 
@@ -102,7 +132,7 @@ def lasts(said: str) -> bool:
     s = str(said or "").rsplit("当前用户要求：", 1)[-1].strip()
     if len(s) < 6 or re.search(r"[？?]\s*$|怎么|为什么|是什么", s[-12:]):
         return False
-    return bool(_UNTIL.search(s) or _WHOLE.search(s) or _GUARD.search(s)) or len(s) >= 14 and len(_THEN.findall(s)) >= 2 or len(s) >= 60 and len(_LIST.findall(s)) >= 2
+    return bool(_UNTIL.search(s) or _WHOLE.search(s) or _GUARD.search(s) or _STOP_AT.search(s)) or len(s) >= 14 and len(_THEN.findall(s)) >= 2 or len(s) >= 60 and len(_LIST.findall(s)) >= 2
 
 
 def pace(said: str) -> str:
@@ -112,8 +142,8 @@ def pace(said: str) -> str:
 
 
 _TRACK = re.compile(r"(?:看[好准清紧]|盯[着住紧]|跟[着住踪]|记[住好]|留意|猜).{0,16}(?:在哪|哪[个张只里边块]|位置|[下里]面|移动|跑|换)|换来换去|(?:换|交换|调换)位置|洗牌|打乱|哪[个张只块].{0,6}(?:杯|牌|盒|碗|罐|门|下面|里面)")
-UNLOCKED = ("[还没盯着谁。截图上看得出要找的那个在哪，这一轮就只写 follow X Y \"是什么\"，别写 wait：等它们换起来再看就分不清了。"
-            "已经换完、在等你选了，就挑最像的那个点下去]")
+UNLOCKED = ("[还没盯着谁。要找的那个露出来了（在截图里，或者在前面某张小图里），这一轮就只写 follow X Y \"是什么\"，别等它们换起来。"
+            "还没露出来就写 wait 1，绝不能先随便指一个。已经换完、在等你选了，就挑最像的那个点下去]")
 
 
 def tracks(said: str) -> bool:
@@ -129,6 +159,12 @@ def listens(said: str) -> bool:
 def whole(task: str, added: list) -> str:
     """原来交代的，加上半路又说的：后说的一直压过先说的，免得做着做着又照最早那句改回去。"""
     return task if not added else task + "\n（办到一半他又交代，从早到晚：" + "；".join(f"「{x[:80]}」" for x in added[-6:]) + "。跟前面不一样的一律以后说的为准；已经照做过的别再做，也别改回去）"
+
+
+def placed(moves: list) -> str:
+    """收工前逐个对：哪个放进了哪里。放进文件夹就看不见了，光看截图对不出来。"""
+    moves = [(str(a).strip(), str(b).strip()) for a, b in moves if a and b]
+    return "" if len(moves) < 2 else "[你刚才放的：" + "；".join(f"{a[:24]} → {b[:16]}" for a, b in moves[-20:]) + "。一个一个对着他的要求看，放错的打开那个文件夹挪回来，挪不了就照实说哪个放错了]"
 
 
 def did(steps: list) -> str:

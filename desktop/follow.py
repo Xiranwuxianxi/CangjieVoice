@@ -98,6 +98,39 @@ def outline(gray: np.ndarray, x: int, y: int, sure: bool = False) -> Optional[Tu
     return max(0, x - s), max(0, y - s), min(w, x + s), min(h, y + s)
 
 
+def nearest(gray: np.ndarray, x: int, y: int) -> Tuple[int, int, Tuple[int, int, int, int]]:
+    """模型看小图指位置，常偏出去一点，落在空地上、两样东西的缝里：换成离得最近的那个东西。(落在哪, 它多大)"""
+    box = outline(gray, x, y, sure=True)
+    if box is not None:
+        return x, y, box
+    h, w = gray.shape
+    r = w // 8
+    l, t = max(0, x - r), max(0, y - r)
+    g = soft(gray)[t:y + r + 1, l:x + r + 1]
+    edge = np.zeros(g.shape, bool)
+    edge[1:-1, 1:-1] = np.maximum(np.abs(g[2:, 1:-1] - g[:-2, 1:-1]), np.abs(g[1:-1, 2:] - g[1:-1, :-2])) > 14
+    ys, xs = np.nonzero(edge)
+    dy, dx = ys + t - y, xs + l - x
+    far = np.hypot(dx, dy)
+    tried, best = set(), None
+    for i in np.argsort(far):
+        d = float(far[i])
+        if d > r or len(tried) >= 14 or best is not None and d > best[0] + 6:
+            break
+        if (cell := (int(xs[i]) // 8, int(ys[i]) // 8)) in tried:
+            continue
+        tried.add(cell)
+        k = (d + 5) / max(d, 1.0)      # 边再往里一点，才在它身上
+        px, py = min(max(round(x + dx[i] * k), 0), w - 1), min(max(round(y + dy[i] * k), 0), h - 1)
+        box = outline(gray, px, py, sure=True)
+        if box is None:
+            continue
+        gap = hypot(max(box[0] - x, 0, x - box[2]), max(box[1] - y, 0, y - box[3]))
+        if best is None or gap < best[0]:
+            best = (gap, (box[0] + box[2]) // 2, (box[1] + box[3]) // 2, box)
+    return (x, y, outline(gray, x, y)) if best is None else best[1:]
+
+
 def alike(found: list) -> list:
     """停着的时候哪些算一伙：从最像的往下数，忽然差出一截的地方断开。"""
     vs = [v for _, _, v in found if v >= SAME]
@@ -284,8 +317,9 @@ class Follower:
 
     def __init__(self, gray: np.ndarray, x: int, y: int, at: float):
         self.at = self.moved_at = at
-        self.point, self.travelled = (x, y), False
-        self._take(gray, at, outline(gray, x, y))
+        x, y, box = nearest(gray, x, y)
+        self.point, self.travelled, self.left_at = (x, y), False, 0.0
+        self._take(gray, at, box)
 
     def _take(self, gray: np.ndarray, at: float, box: Tuple[int, int, int, int]) -> None:
         l, t, r, b = self.box = box
@@ -337,6 +371,8 @@ class Follower:
             self.moved_at = at
         if not self.travelled and self._covered(gray, at):
             return
+        if not self.travelled and hypot(x - self.home[0], y - self.home[1]) > 0.8 * self.look.w:
+            self.left_at = at
         self.travelled = self.travelled or hypot(x - self.home[0], y - self.home[1]) > 0.8 * self.look.w
         if self.travelled and len(self.crowd.ways[0][1]) == 1 and self.crowd.home[5] == 0 and found and found[0][2] < 0.88:
             self._refresh(gray)
@@ -384,6 +420,8 @@ class Gaze:
         self._who: Optional[Follower] = None
         self._ask: Optional[Tuple[int, int, float]] = None
         self.name, self.scale, self.seen = "", 1, 0
+        self.missed = False      # 指的那儿是空的
+        self.told: Optional[Tuple[int, int]] = None      # 刚告诉模型它在哪
         self.busy_s, self.dead = 0.0, False
 
     def start(self) -> "Gaze":
@@ -422,16 +460,23 @@ class Gaze:
         self.drop()
 
     def point(self, x: int, y: int, at: float, name: str = "") -> bool:
-        """跟住 at 那一刻在 (x, y)（屏幕像素）的东西。正跟着、它已经走开了：不换，免得中途指错。"""
+        """跟住 at 那一刻在 (x, y)（屏幕像素）的东西。正跟着、它已经走开了，就不换，免得中途指错；指的是它走开以前的样子才换（刚才看走眼了，改过来）。"""
         who = self._who
-        if self.dead or who is not None and who.travelled and who.moving and not who.lost:
+        if self.dead or who is not None and who.travelled and not who.lost and at >= who.left_at - 0.3 and (who.moving or self._same(x, y)):
             return False
         with self._new:
-            self._ask, self._who, self.name = (x, y, at), None, name
+            self._ask, self._who, self.name, self.missed = (x, y, at), None, name, False
             self._new.notify_all()
         return True
 
+    def _same(self, x: int, y: int) -> bool:
+        """指的就是正跟着的那个（它现在的位置，或者刚告诉模型的位置）：不用从头再认一遍。"""
+        w, h = self.size()
+        now = self.where()
+        return any(p is not None and abs(p[0] - x) < 0.8 * w and abs(p[1] - y) < 0.8 * h for p in (now, self.told))
+
     def drop(self) -> None:
+        self.told = None
         with self._new:
             self._ask = self._who = None
 
@@ -463,9 +508,10 @@ class Gaze:
             if who is None:
                 k = self.scale
                 who = Follower(frame[1], min(max(x // k, 0), frame[1].shape[1] - 1), min(max(y // k, 0), frame[1].shape[0] - 1), frame[0])
+                nothing = float(who.look.patch.std()) < 2.5      # 方圆左近什么都没有：盯着一片空白没用，让它重新指
                 with self._new:
                     if self._ask is None:
-                        self._who = who
+                        self._who, self.missed = None if nothing else who, nothing
             else:
                 who.feed(frame[1], frame[0])
             self.behind = self.clock() - done
@@ -489,6 +535,11 @@ class Gaze:
         who = self._who
         return who is not None and who.travelled
 
+    def size(self) -> Tuple[int, int]:
+        """它多大，屏幕像素。"""
+        who = self._who
+        return (0, 0) if who is None else (who.look.w * self.scale, who.look.h * self.scale)
+
     def where(self) -> Optional[Tuple[int, int, float, bool]]:
         """(x, y, 把握, 跟丢了没有)，屏幕像素。"""
         who = self._who
@@ -498,4 +549,4 @@ class Gaze:
         return x * k + k // 2, y * k + k // 2, who.sure, who.lost
 
 
-__all__ = ["Follower", "Gaze", "outline"]
+__all__ = ["Follower", "Gaze", "nearest", "outline"]

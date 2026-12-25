@@ -271,7 +271,7 @@ class _Quartz:
             ("CGAssociateMouseAndMouseCursorPosition", i32, [ctypes.c_bool]),
             ("CGEventSourceKeyState", ctypes.c_bool, [u32, u16]),
             ("CGEventSourceSecondsSinceLastEventType", ctypes.c_double, [i32, u32]),
-            ("CGDisplayCreateImage", vp, [u32]), ("CGImageGetWidth", ctypes.c_size_t, [vp]),
+            ("CGDisplayCreateImage", vp, [u32]), ("CGWindowListCreateImage", vp, [CGRect, u32, u32, u32]), ("CGImageGetWidth", ctypes.c_size_t, [vp]),
             ("CGImageGetHeight", ctypes.c_size_t, [vp]), ("CGImageGetBytesPerRow", ctypes.c_size_t, [vp]),
             ("CGImageGetBitsPerPixel", ctypes.c_size_t, [vp]), ("CGImageGetDataProvider", vp, [vp]),
             ("CGDataProviderCopyData", vp, [vp]), ("CGImageRelease", None, [vp]),
@@ -377,8 +377,13 @@ class MacOSBackend(DesktopBackend):
             q.cg.CGImageRelease(img)
 
     def glimpse(self, wide: int = 480):
-        q = self.q
-        img = q.cg.CGDisplayCreateImage(q.cg.CGMainDisplayID())
+        q, k = self.q, 1.0
+        img = None
+        if self._scale and self._scale >= 2:      # 高分屏：直接要一半大的，截一次从四十几毫秒降到二十几
+            img = q.cg.CGWindowListCreateImage(q.cg.CGDisplayBounds(q.cg.CGMainDisplayID()), 1, 0, 1 << 4)
+            k = self._scale
+        if not img:
+            img, k = q.cg.CGDisplayCreateImage(q.cg.CGMainDisplayID()), 1.0
         if not img:
             raise OSError("CGDisplayCreateImage 失败（检查“屏幕录制”权限）")
         data = None
@@ -389,7 +394,8 @@ class MacOSBackend(DesktopBackend):
                 return super().glimpse(wide)
             n = q.cf.CFDataGetLength(data)
             raw = np.ctypeslib.as_array(ctypes.cast(q.cf.CFDataGetBytePtr(data), ctypes.POINTER(ctypes.c_uint8)), (n,))
-            return thin(raw[:row * h].reshape(h, row)[:, 1:w * 4:4], wide)      # 直接看原始画面，不抄出来
+            gray, step = thin(raw[:row * h].reshape(h, row)[:, 1:w * 4:4], wide)      # 直接看原始画面，不抄出来
+            return gray, round(step * k)
         finally:
             if data:
                 q.cf.CFRelease(data)

@@ -89,8 +89,18 @@ class AimTests(unittest.TestCase):
         x, y = a.named(px, 580, 486, "📁 1月", drop=True)
         self.assertTrue(380 <= x <= 430 and 480 <= y <= 510, (x, y))
         self.assertEqual(a.named(px, 580, 486, "2月 (3)", drop=True)[0] // 100, 6)
+        for said in ("1月文件夹", "📁 1月（2）文件夹", "1月那个文件夹里"):      # 真实出过的错：屏幕上没有“文件夹”三个字，就没核对，掉进了 2月
+            self.assertEqual(a.named(px, 580, 486, said, drop=True), (x, y), said)
         self.assertEqual(a.named(px, 580, 486, "📁 1月"), (580, 486))      # 起点按在空白上：框选，不挪
+        self.assertEqual(a.named(px, 900, 486, "1月", drop=True), (x, y))      # 同一排上，写偏得再远也认名字
         self.assertEqual(a.named(px, 580, 100, "1月", drop=True), (580, 100))      # 隔得远：他就是要放在这儿
+
+    def test_name_says_where_it_belongs(self):
+        """真实出过的错：“滑雪 2月.jpg”放进了“1月”。名字里没写、写得就是它要放的、整屏没有那个地方，都不管。"""
+        a, px = aimer(word("滑雪 2月.jpg", 300, 60), word("合影.jpg", 600, 60), word("1月（1）", 380, 480), word("2月", 660, 480)), frame(screen())
+        self.assertEqual(a.belongs(px, "滑雪 2月.jpg", "1月（1）文件夹"), "2月")
+        for what, where in (("滑雪 2月.jpg", "2月"), ("合影.jpg", "1月"), ("樱花 3月.jpg", "1月"), ("滑雪 2月.jpg", "")):
+            self.assertEqual(a.belongs(px, what, where), "", what)
 
     def test_drag_may_name_what_and_where(self):
         from desktop.dsl import LineParser

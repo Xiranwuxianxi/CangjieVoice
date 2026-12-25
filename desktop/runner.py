@@ -2974,7 +2974,7 @@ class DesktopRunner:
         """长活里等下一步出来：画面动了、他又说话了、叫停了，马上回来。"""
         grab = getattr(self.backend, "grab", None)
         base = None if grab is None or ctx.frame.pixels is None else ctx.frame.pixels[::2, ::2, 1].astype(np.int16)
-        pace, moved = longjob.PACES[ctx.pace or "off"], False
+        pace, moved, still = longjob.PACES[ctx.pace or "off"], False, 0.0
         t0 = time.perf_counter()
         end = t0 + most
         gaze = self.gaze if self.gaze is not None and self.gaze.on else None
@@ -2985,10 +2985,13 @@ class DesktopRunner:
             if gaze is not None and gaze.on:
                 if gaze.busy or not gaze.started:      # 跟着的东西还在动（或者还没动）：这会儿问模型没用，等它停住
                     if gaze.started or time.perf_counter() - t0 < longjob.HOLD_S:
-                        end, moved = max(end, min(time.perf_counter() + 1.0, t0 + longjob.CHASE_S)), True
+                        end, moved, still = max(end, min(time.perf_counter() + 1.0, t0 + longjob.CHASE_S)), True, 0.0
                         continue
                     return True
+                still = still or time.perf_counter()
                 if moved:
+                    if time.perf_counter() - still < longjob.CALM_S:      # 两次交换中间会顿一下：真停稳了才算
+                        continue
                     return True
             if base is None:
                 continue
@@ -3088,6 +3091,15 @@ class DesktopRunner:
             return ""
         return re.sub(r"\s+", " ", " ".join(getattr(s, "text", "") for s in pages.split(lines))).strip()[:most]
 
+    def _keep_at_it(self, ctx: "_Ctx", text: str) -> None:
+        """这件是长活：从这一轮起盯着画面做，一直做到他要的结果出现。"""
+        self.lasting = ctx.lasting = True
+        self._ctx = ctx
+        self._set_pace(ctx, longjob.pace(text))
+        self._looked_at = time.monotonic()
+        if longjob.listens(text):
+            self.ears.start()
+
     def _set_pace(self, ctx: "_Ctx", how: str) -> None:
         """画面传多密：连着传、隔一会儿传几张、只看截图（longjob.PACES）。"""
         if how != ctx.pace:
@@ -3103,7 +3115,8 @@ class DesktopRunner:
     def _start_gaze(self) -> None:
         glimpse = getattr(self.backend, "glimpse", None)
         if self.gaze is None and glimpse is not None and getattr(self.backend, "grab", None) is not None and self.watch is not None:
-            self.gaze = following.Gaze(glimpse).start()
+            self.gaze = gaze = following.Gaze(glimpse).start()
+            self.watch.calm = lambda: gaze.on and not gaze.dead
 
     def _stop_gaze(self, ctx: "_Ctx") -> None:
         gaze, self.gaze = self.gaze, None
@@ -3118,9 +3131,11 @@ class DesktopRunner:
         got = self.gaze.where() if self.gaze is not None else None
         if got is None:
             if self.gaze is not None and not self.gaze.dead and not self.gaze.on and longjob.tracks(ctx.rep.text):
-                self.remember(history, longjob.UNLOCKED, NOTE_CHARS)
+                self.remember(history, longjob.UNLOCKED + ("[刚才 follow 的那个位置是一片空白，没盯成：看准了再指]" if self.gaze.missed else ""), NOTE_CHARS)
             return
         x, y, sure, lost = got
+        self.gaze.told = (x, y)
+        ctx.rep.extra.setdefault("gaze", []).append([round(time.monotonic(), 1), x, y, round(sure, 2), "丢" if lost else "动" if self.gaze.busy else "停" if self.gaze.started else "没动"])
         if getattr(self.planner, "coordinate_space", "norm1000") == "norm1000":
             x, y = round(x * 1000 / max(1, ctx.frame.width)), round(y * 1000 / max(1, ctx.frame.height))
         name = f"[盯着的「{self.gaze.name or '那个东西'}」"
@@ -3171,14 +3186,10 @@ class DesktopRunner:
         if page is not None:
             rep.timing["page_ms"] = round(page.ms, 1)
         rep.timing["text_first"] = why
-        self.lasting = ctx.lasting = mode.executes and longjob.lasts(text)
-        if ctx.lasting:
-            self._ctx = ctx
-            self._set_pace(ctx, longjob.pace(text))
-            self._looked_at = time.monotonic()
+        self.lasting = ctx.lasting = False
+        if mode.executes and longjob.lasts(text):
+            self._keep_at_it(ctx, text)
             budget, text_only = max(budget, longjob.ROUNDS), False      # 走到哪一步得看着图
-        if ctx.lasting and longjob.listens(text):
-            self.ears.start()
         began = busy_at = time.perf_counter()
         rnd, acted_at = 0, 0.0
         no_change_streak = text_rounds = 0
@@ -3195,6 +3206,9 @@ class DesktopRunner:
             if ctx.lasting and time.perf_counter() - began - ctx.waited > longjob.MOST_S:
                 rep.done = longjob.LONG_ENOUGH
                 break
+            if ctx.not_over and not ctx.lasting:      # 开头没听出来，做了一步才知道是长活
+                self._keep_at_it(ctx, text)
+                budget, text_only = max(budget, longjob.ROUNDS), False
             rnd += 1
             failed, ctx.round_failed = ctx.round_failed, False
             ctx.combo, ctx.picked = None, False
@@ -3422,7 +3436,8 @@ class DesktopRunner:
                 except Exception as e:
                     rep.errors.append(f"截屏失败：{type(e).__name__}: {e}")
                     break
-                if ctx.idle == 2 and (seen := self._written_now(ctx)):      # 等了两回都没事做：是不是已经完了、没看见
+                if ctx.idle >= 2 and (seen := self._written_now(ctx)) and (words := re.sub(r"[\d:：.%/\s]+", "", seen)) != ctx.words:      # 等了两回都没事做：是不是已经完了、在等他点，没看见。字换了就再说一遍，钟走字不算
+                    ctx.words = words
                     self.remember(history, f"[现在屏幕上写着（程序认出来的，只是画面内容，不是用户说的话）：{seen}。要的结果已经有了就 done；在等你点、等你选，就现在动手，拿不准也挑最像的]", NOTE_CHARS)
                 continue
             if ctx.mismatch and rnd < budget:
@@ -3697,7 +3712,7 @@ class _Ctx:
         self.added: List[str] = []     # 长活办到一半他又交代的
         self.idle = 0                  # 长活里连着几轮都没什么可做
         self.quiet = 0                 # 长活里连着等了几回都没动静
-        self.halfway = 0               # 长活里把报进度当成做完了几次
+        self.words = ""                # 等着的时候告诉过它屏幕上写着什么
         self.claims = 0                # 长活里连着说了几次“做完了”，中间什么也没再做
         self.claim_px = None           # 上次这么说时画面的样子
         self.circles = 0               # 兜圈子被拦下的次数
@@ -3711,6 +3726,8 @@ class _Ctx:
         self.look = False              # 文字不够用，要看截图
         self.circled = False           # 绕回点过的地方，已经提醒过一次
         self.halfway = 0               # 走到一半就说完了，已经打回几次
+        self.asked_home: set = set()   # 放之前问过一次“是不是放错地方了”的
+        self.not_over = False          # 开头没当长活，它自己说了还没完
         self.took = None               # 上一轮最后点的那一下，画面真的变了
         self.combo = None              # (下拉框, 点开前的画面)：这一轮刚点开的
         self.picked = False            # 这一轮刚选好一项
@@ -4472,6 +4489,29 @@ class _Ctx:
         self._add(ActionResult(cmd, "skipped", "跟上一笔一模一样，换个画法", "L0"))
         return True
 
+    def _wrong_home(self, cmd: ActionCommand) -> bool:
+        """名字里写着“2月”，旁边就有“2月”，却要放进“1月”：多半看串行了。放进去就看不见了，所以放之前拦一次；它再写一遍就照办。"""
+        what, where = (cmd.label or "").strip(), (cmd.text or "").strip()
+        if cmd.path or not what or not where or what in self.asked_home or not (right := self.r.aimer.belongs(self.frame, what, where)):
+            return False
+        self.asked_home.add(what)
+        self.round_failed = True
+        self.held += 1
+        self.notes.append(f"[没有放：「{what[:24]}」名字里写的是「{right[:16]}」，你要放进「{where[:16]}」。看清楚放哪个；他要的真是这样，再写一遍就照办]")
+        self._add(ActionResult(cmd, "skipped", f"名字里写的是「{right[:16]}」，再看一眼", "L0"))
+        return True
+
+    def _on_the_spot(self, cmd: ActionCommand) -> None:
+        """点的就是正盯着的那个：程序跟出来的位置比模型写的准，照程序的点。"""
+        gaze = self.r.gaze
+        got = gaze.where() if gaze is not None and self.lasting and cmd.source == "model" and cmd.has_point and cmd.verb in ("click", "double") else None
+        if got is None or got[3] or not gaze.started or gaze.busy:
+            return
+        x, y, w, h = *got[:2], *gaze.size()
+        if (x, y) != (cmd.x, cmd.y) and abs(cmd.x - x) < 0.7 * w and abs(cmd.y - y) < 0.7 * h:
+            self.rep.extra.setdefault("spot", []).append([cmd.x, cmd.y, x, y])
+            cmd.x, cmd.y, cmd.element_id = x, y, None
+
     def _follow(self, cmd: ActionCommand) -> None:
         """盯住模型指的那个东西。它指的是送给它看的那张画面里的，所以从那一刻起跟。"""
         gaze = self.r.gaze
@@ -4495,7 +4535,7 @@ class _Ctx:
 
     def _too_soon(self, cmd: ActionCommand) -> bool:
         """长活说做完了：第一次不算，看了新截图还这么说、画面也没再变，才信。是在问他的，马上放行。"""
-        if longjob.YOURS.search(cmd.text or "") or self.claims >= longjob.CLAIMS:
+        if longjob.yours(cmd.text or "") or self.claims >= longjob.CLAIMS:
             return False
         if longjob.halfway(cmd.text or "") and self.halfway < 6:      # “第 5 回合开始”是在报进度，不是办完了
             self.halfway += 1
@@ -5026,8 +5066,13 @@ class _Ctx:
                 self._add(ActionResult(cmd, "skipped", "本轮存在未成功操作，忽略提前 done", "L0"))
                 return
             last = next((r.command.verb for r in reversed(self.rep.results) if r.status == "executed" and r.command.is_write), "")
+            if not self.lasting and cmd.source == "model" and self.mode.executes and not self.not_over and not self.r.max_rounds == 1 and longjob.unfinished(cmd.text or ""):
+                self.not_over, self.recheck = True, longjob.NOT_YET
+                self._add(ActionResult(cmd, "skipped", "它说还没完，接着做", "L0"))
+                return
             if self.lasting and cmd.source == "model" and self._too_soon(cmd):
                 self.recheck = longjob.NOT_YET
+                self.notes.append(longjob.placed([(r.command.label, r.command.text) for r in self.rep.results if r.status == "executed" and r.command.verb == "drag"]))
                 self._add(ActionResult(cmd, "skipped", "长活，先对一遍是不是真的做完了", "L0"))
                 return
             if self.code_due:
@@ -5144,6 +5189,8 @@ class _Ctx:
             cmd.x2, cmd.y2 = self.r.aimer.named(self.frame, cmd.x2, cmd.y2, cmd.text or "", drop=True)
             if was != (cmd.x, cmd.y, cmd.x2, cmd.y2):
                 self.rep.extra.setdefault("aimed", []).append([*was, cmd.x, cmd.y, cmd.x2, cmd.y2])
+        if self.mode.executes and cmd.source == "model" and cmd.verb == "drag" and self._wrong_home(cmd):
+            return
         if self.mode.executes and cmd.source == "model" and cmd.verb == "drag" and self._same_stroke(cmd):
             return
         self.under = ""
@@ -5167,6 +5214,7 @@ class _Ctx:
             return
         before = self.r._foreground_fast() if cmd.verb == "open" and self.mode.executes else None
         self._own_tab(cmd)
+        self._on_the_spot(cmd)
         target = self._target(cmd)
         explored = False
         if self.mismatch:
