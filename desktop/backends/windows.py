@@ -8,6 +8,7 @@
   click/double/focus 把“移动 + 按下/抬起”合成一次原子 SendInput；cursor_glide_ms>0 时先平滑微步滑动
 - background 模式：PostMessageW 投递到坐标下的窗口 / 前台窗口的焦点控件，不抢焦点；显式拒绝带修饰键的组合键
   （PostMessage 无法可靠模拟修饰键状态），也不支持 move/drag
+- 自己的鼠标（_ghost / hold）：点、拖、滚、打字直接交给目标窗口，他的鼠标不动、他在用的窗口不丢焦点，目标被盖着也行
 - 急停：后台线程轮询 GetAsyncKeyState(VK_ESCAPE)，0.6 秒内连按两次 Esc 即急停
 - 元素表：枚举前台窗口的 Win32 子控件（Edit/Button/ComboBox…），ES_PASSWORD 标为敏感；
   Chromium/Electron/UWP 等自绘界面没有子控件句柄时，改用 UI Automation（uia.py，后台线程限时 350ms，
@@ -17,6 +18,7 @@
 """
 from __future__ import annotations
 
+import atexit
 import contextlib
 import ctypes
 import ntpath
@@ -61,6 +63,18 @@ SW_MINIMIZE, SW_MAXIMIZE = 6, 3
 AROUND_BUDGET = 0.35   # 读任务栏和旁边窗口最多花多久（秒）
 AROUND_MAX = 40        # 每个窗口最多收多少个控件
 ES_MULTILINE, ES_PASSWORD = 0x4, 0x20
+GA_PARENT, GA_ROOTOWNER = 1, 3
+WM_ACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, BM_CLICK = 0x6, 0x200, 0x84, 0xF5
+WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_EX_LAYERED = 0x8, 0x20, 0x80000
+GHOST_MODS = {"ctrl": (0x11, 0xA2, 8), "cmd": (0x11, 0xA2, 8), "shift": (0x10, 0xA0, 4)}      # 键、左边那个键、鼠标消息里的标记
+GHOST_BUTTONS = {"left": 1, "right": 2, "middle": 4}      # 鼠标键在键盘状态表里的位置
+# 网页类的窗口（Chrome、Edge、Electron、火狐）和系统标准控件：投递的鼠标消息真机上试过都认。别的自绘界面不认，走 UIA
+WEB_CLASS = re.compile(r"Chrome_|Mozilla")
+EDIT_CLASS = re.compile(r"^(WindowsForms10\.)?(edit|richedit)", re.I)
+STD_CLASS = re.compile(r"^(WindowsForms10\.|(edit|richedit\w*|button|combobox|combolbox|listbox|syslistview32|systreeview32|systabcontrol32"
+                       r"|toolbarwindow32|msctls_\w+|static|scrollbar|syslink|#32770|notepad)$)", re.I)
+OLE_CLASS = re.compile(r"listview|treeview|directui|shelldll", re.I)      # 一拖就是系统的“拖放”，那个只认真鼠标，会落在他的鼠标底下
+VIEW_KEEP, AWAKE_EVERY, BACKDROP_KEEP = 0.25, 0.5, 0.5
 GA_ROOT, SW_RESTORE, ASFW_ANY = 2, 9, 0xFFFFFFFF
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 HWND_TOPMOST, HWND_NOTOPMOST = -1, -2
@@ -179,6 +193,30 @@ def _env_float(name: str, default: float) -> float:
 
 # ---------------------------------------------------------------- ctypes 结构
 ULONG_PTR = ctypes.c_size_t
+Box = Tuple[int, int, int, int]
+
+
+def meet(a: Box, b: Box) -> Box:
+    """两个框重叠的那块（左, 上, 右, 下）；没重叠的右边不大于左边。"""
+    return max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+
+
+def least_covered(box: Box, over: List[Box], fixed=()) -> List[int]:
+    """box 被 over 这些框盖着。已经露出一块就是 []；整个盖住时，挑动得最少就能露出一块的那几个（序号）。fixed 是动不得的。"""
+    xs = sorted({min(max(v, box[0]), box[2]) for r in over for v in (r[0], r[2])} | {box[0], box[2]})
+    ys = sorted({min(max(v, box[1]), box[3]) for r in over for v in (r[1], r[3])} | {box[1], box[3]})
+    best = None
+    for x0, x1 in zip(xs, xs[1:]):
+        for y0, y1 in zip(ys, ys[1:]):
+            if x1 - x0 < 4 or y1 - y0 < 4:
+                continue
+            on = [i for i, r in enumerate(over) if r[0] <= x0 and r[1] <= y0 and r[2] >= x1 and r[3] >= y1]
+            if not on:
+                return []
+            key = (len(on), -(x1 - x0) * (y1 - y0))
+            if not any(i in fixed for i in on) and (best is None or key < best[0]):
+                best = key, on
+    return best[1] if best else []
 
 
 class POINT(ctypes.Structure):
@@ -276,6 +314,17 @@ class _Win32:
             ("AllowSetForegroundWindow", ctypes.c_int, [ctypes.c_ulong]),
             ("SetWindowPos", ctypes.c_int, [vp, ctypes.c_ssize_t, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                             ctypes.c_int, ctypes.c_uint]),
+            ("GetWindow", vp, [vp, ctypes.c_uint]), ("PrintWindow", ctypes.c_int, [vp, vp, ctypes.c_uint]),
+            ("IsHungAppWindow", ctypes.c_int, [vp]),
+            ("SetWindowLongW", ctypes.c_long, [vp, ctypes.c_int, ctypes.c_long]),
+            ("SetLayeredWindowAttributes", ctypes.c_int, [vp, ctypes.c_ulong, ctypes.c_ubyte, ctypes.c_ulong]),
+            ("GetLayeredWindowAttributes", ctypes.c_int, [vp, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ubyte),
+                                                          ctypes.POINTER(ctypes.c_ulong)]),
+            ("NotifyWinEvent", None, [ctypes.c_ulong, vp, ctypes.c_long, ctypes.c_long]),
+            ("LockSetForegroundWindow", ctypes.c_int, [ctypes.c_uint]),
+            ("GetKeyboardState", ctypes.c_int, [vp]), ("SetKeyboardState", ctypes.c_int, [vp]),
+            ("SendMessageTimeoutW", ctypes.c_ssize_t, [vp, ctypes.c_uint, ULONG_PTR, ctypes.c_ssize_t, ctypes.c_uint,
+                                                       ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t)]),
         ]:
             f = getattr(u, name)
             f.restype, f.argtypes = res, args
@@ -412,6 +461,8 @@ class WindowsBackend(DesktopBackend):
 
     def _target_foreground_hwnd(self):
         u = self.w.user32
+        if self._held_now():
+            return self._held
         fg = u.GetForegroundWindow()
         if not fg or not _is_self_title(self._window_text(fg)):
             return fg
@@ -482,12 +533,12 @@ class WindowsBackend(DesktopBackend):
             return None
 
     # -- 截屏
-    def _ensure_gdi(self, width: int, height: int) -> dict:
-        """复用 compatible DC + 32 bit 自上而下的 DIB Section；只有屏幕尺寸变化时才重建。"""
-        g = self._gdi
+    def _ensure_gdi(self, width: int, height: int, slot: str = "_gdi") -> dict:
+        """复用 compatible DC + 32 bit 自上而下的 DIB Section；只有尺寸变化时才重建。slot：屏幕、认准的窗口、它的弹出菜单各用一份。"""
+        g = getattr(self, slot, None)
         if g is not None and g["size"] == (width, height):
             return g
-        self._free_gdi()
+        self._free_gdi(slot)
         u, gd = self.w.user32, self.w.gdi32
         hdc = u.GetDC(None)
         try:
@@ -505,12 +556,13 @@ class WindowsBackend(DesktopBackend):
         finally:
             u.ReleaseDC(None, hdc)
         view = np.ctypeslib.as_array((ctypes.c_ubyte * (width * height * 4)).from_address(bits.value))
-        self._gdi = {"size": (width, height), "mem": mem, "bmp": bmp, "old": old,
-                     "bgra": view.reshape(height, width, 4)}
-        return self._gdi
+        g = {"size": (width, height), "mem": mem, "bmp": bmp, "old": old, "bgra": view.reshape(height, width, 4)}
+        setattr(self, slot, g)
+        return g
 
-    def _free_gdi(self) -> None:
-        g, self._gdi = self._gdi, None
+    def _free_gdi(self, slot: str = "_gdi") -> None:
+        g = getattr(self, slot, None)
+        setattr(self, slot, None)
         if g is None or not IS_WINDOWS:
             return
         gd = self.w.gdi32
@@ -637,16 +689,22 @@ class WindowsBackend(DesktopBackend):
 
     def _grab_screen(self, width: int, height: int, take=None):
         u, g = self.w.user32, self.w.gdi32
+        over = self._over(VIEW_KEEP if take is not None else 0.0) if self._held_now() else None
+        covered = over is not None and bool(over["covers"])
         with self._gdi_lock:
             st = self._ensure_gdi(width, height)
-            hdc = u.GetDC(None)
-            try:
-                if not g.BitBlt(st["mem"], 0, 0, width, height, hdc, 0, 0, SRCCOPY | CAPTUREBLT):
-                    raise OSError("BitBlt 失败（错误码 %d）" % ctypes.get_last_error())
-            finally:
-                u.ReleaseDC(None, hdc)
-            g.GdiFlush()
+            if not (covered and take is not None and time.monotonic() - st.get("at", -9.0) < BACKDROP_KEEP):      # 扫一眼时只要它自己那块是新的
+                hdc = u.GetDC(None)
+                try:
+                    if not g.BitBlt(st["mem"], 0, 0, width, height, hdc, 0, 0, SRCCOPY | CAPTUREBLT):
+                        raise OSError("BitBlt 失败（错误码 %d）" % ctypes.get_last_error())
+                finally:
+                    u.ReleaseDC(None, hdc)
+                g.GdiFlush()
+                st["at"] = time.monotonic()
             bgra = st["bgra"]
+            if covered:
+                self._paste(bgra, over, fresh=take is None)
             if take is not None:
                 return take(bgra)
             out = np.empty((height, width, 3), dtype=np.uint8)  # 必须拷出：DIB 下一次截屏会被覆盖
@@ -705,7 +763,7 @@ class WindowsBackend(DesktopBackend):
             self.last_elements_source = "none"
             found = self._uia_elements(root, popup)
         try:
-            found += self._around_elements(root, len(found))
+            found += self._popup_elements(len(found)) if self._held_now() else self._around_elements(root, len(found))
         except Exception:
             pass  # 任务栏 / 旁边窗口的控件只是补充
         self._last_bounds = {e.id: tuple(e.bounds) for e in found}
@@ -931,7 +989,7 @@ class WindowsBackend(DesktopBackend):
     def shut_out(self) -> str:
         try:
             pid = ctypes.c_ulong(0)
-            self.w.user32.GetWindowThreadProcessId(self.w.user32.GetForegroundWindow(), ctypes.byref(pid))
+            self.w.user32.GetWindowThreadProcessId(self.front_hwnd(), ctypes.byref(pid))
             above = winapps.above_me(pid.value)
         except Exception:  # noqa: BLE001 说不准就照常按
             return ""
@@ -1033,7 +1091,7 @@ class WindowsBackend(DesktopBackend):
 
     def pull_into_view(self) -> bool:
         u = self.w.user32
-        hwnd = u.GetForegroundWindow()
+        hwnd = self.front_hwnd()
         title = self._window_text(hwnd) if hwnd else ""
         if not title or u.IsIconic(hwnd) or u.IsZoomed(hwnd) or not self._is_work_window(hwnd, title) \
                 or self._place.GetSystemMetrics(80) > 1:      # 接了多块屏幕时，跨在两块之间是正常的
@@ -1060,7 +1118,7 @@ class WindowsBackend(DesktopBackend):
             screen = None
         x, y = clamp_point(cmd.x, cmd.y, bounds, screen)
         finder = self._uia
-        if bounds is None or finder is None or finder.disabled or not hasattr(finder, "rect_at"):
+        if bounds is None or finder is None or finder.disabled or not hasattr(finder, "rect_at") or self._covered():      # 盖着的时候命中的是上面那个窗口
             return x, y
         x2, y2, status = visible_point(x, y, bounds, lambda px, py: finder.rect_at(px, py, timeout=HIT_TEST_TIMEOUT))
         self.last_hit_test = status
@@ -1096,7 +1154,7 @@ class WindowsBackend(DesktopBackend):
                 return []
             els = records_to_elements(records, UIA_MAX_ELEMENTS, popup=popup, screen=self.screen_size())
             suspects = occlusion_suspects(els)
-            if suspects and hasattr(finder, "occluded_ids"):
+            if suspects and hasattr(finder, "occluded_ids") and not self._covered():
                 # 滚出可视区 / 藏在工具栏后面的元素（实测：竖排标签栏里滚上去的标签页坐标压在工具栏上）
                 # 命中测试一次 3–5ms，只测可疑的这几个；超时就保持原表
                 occ = finder.occluded_ids([(e.id, e.bounds) for e in suspects], timeout=OCCLUSION_TIMEOUT)
@@ -1119,17 +1177,21 @@ class WindowsBackend(DesktopBackend):
 
     def close(self):
         self._watch.off()
+        self._lighten(set())
         if self._uia is not None:
             self._uia.close()
         with self._gdi_lock:
             try:
-                self._free_gdi()
+                self._pics = ()
+                for slot in ("_gdi", "_gdi_held", "_gdi_popup"):
+                    self._free_gdi(slot)
             except Exception:
                 pass
 
     def __del__(self):
         try:
-            self._free_gdi()
+            for slot in ("_gdi", "_gdi_held", "_gdi_popup"):
+                self._free_gdi(slot)
         except Exception:
             pass
 
@@ -1141,7 +1203,7 @@ class WindowsBackend(DesktopBackend):
         return max(0, r.left), max(0, r.top), min(w, r.right), min(h, r.bottom)
 
     def front_hwnd(self) -> int:
-        return self.w.user32.GetForegroundWindow() or 0
+        return self._held_now() or self.w.user32.GetForegroundWindow() or 0
 
     # -- drive：SendInput
     def _send(self, inputs: List[INPUT]):
@@ -1226,7 +1288,7 @@ class WindowsBackend(DesktopBackend):
         try:
             u = self._place
             gui = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
-            tid = u.GetWindowThreadProcessId(ctypes.c_void_p(self.w.user32.GetForegroundWindow()), None)
+            tid = u.GetWindowThreadProcessId(ctypes.c_void_p(self.front_hwnd()), None)
             if not u.GetGUIThreadInfo(tid, ctypes.byref(gui)) or not gui.hwndFocus:
                 return None
             box, name = ctypes.c_void_p(gui.hwndFocus), ctypes.create_unicode_buffer(64)
@@ -1261,13 +1323,13 @@ class WindowsBackend(DesktopBackend):
         return ("ctrl", "shift", "n") if box and self._class_name(box) == "Edit" and self.foreground_info()[1].lower() == "notepad.exe" else ()
 
     def in_a_box(self) -> bool:
-        return bool(self._text_box()) or self._uia is not None and bool(self._uia.in_a_box())
+        return bool(self._text_box()) or self._uia is not None and self.busy_here() and bool(self._uia.in_a_box())
 
     def focus_kind(self) -> str:
         box = self._text_box()
         if box:
             return "field" if self._class_name(box) == "Edit" and not self._place.GetWindowLongW(ctypes.c_void_p(box), -16) & 0x0004 else "text"      # 0x0004 = 能写多行
-        got = self._uia.focus_marks() if self._uia is not None else None
+        got = self._uia.focus_marks() if self._uia is not None and self.busy_here() else None      # 光标在他那边的窗口里，说的不是这边
         if not got:
             return ""
         kind, secret, marks = got
@@ -1359,6 +1421,23 @@ class WindowsBackend(DesktopBackend):
             u.ShowWindow(root, SW_SHOWNOACTIVATE)
 
     def _drive(self, cmd: ActionCommand) -> str:
+        held, u = 0 if self.busy_here() or cmd.verb == "open" else self._held_now(), self.w.user32
+        if held and cmd.has_point and self._ghost_root(cmd.x, cmd.y) == 0:
+            held = 0      # 点的是它外面的东西
+        if held:      # 只能用真鼠标真键盘的那一下：借一下最前面，做完还回去。绝不敲进他正在用的窗口
+            was, at = u.GetForegroundWindow(), self.cursor_position()
+            self.bring_to_front(held)
+            if not self._until(self.busy_here, 0.5):
+                raise BackendUnavailable("要操作的窗口没能换到最前面，这一步没有动手")
+            try:
+                detail = self._drive_now(cmd)
+                time.sleep(0.25 if cmd.verb == "scroll" else 0.05)      # 火狐过一会儿才去看鼠标停在哪，走早了等于没滚
+                return detail
+            finally:
+                if at and at != self.cursor_position():
+                    self._send([self._move_input(*at)])
+                if was:
+                    self.bring_to_front(was)
         with self._self_window_aside(cmd):
             return self._drive_now(cmd)
 
@@ -1756,6 +1835,553 @@ class WindowsBackend(DesktopBackend):
         if v == "open":
             return self._open(cmd.text or "")
         raise BackendUnavailable(f"未知动作 {v}")
+
+    # -- 自己的鼠标：认准一个窗口
+    _held = 0
+    _clicked: Tuple[int, int, int] = (0, 0, 0)      # 上次用自己的鼠标点的：(窗口, 里面哪一块, 那时他在用哪个窗口)
+    _view: Optional[dict] = None
+    _pics: tuple = ()      # 它和它弹出来的菜单现在的样子：[(在屏幕上的框, 画面)]
+    _painted, _paint_cost = -9.0, 0.0
+    _awake_at = -9.0
+    _dimmed: Optional[Dict[int, Optional[bool]]] = None      # 调成 254 的窗口 → 原来就是能调透明度的那种吗；None 是调不了
+
+    def _held_now(self) -> int:
+        return self._held if self._held and self.w.user32.IsWindow(self._held) else 0
+
+    def hold(self, hwnd: int) -> bool:
+        u = self.w.user32
+        root = int(u.GetAncestor(hwnd, GA_ROOT) or 0) if hwnd else 0
+        if root != self._held:
+            self._lighten(set())
+            self._held, self._view, self._pics, self._clicked, self._awake_at = 0, None, (), (0, 0, 0), -9.0
+        if not root or not u.IsWindowVisible(root) or _is_self_title(self._window_text(root)) or self._cloaked(root):
+            return not hwnd
+        if u.IsIconic(root):      # 缩着的没有画面：放出来，但垫在他正在用的窗口后面
+            fg = u.GetForegroundWindow()
+            u.ShowWindow(root, SW_SHOWNOACTIVATE)
+            if fg and fg != root:
+                u.SetWindowPos(root, HWND_NOTOPMOST if u.GetWindowLongW(fg, GWL_EXSTYLE) & WS_EX_TOPMOST else fg, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            if not self._until(lambda: not u.IsIconic(root), 0.5):
+                return False
+        self._held = root
+        self._over(0.0)
+        if self._dimmed:
+            time.sleep(0.12)      # 刚被叫醒，等它画出第一帧（实测 50 毫秒）
+        return True
+
+    def busy_here(self) -> bool:
+        """他自己现在真正在用的，就是认准的那个窗口。没认准时跟以前一样，算是。"""
+        held = self._held_now()
+        if not held:
+            return True
+        u = self.w.user32
+        fg = u.GetForegroundWindow()
+        return bool(fg) and (fg == held or int(u.GetAncestor(fg, GA_ROOTOWNER) or 0) == held)
+
+    def _rect(self, hwnd) -> Box:
+        r = RECT()
+        self.w.user32.GetWindowRect(hwnd, ctypes.byref(r))
+        return r.left, r.top, r.right, r.bottom
+
+    def _seen(self, hwnd) -> Box:
+        r = self._seen_rect(hwnd)
+        return r.left, r.top, r.right, r.bottom
+
+    def _over(self, keep: float = VIEW_KEEP) -> dict:
+        """认准的窗口在哪、上面压着哪些窗口（covers）、它自己弹出来的菜单和对话框（popups，下面的在前）。
+        不到一毫秒，扫一眼时四分之一秒看一次。"""
+        v, now, u = self._view, time.monotonic(), self.w.user32
+        if v is not None and now - v["at"] < keep:
+            return v
+        v = {"at": now, "box": self._seen(self._held), "covers": [], "popups": []}
+        h = self._held
+        for _ in range(400):
+            h = u.GetWindow(h, 3)      # 往上一个
+            if not h:
+                break
+            if not u.IsWindowVisible(h) or u.IsIconic(h):
+                continue
+            r = self._seen(h)
+            hit = meet(r, v["box"])
+            on = hit[2] - hit[0] > 2 and hit[3] - hit[1] > 2
+            mine = int(u.GetAncestor(h, GA_ROOTOWNER) or 0) == self._held or on and self._is_popup_of(h, self._held)
+            if not (on or mine) or r[2] - r[0] < 3 or r[3] - r[1] < 3 or self._cloaked(h) or _is_self_title(self._window_text(h)):
+                continue
+            if mine:
+                v["popups"].append((h, r))
+            elif not u.GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TRANSPARENT:      # 鼠标能穿过去的透明罩子不算
+                v["covers"].append((h, r))
+        self._view = v
+        if now - self._awake_at > AWAKE_EVERY or not keep:
+            self._awake_at = now
+            self._keep_awake(v)
+        return v
+
+    def _covered(self) -> bool:
+        return bool(self._held_now() and self._over()["covers"])
+
+    # 网页类的软件一旦整个被盖住，就停住不画、也不理鼠标（实测 Edge）。它自己量的是“上面的窗口是不是完全不透明”，
+    # 所以把压着它的那个窗口调成 254/255：肉眼看不出（实测屏幕上最多差 1 级颜色），它就照常干活。松手、退出时调回去。
+    def _keep_awake(self, v: dict) -> None:
+        if not v["covers"] or not WEB_CLASS.match(self._class_name(self._held)):
+            return self._lighten(set())
+        solid = [h for h, _ in v["covers"] if h in (self._dimmed or {}) or self._solid(h)]
+        fixed = {i for i, h in enumerate(solid) if (self._dimmed or {}).get(h, 0) is None or self._class_name(h).casefold() in SHELL_CLASSES}
+        self._lighten({solid[i] for i in least_covered(v["box"], [self._rect(h) for h in solid], fixed)})
+
+    def _solid(self, hwnd) -> bool:
+        ex = self.w.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if not ex & WS_EX_LAYERED:
+            return True
+        key, alpha, how = ctypes.c_ulong(0), ctypes.c_ubyte(255), ctypes.c_ulong(0)
+        return bool(self.w.user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(how))) \
+            and not how.value & 1 and (alpha.value == 255 or not how.value & 2)
+
+    def _lighten(self, want: set) -> None:
+        """只让 want 里的窗口是 254，别的都调回去。"""
+        if self._dimmed is None:
+            if not want:
+                return
+            self._dimmed = {}
+            atexit.register(self._lighten, set())
+        u = self.w.user32
+        for h in [h for h in self._dimmed if h not in want]:
+            was = self._dimmed[h]
+            if was is None and want:      # 调不了的记着，别一遍遍试
+                continue
+            del self._dimmed[h]
+            if was is None or not u.IsWindow(h):
+                continue
+            u.SetLayeredWindowAttributes(h, 0, 255, 2)
+            if not was:
+                u.SetWindowLongW(h, GWL_EXSTYLE, u.GetWindowLongW(h, GWL_EXSTYLE) & ~WS_EX_LAYERED)
+            u.NotifyWinEvent(0x800B, h, 0, 0)      # 位置变了：让网页类的窗口重新量一下
+        for h in want:
+            if h in self._dimmed:
+                continue
+            ex = u.GetWindowLongW(h, GWL_EXSTYLE)
+            if not ex & WS_EX_LAYERED:
+                u.SetWindowLongW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED)
+            if u.SetLayeredWindowAttributes(h, 0, 254, 2):
+                self._dimmed[h] = bool(ex & WS_EX_LAYERED)
+                u.NotifyWinEvent(0x800B, h, 0, 0)
+            else:
+                self._dimmed[h] = None      # 权限比我们高
+                if not ex & WS_EX_LAYERED:
+                    u.SetWindowLongW(h, GWL_EXSTYLE, ex)
+
+    def _paint(self, hwnd, box: Box, slot: str) -> Optional[np.ndarray]:
+        """这个窗口自己的画面里 box 那块，不管上面盖着什么。返回的数组下次画之前有效。"""
+        x0, y0, x1, y1 = self._rect(hwnd)
+        if x1 <= x0 or y1 <= y0:
+            return None
+        st = self._ensure_gdi(x1 - x0, y1 - y0, slot)
+        if not self.w.user32.PrintWindow(hwnd, st["mem"], 2):      # 2 = 连显卡画的一起要
+            return None
+        self.w.gdi32.GdiFlush()
+        k = self._zoom(hwnd)
+        if k != 1.0:      # 系统替它放大的老软件：画出来是没放大的，照屏幕上的大小撑开
+            ys, xs = (np.arange(box[1] - y0, box[3] - y0) * k).astype(np.intp), (np.arange(box[0] - x0, box[2] - x0) * k).astype(np.intp)
+            return st["bgra"][ys[:, None], xs]
+        return st["bgra"][box[1] - y0:box[3] - y0, box[0] - x0:box[2] - x0]
+
+    def _paste(self, bgra: np.ndarray, over: dict, fresh: bool) -> None:
+        """把认准的窗口现在的样子贴到整屏截图上它原来的位置。画一次要多久，就至少歇多久再画下一次：扫一眼最多占一半时间。"""
+        H, W = bgra.shape[:2]
+        now = time.monotonic()
+        if (fresh or now - self._painted > self._paint_cost) and not self.w.user32.IsHungAppWindow(self._held):
+            self._pics, pics = (), []
+            for i, (hwnd, box) in enumerate([(self._held, over["box"])] + over["popups"]):
+                box = meet(meet(box, self._rect(hwnd)), (0, 0, W, H))
+                if box[2] <= box[0] or box[3] <= box[1]:
+                    continue
+                got = self._paint(hwnd, box, "_gdi_popup" if i else "_gdi_held")
+                if got is not None:
+                    pics.append((box, got.copy() if i else got))
+            self._pics, self._painted = pics, time.monotonic()
+            self._paint_cost = self._painted - now
+        for (x0, y0, x1, y1), pic in self._pics:
+            if x1 <= W and y1 <= H:
+                bgra[y0:y1, x0:x1] = pic
+
+    def _popup_elements(self, start: int) -> List[UIElement]:
+        """认准的窗口弹出来的菜单、对话框里的控件。"""
+        finder, out = self._uia, []
+        if finder is None or finder.disabled or not hasattr(finder, "fetch_of"):
+            return []
+        for h, _ in self._over()["popups"][-2:]:
+            for e in records_to_elements(finder.fetch_of(h, timeout=AROUND_BUDGET / 2) or [], AROUND_MAX, popup=True, screen=self.screen_size()):
+                e.id = start + len(out) + 1
+                out.append(e)
+        return out
+
+    # -- 自己的鼠标：点、拖、滚、打字
+    def _ghost_root(self, x: int, y: int) -> int:
+        """这一点归哪个窗口。认准了的只看它和它弹出来的东西，盖在上面的不算；没认准的就是看得见的最上面那个，自己的悬浮窗不算。"""
+        u, inside = self.w.user32, lambda r: r[0] <= x < r[2] and r[1] <= y < r[3]      # noqa: E731
+        if self._held_now():
+            v = self._over()
+            return next((h for h, r in reversed(v["popups"]) if inside(r)), self._held if inside(self._rect(self._held)) else 0)
+        root = self._root_at(x, y)
+        if not root or not _is_self_title(self._window_text(root)):
+            return root
+        return next((h for h in self._top_windows() if u.IsWindowVisible(h) and not u.IsIconic(h) and inside(self._rect(h)) and not self._cloaked(h)
+                     and not _is_self_title(self._window_text(h)) and not u.GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TRANSPARENT), 0)
+
+    def _ghost_spot(self, x: int, y: int) -> Tuple[int, int, str]:
+        """→ (窗口, 里面最深的那一块, 怎么交给它："web" 网页类 / "std" 系统标准控件 / "uia" 别的)；没有窗口、卡住了是 (0, 0, "")。"""
+        u, root = self.w.user32, self._ghost_root(x, y)
+        if not root or u.IsHungAppWindow(root):
+            return 0, 0, ""
+        h = root
+        for _ in range(40):
+            c = next((c for c in self._kids(h) if self._takes(c, x, y)), 0)
+            if not c:
+                break
+            h = c
+        cls = self._class_name(h)
+        kind = "web" if WEB_CLASS.match(cls) else "std" if STD_CLASS.match(cls) else "uia"
+        if kind == "std" and h == root and self._ask(h, WM_NCHITTEST, 0, make_lparam(x, y)) != 1:      # 标题栏、菜单栏
+            kind = "uia"
+        return root, h, kind
+
+    def _kids(self, hwnd):
+        """里面的一层小窗口，上面的先来。"""
+        u = self.w.user32
+        c = u.GetWindow(hwnd, 5)
+        for _ in range(2000):
+            if not c:
+                return
+            yield int(c)
+            c = u.GetWindow(c, 2)
+
+    def _takes(self, c: int, x: int, y: int) -> bool:
+        """鼠标点在 (x, y) 时归不归这个小窗口：分组框、浏览器显卡进程的那层、灰掉的不收。按屏幕坐标比，窗口被系统放大了也对。"""
+        u, r = self.w.user32, self._rect(c)
+        if not (r[0] <= x < r[2] and r[1] <= y < r[3]) or not u.IsWindowVisible(c) or not u.IsWindowEnabled(c):
+            return False
+        cls = self._class_name(c)
+        return cls != "Intermediate D3D Window" and not (cls == "Button" and u.GetWindowLongW(c, GWL_STYLE) & 0xF == 7)
+
+    def _ask(self, hwnd, msg: int, wparam: int = 0, lparam: int = 0, ms: int = 300) -> int:
+        """问一声并等它答；它正忙着就不等了，返回 -1。问一句空话（msg=0）就是等它把前面的做完。"""
+        out = ctypes.c_size_t(0)
+        lparam = lparam - (1 << 32) if lparam >= 1 << 31 else lparam
+        return int(out.value) if self.w.user32.SendMessageTimeoutW(hwnd, msg, wparam, lparam, 2, ms, ctypes.byref(out)) else -1
+
+    def _at(self, hwnd, x, y) -> int:
+        """屏幕上的点 → 这个窗口自己的坐标。被系统放大的老软件也照屏幕像素给，投递时系统会替它换算（真机上 150% 试过）。"""
+        p = POINT(int(round(x)), int(round(y)))
+        self.w.user32.ScreenToClient(hwnd, ctypes.byref(p))
+        return make_lparam(p.x, p.y)
+
+    def _zoom(self, hwnd) -> float:
+        """老软件不认屏幕缩放，系统替它放大：它画的是屏幕上看到的几分之几。"""
+        try:
+            u, dpi = self._place, ctypes.c_uint(0)
+            ctypes.windll.shcore.GetDpiForMonitor(ctypes.c_void_p(u.MonitorFromWindow(ctypes.c_void_p(int(hwnd)), 2)), 0, ctypes.byref(dpi), ctypes.byref(ctypes.c_uint(0)))
+            own = u.GetDpiForWindow(ctypes.c_void_p(int(hwnd)))
+            return own / dpi.value if own and dpi.value else 1.0
+        except (AttributeError, OSError, TypeError, ValueError):
+            return 1.0
+
+    @contextlib.contextmanager
+    def _front_stays(self, hwnd):
+        """被点的窗口会想跳到最前面：这一下的工夫不许谁抢前台。
+        _bring_to_front 给过“谁都可以”的许可，先收回（实测不收回 Edge 一被点就跳）。"""
+        u = self.w.user32
+        u.AllowSetForegroundWindow(os.getpid())
+        locked = u.LockSetForegroundWindow(1)
+        try:
+            yield
+            self._ask(hwnd, 0)
+        finally:
+            if locked:
+                u.LockSetForegroundWindow(2)
+
+    def _give_back(self, front: int, root: int, wait: float = 0.0) -> None:
+        """两个窗口是同一个程序开的（两个 Edge 窗口）时锁不住，一点就跳到最前面：盯 wait 秒，一跳就把他原来的换回来。"""
+        u, end = self.w.user32, time.monotonic() + wait
+        while True:
+            now, late = u.GetForegroundWindow() or 0, time.monotonic() >= end
+            if front and now != front and (int(u.GetAncestor(now, GA_ROOTOWNER) or 0) == root if now else late) and u.IsWindow(front):
+                self.bring_to_front(front)      # now 是 0：谁都不在最前面，他打的字没人收（实测连着按 WinForms 的按钮会这样）
+                return
+            if late:
+                return
+            time.sleep(0.001)
+
+    def _by_uia(self, front: int, fn, *args) -> Optional[str]:
+        """让控件自己按下去、自己填上字。"""
+        finder, u = self._uia, self.w.user32
+        if finder is None or finder.disabled or not hasattr(finder, fn):
+            return None
+        with self._front_stays(args[0]):
+            via = getattr(finder, fn)(*args)
+            if via:      # 有的先答应下来，过一会儿才真按、才跳出来
+                self._give_back(front, int(u.GetAncestor(args[0], GA_ROOT) or 0), 0.12)
+        return via
+
+    @contextlib.contextmanager
+    def _keys_down(self, hwnd, mods, button: str = ""):
+        """只在那个窗口眼里按着 ctrl / shift / 鼠标键：真键盘的状态不动，他同时打字不受影响。给出做没做到。"""
+        u = self.w.user32
+        me, it = self.w.kernel32.GetCurrentThreadId(), u.GetWindowThreadProcessId(hwnd, None)
+        if not (mods or button) or not u.AttachThreadInput(me, it, True):
+            yield not (mods or button)
+            return
+        was, now = (ctypes.c_ubyte * 256)(), (ctypes.c_ubyte * 256)()
+        try:
+            u.GetKeyboardState(was)
+            ctypes.memmove(now, was, 256)
+            for m in mods:
+                now[GHOST_MODS[m][0]] = now[GHOST_MODS[m][1]] = 0x80
+            if button:
+                now[GHOST_BUTTONS[button]] = 0x80
+            u.SetKeyboardState(now)
+            yield True
+            self._ask(hwnd, 0)
+            time.sleep(0.03)
+        finally:
+            u.SetKeyboardState(was)
+            u.AttachThreadInput(me, it, False)
+
+    def _ghost(self, cmd: ActionCommand) -> Optional[str]:
+        v = cmd.verb
+        if v == "press" or v == "type" and not cmd.has_point:
+            return self._ghost_keys(cmd)
+        if v not in ("click", "double", "focus", "move", "drag", "scroll", "type"):
+            return None
+        x, y = (self._precise_point(cmd) if v in ("click", "double", "focus", "type") else (cmd.x, cmd.y)) if cmd.has_point else (None, None)
+        if x is None:
+            if v != "scroll" or not self._held_now():
+                return None      # 原地点、原地滚：说的就是他鼠标停着的地方
+            b = self._seen(self._held)
+            x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+        root, box, kind = self._ghost_spot(x, y)
+        if not root:
+            return None
+        self._ensure_watch()
+        if v in ("click", "double", "focus", "type"):
+            return self._ghost_click(cmd, root, box, kind, x, y)
+        if kind == "uia" or v == "drag" and OLE_CLASS.search(self._class_name(box)) or v == "scroll" and self._fox(box):
+            return None      # 系统的拖放、火狐的滚轮只认真鼠标在哪
+        u = self.w.user32
+        if v == "move":
+            return f"PostMessage move {x},{y}" if u.PostMessageW(box, WM_MOUSEMOVE, 0, self._at(box, x, y)) else None
+        if v == "scroll":
+            sign = 1 if cmd.direction in ("up", "right") else -1
+            msg = WM_MOUSEWHEEL if cmd.direction in ("up", "down") else WM_MOUSEHWHEEL
+            with self._peeking(root, x, y, kind):
+                for i in range(cmd.amount):
+                    if not u.PostMessageW(box, msg, wheel_wparam(sign), make_lparam(x, y)):
+                        if not i:
+                            return None
+                        raise OSError("滚到一半，窗口不收了")
+                self._ask(box, 0)
+            return f"PostMessage scroll {cmd.direction} {cmd.amount}"
+        if not u.PostMessageW(box, WM_MOUSEMOVE, 0, self._at(box, x, y)):
+            return None      # 窗口的权限比我们高
+        path, end, fox, front = stroke(cmd), (cmd.x2, cmd.y2), self._fox(box), u.GetForegroundWindow() or 0
+
+        def walk():
+            for px, py in path:
+                self._post(box, WM_MOUSEMOVE, 1, self._at(box, px, py))
+                time.sleep(0.008)
+            time.sleep(0.05)
+        down = False
+        try:
+            with self._keys_down(box, (), "left" if kind == "web" else "") as ok:
+                if not ok:
+                    return None
+                with self._front_stays(box):
+                    time.sleep(0.012)
+                    self._post(box, 0x201, 1, self._at(box, x, y))
+                    down = True
+                    self._give_back(front, root, 0.05)
+                if kind == "web" and self._lifted(box, path):
+                    end = path[0]
+                    return None
+                if fox:
+                    walk()
+            if not fox:
+                walk()
+        finally:
+            if down:
+                self._post(box, 0x202, 0, self._at(box, *end))
+                self._give_back(front, root, 0.02)
+        self._clicked = root, box, front
+        return f"PostMessage drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
+
+    def _fox(self, hwnd) -> bool:
+        """火狐不看消息里写的，自己去查鼠标键按着没有。"""
+        return self._class_name(hwnd).startswith("Mozilla")
+
+    def _lifted(self, box: int, path) -> bool:
+        """网页里有的东西一拖就变成系统的“拖放”（图片、链接、看板上的卡片）。那个只认真鼠标，会落在他的鼠标底下（实测）。
+        先走几步试试：真成了拖放就按 Esc 取消，当没拖过，换真鼠标来拖。"""
+        u, root = self.w.user32, self.w.user32.GetAncestor(box, GA_ROOT)
+        n = next((i for i, (px, py) in enumerate(path) if abs(px - path[0][0]) + abs(py - path[0][1]) > 24), len(path) - 1) + 1
+        for px, py in path[:n]:
+            self._post(box, WM_MOUSEMOVE, 1, self._at(box, px, py))
+            time.sleep(0.008)
+        gui, tid = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO)), u.GetWindowThreadProcessId(root, None)
+        lifted = lambda: bool(u.GetGUIThreadInfo(tid, ctypes.byref(gui)) and gui.hwndCapture and self._class_name(gui.hwndCapture) == "CLIPBRDWNDCLASS")      # noqa: E731
+        if not self._until(lifted, 0.1):
+            return False
+        for _ in range(20):
+            self._post(gui.hwndCapture, WM_KEYDOWN, VK_ESCAPE, 1)
+            time.sleep(0.03)
+            if not lifted():
+                break
+        return True
+
+    def _ghost_click(self, cmd: ActionCommand, root: int, box: int, kind: str, x: int, y: int) -> Optional[str]:
+        """点一下（type 是点完接着打字）。返回 None 时什么都没发。"""
+        u, v, cls = self.w.user32, cmd.verb, self._class_name(box)
+        front = u.GetForegroundWindow() or 0
+        there = front == root or int(u.GetAncestor(front, GA_ROOTOWNER) or 0) == root if front else False
+        mods = [k for k in cmd.keys if v == "click"]
+        if v == "type" and kind != "web" and not EDIT_CLASS.match(cls):
+            via = self._by_uia(front, "fill_in", root, x, y, cmd.text or "")
+            return f"{via} {len(cmd.text or '')} 字 @ {x},{y}" if via else None
+        if any(k not in GHOST_MODS for k in mods):
+            return None
+        if cls.lower().startswith("windowsforms10.button"):      # 这种按钮会去查鼠标底下是不是它，盖着的点不动：直接叫它“按下去”
+            if v == "double" or cmd.button != "left" or mods or not u.PostMessageW(box, BM_CLICK, 0, 0):
+                return None
+            self._ask(box, 0)
+            self._give_back(front, root, 0.03)
+            self._clicked = root, box, front
+            return f"PostMessage {v} @ {x},{y}"
+        if kind == "uia":
+            via = self._by_uia(front, "invoke_in", root, x, y, v == "double") if cmd.button == "left" and not mods else None
+            if via:
+                self._clicked = root, box, front
+                return f"{via} {v} @ {x},{y}"
+            return None
+        down, up, dbl, mk = WM_BUTTONS[cmd.button]
+        at, held = self._at(box, x, y), 0
+        for k in mods:
+            held |= GHOST_MODS[k][2]
+        if not u.PostMessageW(box, WM_MOUSEMOVE, held, at):
+            return None      # 窗口的权限比我们高
+        with self._keys_down(box, mods, cmd.button if self._fox(box) else "") as ok:
+            if not ok:
+                return None
+            with self._front_stays(box):
+                time.sleep(0.012)
+                for i in range(2 if v == "double" else 1):
+                    if i:
+                        time.sleep(0.04)
+                    self._post(box, dbl if i else down, mk | held, at)
+                    if v == "type":      # 还要接着打字：它要是跳出来了，打完再换回去
+                        time.sleep(0.03)
+                    else:
+                        self._give_back(front, root, 0.03)
+                    self._post(box, up, held, at)
+        self._clicked = root, box, front
+        if v != "type":
+            self._give_back(front, root)
+            return f"PostMessage {v} @ {x},{y}" + "".join(f" +{k}" for k in mods)
+        time.sleep(TYPE_FOCUS_DELAY)
+        if there and u.GetForegroundWindow() == front:
+            self._type_text(cmd.text or "")      # 本来就在最前面：点是自己点的，字照常敲
+        else:
+            self._post_text(self._key_window(box) if kind == "web" else box, cmd.text or "", kind == "web")
+            self._give_back(front, root)
+        return f"PostMessage type {len(cmd.text or '')} 字 @ {x},{y}"
+
+    def _key_window(self, hwnd: int) -> int:
+        """网页类软件收键盘的是外面那层窗口。"""
+        u, h = self.w.user32, hwnd
+        while h and not self._class_name(h).startswith("Chrome_WidgetWin"):
+            h = int(u.GetAncestor(h, GA_PARENT) or 0) if u.GetAncestor(h, GA_ROOT) != h else 0
+        return h or hwnd
+
+    def _ghost_keys(self, cmd: ActionCommand) -> Optional[str]:
+        """没给位置的打字、按键：交给认准的窗口，或者刚才自己点过的那个。它本来就在最前面时返回 None，照常敲键盘（不碰鼠标）。"""
+        u = self.w.user32
+        front = u.GetForegroundWindow() or 0
+        root, box, was = self._clicked
+        held = self._held_now()
+        if held and (root != held or not u.IsWindow(box)):
+            root, box = held, 0
+        elif not held and (not root or was != front or not u.IsWindow(root)):
+            return None
+        if not front or front == root or int(u.GetAncestor(front, GA_ROOTOWNER) or 0) == root or u.IsHungAppWindow(root):
+            return None
+        mods, web = list(cmd.keys[:-1]) if cmd.verb == "press" else [], bool(WEB_CLASS.match(self._class_name(box or root)))
+        if any(k not in GHOST_MODS for k in mods):
+            return None      # alt、win 是系统的键，交给一个窗口没有用
+        gui = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+        u.GetGUIThreadInfo(u.GetWindowThreadProcessId(root, None), ctypes.byref(gui))
+        if web:
+            box = self._key_window(box or root)
+            if gui.hwndActive != root:      # 他切走以后，网页把按键全扔了：告诉它“轮到你了”，不动真正的最前面
+                if not u.PostMessageW(root, WM_ACTIVATE, 1, 0):
+                    return None
+                time.sleep(0.05)
+        else:
+            focus = int(gui.hwndFocus or 0)
+            box = focus if focus and u.GetAncestor(focus, GA_ROOT) == root else box
+            if not box or not STD_CLASS.match(self._class_name(box)) or cmd.verb == "type" and not EDIT_CLASS.match(self._class_name(box)):
+                return None
+        self._ensure_watch()
+        if cmd.verb == "type":
+            self._post_text(box, cmd.text or "", web)
+            self._give_back(front, root)
+            return f"PostMessage type {len(cmd.text or '')} 字"
+        with self._keys_down(box, mods) as ok:
+            if not ok:
+                self._give_back(front, root)
+                return None
+            self._post_key(box, vk_for(cmd.keys[-1]))
+        self._give_back(front, root, 0.02 if web else 0.0)
+        return "PostMessage press " + "+".join(cmd.keys)
+
+    def _post_key(self, hwnd, vk: int) -> None:
+        lp = 1 | self.w.user32.MapVirtualKeyW(vk, 0) << 16 | ((1 << 24) if vk in EXTENDED else 0)
+        self._post(hwnd, WM_KEYDOWN, vk, lp)
+        time.sleep(0.03)      # 游戏按帧看键：一下都不停就松，等于没按
+        self._post(hwnd, WM_KEYUP, vk, lp | 3 << 30)
+
+    def _post_text(self, hwnd, text: str, web: bool) -> None:
+        for i, ch in enumerate(text.replace("\r\n", "\n")):
+            if ch == "\n" and web:
+                time.sleep(0.03)      # 回车是另一种消息，会插到还没处理的字前面去
+                self._post_key(hwnd, VK["enter"])
+                continue
+            for unit in utf16_units("\r" if ch == "\n" else ch):
+                self._post(hwnd, WM_CHAR, unit, 1)
+            if i % 200 == 199:
+                self._ask(hwnd, 0, ms=1000)      # 一个窗口最多排一万条，别塞满
+                time.sleep(0.02)
+        time.sleep(min(0.4, 0.03 + 0.002 * len(text)))      # 等它一个个收完：后面紧跟着的 ctrl 会把没收完的字变成快捷键（实测丢字）
+
+    @contextlib.contextmanager
+    def _peeking(self, root: int, x: int, y: int, kind: str):
+        """网页类软件收到滚轮先看那个位置最上面是不是自己，盖着的就扔掉（实测 Edge）。
+        滚的这几毫秒把它放到最上面、调成几乎全透明：谁也看不见，滚完原样放回。"""
+        u = self.w.user32
+        if kind != "web" or self._root_at(x, y) == root:
+            yield
+            return
+        ex, above = u.GetWindowLongW(root, GWL_EXSTYLE), u.GetWindow(root, 3)
+        while above and int(u.GetAncestor(above, GA_ROOTOWNER) or 0) == root:      # 它自己的小窗口跟着它一起动，不能拿来认位置
+            above = u.GetWindow(above, 3)
+        flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+        try:
+            u.SetWindowLongW(root, GWL_EXSTYLE, ex | WS_EX_LAYERED)
+            if u.SetLayeredWindowAttributes(root, 0, 1, 2):
+                u.SetWindowPos(root, HWND_TOPMOST, 0, 0, 0, 0, flags)
+            yield
+        finally:
+            u.SetWindowPos(root, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+            if above and not u.GetWindowLongW(above, GWL_EXSTYLE) & WS_EX_TOPMOST:
+                u.SetWindowPos(root, above, 0, 0, 0, 0, flags)
+            u.SetLayeredWindowAttributes(root, 0, 255, 2)
+            u.SetWindowLongW(root, GWL_EXSTYLE, ex)
 
     def doctor(self):
         d = super().doctor()
