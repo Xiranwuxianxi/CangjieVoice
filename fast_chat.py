@@ -295,6 +295,7 @@ _WRONG_NOW = re.compile(r"谁让你|谁叫你|没让你|没叫你|我(?:都|又|
 NOTED = ("好，弄完这个就去。", "记下了，马上轮到它。")      # 忙着的时候他又说了另一件事
 LOOKING = ("我看看哪儿不对。", "等下，我查查错在哪。", "我再看一眼。")      # 他说没做对：先应一声，再去查
 _EN_PLAIN = re.compile(r"\b(?:open|close|play|pause|resume|next|previous|search|find|show|go|click|type|scroll|please|what|why|how|who|where|when|which|can|could|would|is|are|do|does|hello|hi|hey|thanks?|thank|volume|mute|louder|help|tell|write|read|translate|start)\b", re.I)
+_LONE_EN = re.compile(r"(?:no|nope|yes|yep)[\s,.!?]*", re.I)      # 说中文的人不会冷不丁冒一声“No.”：三天里听到的四次全是杂音。连说几声（“no no no”）的不算，那是真急了
 _EVERYDAY_EN = re.compile(r"ok(?:ay)?|app|pdf|ppt|word|excel|wi|fi|wifi|vip|ip|cpu|gpu|usb|ai|bug|csv|html|css|python|java|tab|esc|enter|ctrl|cmd|command|control|shift|alt|option|mac|windows|pc|agents?|claude|codex|gemini", re.I)
 _MURMUR = re.compile(r"(?:(?:so|okay|ok|well|yeah|yep|um+|uh+|oh|ah|hmm+|mm+|right|and|but|the|you|i|it|let me see|let's see|i see|thank you(?: very much| so much)?|thanks|bye(?: bye)?|"
                      r"one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty)[\s,.!?]*)+", re.I)      # 旁边视频里漏进来的，或把咳嗽、翻书听成了英文
@@ -1154,6 +1155,9 @@ class FastVoiceBrain:
     def interrupted(self, text: Optional[str] = None, settled: bool = False) -> None:
         """用户插话了（text 是他新说的话，None 表示刚打断还没听完）：正在说的、正在想的都停下。settled：这句服务自己已经办了，不会再交过来。"""
         if text is None or text.strip() not in self._hearing:  # 服务会把连着的几句合成一句交过来，那几句不算插话
+            if text and self._acting and self._crumb(text):
+                self.asides.add(text).done = True
+                return
             self._stop_talk.set()
             if not text or not self._acting:
                 return
@@ -2001,11 +2005,19 @@ class FastVoiceBrain:
             return False
         return self._get_desktop_runner().foresee(text, self._recent_dialogue(), True, self._known())
 
+    def _crumb(self, text: str) -> bool:
+        """正办着他用中文说的一件事，冒出一声“No.”“Oh,”：不是喊停，手上的照做，也不当成下一件事。真问着他话的时候不算。
+        真实出过的错：“点第一个”正要点，一声“No.”被模型认成喊停，没点成，他只好再说一遍。"""
+        s = text.strip()
+        waits = getattr(self._desktop_runner, "awaiting", None)
+        return (_LONE_EN.fullmatch(s) or _MURMUR.fullmatch(s)) is not None and re.search(r"[\u4e00-\u9fff]", self._hearing or "") is not None \
+            and all(x is None for x in (self._ask, self._sure, self._sure_pc, self._asked)) and not (callable(waits) and waits(text) is True)
+
     def _stray(self, text: str) -> bool:
         """他一直在说中文，突然冒出一句没头没脑的英文（“Taco was hell”“Turn on”）：是旁边的声音或听错了，不为它花几秒。"""
         s = text.strip()
         words = re.findall(r"[A-Za-z][A-Za-z']*", s)
-        murmur = _MURMUR.fullmatch(s) is not None
+        murmur = _MURMUR.fullmatch(s) is not None or _LONE_EN.fullmatch(s) is not None
         if re.search(r"[\u4e00-\u9fff\d]", s) or self._asked is not None or not murmur and (len(words) < 2 or len(words) > 8 or _EN_PLAIN.search(s)):
             return False
         lately = [u for t, u, _ in self._dialogue[-4:] if self.clock() - t < 600]

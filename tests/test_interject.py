@@ -101,6 +101,18 @@ class Midway(unittest.TestCase):
         self.assertIn(b.said[0], fast_chat.LOOKING)         # 先应一声
         self.assertIn("在说上次没做对", b.planner.requests[-1].retry)
 
+    def test_a_stray_no_does_not_stop_it(self):
+        """真出过：“点第一个”正要点，杂音听成一声“No.”，被模型认成喊停，没点成。"""
+        for crumb in ("No.", "Oh,"):
+            b = self.brain("停", *self.TWO, during=once(crumb))
+            self.assertEqual(b.hear("帮我按两个键")[0][1], "按好了。", crumb)
+            self.assertEqual([k for k, _ in b.asked if k == "aside"], [])
+            self.assertEqual(b.hear(crumb), [], crumb)      # 也不当成下一件事
+        for real in ("no no no", "不对", "停"):      # 真急了、真喊停：照停
+            b = self.brain("停", *self.TWO, during=once(real))
+            b.hear("帮我按两个键")
+            self.assertEqual(len([x for x in b.screen.log if ":press" in x]), 1, (real, b.screen.log))
+
     def test_plain_stop_words_need_no_model(self):
         for said in ("停", "不对", "点错了"):
             b = self.brain("新", *self.TWO, during=once(said))

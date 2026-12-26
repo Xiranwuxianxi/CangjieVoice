@@ -132,6 +132,7 @@ class SearchHereTests(unittest.TestCase):
         for q in ("访问xiranya.cn", "打开xiranya.cn", "去 xiranya.cn"):
             self.assertEqual(go(q), 'open "https://xiranya.cn"', q)
         self.assertFalse(apps.is_domain("搜索xiranya.cn"))
+        self.assertIsNone(go("搜索西雅亚点 C N"))      # 念的是网址、又对不上记着的：不照字面搜，交给模型想
         self.assertTrue(everyday.web_search("在淘宝搜天气瓶", here, True)[0].startswith("https://s.taobao.com"))
 
 

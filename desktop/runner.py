@@ -4541,6 +4541,7 @@ class _Ctx:
         self.spot = None               # 抢时间的时候边点边问的那一处：(x, y, 问之前的结论)
         self.stuck = 0                 # 它说不该再点、还要点，拦过几次
         self.refused = 0               # 说做完了、细看还没完，打回过几次
+        self.opened_twice: set = set()      # 刚打开过又要打开，已经拦过一次的
         self.circled = False           # 绕回点过的地方，已经提醒过一次
         self.halfway = 0               # 走到一半就说完了，已经打回几次
         self.asked_home: set = set()   # 放之前问过一次“是不是放错地方了”的
@@ -5596,6 +5597,10 @@ class _Ctx:
                 if self.around >= 3:
                     self.rep.done, self.finished = longjob.AROUND, True
                 return True
+        if not self.lasting and cmd.verb == "open" and cmd.to_dsl() not in self.opened_twice and not re.search(r"[次遍再又]|[几两二三四五六七八九\d]个|重新|刷新", said) \
+                and next((r.command.to_dsl() for r in reversed(self.rep.results) if r.status == "executed" and r.command.verb not in ("wait", "look", "think")), "") == cmd.to_dsl():
+            self.opened_twice.add(cmd.to_dsl())      # 只拦一次：它看过新画面还要开，就让它开
+            return self._blocked(cmd, "刚打开过了", "[这个刚打开过，没有再开一遍，页面可能还在加载。看新截图：出来了就接着做或者 done；没出来就 wait 1]")
         if self.lasting:
             return self._again(cmd)      # 每一关都要点同一个“完成”“下一步”：不算重复；连着点同一处，问云端
         took = self.took

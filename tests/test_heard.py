@@ -94,6 +94,22 @@ class SpeltTests(unittest.TestCase):
             for plain in ("西洋呀，真好看", "这是西洋呀", "搜索西洋画"):      # 平常的话不动
                 self.assertEqual(svc.known_names(plain), plain)
 
+    def test_an_address_read_aloud(self):
+        """真出过：说“搜索 xiranya.cn”听成“搜索西雅亚点 C N”，本机不认得，绕去问模型，花了八秒。"""
+        book = {**self.BOOK, **dict(zip("雅亚设置", "ya ya she zhi".split()))}
+        words = {"xiranya.cn": "xiranya.cn", "三仙归洞": "三仙归洞"}
+        for said, right in {"搜索西雅亚点 C N": "搜索xiranya.cn", "帮我搜索一下西然呀点cn。": "帮我搜索一下xiranya.cn。", "打开 github 点 com": "打开 github.com",
+                            "打开x i r a n y a 点 c n": "打开xiranya.cn", "访问 example 点 com 点 cn": "访问 example.com.cn", "搜索 xiranya.cn": "搜索 xiranya.cn"}.items():
+            self.assertEqual(heard.said_address(said, words, book), right)
+        for same in ("搜索西雅亚点 com", "打开设置点 C N", "搜索你好点 C N", "打开 word 点 AI", "邮箱是 abc 艾特 qq 点 com", "点第一个", "把音量调大点", "搜索西雅亚", "我觉得西雅亚点 C N 挺好看", "打开 CC Switch 点 com"):
+            self.assertEqual(heard.said_address(same, words, book), same)
+        two = {**words, "xiyanya.cn": "xiyanya.cn"}      # 两个都像：不猜
+        self.assertEqual(heard.said_address("搜索西亚亚点 C N", {**two, "xi": "x"}, {**book, "烟": "yan"}), "搜索西亚亚点 C N")
+        svc = ServerTests.service(self)
+        with mock.patch.object(heard, "pinyin", lambda: book), mock.patch.object(heard, "common_word", self.COMMON):
+            svc.control("learn", {"heard": "", "word": "xiranya.cn"})
+            self.assertEqual(svc.known_names("搜索西雅亚点 C N"), "搜索xiranya.cn")
+
 
 class ServerTests(unittest.TestCase):
     def service(self):

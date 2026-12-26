@@ -243,6 +243,30 @@ def align(spoken: str, typed: str, table: Mapping[str, str]) -> Tuple[str, str]:
     return ("", "") if da != db else (a, b)      # 第2集、第3集：是另一个，不是听错
 
 
+# 网址是念出来的：“点 C N”“点 com”。别的结尾（点 ai、点 me）平常说话也会撞上，只在名字认得时才算
+_SAID_DOT = re.compile(rf"(?:(?:{_DO}|搜|查一?下|查|上|去|访问|进)(?:一下)?\s*|^(?!.*(?:{_DO}|搜|查|访问)))(?P<host>[A-Za-z0-9-]+(?:\s+[A-Za-z0-9-]+)*?|[\u4e00-\u9fff]{{2,8}}?)\s*(?:点|\bdot\b|\.)\s*"
+                       r"(?P<end>c\W?\s*o\W?\s*m(?:\s*点\s*c\W?\s*n)?|c\W?\s*n|n\W?\s*e\W?\s*t|o\W?\s*r\W?\s*g|(?:i\W?\s*o|a\W?\s*i|dev|app|top|xyz|me|tv|cc))(?=[\s。.!！~]*$)", re.I)
+
+
+def said_address(text: str, words: Mapping[str, str], table: Mapping[str, str]) -> str:
+    """“搜索西雅亚点 C N” → “搜索xiranya.cn”：记着的网址里有一个结尾一样、念着也像的，就是它。
+    “打开 github 点 com”这样名字本来就是字母的，拼起来就行。认不准的一个字不动，让模型看着办。"""
+    m = _SAID_DOT.search(text) if len(text) <= 60 and re.search(r"[点.]|dot", text) and not re.search(r"艾特|@|邮箱", text) else None
+    if m is None:
+        return text
+    end = "." + re.sub(r"[\s.]+", "", m["end"].lower().replace("点", "|")).replace("|", ".")
+    host = m["host"].strip()
+    known = {v.lower(): v for v in words.values() if v.lower().endswith(end) and "." not in v[:-len(end)]}
+    if host.isascii():
+        flat = re.sub(r"\s+", "", host).lower()
+        sure = end in (".com", ".cn", ".net", ".org", ".com.cn") and (" " not in host or all(len(x) == 1 for x in host.split()))
+        right = known.get(flat + end) or (flat + end if sure and len(flat) > 1 else "")
+    else:
+        near = sorted(((alike(host, v[:-len(end)], table), v) for v in known.values() if len(sounded(v, table) or tokens(v[:-len(end)], table)) == len(host)), reverse=True)
+        right = near[0][1] if near and near[0][0] >= 0.6 and (len(near) == 1 or near[0][0] > near[1][0]) else ""
+    return text[:m.start("host")] + right + text[m.end("end"):] if right else text
+
+
 # ---------------------------------------------------------------- 记住和用上
 
 def merge(words: Mapping[str, str], wrong: str, right: str, common: Callable[[str], bool]) -> Dict[str, str]:

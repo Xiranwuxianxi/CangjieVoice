@@ -242,6 +242,8 @@ def web_search(text: str, front_site=None, web_front: bool = False) -> Optional[
         return "https://www.google.com/search?q=" + sites.quote(q, safe=""), "谷歌"
     if not q or re.match(r"[这那框栏]", q) or _NOT_WEB.search(q) or (name and _NOT_WEB.search(name)) or re.fullmatch(r"(?:一下|东西|这个|那个|它|索|网页?|视频|资料)", q):
         return None
+    if re.search(r"[\u4e00-\u9fff]\s*点\s*c\W?\s*(?:n|o\W?\s*m)$", q, re.I):      # “西雅亚点 C N”：念的是网址，记着的里面又没有。照字面搜准错，让模型想想是哪个
+        return None
     if name in ("网上", "网", "浏览器", "网络", "搜索引擎", "上网"):
         return sites.search_url(q), "网上"
     if name:

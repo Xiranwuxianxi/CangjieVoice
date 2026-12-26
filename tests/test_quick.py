@@ -317,6 +317,25 @@ class DoneTests(unittest.TestCase):
         self.assertIsNone(p.requests[0].vision)      # 本机没数清的“第三个”：第一轮就给截图
 
 
+class OpenOnceTests(unittest.TestCase):
+    URL = 'open "https://www.bing.com/search?q=xiranya.cn"\n'
+
+    def opened(self, said, *rounds):
+        screen = FakeBackend(elements=[])
+        runner = DesktopRunner(screen, planner=FakePlanner(list(rounds)), mode="drive", input_guard_ms=0, max_rounds=6, text_first="off", confirm=lambda *_: True)
+        self.addCleanup(runner.close)
+        rep = runner.run(said)
+        return sum(":open" in x for x in screen.log), rep
+
+    def test_a_page_just_opened_is_not_opened_again(self):
+        """真出过：搜索页打开了，模型看的还是旧画面，又开了一遍，多出一个一样的标签页。"""
+        n, rep = self.opened("搜一下那个网站的介绍", self.URL, self.URL, 'done "出来了。"\n')
+        self.assertEqual((n, rep.done), (1, "出来了。"))
+        self.assertEqual(self.opened("搜一下那个网站的介绍", self.URL, "wait 0.1\n" + self.URL, self.URL, 'done "出来了。"\n')[0], 2)      # 看过新画面还坚持：让它开
+        self.assertEqual(self.opened("那个网站的介绍再打开一次，开两个", self.URL, self.URL, 'done "好了。"\n')[0], 2)
+        self.assertEqual(self.opened("比一下这几家", self.URL, 'open "https://a.cn"\n', self.URL, 'done "好了。"\n')[0], 3)      # 中间去过别处
+
+
 class ParserTests(unittest.TestCase):
     def one(self, text, size=(2880, 1800), seen=(1800, 1125)):
         p = LineParser(*size, "norm1000", ElementTable([UIElement(4, "list", "列表", (100, 100, 200, 200))]), image_size=seen)

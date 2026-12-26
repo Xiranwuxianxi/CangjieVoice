@@ -1341,8 +1341,11 @@ class VoiceService:
     def known_names(self, text: str) -> str:
         """登记过、学到过的名字：听错的写法换回来，字不一样但读音对得上的也换。"""
         words = self.settings.get("hotwords")
-        if not text or not words:
-            return text or ""
+        if not text:
+            return ""
+        text = names.said_address(text, words or {}, names.pinyin())      # 念出来的网址：“西雅亚点 C N”
+        if not words:
+            return text
         # 屏幕上的名字不在这里换：到了这一步只剩文字，不知道哪个字没听准。识别器那边看着把握换过了（asr_context.settle）
         text = names.swap_object(text, words, names.common_word)
         firm = {k: v for k, v in words.items() if k == v or not names.loose(k, names.common_word)}

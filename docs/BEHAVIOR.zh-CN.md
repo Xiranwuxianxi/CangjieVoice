@@ -85,7 +85,7 @@
 
 ### 19. 他一开口，它就闭嘴
 正说着话被插话，先停下来听。正在动手时他又说了一句，不一定要停，先弄清是哪种：喊停、说做错了，马上停，应一声再去查错在哪；给手上这件事补一句的，并进去接着办；另外一件事，应一声“弄完这个就去”，手上的不停，办完一件件接着办。本机拿不准就问模型；模型没回话，当成另外一件事排着，绝不把手上的扔了，也不把他的话弄丢。
-测试：`test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish` `test_interject.Midway.test_plain_stop_words_need_no_model` `test_interject.Midway.test_a_correction_stops_it_and_it_looks_for_the_mistake` `test_interject.Midway.test_a_detail_goes_into_the_job_in_hand` `test_interject.Midway.test_another_job_waits_its_turn_and_is_acknowledged` `test_interject.Midway.test_no_answer_means_wait_never_stop_never_lose` `test_interject.Apart.test_several_things_said_in_a_row_are_done_one_by_one`
+测试：`test_barge_in.HushTests.test_quiet_at_once_then_stops_for_real` `test_barge_in.YieldTests.test_waits_until_you_finish` `test_interject.Midway.test_plain_stop_words_need_no_model` `test_interject.Midway.test_a_stray_no_does_not_stop_it` `test_interject.Midway.test_a_correction_stops_it_and_it_looks_for_the_mistake` `test_interject.Midway.test_a_detail_goes_into_the_job_in_hand` `test_interject.Midway.test_another_job_waits_its_turn_and_is_acknowledged` `test_interject.Midway.test_no_answer_means_wait_never_stop_never_lose` `test_interject.Apart.test_several_things_said_in_a_row_are_done_one_by_one`
 
 ## 相处
 
@@ -282,5 +282,5 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 测试：`test_quick.ScrollTests.test_named_panel_is_scrolled_once_without_the_model` `test_quick.ScrollTests.test_next_one_goes_on_in_the_same_panel` `test_quick.ScrollTests.test_at_the_end_it_says_so` `test_quick.DoneTests.test_typed_and_read_back_is_enough` `test_quick.DoneTests.test_a_refusal_on_screen_is_looked_at`
 
 ### 68. 特殊的词用过一次就记住，说搜什么就搜什么
-“搜索 xiranya.cn”搜的就是 xiranya.cn：“搜索”两个字是吩咐，不是内容。词典里没有的词（拼音写的名字、网址），他打过一次就记住；刚说过、听错了、接着打字写对的，把听错的那个写法也一起记下，下次说出来直接是对的。他说的名字在屏幕上一字不差单独写着、也办成了，同样记住。普通词、标题里的半截不记；平常也会说的话（“西洋呀，真好看”）不许跟着改。记了哪些，设置页看得到、删得掉；关了“边用边记”就不自动记。此刻在看什么、玩什么，过会儿就变，不当成长期记忆。
-测试：`test_heard.LearnTests.test_special_word_typed_once` `test_heard.SpeltTests.test_said_then_typed` `test_heard.SpeltTests.test_next_time_it_is_right` `test_heard.LearnTests.test_name_read_on_screen_is_kept` `test_personal.LearnTests.test_passing_things_are_not_facts` `test_sort_search.SearchHereTests.test_goods_here_questions_on_the_web`
+“搜索 xiranya.cn”搜的就是 xiranya.cn：“搜索”两个字是吩咐，不是内容。网址念出来也一样，“西雅亚点 C N”就是记着的 xiranya.cn，像两个的不猜。刚打开的页面不再开第二遍。词典里没有的词（拼音写的名字、网址），他打过一次就记住；刚说过、听错了、接着打字写对的，把听错的那个写法也一起记下，下次说出来直接是对的。他说的名字在屏幕上一字不差单独写着、也办成了，同样记住。普通词、标题里的半截不记；平常也会说的话（“西洋呀，真好看”）不许跟着改。记了哪些，设置页看得到、删得掉；关了“边用边记”就不自动记。此刻在看什么、玩什么，过会儿就变，不当成长期记忆。
+测试：`test_heard.LearnTests.test_special_word_typed_once` `test_heard.SpeltTests.test_said_then_typed` `test_heard.SpeltTests.test_next_time_it_is_right` `test_heard.LearnTests.test_name_read_on_screen_is_kept` `test_personal.LearnTests.test_passing_things_are_not_facts` `test_sort_search.SearchHereTests.test_goods_here_questions_on_the_web` `test_heard.SpeltTests.test_an_address_read_aloud` `test_quick.OpenOnceTests.test_a_page_just_opened_is_not_opened_again`
