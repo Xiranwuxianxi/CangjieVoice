@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
+import os
 
 from ..protocol import ActionCommand, ActionResult, ElementTable, ExecutionMode, Platform, ScreenFrame
 
@@ -604,6 +605,20 @@ class DesktopBackend(abc.ABC):
     def _background(self, cmd: ActionCommand) -> str:
         raise BackendUnavailable(f"{self.name} 后端不支持 background 模式")
 
+    # -- 自己的鼠标：他用他的，这边用这边的，两边不混在一起
+    own_mouse = os.environ.get("AV_OWN_MOUSE", "1") != "0"
+
+    def _ghost(self, cmd: ActionCommand) -> Optional[str]:
+        """不动他的鼠标、不抢他正在用的窗口，直接把这一下交给目标窗口；返回执行说明。
+        这一下做不到（系统不支持、那个位置没有窗口）就返回 None，而且什么都不能已经发出去：接着会走 _drive。"""
+        return None
+
+    def hold(self, hwnd: int) -> bool:
+        """认准一个窗口（scene() 里的 hwnd，0 是不认了）。认准以后，就算它被别的窗口盖住、不在最前面：
+        capture() / glimpse() 里它那一块是它自己的画面（照样贴在屏幕上原来的位置，坐标不变），
+        elements() / foreground_info() / front_box() 说的是它，_ghost() 的鼠标键盘也都交给它。返回认不认得准；不支持是 False。"""
+        return False
+
     def elements(self, frame: Optional[ScreenFrame] = None) -> ElementTable:
         return ElementTable()
 
@@ -748,7 +763,12 @@ class DesktopBackend(abc.ABC):
         if mode is ExecutionMode.GUIDE:
             return ActionResult(cmd, "denied", "guide 模式不执行写操作")
         try:
-            detail = self._background(cmd) if mode is ExecutionMode.BACKGROUND else self._drive(cmd)
+            if mode is ExecutionMode.BACKGROUND:
+                detail = self._background(cmd)
+            else:
+                detail = self._ghost(cmd) if self.own_mouse else None
+                if detail is None:
+                    detail = self._drive(cmd)
             status = "executed"
         except BackendUnavailable as e:
             detail, status = str(e), "error"
