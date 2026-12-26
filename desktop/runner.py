@@ -29,7 +29,7 @@ from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 
-from . import chat, office, forms, steps
+from . import chat, office, forms, formtalk, steps
 from . import guard
 from . import ponder as pondering
 from . import model_adapter
@@ -777,6 +777,7 @@ class DesktopRunner:
         self.reword = None              # 本机听不懂时，请模型翻成一句明白口令：reword(原话) → 一个等结果的函数，或者 None
         self.page: Optional[pages.Page] = None      # 最近一次页面分析
         self.exact = ""      # 用户刚打字写明的名字：标签页不叫这个就不切
+        self._form: Optional[formtalk.Memo] = None      # 正填着的那张表：刚写的是哪一栏、在等他说哪一栏
         self._page_lock = threading.Lock()
         self.last_code: Tuple[float, str] = (-1e9, "")      # 上次要写进代码框的那份：说“不对”的时候拿来对照
 
@@ -1254,6 +1255,9 @@ class DesktopRunner:
                 return ctx.finish()
 
         # 零大模型智能表单填写：口语“帮我填表：姓名张三，邮箱 a@b.com”或“用我的资料填表”
+        if not self.retry and formtalk.fillable(frame.process_name, frame.window_title) and formtalk.sounds(_said_now(text), self.form_memo(), time.monotonic()) \
+                and (filled := self._form_go(ctx, _said_now(text))) is not None:
+            return filled
         parsed_fields = forms.parse_form_utterance(text)
         if parsed_fields is None and forms.wants_profile_fill(text):
             parsed_fields = forms.load_profile() or None
@@ -2549,6 +2553,313 @@ class DesktopRunner:
         rep.errors.append("快通道未命中，未执行任何操作：已返回 handoff（当前窗口 + 候选控件），"
                           "请宿主 Agent 直接用 desktop_click_element / desktop_act / desktop_observe 接手（无需配置 API Key）")
         return ctx.finish()
+
+    # ------------------------------------------------------------ 说着填表（听懂在 formtalk，这里动手、核对）
+    def _form_where(self) -> Tuple[str, str, int]:
+        title, proc = (self._foreground_fast() or ("", ""))[:2]
+        try:
+            hwnd = int(self.backend.front_hwnd() or 0)
+        except Exception:
+            hwnd = 0
+        return (proc or "").lower(), re.sub(r"^\s*(?:\(\d+\+?\)|\[\d+\]|[•●*])\s*", "", title or ""), hwnd      # “(3) 注册”：来了条新消息，还是那一页
+
+    def form_memo(self) -> Optional[formtalk.Memo]:
+        """正填着的那张表；换了窗口、放了好几分钟就当没有。"""
+        m = self._form
+        return m if m is not None and m.live(self._form_where(), time.monotonic()) else None
+
+    def form_wants(self, text: str, known=None) -> bool:
+        """这句像不像在填表。只看字和最前面是哪个窗口，不截屏。"""
+        fg = self._foreground_fast()
+        return fg is not None and formtalk.fillable(fg[1], fg[0]) and formtalk.sounds(text, self.form_memo(), time.monotonic(), known)
+
+    def form_talk(self, text: str, mode=None, ask: Optional[Callable[[list], str]] = None, sure: bool = True, known=None) -> Optional[RunReport]:
+        """他说的是填眼前这张表就填好、核对完再回来；不是就回 None，什么也没动。ask：本机对不全时，发一小段字问模型。"""
+        if not self.form_wants(text, known) or self._keys_off():
+            return None
+        mode, t0 = ExecutionMode.parse(mode) if mode is not None else self.mode, time.perf_counter()
+        self.sync_cursor_settings()
+        rep = RunReport(text=formtalk.redact(text), mode=mode.value, route="form", rounds=1)      # 嘴上带出来的密码不留底
+        try:
+            frame, elements = self.observe()
+        except Exception as e:
+            self.log(f"填表前没看到屏幕：{type(e).__name__}")
+            return None
+        rep.timing["capture_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        self._shut = ""
+        try:
+            return self._form_go(_Ctx(self, rep, mode, frame, elements, t0), text, ask, sure, known)
+        except _ShutOut:
+            rep.done, rep.extra["shut_out"] = self._shut, self._shut
+            return rep
+
+    def _form_go(self, ctx: "_Ctx", text: str, ask: Optional[Callable[[list], str]] = None, sure: bool = True, known=None) -> Optional[RunReport]:
+        t0, now = time.perf_counter(), time.monotonic()
+        boxes, memo = formtalk.boxes_of(ctx.elements), self.form_memo()
+        if memo is not None and formtalk.find_again(memo.last, boxes) is None and formtalk.find_again(memo.asked, boxes) is None:
+            memo = None      # 同一个窗口，已经是另一页了
+        talk = formtalk.understand(text, boxes, memo, now, known, sure)
+        ctx.rep.timing["form_hear_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        if talk is None:
+            return None
+        if ask is not None and (talk.puzzle or talk.missing and any(not b.kinds and b.name for b in boxes)):
+            t1 = time.perf_counter()
+            more = formtalk.read_answer(ask(formtalk.question(text, boxes, memo)), text, boxes)
+            ctx.rep.timing["form_ask_ms"] = round((time.perf_counter() - t1) * 1000, 1)
+            if self.cancel.is_set():
+                ctx.rep.stopped = True
+                return ctx.rep
+            if more is not None:
+                has = [st.box for st in talk.steps]
+                talk.steps += [st for st in more.steps if st.box not in has or st.box.type == "check"]
+                if more.steps:
+                    talk.puzzle, talk.missing = "", []
+                elif more.ask and not talk.ask:
+                    talk.ask, talk.puzzle, talk.missing = more.ask, "", []
+        if not talk.steps and not (talk.ask or talk.closing or talk.skip or talk.begin) and (talk.missing or not talk.sure):
+            return None      # 说的那栏眼前没有：可能要往下翻，让看着屏幕的去找
+        ctx.rep.route, ctx.rep.rounds = "form", 1
+        return self._form_do(ctx, boxes, talk, memo or formtalk.Memo())
+
+    def _form_do(self, ctx: "_Ctx", boxes: List[formtalk.Box], talk: formtalk.Talk, memo: formtalk.Memo) -> RunReport:
+        rep, wrote, bad, handed = ctx.rep, [], [], []
+        memo.where, slow = self._form_where(), False
+        order = {id(b): i for i, b in enumerate(boxes)}
+        steps_ = sorted(talk.steps, key=lambda st: (st.how == "hand", order.get(id(st.box), 0)))      # 人自己打的放最后：光标要停在那儿
+        try:
+            for i, st in enumerate(steps_):
+                if st.how == "hand" and handed:
+                    handed.append(st)
+                    continue
+                if i and ctx.mode.executes and not slow:      # 上一栏写完，下面可能冒出一行提示，把后面的框往下推了
+                    t = time.perf_counter()
+                    boxes = self._form_look(ctx) or boxes
+                    slow = time.perf_counter() - t > 0.25
+                box = formtalk.find_again(st.box, boxes) or st.box
+                if st.opt is not None:
+                    st.opt = next((o for o in [*box.options, box.el] if o.name == st.opt.name), st.opt)
+                st.box = box
+                if st.word:
+                    memo.called[box.key] = st.word
+                why = self._form_step(ctx, st, memo)
+                if st.how == "hand":
+                    handed.append(st)
+                    st.value = "" if why else "放好了"
+                elif why:
+                    bad.append((st, why))
+                    if ctx.finished:
+                        break
+                else:
+                    wrote.append(st)
+                    memo.last = box
+                    memo.filled.pop(box.key, None) if st.how == "clear" else memo.filled.__setitem__(box.key, st.value)
+        except _Stop:
+            rep.stopped = True
+        self._form = memo
+        memo.at, memo.boxes = time.monotonic(), boxes
+        rep.timing["form"] = {"matched": [{"field": st.word or st.box.say, "element_id": st.box.el.id, "element_name": st.box.el.name, "score": 1.0} for st in wrote],
+                              "unmatched": list(talk.missing), "skipped_sensitive": [st.word or st.box.say for st in handed]}
+        if rep.stopped or ctx.finished:
+            return ctx.finish()
+        said = self._form_said(wrote, bad, memo)
+        asked = None
+        if handed:
+            names = "和".join(dict.fromkeys(st.word or st.box.say for st in handed))
+            said.append(f"{names}你自己打" + ("，光标放好了。" if handed[0].value else "。"))
+        if talk.submit and not bad and not handed and not talk.puzzle and not talk.missing and not talk.ask:
+            said.append(self._form_send(ctx))
+        elif talk.ask:
+            asked, ask = talk.asked, talk.ask
+            if asked is not None:
+                asked = formtalk.find_again(asked, boxes)
+            if talk.redo and wrote:
+                said = []
+            said.append(ask)
+        elif bad:
+            asked = bad[0][0].box
+        elif talk.closing:
+            said.append("好，先填到这。")
+        else:
+            if talk.skip is not None:
+                memo.skipped.add(talk.skip.key)
+            if talk.missing:
+                said.append(f"没看到{'、'.join(dict.fromkeys(talk.missing))}这一栏。")
+            if talk.puzzle:
+                said.append(f"「{talk.puzzle.strip(' ，,')[:16]}」没听准是哪一栏。" if wrote or handed else f"没听准要填哪一栏。这页有{'、'.join(b.say for b in boxes if b.type != 'check')[:40]}。")
+            elif len(wrote) == 1 and wrote[0].how == "clear":
+                asked = wrote[0].box
+                said.append(formtalk.ask_for(asked, memo.say(asked)))
+            elif not handed:
+                t = time.perf_counter()
+                after = talk.skip or memo.last
+                asked = formtalk.next_box(boxes, formtalk.find_again(after, boxes), memo, self._form_value)
+                rep.timing["form_next_ms"] = round((time.perf_counter() - t) * 1000, 2)
+                said.append(formtalk.ask_for(asked, memo.say(asked)) if asked is not None else self._form_rest(ctx, boxes, memo, bool(wrote)))
+        memo.misses = memo.misses + 1 if talk.redo else 0
+        memo.asked, memo.choose = asked, talk.choose
+        rep.done = "".join(x for x in said if x)
+        self._form = None if talk.closing else memo
+        return ctx.finish()
+
+    def _form_look(self, ctx: "_Ctx") -> List[formtalk.Box]:
+        try:
+            ctx.elements = self.backend.elements(ctx.frame)
+        except Exception as e:
+            self.log(f"填表时没读到控件：{type(e).__name__}")
+            return []
+        return formtalk.boxes_of(ctx.elements)
+
+    def _form_value(self, box: formtalk.Box) -> Optional[str]:
+        """这一栏现在写着什么；问不出来回 None。密码框不读。"""
+        if box.type == "secret" or box.el.sensitive:
+            return None
+        try:
+            got = self.backend.box_text(box.el)
+        except Exception:
+            got = None
+        return got if isinstance(got, str) else box.el.value or None
+
+    def _form_act(self, ctx: "_Ctx", verb: str, el=None, **kw) -> str:
+        """经安全检查做一步。做成回空串，没做成回原因。"""
+        if el is not None:
+            kw.update(x=el.center[0], y=el.center[1], element_id=None if el.sensitive else el.id, label=(el.name or "")[:40])
+        cmd = ActionCommand(verb=verb, source="form", **kw)
+        ctx.handle(cmd)
+        last = ctx.rep.results[-1] if ctx.rep.results else None
+        return "" if last is not None and last.status in ("executed", "dry-run") else (last.detail if last is not None else "") or "没做成"
+
+    def _form_settles(self, box: formtalk.Box, ok: Callable[[str], bool], most: float = 0.4) -> Tuple[Optional[bool], str]:
+        """读回来核对：网页收字要一小会儿，没对上就再读几次。读不了回 None。"""
+        end = time.monotonic() + most
+        while True:
+            got = self.backend.box_text(box.el) if not box.el.sensitive else None
+            if not isinstance(got, str):
+                return None, ""
+            if ok(got) or time.monotonic() >= end or self.cancel.is_set():
+                return ok(got), got
+            time.sleep(0.03)
+
+    def _form_step(self, ctx: "_Ctx", st: formtalk.Step, memo: formtalk.Memo) -> str:
+        """做一栏。成了回空串；没成回一句照实的话。"""
+        box, mod = st.box, self._mod()
+        if st.how == "hand":
+            return self._form_act(ctx, "click", box.el)
+        if st.how in ("tick", "untick"):
+            opt, want = st.opt or box.el, "0" if st.how == "untick" else "1"
+            one = formtalk.Box(opt, "check", opt.name)
+            for _ in range(2):
+                now = self._form_settles(one, lambda got: got == want, 0.0)[0] if ctx.mode.executes else None
+                if now:
+                    return ""      # 本来就是这样：再点一下反而点掉了
+                if why := self._form_act(ctx, "click", opt):
+                    return why
+                now = self._form_settles(one, lambda got: got == want)[0] if ctx.mode.executes else None
+                if now is not False:
+                    return ""
+            return "点了没反应"
+        if st.how == "pick":
+            return self._form_pick(ctx, st)
+        was = self._form_value(box)
+        st.changed = bool(was) and not formtalk.is_empty(box, was) and not formtalk.same_value(box, st.value, was) or st.how == "write" and was is None and box.key in memo.filled
+        want = "" if st.how == "clear" else st.value if st.how == "write" or not was else was + st.value
+        got = ""
+        for again in range(2):
+            if again:      # 没对上：可能框挪了地方，重新找到它再写一遍
+                box = st.box = formtalk.find_again(box, self._form_look(ctx)) or box
+                was = got
+            if why := self._form_act(ctx, "click", box.el):
+                return why
+            if st.how == "add" and not again:
+                why = (self._form_act(ctx, "press", keys=(mod, "down" if mod == "cmd" else "end")) if was != "" else "") or self._form_act(ctx, "type", text=st.value)
+            else:
+                known_empty = was == "" or was is not None and formtalk.is_empty(box, was) and not box.el.value
+                if not known_empty:      # 空着的不去全选、清空：万一没点进去，全选的是整页
+                    why = self._form_act(ctx, "press", keys=(mod, "a")) or self._form_act(ctx, "press", keys=("backspace",))
+                why = why or (self._form_act(ctx, "type", text=want) if want else "")
+            if why:
+                return why
+            if not ctx.mode.executes:
+                return ""
+            ok, got = self._form_settles(box, lambda now: formtalk.same_value(box, want, now) if want else formtalk.is_empty(box, now))
+            if ok is not False:
+                return ""
+        return "没写进去" if formtalk.is_empty(box, got) else f"没写对，框里现在是「{got.strip()[:24]}」"
+
+    def _form_pick(self, ctx: "_Ctx", st: formtalk.Step) -> str:
+        """下拉框：选好了读得出来；认不了字的电脑上，点开以后到控件表里找那一项。"""
+        box, want = st.box, st.value
+        alike = lambda got: formtalk.option([replace(box.el, name=got)], want) is not None      # noqa: E731
+        now = self._form_value(box) if ctx.mode.executes else None
+        if now and alike(now):
+            return ""
+        had = {(e.role, e.name) for e in ctx.elements}
+        if why := self._form_act(ctx, "pick", box.el, text=want):
+            tell = re.search(r"有：(.+)$|好几项都像：(.+?)，写", why)
+            return f"没选成，里面有{(tell[1] or tell[2])[:40]}" if tell else "没选成"
+        if ctx.picked or not ctx.mode.executes:
+            ctx.picked = False
+            return ""
+        if not self._form_settles(box, alike, 0.0)[0]:
+            ctx.round_failed, ctx.notes = False, []
+            end = time.monotonic() + 1.0
+            while time.monotonic() < end and not self.cancel.is_set():
+                self._form_look(ctx)
+                new = [e for e in ctx.elements if e.role.lower() in ("listitem", "menuitem", "option", "radio", "label") and (e.role, e.name) not in had]
+                hit = formtalk.option(new, want)
+                if hit is not None:
+                    if why := self._form_act(ctx, "click", hit):
+                        return why
+                    break
+                if new:
+                    return f"没选成，里面有{'、'.join(e.name.strip()[:8] for e in new[:6])}"
+                time.sleep(0.05)
+            else:
+                return "点开了，没找到这一项"
+        ok, got = self._form_settles(box, alike)
+        return "" if ok is not False else f"没选对，框里现在是「{got.strip()[:20]}」"
+
+    def _form_said(self, wrote: list, bad: list, memo: formtalk.Memo) -> List[str]:
+        out, names = [], [(st.word if st.word and st.how != "tick" else "") or memo.say(st.box) for st in wrote]
+        writes = [(n, st) for n, st in zip(names, wrote) if st.how in ("write", "add", "pick") and not formtalk.repeats(st.box)]
+        private = [n for n, st in writes if st.box.kind == "idno"]      # 证件号照写，不念出来
+        writes = [(n, st) for n, st in writes if st.box.kind != "idno"]
+        out += [f"{'、'.join(private)}写好了。"] if private else []
+        if len(writes) == 1:
+            n, st = writes[0]
+            out.append(f"{n}改成{st.value[:40]}了。" if st.changed and st.how == "write" else f"{n}{'选好了' if st.how == 'pick' else '补上了' if st.how == 'add' else '写好了'}：{st.value[:40]}{'……' if len(st.value) > 40 else ''}。")
+        elif writes:
+            out.append("写好了：" + "，".join(f"{n} {st.value[:24]}" for n, st in writes) + "。" if len(writes) <= 4 and all(len(st.value) <= 24 for _, st in writes)
+                       else f"写好了 {len(writes)} 栏：{'、'.join(n for n, _ in writes)}。")
+        ticks = [st for st in wrote if st.how == "tick" and st.box.type == "check"]
+        out += [f"{memo.say(st.box)}选了{st.value}。" if st.box.name or st.box.kinds else f"选了{st.value}。" for st in wrote if st.how == "tick" and st.box.type == "radio"]
+        out += [f"「{'」「'.join(st.box.name[:14] for st in ticks)}」勾上了。"] if ticks else []
+        out += [f"「{st.box.name[:14]}」的勾去掉了。" for st in wrote if st.how == "untick"]
+        clears = [n for n, st in zip(names, wrote) if st.how == "clear"]
+        out += [f"{'、'.join(clears)}清空了。"] if clears else []
+        return out + [f"{(st.word if st.box.type != 'check' else '') or memo.say(st.box)}{why if re.match('没|点', why) else '没做成：' + why[:40]}。" for st, why in bad]
+
+    def _form_rest(self, ctx: "_Ctx", boxes: List[formtalk.Box], memo: formtalk.Memo, wrote: bool) -> str:
+        """能写的都写了：剩密码就把光标放过去；同意条款没勾的提一句，不替他勾。"""
+        own = [b for b in boxes if b.type == "secret"]
+        if own and own[0].key not in memo.skipped:
+            memo.skipped.add(own[0].key)
+            names = "、".join(dict.fromkeys(b.say for b in own[:2]))
+            return f"就剩{names}了，" + ("你来打。" if self._form_act(ctx, "click", own[0].el) else "光标放好了，你来打。")
+        terms = next((b for b in boxes if b.type == "check" and formtalk.is_terms(b)), None)
+        if terms is not None and self._form_value(terms) == "0":
+            return f"都填好了，「{terms.name[:14]}」还没勾。"
+        if any(b.type == "text" and not b.name and b.key not in memo.filled and formtalk.is_empty(b, self._form_value(b)) for b in boxes):
+            return ""      # 还有没名字的框空着，问也问不清，别说“都填好了”
+        return "别的都写好了。" if own else "都填好了。" if len([b for b in boxes if b.type != "check"]) > 1 else ""
+
+    def _form_send(self, ctx: "_Ctx") -> str:
+        """他说了要提交，才去点那个按钮；要不要再确认一次由安全检查定。"""
+        self._form_look(ctx)
+        el = forms.submit_button(ctx.elements)
+        if el is None:
+            return "没看到提交按钮，你点一下。"
+        why = self._form_act(ctx, "click", el)
+        return f"「{el.name.strip()[:10]}」没点：{why[:30]}。" if why else f"点了「{el.name.strip()[:10]}」。"
 
     def _run_form(self, ctx: "_Ctx", fields: dict, clear_first: bool = True, submit: bool = False,
                   fallback_to_planner: bool = False) -> RunReport:

@@ -110,6 +110,7 @@ _NOT_THAT = re.compile(r"^(?:不是|不对)[，,\s]*(?:我(?:是)?(?:说|要)的
 _AGREE = re.compile(r"^(?:(?:对|是|嗯+|好|行|可以|要|没错|当然|确定|来|就是|就这个|就是它|就是这个|一样|都一样|随便|都行|弄|做|开|打开|点开?|点它|播放?|放|.?点|去|那你?|你|快|赶紧|直接|给我|帮我)"
                     r"[吧呀啊的了嘛哦嘞啦呗么它这个，,。.!！\s]*)+$")
 _ASKED_DO = re.compile(r"(?:打开|(?<![讲说早晚几有一快多少差])点(?![儿别什吗])|播|放|关|切|搜|开|找).{0,40}[？?]\s*$")
+FORM_WAIT_S = 2.5       # 问“这句填哪一栏”最多等多久
 ASKED_TTL_S = 45
 HABIT_TURNS = 8          # 光动手没聊天时，攒够这么多句才整理一次习惯
 _HABIT = re.compile(r"以后|每次|每回|总是|一直都|下次|别再|不要再|(?:说|讲|回答)?(?:太|别那么|不要那么)(?:长|慢|啰嗦|吵|快)|啰嗦|我(?:这个?人)?(?:不|最|很|比较)?(?:喜欢|讨厌|习惯)|直接(?:说|做)就")
@@ -884,13 +885,13 @@ class FastVoiceBrain:
 
     def rehearse(self) -> None:
         """启动时空走一遍判断用的函数：模块和正则先载好，第一句话不用等它们。只判断，不动手，不联网。"""
-        from desktop import forms, media, office, tab_words, window_words
+        from desktop import forms, formtalk, media, office, tab_words, window_words
         from desktop.instant import InstantRouter
         from server import parse_voice_volume_cmd
         plat, router, now = current_platform(), InstantRouter(), time.time()
         for s in ("打开微信", "暂停", "把那个先放着"):
             for judge in (parse_voice_volume_cmd, pc.parse, calc.answer, converse.route, power.parse, finder.parse, finder.parse_bare, chatting.parse,
-                          window_words.parse, window_words.pair, window_words.only_here, tab_words.nth, tab_words.wants_dedupe, forms.parse_form_utterance,
+                          window_words.parse, window_words.pair, window_words.only_here, tab_words.nth, tab_words.wants_dedupe, forms.parse_form_utterance, formtalk.warm,
                           media.media_intent, media.seek_intent, lambda x: office.parse(x, "word"), lambda x: reminders.parse(x, now), lambda x: router.route(x, plat, "", "")):
                 try:
                     judge(s)
@@ -976,7 +977,6 @@ class FastVoiceBrain:
         if self.desktop_executor is not None:
             return self.desktop_executor(text)
         try:
-            from desktop.forms import parse_form_utterance
             from desktop.instant import InstantRouter
             from desktop.runner import DesktopRunner
         except Exception:
@@ -986,13 +986,9 @@ class FastVoiceBrain:
         plat = current_platform()
         mode = ExecutionMode.parse(self.config.desktop_mode)
         matched = self._instant_router.route(text, plat)
-        form_req = None if matched else parse_form_utterance(text)
-        if matched is None and form_req is None:
+        if matched is None:      # 填表的在 _fill_in 已经试过了
             return None
         self._runner = self._get_desktop_runner()
-        if form_req is not None:
-            res = self._runner.fill_form(form_req.values, mode=mode, use_profile=form_req.use_profile)
-            return _report_text(res, "表单已填好。")
         res = self._instant_report = self._runner.run(text, mode=mode)
         if not getattr(res, "ok", True):
             results = getattr(res, "results", None) or []
@@ -1999,6 +1995,8 @@ class FastVoiceBrain:
             return False
         now = self.clock()
         text = _neat(text)
+        if self._form_runner(text) is not None:
+            return False      # 填表本机就办了：不替他先花一次模型
         if self._stray(text) or self._messaging(text) or self._retry_note(text, now) or converse.route(text, now - self._talked[0], self._talked[1]) not in ("act", ""):
             return False
         return self._get_desktop_runner().foresee(text, self._recent_dialogue(), True, self._known())
@@ -2457,10 +2455,11 @@ class FastVoiceBrain:
             return self._turn(user_text, say_fn, record_fn, is_interrupted, on_clause)
         self._began = t0
         self._chatting(False)
-        text = self._meant(user_text, say_fn, record_fn, t0)
+        filled = self._fill_in(user_text, say_fn, record_fn, t0)      # 正填着表的时候，“重写”“X I N”都是在说那张表：得赶在别的猜法前面
+        text = filled if filled is not None else self._meant(user_text, say_fn, record_fn, t0)
         res = text if isinstance(text, dict) else self._turn(text, say_fn, record_fn, is_interrupted, on_clause)
         try:
-            self._settle(user_text if isinstance(text, dict) else self._full or text, res)
+            self._settle(user_text if isinstance(text, dict) and filled is None else self._full or text, res)
         except Exception as e:  # noqa: BLE001 —— 只是展示和记账，不能让办好的事变成“出错了”
             print(f"收尾没记上：{type(e).__name__}: {e}", flush=True)
         if self._sum[1] < t0:
@@ -2477,6 +2476,90 @@ class FastVoiceBrain:
             w = window_words.parse(user_text)
             self._dial = ("窗口" if w and w[0] in ("bigger", "smaller", "maximize", "left", "right", "center") else "页面" if re.search(r"(?:网页|页面)(?:放大|缩小)", user_text) else "", self.clock())
         return res
+
+    def _form_runner(self, text: str):
+        """这句像在填眼前的表就给出办事的那个；不像回 None。只看字，不截屏，平常的话不到 0.1 毫秒。"""
+        from desktop import formtalk
+        acting = getattr(self, "_desktop_runner", None) or getattr(self, "_runner", None)
+        if getattr(acting, "_form", None) is None and not formtalk.sounds(text):
+            return None
+        if not self.config.desktop_enabled or self.desktop_executor is not None or self._took == interject.STOP or self._ask is not None or self._sure is not None or self._sure_pc is not None \
+                or self._pick is not None or self._lesson is not None or self._name_asked is not None and self.typed:
+            return None      # 有别的话等着他答
+        try:
+            runner = self._get_desktop_runner()
+            if getattr(type(runner), "form_talk", None) is None or getattr(runner, "_msg_ask", None) is not None and runner.awaiting(text) or not runner.form_wants(text, self._an_order):
+                return None
+        except Exception as e:  # noqa: BLE001 —— 看不出来就照平常办
+            print(f"没看出是不是填表：{type(e).__name__}", flush=True)
+            return None
+        return None if chatting.parse(text) is not None else runner
+
+    @staticmethod
+    def _an_order(text: str) -> bool:
+        """本来就是一句明白的吩咐（“打开微信”“声音大一点”）：不能当成填进框里的字。"""
+        return attention.Gate().plain(text.strip().rstrip("。.!！?？ ")).ok
+
+    def _fill_in(self, user_text: str, say_fn, record_fn, t0: float) -> Optional[dict]:
+        """他在说怎么填眼前这张表：本机听懂、填好、读回来核对，马上回话。不是就回 None，照常往下走。"""
+        text = _neat(user_text)
+        runner = self._form_runner(text)
+        if runner is None:
+            return None
+        from desktop import formtalk
+        from desktop.prefs import read_desktop_prefs
+        said = formtalk.redact(text)      # 他嘴上带出来的密码不进记录
+        if isinstance(getattr(runner, "cancel", None), threading.Event):
+            runner.cancel.clear()
+        runner.backend.clear_stop()
+        held = read_desktop_prefs()["hold_s"] if getattr(runner, "hold_s", None) is not None else None
+        runner.hold_s = held if held is not None else self.config.hold_s if getattr(runner, "hold_s", None) is not None else None
+        runner.retry = runner.exact = ""
+        self._acting, self._acting_at = True, self.clock()
+        try:
+            rep = runner.form_talk(text, mode=ExecutionMode.parse(self.config.desktop_mode), ask=self._ask_form, sure=not self.unsure, known=self._an_order)
+        except Exception as e:  # noqa: BLE001 —— 本机这条路出错，还有看屏幕那条
+            print(f"填表没走通：{type(e).__name__}: {e}", flush=True)
+            rep = None
+        finally:
+            self._acting = False
+        if rep is None:
+            return None
+        self._last_report, self.typed, self._took, self._full, self._hearing = rep, False, "", said, said
+        reply = "" if rep.stopped else str(rep.done or "")
+        res = self._answered(said, reply, say_fn, record_fn, t0)
+        self._asked = (self.clock(), reply, said) if re.search(r"[？?]\s*$", reply) else None
+        self._log_attempt(said, reply, rep, False)
+        if self.trace:
+            _trace_desktop(said, said, rep, reply)
+        return {**res, "desktop": True, "silent": not reply}
+
+    def _ask_form(self, messages: list) -> str:
+        """哪句话填哪一栏，本机没对全：只发框的名字和他这句话去问，最多等两秒多。问不到回空串。"""
+        if not (self.config.base_url and self.config.api_key) or self.clock() < self._reword_rest:
+            return ""
+        stop, done, got = threading.Event(), threading.Event(), [""]
+        cancel = getattr(self._desktop_runner, "cancel", None)
+
+        def work() -> None:
+            try:
+                for piece in self._model({"model": self.config.model, "stream": True, "max_tokens": 220, "temperature": 0, "messages": messages,
+                                          **self._thinking(False), **(self.config.extra_body or {})}, stop, "reword"):
+                    got[0] += piece
+                    if "}" in piece:      # 就一行，听到收尾就够了
+                        break
+            except Exception:  # noqa: BLE001 —— 问不到就照本机听懂的办
+                got[0] = ""
+            finally:
+                done.set()
+
+        threading.Thread(target=work, name="ask-form", daemon=True).start()
+        end = time.monotonic() + FORM_WAIT_S
+        while not done.wait(0.03) and time.monotonic() < end and not (cancel is not None and cancel.is_set()):
+            pass
+        came = done.is_set()
+        stop.set()
+        return got[0] if came else ""
 
     def _turn(
         self,
