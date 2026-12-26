@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import abc
-import re
 import importlib
 import io
+import os
+import re
 import shutil
 import struct
 import threading
@@ -14,7 +15,6 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
-import os
 
 from ..protocol import ActionCommand, ActionResult, ElementTable, ExecutionMode, Platform, ScreenFrame
 
@@ -617,6 +617,14 @@ class DesktopBackend(abc.ABC):
         """认准一个窗口（scene() 里的 hwnd，0 是不认了）。认准以后，就算它被别的窗口盖住、不在最前面：
         capture() / glimpse() 里它那一块是它自己的画面（照样贴在屏幕上原来的位置，坐标不变），
         elements() / foreground_info() / front_box() 说的是它，_ghost() 的鼠标键盘也都交给它。返回认不认得准；不支持是 False。"""
+        return False
+
+    def busy_here(self) -> bool:
+        """他自己正在用的，是不是就是认准的那个窗口。不是的话两边各干各的，不用让。每做一步都要问，得快。"""
+        return True
+
+    def covered(self, x: int, y: int) -> bool:
+        """认准的窗口在这个位置上被别的窗口挡着：画出来的光标就不要露在他正看的东西上面。"""
         return False
 
     def elements(self, frame: Optional[ScreenFrame] = None) -> ElementTable:

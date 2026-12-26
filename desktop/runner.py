@@ -745,6 +745,7 @@ class DesktopRunner:
         self._shut = ""                 # 这一句里有按键、点击被系统拦下了：该跟他说的话
         self._meant, self._keys_shut = None, False      # 正请模型翻的那句；这一句里权限是不是没开
         self.lasting = False            # 手上这件是长活
+        self.holding = False            # 正认准一个窗口干活：他去用别的窗口也不碍事
         self._ctx: Optional["_Ctx"] = None      # 手上这件长活
         self._looked_at = 0.0           # 上次把画面送给模型是什么时候
         self.gaze: Optional[following.Gaze] = None      # 连着看画面的长活里开着：替模型跟住一个会动的东西
@@ -1704,6 +1705,13 @@ class DesktopRunner:
         rep.results.append(ActionResult(cmd, "executed", "已核对", "L4"))
         rep.done = f"关掉了，{name}。" if close else f"到了，{name}。"
         return True
+
+    def let_go(self) -> None:
+        """不再认准那个窗口：接下来说的又是眼前的。"""
+        if self.holding:
+            self.holding = False
+            self.backend.hold(0)
+            self.invalidate_frame()
 
     def _scene(self) -> Optional[Scene]:
         """全部窗口和标签页的清单；后端不支持或出错时返回 None。
@@ -3842,7 +3850,7 @@ class _Ctx:
     def _give_way(self, cmd: ActionCommand) -> bool:
         """用户自己动了鼠标键盘：先让给他。返回能不能接着做这一步。"""
         idle_fn = getattr(self.r.backend, "user_idle_ms", None)
-        if not self.r.gives_way or not callable(idle_fn):
+        if not self.r.gives_way or not callable(idle_fn) or self.r.holding and not self.r.backend.busy_here():
             return True
         idle, running = idle_fn(), (time.perf_counter() - self.t0) * 1000
         if idle is None or idle >= YIELD_MS or idle >= running - 300:        # 开始之前动的不算：他可能就是按着快捷键说的
@@ -4528,8 +4536,11 @@ class _Ctx:
         if self.home is None or now is None or not now.windows:
             return "here"
         win, tab, count = self.home
-        if not any(w.hwnd == win.hwnd for w in now.windows):
+        mine = next((w for w in now.windows if w.hwnd == win.hwnd), None)
+        if mine is None:
             return "gone"
+        if self.r.holding and mine.minimized:      # 收进去的窗口没有画面，看不了
+            return "away"
         tabs = [t for t in now.tabs if t.hwnd == win.hwnd]
         sel = next((t for t in tabs if t.selected), None)
         if sel is not None and tab and sel.name != tab:
@@ -4538,7 +4549,7 @@ class _Ctx:
                 return "away"
             if longjob.NEW_TAB.match(sel.name) or len(tabs) < count and sel.name in others:
                 return "gone"
-        front = next((w for w in now.windows if w.foreground), None)
+        front = next((w for w in now.windows if w.foreground), None) if not self.r.holding else None      # 认准了就不看谁在最前面：那是他在用别的
         if front is not None and front.hwnd != win.hwnd and front.process != win.process:      # 它自己弹出来的选文件、确认框还算在里面
             return "away"
         if sel is not None:
@@ -4549,11 +4560,14 @@ class _Ctx:
         """他说的那个窗口还在不在。没了就别去别处找，更不能逮着什么点什么。"""
         if not longjob.stays(text, tuple(self.added)):
             self.home = None
+            self.r.let_go()
             return False
         if self.home is None and self.had is not None and self.strayed == 0:
             win = next((w for w in self.had.windows if w.foreground), None)
             tabs = [t for t in self.had.tabs if win is not None and t.hwnd == win.hwnd]
             self.home = [win, next((t.name for t in tabs if t.selected), ""), len(tabs)] if win is not None else None
+            if win is not None and self.mode is ExecutionMode.DRIVE and self.r.backend.own_mouse:
+                self.r.holding = bool(self.r.backend.hold(win.hwnd))      # 从现在起各用各的：他去用别的窗口，这边照样看得见、点得着
         if self._where() != "gone":
             return False
         time.sleep(0.4)      # 换页、重画的那一下可能正好读不到
@@ -5184,7 +5198,7 @@ class _Ctx:
             return
         if self.mode is ExecutionMode.DRY_RUN and not cur.config.preview_dry_run:
             return
-        if not cmd.has_point:
+        if not cmd.has_point or self.r.holding and self.r.backend.covered(int(cmd.x), int(cmd.y)):
             return
         start = cur.position
         if start is None:
@@ -5225,7 +5239,7 @@ class _Ctx:
             return
         if self.mode is ExecutionMode.DRY_RUN and not cur.config.preview_dry_run:
             return
-        if not cmd.has_point:
+        if not cmd.has_point or self.r.holding and self.r.backend.covered(int(cmd.x), int(cmd.y)):
             return
         if cmd.verb in ("click", "double", "focus", "type"):
             cur.pulse(cmd.x, cmd.y, button=cmd.button, count=2 if cmd.verb == "double" else 1)
@@ -5510,7 +5524,7 @@ class _Ctx:
             if not d.allowed:
                 self._add(ActionResult(cmd, "denied" if d.verdict == "deny" else "blocked", d.reason, d.level))
                 return
-            if self.mode is ExecutionMode.DRIVE and cmd.is_write and cmd.verb != "open" and self.r.input_guard_ms > 0:
+            if self.mode is ExecutionMode.DRIVE and cmd.is_write and cmd.verb != "open" and self.r.input_guard_ms > 0 and not (self.r.holding and not self.r.backend.busy_here()):
                 idle_fn = getattr(self.r.backend, "user_idle_ms", None)
                 idle = idle_fn() if callable(idle_fn) else None
                 if idle is not None and idle < self.r.input_guard_ms:
@@ -5581,6 +5595,7 @@ class _Ctx:
         return "他没让你提交，没有点。写好了就 done，问他要不要运行" if sends else ""
 
     def finish(self) -> RunReport:
+        self.r.let_go()
         if self.code_bad and not self.rep.stopped and self._says_written(self.rep.done):
             self.rep.done = self.code_bad      # 没核对过的，绝不说写好了
         elif self.code_ok and not self.rep.done and not self.rep.stopped:      # 自查那一轮网断了、没答上来：字确实写进去了，照实说到这

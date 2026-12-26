@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -17,7 +18,7 @@ END = 'done "全部五关都过了，结算出来了。"\n'
 
 
 class StayHere(unittest.TestCase):
-    def play(self, *rounds, text=JOB, change=None, box=(0, 40, 1000, 1000)):
+    def play(self, *rounds, text=JOB, change=None, box=(0, 40, 1000, 1000), own=False):
         """change(第几下, 桌面)：做完第几下以后，桌面变成什么样。"""
         me, desk = Moving(*rounds), {"front": 50, "tabs": [("小游戏", True)], "open": True}
         self.addCleanup(me.stop)
@@ -44,6 +45,9 @@ class StayHere(unittest.TestCase):
             me.back.append(tab.name)
             desk["tabs"] = [(n, n == tab.name) for n, _ in desk["tabs"]]
             return True
+        me.held, b.own_mouse, b.busy_here = [], own, lambda: desk["front"] == 50
+        b.hold = lambda hwnd: me.held.append(hwnd) or True
+        b.user_idle_ms = lambda: 0 if own and desk["front"] == 60 else 60_000
         b.scene, b.execute, b.window_op, b.switch_tab, b.front_box = scene, execute, window_op, switch_tab, lambda: box
         b.foreground_info = lambda: ("小游戏 - Edge", "Microsoft Edge") if desk["front"] == 50 and desk["open"] else ("CC Switch", "CC Switch")
         me.reply = me.handle_turn(text, say_fn=lambda t, *_: me.said.append(t) or {})["reply"]
@@ -67,6 +71,16 @@ class StayHere(unittest.TestCase):
         me = self.play('click 500 500 "开始"\n', 'click 500 300 "保留"\n', 'click 500 600 "第一题"\n', *[END] * 3,
                        change=lambda n, d: n == 1 and d.update(tabs=[("小游戏", False), ("新建标签页", True)]))
         self.assertEqual((me.clicked, me.back), (["开始", "第一题"], ["小游戏"]))
+
+    def test_he_works_elsewhere_and_it_carries_on(self):
+        """两个鼠标各用各的：他切去别的窗口、手一直没停，这边照样在原来那个网页里做，不抢窗口，也不停下等他。"""
+        t = time.monotonic()
+        me = self.play('click 500 500 "开始"\n', 'click 500 300 "第一题"\n', 'click 500 600 "第二题"\n', *[END] * 3, own=True,
+                       change=lambda n, d: n == 1 and d.update(front=60))
+        self.assertEqual((me.clicked, me.back), (["开始", "第一题", "第二题"], []))
+        self.assertEqual(me.held, [50, 0])      # 干完就松开
+        self.assertNotIn("用户刚", me.notes)
+        self.assertLess(time.monotonic() - t, 5)
 
     def test_it_does_not_leave_or_touch_the_tabs(self):
         me = self.play('click 500 500 "开始"\n', 'click 240 52\n', 'go W2 "CC Switch"\n', 'click 500 600 "第一题"\n', *[END] * 3)
