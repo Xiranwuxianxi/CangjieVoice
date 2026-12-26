@@ -276,6 +276,7 @@ class UIElement:
     enabled: bool = True
     multiline: bool = False
     value: str = ""
+    group: str = ""           # 单选、勾选属于哪一问（“性别”）；输入框不用填
     where: str = ""           # 不在最前面的窗口里时写它在哪（“任务栏”或窗口标题）
 
     @property

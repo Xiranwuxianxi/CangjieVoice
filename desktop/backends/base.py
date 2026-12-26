@@ -652,6 +652,10 @@ class DesktopBackend(abc.ABC):
         """光标所在的地方现在写着什么；读不了返回 None。"""
         return None
 
+    def box_text(self, el: "UIElement") -> Optional[str]:
+        """这个输入框（下拉、勾选也行）里现在是什么：写完读回来核对用，要快。勾着的回 "1"，没勾的回 "0"；问不出来、是密码框回 None。"""
+        return None
+
     def focus_kind(self) -> str:
         """光标在什么里面："code" 写代码的框 / "text" 能整个读回来的多行文字框 / "field" 单行框、密码框、终端 / "page" 网页本身，没在哪个框里 / "" 看不出来。"""
         return ""
