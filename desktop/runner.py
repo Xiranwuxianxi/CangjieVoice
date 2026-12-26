@@ -1263,6 +1263,9 @@ class DesktopRunner:
         if not self.retry and formtalk.fillable(frame.process_name, frame.window_title) and formtalk.sounds(_said_now(text), self.form_memo(), time.monotonic()) \
                 and (filled := self._form_go(ctx, _said_now(text))) is not None:
             return filled
+        if rep.results:      # 填表那条路点过一下又交回来了：重新看一眼，别带着它没做成的那几步往下走
+            frame, elements = self.observe()
+            ctx = _Ctx(self, rep, mode, frame, elements, t0)
         parsed_fields = forms.parse_form_utterance(text)
         if parsed_fields is None and forms.wants_profile_fill(text):
             parsed_fields = forms.load_profile() or None
@@ -2719,7 +2722,7 @@ class DesktopRunner:
         if rep.stopped or ctx.finished:
             return ctx.finish()
         if len(bad) == 1 and not wrote and not handed and bad[0][1] == _NO_LIST:      # 点了没弹出选项：不是平常的下拉框，让看着屏幕的去弄
-            ctx.round_failed, ctx.notes, rep.route, rep.rounds, self._form = False, [], "", 0, None
+            rep.route, rep.rounds, self._form = "", 0, None
             return None
         said = self._form_said(wrote, bad, memo)
         asked = None
@@ -3050,7 +3053,8 @@ class DesktopRunner:
             return f"「{name}」没点：{why[:30]}。"
         if not ctx.mode.executes:
             return f"点了「{name}」。"
-        end, last, moved = time.monotonic() + most, None, False
+        end, last, moved, seen = time.monotonic() + most, None, False, None
+        boxes, words, turned, wrong = [], [], False, ""
         while time.monotonic() < end and not self.cancel.is_set():
             time.sleep(0.06)
             with contextlib.suppress(Exception):
@@ -3058,21 +3062,24 @@ class DesktopRunner:
             now = ctx.frame.pixels
             if now is None or old.pixels is None:
                 break
-            moved = now.shape != old.pixels.shape
-            if not moved:
+            changed = now.shape != old.pixels.shape
+            if not changed:
                 diff = np.abs(now[::3, ::3, :3].astype(np.int16) - old.pixels[::3, ::3, :3]).max(axis=2) > 40
                 x, y, w, h = el.bounds
                 diff[max(0, y - 8) // 3:(y + h + 8) // 3 + 1, max(0, x - 8) // 3:(x + w + 8) // 3 + 1] = False      # 按钮自己变个色不算
-                moved = bool(diff.sum() > 40)
-            if moved and last is not None and last.shape == now.shape and bool((last[::4, ::4, :3] == now[::4, ::4, :3]).all()):
-                break      # 动过，又停下来了
+                changed = bool(diff.sum() > 40)
+            moved = moved or changed
+            still = last is not None and last.shape == now.shape and bool((last[::4, ::4, :3] == now[::4, ::4, :3]).all())
             last = now
+            if not (changed and still) or seen is not None and seen.shape == now.shape and bool((seen[::4, ::4, :3] == now[::4, ::4, :3]).all()):
+                continue
+            seen = now      # 动过，又停下来了。光是原来那个框的光标没了也算动过，所以看看是不是真有话说；没有就接着等，网页回话常常要几百毫秒
+            boxes, words, turned, wrong = self._form_told(ctx, old, was)
+            if turned and boxes or wrong or any(formtalk.PLEASED.search(w) for w in words):
+                break
         self.invalidate_frame()
-        boxes = self._form_look(ctx)
-        keys = {b.key for b in boxes}
-        turned = bool(was) and len(keys & was) * 2 < len(was) or ctx.frame.window_title != old.window_title
-        words = self._form_news(old, ctx.frame) if moved and not (turned and boxes) else []
-        wrong = next((w for w in words if formtalk.COMPLAINS.search(w)), "")
+        if seen is None or ctx.frame.pixels is not seen:
+            boxes, words, turned, wrong = self._form_told(ctx, old, was, moved)
         if wrong and not turned:
             box = formtalk.about(wrong, boxes)
             if memo is not None:
@@ -3090,6 +3097,13 @@ class DesktopRunner:
             self._form = fresh if fresh.asked is not None else None
             return f"点了「{name}」，换到下一页了。" + (formtalk.ask_for(fresh.asked) if fresh.asked is not None else "")
         return f"点了「{name}」。" if moved else f"点了「{name}」，页面没什么变化。"
+
+    def _form_told(self, ctx: "_Ctx", old: ScreenFrame, was: set, moved: bool = True) -> Tuple[List[formtalk.Box], List[str], bool, str]:
+        """按完以后的样子 →（现在的框, 新冒出来的字, 是不是换了一页, 哪句在说不对）。"""
+        boxes = self._form_look(ctx)
+        turned = bool(was) and len({b.key for b in boxes} & was) * 2 < len(was) or ctx.frame.window_title != old.window_title
+        words = self._form_news(old, ctx.frame) if moved and not (turned and boxes) else []
+        return boxes, words, turned, next((w for w in words if formtalk.COMPLAINS.search(w)), "")
 
     def _form_news(self, old: ScreenFrame, now: ScreenFrame) -> List[str]:
         """按完以后新冒出来的字。只认变了的那几块，认不了字就没有。"""

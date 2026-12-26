@@ -774,7 +774,7 @@ _UNTICK = re.compile(rf"{_PLEASE}(?:把|将)?(?P<a>[^，,。；;]{{0,24}}?)的?(
 _SUBMIT = re.compile(r"[\s，,。]*(?:然后|再|最后|并且?|填(?:好|完)了?|写(?:好|完)了?|之后|以后|就|直接|帮我|给我|点)*(?:提交上?去?|交上去|and submit|提交表单)(?:一下|吧|了|按钮|表单|掉)*[\s。.!！]*$", re.I)
 _CLOSER = re.compile(r"(?:好了?|谢谢你?|就这样|就这些|就行|没了|可以了|别的不用|其他(?:的)?(?:先)?(?:不用|不填|不管|空着).*|填好(?:了)?告诉我|辛苦了?|吧|啊|嗯|哦)+")
 _SELF = tuple((re.compile(p), k) for p, k in (
-    (r"我叫(?![你他她它谁别])做?", "name"), (r"(?:我)?(?:家)?(?:孩子|宝宝|女儿|儿子|小孩)(?:的?名字)?叫(?!什么|谁|你|他|她|人|车|外卖|一[下声])", "name"), (r"(?:我)?今年(?=\s*[\d零一二两三四五六七八九十]+\s*周?岁)", "age"), (r"我?(?:现在|目前)?(?:家)?住在?", "address"), (r"我(?:现在|目前)?(?:就职于|任职于|在)(?=[^，,。]{2,20}(?:上班|工作))", "company"),
+    (r"我叫(?![你他她它谁别])做?", "name"), (r"(?:我)?(?:家)?(?:孩子|宝宝|女儿|儿子|小孩)(?:的?名字)?叫(?!什么|谁|你|他|她|人|车|外卖|一[下声])", "name"), (r"(?:我)?今年(?=\s*[\d零一二两三四五六七八九十]+\s*周?岁)", "age"), (r"我?(?:现在|目前)?(?:家)?住(?![了过着宿院校满几多])在?", "address"), (r"我(?:现在|目前)?(?:就职于|任职于|在)(?=[^，,。]{2,20}(?:上班|工作))", "company"),
     (r"我(?:现在|目前)?(?:就读于|在)(?=[^，,。]{2,20}(?:上学|读书|念书))", "school"), (r"我(?:是(?:个|一个)?)(?=[男女](?:的|生|性|士|孩)?(?:[，,。\s]|$))", "gender")))
 
 
@@ -891,6 +891,8 @@ def _cut(s: str, boxes: Sequence[Box], strong: bool, points: bool = True) -> Tup
                 prev = keep[-1] if keep else None
                 left = True
         rest = s[value_at:]
+        if prev is not None and h.word == prev.word and gap.strip() and not re.search(r"[，,。；;\s]$", gap) and not linked and re.match(r"[，,。；;\s]|$", rest):
+            continue      # “出版社作家出版社”：后一个是名字里的
         if prev is None:
             ok = left
         elif prev.kind in _PROSE:
@@ -1349,6 +1351,8 @@ def understand(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now
     head, hits = _cut(body, boxes, filling)
     if not filling and re.match(r"我叫|(?:我)?(?:家)?(?:孩子|宝宝|女儿|儿子|小孩)(?:的?名字)?叫", body):      # “我叫赵敏，手机是……”
         head, hits = more if len((more := _cut(body, boxes, True))[1]) > 1 else (head, hits)
+    elif not filling and hits and hits[0].linked and not head and len((more := _cut(body, boxes, True))[1]) > max(2, len(hits)) and any(_shaped(h.kind, h.value) for h in more[1]):
+        head, hits, filling = *more, True      # “公司叫白泽科技，联系人李雷，工作邮箱……”：一连报了好几栏，里头还有邮箱、电话
     filling = filling or bool(hits) and hits[0].told and not re.match(r"[的得了过着完好错]", hits[0].value)
     head = re.sub(r"^(?:在?(?:这里|这儿|这边|这一?页))?(?:填写?|登记)?(?:一下)?[\s，,。：:]*$", "", head) if hits else head
     head = re.sub(rf"^(?:{_FILLER}|[\s，,。：:])+", "", re.sub(rf"(?:[\s，,。；;：:]|{_FILLER})+$", "", head)) if hits else head.strip()
@@ -1631,6 +1635,8 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
     story = asked.kind in _PROSE and not (known is not None and known(s)) and not _QUESTION.search(s)      # 问的是简介、备注：什么话都可能是内容
     if story and len(v) >= 8 and _SMALL_TALK.search(v) and not _DOING.match(v):      # “我们是一个喜欢读书的社团……”
         return Talk([Step(asked, "write", tidy(asked.kind, v)[0] or v, memo.say(asked))], sure=True)
+    if asked.kind in _PROSE and len(v) >= 6 and re.match(r"[^，,]{1,5}了[，,]", v) and not _DOING.match(v):      # “看哭了，想再看一遍”：在讲经过，也可能真是吩咐，问一句
+        return Talk([Step(asked, "write", v, memo.say(asked))], sure=True, doubt=True, asked=asked)
     if asked.kind in _PROSE and (elsewhere(s, known) or elsewhere(v, known)) and not (story and _ORDER.search(v) and len(v) <= 12):
         return None
     if story and _ORDER.search(v) and len(v) <= 12:      # “放门口就行”：像吩咐也像备注，问一句
@@ -1639,7 +1645,7 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
         return None
     fit = 2 if asked.type == "radio" or coded or letters and asked.kind not in _STRICT else _fits(asked, v)
     if fit < 2 and asked.kind not in _PROSE and not elsewhere(v):      # 问的是网址，他说了个手机号：写到手机那一栏去
-        some = [b for b in boxes if b.type == "text" and b is not asked and b.kind in ("email", "phone", "birthday", "idno", "website") and b.key not in memo.filled and _write(b, v, bare=True)[0] is not None and (b.kind != "phone" or re.fullmatch(r"\+?\d*1\d{10}|0\d{2,3}-?\d{7,8}|\+\d{8,}", _write(b, v, bare=True)[0].value))]
+        some = [b for b in boxes if b.type == "text" and b is not asked and b.kind in ("email", "phone", "birthday", "idno", "website") and (b.key not in memo.filled or b.kind == "phone" and len(re.sub(r"\D", "", memo.filled[b.key])) < 7) and _write(b, v, bare=True)[0] is not None and (b.kind != "phone" or re.fullmatch(r"\+?\d*1\d{10}|0\d{2,3}-?\d{7,8}|\+\d{8,}", _write(b, v, bare=True)[0].value))]
         if len(some) == 1 or some and len({b.kind for b in some}) == 1:
             return Talk([_write(some[0], v, bare=True)[0]], sure=True)
     if asked.type in ("radio", "pick") and len(v) <= 8 and _write(asked, v, memo.say(asked), bare=True)[0] is None and not elsewhere(v) and not _DOING.search(v):      # “挺满意的”：不是哪一项的原话，问问模型像哪一项
