@@ -25,7 +25,9 @@ It is a **standalone desktop app** that stays on your desktop, a bit like Jarvis
 | | Things you can say |
 |---|---|
 | **Open and switch** | “打开 B 站” (open Bilibili), “切到我的队伍那个标签” (switch to the "my team" tab), “把重复的标签页关掉” (close duplicate tabs), “打开 E 盘的毕业论文” (open the thesis on drive E) |
-| **Search** | “在淘宝搜机械键盘” (search Taobao for mechanical keyboards), “百度一下天气预报” (look up the weather forecast on Baidu) |
+| **Search** | “在淘宝搜机械键盘” (search Taobao for mechanical keyboards), “百度一下天气预报” (look up the weather forecast on Baidu), “搜索 python.org” (search for python.org) |
+| **Forms** | “名字叫夕阳，邮箱是 abc 艾特 qq 点 com” (the name is Xiyang, e-mail abc at qq dot com), then “重写” (write it again), “不对，是李雷” (no, it's Li Lei), “跳过” (skip), “提交” (submit) |
+| **Longer jobs in one go** | “把这张表填完” (finish this form), “把下载里的图片按月份分好” (sort the pictures in Downloads by month). It helps to say where to stop |
 | **Video and music** | “倍速调到 1.5” (set speed to 1.5×), “跳到第十六分钟” (jump to minute 16), “把弹幕关了” (turn off the scrolling comments), “下一首” (next song) |
 | **Messages** | “给小雨发消息，今晚吃啥” (message Xiaoyu: what's for dinner tonight?), “跟第一个好友说我到了” (tell the first contact I've arrived) |
 | **Word, Excel, PowerPoint** | “标题改成黑体二号” (set the heading to Heiti, size 22 pt), “按总分从高到低排” (sort by total score, high to low), “给每页加上页码” (add page numbers) |
@@ -42,6 +44,7 @@ It keeps to a few rules:
 - **Saying it is agreeing to it.** It does not keep asking. Before something that cannot be undone (sending, posting, paying, permanent deletion), it checks once more and counts down 3 seconds; say “停” (stop) and it won't do it. You can change the seconds in the settings. It asks first before paying, shutting down or restarting, emptying the recycle bin, force-quitting a program or turning off Wi-Fi. You always type passwords and verification codes yourself.
 - **It gives way when you touch the mouse.** Once you stop, it looks at the screen again and carries on. During a long job in one window it has its own pointer, so you can keep working in another window.
 - **It minds its own business.** A small model on your computer (about 1–2 ms per sentence) decides whether you were asking the computer to do something. If not, nothing is sent anywhere and it says nothing. To ask it a question, start with “电脑” (computer): “电脑，明天天气怎么样”.
+- **Forms are filled in with care.** It reads each box back to check, then asks for the next one. If an answer does not fit the box, it asks you and does not type it anyway. It submits only when you say “提交” (submit), then tells you what the page answered. You type passwords yourself; it puts the cursor in the box.
 - **You can stop it at any time.** Say “停” (stop), or press Esc twice within 0.6 seconds.
 
 ## Compared with Skydive and Freefall
@@ -220,7 +223,9 @@ Does it keep mishearing a name or a technical term? You can teach it, and it als
 - When the characters are wrong but the sound is right, it looks for something on screen that sounds the same: "青茶山爱抚" is the tab called "青茶山IF". If you don't object, it remembers, and recognizes the name directly next time.
 - When nothing matches, it opens the typing box and asks you to write the name. Write it once: it remembers, then finishes what you asked for without you repeating it.
 - It picks up your accent from the words you corrected. If two or more words show that you say h as f, it treats those two sounds as close from then on.
-- It also remembers names of people, companies and works that you typed, and prefers them when something sounds similar.
+- It also remembers names of people, companies and works that you typed, and prefers them when something sounds similar. Names spelled in pinyin and web addresses are kept as soon as you have typed them once.
+- If it mishears a word and you then type it correctly, it keeps the misheard form too. The next time it hears that, it uses the right word.
+- A name you say is also kept if it stands on its own on screen, letter for letter, and the request worked. Ordinary words are not kept, and everyday speech is not rewritten to match a kept word.
 - Learned names stay in the local config. See, edit or delete them on the settings page under 「语音热词/人名纠偏」 (hotwords and name correction), or say "忘掉青茶山IF这个名字" (forget the name …). To add your own, write one word per line, or `wrong=right` for one it keeps mishearing, or run `av hotword add <wrong> <right>`.
 - Over time it notes your personality and habits, such as "impatient: conclusion first", and adjusts how it talks and works. See, edit, delete or switch this off under 「它记住的你」 (what it remembers about you) on the settings page.
 - Several people on one computer, or videos playing nearby: each person says one sentence to it, “记住我的声音，我是小王” (remember my voice, I am Xiao Wang), or enrols under 「听谁的」 (whose orders count) on the settings page, where you choose whose orders count. Someone it does not know has to call it by name; “停” (stop) counts from anyone; when it cannot tell who spoke, everything works as if nobody had enrolled. Off by default; the first enrolment downloads 28 MB by itself.
@@ -242,6 +247,8 @@ Does it keep mishearing a name or a technical term? You can teach it, and it als
 - Telling requests from chatter is a judgement and will sometimes be wrong. On 350 made-up test sentences it missed 6% of requests and reacted to 1.5% of chatter; there are no figures for real conversations yet.
 - The Mac version is new. Opening apps, windows, typing and clicking were tried on one Mac; Office, browsers and chat apps have not been checked systematically there.
 - In unfamiliar software it relies on the model to look and click, so it won't succeed every time.
+- Forms were tried on 12 practice pages, where all 57 everyday sentences came out right. Real websites have not been checked systematically. Right after it asks what to put in a notes box, something you say to a person nearby may get typed in.
+- Longer jobs with many steps are not steady yet: it may stop early or need another word from you to carry on.
 - It stops to ask before paying, with two checks and a countdown on top. These go by the text on buttons, so they are not a watertight block. Don't let it handle large payments.
 - English words inside Chinese sentences are sometimes misheard.
 - It only sees the main display, not additional monitors.
