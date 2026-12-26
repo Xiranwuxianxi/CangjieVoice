@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
@@ -110,6 +111,42 @@ class Aimer:
                 self.sure = True
                 return (l + r) // 2, (t + b) // 2
         return near or (x, y)
+
+    def named(self, frame, x: int, y: int, label: str, drop: bool = False) -> Tuple[int, int]:
+        """拖东西的起点、终点。按着的地方写着别的名字，而整屏只有一处正好写着它要的：挪过去。滑块、窗口边这类没字的不动。"""
+        label = re.sub(r"^[^\w]+|\s*[（(]\s*\d*\s*[)）]?\s*$", "", (label or "").strip())      # “📁 1月（2）”：图标和里面有几个，不是名字
+        px, name = self._pixels(frame), ocr._norm(label)
+        if px is None or self.reader is None or len(name) < 2 or re.search(r"滑块|滑杆|进度|音量|亮度|边框|[条边角]$", label):
+            return x, y
+        lines = self.reader.read(px) or []
+        inside = lambda b: max(ocr._gap((x, y), b)) <= 1.5 * (b[3] - b[1])      # noqa: E731 文件夹名字前面的小图标也算
+        bare = re.sub(r"\s*(?:[（(]\s*\d*\s*[)）])?\s*(?:这个|那个)?(?:文件夹|目录|图标|分组|一栏|那栏)(?:里面?|上面?|中)?$", "", label)
+        got = {tuple(b): extra for b, extra in ocr.matches(lines, label) or (len(ocr._norm(bare)) >= 2 and ocr.matches(lines, bare)) or []}      # 它说“1月文件夹”，屏幕上只写着“1月”
+        if not got or any(inside(b) for b in got):
+            return x, y
+        from .page import split
+        hits = [b for b, extra in got.items() if extra == min(got.values())]      # “2月”这个文件夹，不是“滑雪 2月.jpg”
+        if len(hits) != 1:
+            return x, y
+        l, t, r, b = hits[0]
+        dx, dy = ocr._gap((x, y), hits[0])
+        near = drop and (dx <= 0.2 * px.shape[1] and dy <= 0.1 * px.shape[0] or dy <= b - t)      # 松手的地方是空的，它要的就在旁边，或者就在这一排上
+        if not near and not any(inside(s.box) for s in split(lines)):
+            return x, y
+        return (l + r) // 2, (t + b) // 2
+
+    def belongs(self, frame, what: str, where: str) -> str:
+        """要放的东西名字里正好写着屏幕上另一个地方的名字，却没写它要放的那个：返回那个地方的名字。"""
+        px = self._pixels(frame)
+        bare = lambda s: ocr._norm(re.sub(r"\s*[（(]\s*\d*\s*[)）]?|文件夹|目录|^[^\w]+", "", s or ""))      # noqa: E731
+        it, to = bare(what), bare(where)
+        if px is None or self.reader is None or len(to) < 2 or to in it:
+            return ""
+        from .page import split
+        words = {bare(s.text): s.text for s in split(self.reader.read(px) or [])}
+        other = [w for w in words if len(w) >= 2 and w in it and len(w) < len(it) and w not in to]
+        same_kind = [w for w in other if re.sub(r"\d+|[一二三四五六七八九十]+", "#", w) == re.sub(r"\d+|[一二三四五六七八九十]+", "#", to) or len(w) == len(to)]      # 跟它要放的是一类东西：都是几月、都是几班
+        return same_kind[0] if len(same_kind) == 1 else ""
 
     turned: Optional[tuple] = None      # 上一下点完，手底下的字从什么变成了什么：(x, y, 原来, 现在)
 

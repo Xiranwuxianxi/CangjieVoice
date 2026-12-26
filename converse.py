@@ -192,7 +192,7 @@ def about_files(text: str, explorer_front: bool) -> bool:
 
 LEARN_SYSTEM = """你负责维护一个语音助手关于用户的长期记忆。根据刚才的对话，决定要新增和删除哪些条目。只输出 JSON：{"add": ["..."], "me": ["..."], "names": ["..."], "remove": [编号]}
 add，值得记的事：用户亲口说的、以后还用得上的事——长期的身份和处境、喜好和讨厌、在做的项目和目标、已经定下来的决定、重要的日子、希望你怎么跟他说话。
-不记：一次性的操作和问题、寒暄、助手自己的建议（除非用户明确采纳了）、猜测、屏幕和文件里的内容、任何密码密钥证件卡号、健康和别人的隐私。
+不记：此刻正在看什么、玩什么、开着哪个网页或软件（过会儿就变了）、一次性的操作和问题、寒暄、助手自己的建议（除非用户明确采纳了）、猜测、屏幕和文件里的内容、任何密码密钥证件卡号、健康和别人的隐私。
 每条一句话，不超过 40 字，写成“用户……”，日期写成具体日期。跟已有的重复就不加；新的说法推翻了旧的，就删旧的加新的。没有值得记的，都输出空数组，这很正常。
 me，他的性格和习惯，让你以后更合他的意：喜欢长话短说还是细讲、直接还是委婉、性子急还是慢、做事讲究什么、什么让他不耐烦、同一类事习惯怎么做（习惯写在 me，不写在 add）。
 - 只看用户自己的话。要么他亲口说了，要么至少两句话都看得出来；只出现一次的、猜的，不写。
@@ -217,6 +217,9 @@ def learn_prompt(store, turns: Sequence[tuple], forget: str = "") -> str:
 _SKIPS_CHECK = re.compile(r"确认|核对|核实|倒数|询问|(?:不用|不必|无需|别|不要|跳过|免|讨厌|嫌|不喜欢)[^，。；]{0,6}(?:问|检查)")
 
 
+_PASSING = re.compile(r"^用户(?:现在|目前|此刻|当前|刚才?)?(?:正在|在)(?:观?看|玩|用|使用|浏览|听|打开|播放)")      # 过会儿就变的，记了反而误导
+
+
 def parse_learned(raw: str) -> dict:
     """{"add": 事, "me": 性格和习惯, "names": 专有名词, "remove": 编号}；看不懂的都当没有。"""
     import json
@@ -226,7 +229,7 @@ def parse_learned(raw: str) -> dict:
     except ValueError:
         d = {}
     rows = lambda k: [x for x in (d.get(k) if isinstance(d.get(k), list) else [])]
-    return {"add": [x for x in rows("add") if isinstance(x, str) and not _SKIPS_CHECK.search(x)][:5],
+    return {"add": [x for x in rows("add") if isinstance(x, str) and not _SKIPS_CHECK.search(x) and not _PASSING.search(x)][:5],
             "me": [x for x in rows("me") if isinstance(x, str) and not _SKIPS_CHECK.search(x)][:2],
             "names": [x.strip() for x in rows("names") if isinstance(x, str) and x.strip()][:8],
             "remove": [int(x) for x in rows("remove") if str(x).strip().isdigit()]}

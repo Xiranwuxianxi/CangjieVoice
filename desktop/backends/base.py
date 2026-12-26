@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import abc
-import re
 import importlib
 import io
+import os
+import re
 import shutil
 import struct
 import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -74,6 +75,39 @@ def jpeg_encoder_name() -> Optional[str]:
 
 
 _JPEG_ENCODER: Optional[str] = None
+
+
+def rounded(pts, each: int = 12) -> List[Tuple[float, float]]:
+    """过这几个点的圆滑弯线（向心 Catmull-Rom：每个点都经过，不打圈、不冲过头）。"""
+    p = [np.asarray(q, float) for i, q in enumerate(pts) if i == 0 or tuple(q) != tuple(pts[i - 1])]
+    if len(p) < 3:
+        return [tuple(q) for q in p]
+    p = [2 * p[0] - p[1], *p, 2 * p[-1] - p[-2]]
+    out: List[Tuple[float, float]] = [tuple(p[1])]
+    for a, b, c, d in zip(p, p[1:], p[2:], p[3:]):
+        t1 = float(np.hypot(*(b - a))) ** 0.5
+        t2 = t1 + float(np.hypot(*(c - b))) ** 0.5
+        t3 = t2 + float(np.hypot(*(d - c))) ** 0.5
+        for i in range(1, each + 1):
+            t = t1 + (t2 - t1) * i / each
+            u, v, w = a + (b - a) * t / t1, b + (c - b) * (t - t1) / (t2 - t1), c + (d - c) * (t - t2) / (t3 - t2)
+            m, n = u + (v - u) * t / t2, v + (w - v) * (t - t1) / (t3 - t1)
+            out.append(tuple(m + (n - m) * (t - t1) / (t2 - t1)))
+    return out
+
+
+def stroke(cmd, gap: float = 16.0, most: int = 260) -> List[Tuple[float, float]]:
+    """一笔画过去要经过的点（不含起点）：每段按长短匀开，拐点一个不漏。"""
+    pts = list(cmd.path) or [(cmd.x, cmd.y), (cmd.x2, cmd.y2)]
+    if cmd.direction == "curve" and len(pts) > 2:
+        pts = rounded(pts)
+    legs = [(a, b, float(np.hypot(b[0] - a[0], b[1] - a[1]))) for a, b in zip(pts, pts[1:])]
+    gap = max(gap, sum(d for *_, d in legs) / most)
+    out: List[Tuple[float, float]] = []
+    for a, b, d in legs:
+        n = max(3, int(np.ceil(d / gap)))
+        out += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(1, n + 1)]
+    return out
 
 
 def encode_jpeg_rgb(pixels, quality: int = 80) -> Optional[bytes]:
@@ -531,6 +565,20 @@ def is_sensitive_field(role: str, name: str) -> bool:
     return role in ("edit", "combobox", "searchbox") and bool(SENSITIVE_NAME.search(name or ""))
 
 
+def thin(green: np.ndarray, wide: int) -> Tuple[np.ndarray, int]:
+    """隔点取，每格平均四到九个点：一两毫秒，细条纹也不会花。"""
+    k = max(1, round(green.shape[1] / wide))
+    h, w = green.shape[0] // k, green.shape[1] // k
+    if k < 3:
+        return np.ascontiguousarray(green[:h * k:k, :w * k:k]), k
+    at = (k // 4, k - 1 - k // 4) if k < 5 else (k // 6, k // 2, k - 1 - k // 6)
+    sum_ = np.zeros((h, w), np.uint16)
+    for i in at:
+        for j in at:
+            sum_ += green[i:h * k:k, j:w * k:k]
+    return (sum_ // len(at) ** 2).astype(np.uint8), k
+
+
 class DesktopBackend(abc.ABC):
     """所有平台后端的统一接口。execute() 负责按模式分派，子类实现 _drive / _background。
 
@@ -557,6 +605,28 @@ class DesktopBackend(abc.ABC):
     def _background(self, cmd: ActionCommand) -> str:
         raise BackendUnavailable(f"{self.name} 后端不支持 background 模式")
 
+    # -- 自己的鼠标：他用他的，这边用这边的，两边不混在一起
+    own_mouse = os.environ.get("AV_OWN_MOUSE", "1") != "0"
+
+    def _ghost(self, cmd: ActionCommand) -> Optional[str]:
+        """不动他的鼠标、不抢他正在用的窗口，直接把这一下交给目标窗口；返回执行说明。
+        这一下做不到（系统不支持、那个位置没有窗口）就返回 None，而且什么都不能已经发出去：接着会走 _drive。"""
+        return None
+
+    def hold(self, hwnd: int) -> bool:
+        """认准一个窗口（scene() 里的 hwnd，0 是不认了）。认准以后，就算它被别的窗口盖住、不在最前面：
+        capture() / glimpse() 里它那一块是它自己的画面（照样贴在屏幕上原来的位置，坐标不变），
+        elements() / foreground_info() / front_box() 说的是它，_ghost() 的鼠标键盘也都交给它。返回认不认得准；不支持是 False。"""
+        return False
+
+    def busy_here(self) -> bool:
+        """他自己正在用的，是不是就是认准的那个窗口。不是的话两边各干各的，不用让。每做一步都要问，得快。"""
+        return True
+
+    def covered(self, x: int, y: int) -> bool:
+        """认准的窗口在这个位置上被别的窗口挡着：画出来的光标就不要露在他正看的东西上面。"""
+        return False
+
     def elements(self, frame: Optional[ScreenFrame] = None) -> ElementTable:
         return ElementTable()
 
@@ -569,8 +639,22 @@ class DesktopBackend(abc.ABC):
         默认回退到 foreground()；子类可以覆盖成更快的实现（如带进程名缓存）。"""
         return self.foreground()
 
+    def glimpse(self, wide: int = 480) -> Tuple[np.ndarray, int]:
+        """扫一眼屏幕：(缩小的灰度图, 缩了几倍)。一秒要看三十来次，所以各系统直接从原始画面上隔点取，不做整张转换。"""
+        px = self.grab()
+        return thin(px[..., 1], wide)
+
+    def front_pid(self) -> int:
+        """最前面那个窗口是哪个进程的（助手自己的不算）；看不出来是 0。"""
+        return 0
+
     def typed_text(self) -> Optional[str]:
         """光标所在的地方现在写着什么；读不了返回 None。"""
+        return None
+
+    def box_text(self, el: "UIElement") -> Optional[str]:
+        """这个输入框（下拉、勾选也行）里现在是什么：写完读回来核对用，要快。勾着的回 "1"，没勾的回 "0"；问不出来、是密码框回 None。
+        el 要是最近一次 elements() 里的：框按它的位置找，页面滚过、挪过就得重新要一张表。"""
         return None
 
     def focus_kind(self) -> str:
@@ -661,6 +745,26 @@ class DesktopBackend(abc.ABC):
         """距离用户最近一次真实键鼠操作的毫秒数；不支持或离线假后端返回 None。"""
         return None
 
+    def his_hands_off(self, most: float = 15.0) -> None:
+        """这一下只有真鼠标真键盘才做得了，而他正在别的窗口里忙：等他手停下来再借。一直不停就不做，照实说。"""
+        end, spot, still = time.monotonic() + most, None, time.monotonic()
+        while True:
+            idle, now = self.user_idle_ms(), time.monotonic()
+            if idle is None:      # 这个系统问不出他多久没动：看光标，停住一会儿才算
+                at = self.cursor_position()
+                if at is None:
+                    return
+                if at != spot:
+                    spot, still = at, now
+                idle = (now - still) * 1000
+                if idle >= 800:
+                    return
+            elif idle >= 1500:
+                return
+            if now > end or self.emergency_stop():
+                raise OSError("这一下要借他的鼠标才做得了，他正在用，没做")
+            time.sleep(0.1)
+
     def emergency_stop(self) -> bool:
         """用户触发了急停（如双击 Esc）时返回 True。"""
         return False
@@ -692,7 +796,12 @@ class DesktopBackend(abc.ABC):
         if mode is ExecutionMode.GUIDE:
             return ActionResult(cmd, "denied", "guide 模式不执行写操作")
         try:
-            detail = self._background(cmd) if mode is ExecutionMode.BACKGROUND else self._drive(cmd)
+            if mode is ExecutionMode.BACKGROUND:
+                detail = self._background(cmd)
+            else:
+                detail = self._ghost(cmd) if self.own_mouse else None
+                if detail is None:
+                    detail = self._drive(cmd)
             status = "executed"
         except BackendUnavailable as e:
             detail, status = str(e), "error"

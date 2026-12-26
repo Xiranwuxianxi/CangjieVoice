@@ -319,7 +319,7 @@ wechat|打开朋友圈|model|open:朋友圈
 wechat|给妈妈打语音电话|model
 wechat|截图|key:shift\+win\+s
 wechat|发个文件给他|model
-wechat|往上翻聊天记录|model|key:scroll up
+wechat|往上翻聊天记录|model|key:scroll (?:\d+ \d+ )?up
 none|用微信给张三发个消息|model
 none|发邮件给老师|model
 meeting|静音|model

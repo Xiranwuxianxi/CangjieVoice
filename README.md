@@ -25,7 +25,9 @@ It is a **standalone desktop app** that stays on your desktop, a bit like Jarvis
 | | Things you can say |
 |---|---|
 | **Open and switch** | “打开 B 站” (open Bilibili), “切到我的队伍那个标签” (switch to the "my team" tab), “把重复的标签页关掉” (close duplicate tabs), “打开 E 盘的毕业论文” (open the thesis on drive E) |
-| **Search** | “在淘宝搜机械键盘” (search Taobao for mechanical keyboards), “百度一下天气预报” (look up the weather forecast on Baidu) |
+| **Search** | “在淘宝搜机械键盘” (search Taobao for mechanical keyboards), “百度一下天气预报” (look up the weather forecast on Baidu), “搜索 python.org” (search for python.org) |
+| **Forms** | “名字叫夕阳，邮箱是 abc 艾特 qq 点 com” (the name is Xiyang, e-mail abc at qq dot com), then “重写” (write it again), “不对，是李雷” (no, it's Li Lei), “跳过” (skip), “提交” (submit) |
+| **Longer jobs in one go** | “把这张表填完” (finish this form), “把下载里的图片按月份分好” (sort the pictures in Downloads by month). It helps to say where to stop |
 | **Video and music** | “倍速调到 1.5” (set speed to 1.5×), “跳到第十六分钟” (jump to minute 16), “把弹幕关了” (turn off the scrolling comments), “下一首” (next song) |
 | **Messages** | “给小雨发消息，今晚吃啥” (message Xiaoyu: what's for dinner tonight?), “跟第一个好友说我到了” (tell the first contact I've arrived) |
 | **Word, Excel, PowerPoint** | “标题改成黑体二号” (set the heading to Heiti, size 22 pt), “按总分从高到低排” (sort by total score, high to low), “给每页加上页码” (add page numbers) |
@@ -40,8 +42,9 @@ It keeps to a few rules:
 - **If it didn't work, it says so.** It looks at the screen again after acting. If it can't see the result, it doesn't say "done".
 - **It asks only when unsure, and offers choices.** "There's Wang Wei (王伟) and Wang Wei (王薇). Which one?", never just "I didn't catch that".
 - **Saying it is agreeing to it.** It does not keep asking. Before something that cannot be undone (sending, posting, paying, permanent deletion), it checks once more and counts down 3 seconds; say “停” (stop) and it won't do it. You can change the seconds in the settings. It asks first before paying, shutting down or restarting, emptying the recycle bin, force-quitting a program or turning off Wi-Fi. You always type passwords and verification codes yourself.
-- **It gives way when you touch the mouse.** Once you stop, it looks at the screen again and carries on.
+- **It gives way when you touch the mouse.** Once you stop, it looks at the screen again and carries on. During a long job in one window it has its own pointer, so you can keep working in another window.
 - **It minds its own business.** A small model on your computer (about 1–2 ms per sentence) decides whether you were asking the computer to do something. If not, nothing is sent anywhere and it says nothing. To ask it a question, start with “电脑” (computer): “电脑，明天天气怎么样”.
+- **Forms are filled in with care.** It reads each box back to check, then asks for the next one. If an answer does not fit the box, it asks you and does not type it anyway. It submits only when you say “提交” (submit), then tells you what the page answered. You type passwords yourself; it puts the cursor in the box.
 - **You can stop it at any time.** Say “停” (stop), or press Esc twice within 0.6 seconds.
 
 ## Compared with Skydive and Freefall
@@ -54,7 +57,7 @@ All three let you talk and have the computer do the work, in different ways. Thi
 | Systems | Mac, Windows | Mac; Windows and Linux in preview | Windows 10 (version 2004 or later) and 11, Mac with Apple silicon; not used on a real Linux machine yet |
 | Model | OpenAI's own | Your choice, including one on your computer | Your choice, including local Ollama |
 | Where your speech is recognised | Sound goes straight to OpenAI's model | Online by default, on-device optional | On-device by default, CPU only, recordings are not uploaded |
-| Your mouse while it works | It pauses when you move | Background mode leaves it alone | Uses the real mouse and gives way when you move |
+| Your mouse while it works | It pauses when you move | Background mode leaves it alone | In long jobs it has its own pointer and yours stays put; a few things need the real mouse, and it waits until your hands are still |
 | Several people, or a video playing | Not stated | Judges whether speech is meant for it | Can learn voices, and then others have to call it by name; speech from a video is still sometimes taken as an order |
 | Public benchmark results | Yes | Results on its own tasks | None |
 
@@ -79,7 +82,7 @@ flowchart LR
 
 | Kind of task | Route | How long |
 |---|---|---|
-| Volume, windows, tabs, scrolling, shortcuts, in-site search | Done locally, no model | Recognition starts about 0.3 s after you stop talking and takes 0.1–0.25 s, then it acts |
+| Volume, windows, tabs, scrolling, shortcuts, in-site search, forms | Done locally, no model | Recognition starts about 0.3 s after you stop talking and takes 0.1–0.25 s, then it acts |
 | QQ and WeChat messages | Reads the screen locally and follows fixed, checked steps; chat content is not sent to the model | 2–4 s |
 | Interfaces it hasn't seen | Sends the screen to the vision model | 2–4 s per look; median about 5 s over 49 everyday requests |
 
@@ -144,7 +147,7 @@ Open `dist/CangjieVoice-macOS-arm64.dmg` and drag the app to Applications. Pytho
 
 The app is not signed with an Apple developer certificate, so macOS blocks the first launch. Allow it once with [the four steps above](#download-an-installer).
 
-On a Mac a small ring stays in front while it is listening, and goes away when you turn listening off. For the first minute after you turn listening on, it also answers “你好” (hello) and “听得到吗” (can you hear me). **⌃⌥Space** turns listening off and on; hold it to say one sentence while listening is off. The menu bar microphone does the same. On Windows it is **Ctrl+Alt+Space**, and the icon at the right of the taskbar can also switch listening, open the settings and quit; there the ring stays when listening is off. When listening is off, the microphone is really released. In WeChat and QQ it fills in the message and leaves pressing Send to you.
+A small ring stays on the desktop. When you turn listening off it turns gray, and one click turns listening back on. If you would rather not see it, switch on 「关掉收音时把圆环藏起来」 (hide the ring when listening is off) on the settings page, and call it back with the shortcut or the icon. For the first minute after you turn listening on, it also answers “你好” (hello) and “听得到吗” (can you hear me). On a Mac, **⌃⌥Space** turns listening off and on; hold it to say one sentence while listening is off. The menu bar microphone does the same. On Windows it is **Ctrl+Alt+Space**, and the icon at the right of the taskbar can also switch listening, open the settings and quit. When listening is off, the microphone is really released. In WeChat and QQ it fills in the message and leaves pressing Send to you.
 
 ### Windows
 
@@ -181,15 +184,19 @@ The program is `app\src-tauri\target\release\cangjievoice.exe`. Double-click it 
 
 ### 4. Set up a model that can see images
 
-This step decides how smart and how fast it is. Click the gear on the floating window, or open `http://127.0.0.1:8765/settings`, and fill in three things under 「模型与 API」 (Model and API):
+This step decides how smart and how fast it is. Click the gear on the floating window, or open `http://127.0.0.1:8765/settings`, and fill in three things under 「模型」 (Model):
 
 | Field | What it is |
 |---|---|
 | Base URL | The address of the model service. OpenAI-compatible, Anthropic and Gemini interfaces all work |
 | API Key | Your own key, stored only in a configuration file on this computer |
-| 模型名 (model name) | **Must be a multimodal model that accepts images.** A text-only model can't see the screen, so it can only chat and do the actions the computer already knows |
+| 型号 (model name) | **Must be a multimodal model that accepts images.** Not a speech model, and not a text-only one |
 
-When choosing a model, **fast matters more than big**. It acts as soon as it has looked at the screen, so the time to the first token is time you spend waiting. Pick a model with a name like "flash" or "mini" that supports image input and streaming, and turn off extended thinking. If the name says it is a large model (max, pro and the like), the settings page mentions it, but never changes it for you. The author uses `deepseek-v4.1-flash-1214` day to day, with a first token in about 1.5 s. Note that some presets (Bailian, DeepSeek official and Ollama) fill in a text-only model. Click 「检测模型列表」 (detect models) and choose one that can see images. Then click 「测试连接」 (test connection), and 「保存并立即生效」 (save and apply).
+**This is the only model you fill in.** It looks at the screen and decides what to do. Hearing you, noticing when you have finished and speaking the reply are done by a few small models on your own computer. They come with the app, never go online, use no tokens and need no setup.
+
+**When you click Save, the model you entered gets a question about a picture.** If it cannot answer, the page says "此模型不可用，请更换多模态模型" (this model cannot be used, please choose a multimodal one) and nothing is saved. A wrong key, a network problem or a model that does not exist is reported as what it is.
+
+When choosing a model, **fast matters more than big**. It acts as soon as it has looked at the screen, so the time to the first token is time you spend waiting. Pick a model with a name like "flash" or "mini" that supports image input and streaming, and turn off extended thinking. If the name says it is a large model (max, pro and the like), the settings page mentions it, but never changes it for you. The author uses `deepseek-v4.1-flash-1214` day to day, with a first token in about 1.5 s. Note that some presets (Bailian, DeepSeek official and Ollama) fill in a text-only model. Click 「看看有哪些」 (see what there is) and choose one that can see images. Then click 「保存」 (Save).
 
 Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极速直连模式** (Direct mode), which is the default. Now just talk.
 
@@ -203,7 +210,7 @@ Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极�
 | Make it remember something | “记住我的导师姓周” (remember that my supervisor's surname is Zhou). To undo it, say “忘掉……” (forget …) |
 | Turn listening off | Say “别听了” (stop listening) or “你自己静音” (mute yourself), or call it first: “电脑，你先休息吧” (computer, take a rest). Clicking the ring works too. To have it turn off by itself when nobody uses it, pick 10 minutes, 30 minutes or 1 hour under 「多久没叫它，就自己关掉收音」 (turn listening off when not called for) on the settings page. By default it keeps listening |
 | Hush it | “跟你没关系” (nothing to do with you) or “你别吵” (be quiet, you). It says one line and stays quiet; listening stays on |
-| Turn listening back on | Once it is off it cannot hear you, so calling it does nothing: click the ring or press Ctrl+Alt+Space. On a Mac the ring goes away, so click the menu bar microphone or press ⌃⌥Space |
+| Turn listening back on | Once it is off it cannot hear you, so calling it does nothing: click the ring or press Ctrl+Alt+Space (⌃⌥Space on a Mac). If you chose to hide the ring, press the shortcut or click the menu bar microphone or taskbar icon; on Linux, open the app again |
 | Ask a question | “电脑，……” (computer, …). To have it answer every sentence, change 「什么话才理」 on the settings page |
 | Type instead of talking | Expand the panel and click the keyboard icon |
 | Quit it | “把你自己关掉” (close yourself), “自我关闭” (self-close) |
@@ -216,7 +223,9 @@ Does it keep mishearing a name or a technical term? You can teach it, and it als
 - When the characters are wrong but the sound is right, it looks for something on screen that sounds the same: "青茶山爱抚" is the tab called "青茶山IF". If you don't object, it remembers, and recognizes the name directly next time.
 - When nothing matches, it opens the typing box and asks you to write the name. Write it once: it remembers, then finishes what you asked for without you repeating it.
 - It picks up your accent from the words you corrected. If two or more words show that you say h as f, it treats those two sounds as close from then on.
-- It also remembers names of people, companies and works that you typed, and prefers them when something sounds similar.
+- It also remembers names of people, companies and works that you typed, and prefers them when something sounds similar. Names spelled in pinyin and web addresses are kept as soon as you have typed them once.
+- If it mishears a word and you then type it correctly, it keeps the misheard form too. The next time it hears that, it uses the right word.
+- A name you say is also kept if it stands on its own on screen, letter for letter, and the request worked. Ordinary words are not kept, and everyday speech is not rewritten to match a kept word.
 - Learned names stay in the local config. See, edit or delete them on the settings page under 「语音热词/人名纠偏」 (hotwords and name correction), or say "忘掉青茶山IF这个名字" (forget the name …). To add your own, write one word per line, or `wrong=right` for one it keeps mishearing, or run `av hotword add <wrong> <right>`.
 - Over time it notes your personality and habits, such as "impatient: conclusion first", and adjusts how it talks and works. See, edit, delete or switch this off under 「它记住的你」 (what it remembers about you) on the settings page.
 - Several people on one computer, or videos playing nearby: each person says one sentence to it, “记住我的声音，我是小王” (remember my voice, I am Xiao Wang), or enrols under 「听谁的」 (whose orders count) on the settings page, where you choose whose orders count. Someone it does not know has to call it by name; “停” (stop) counts from anyone; when it cannot tell who spoke, everything works as if nobody had enrolled. Off by default; the first enrolment downloads 28 MB by itself.
@@ -238,6 +247,8 @@ Does it keep mishearing a name or a technical term? You can teach it, and it als
 - Telling requests from chatter is a judgement and will sometimes be wrong. On 350 made-up test sentences it missed 6% of requests and reacted to 1.5% of chatter; there are no figures for real conversations yet.
 - The Mac version is new. Opening apps, windows, typing and clicking were tried on one Mac; Office, browsers and chat apps have not been checked systematically there.
 - In unfamiliar software it relies on the model to look and click, so it won't succeed every time.
+- Forms were tried on 12 practice pages, where all 57 everyday sentences came out right. Real websites have not been checked systematically. Right after it asks what to put in a notes box, something you say to a person nearby may get typed in.
+- Longer jobs with many steps are not steady yet: it may stop early or need another word from you to carry on.
 - It stops to ask before paying, with two checks and a countdown on top. These go by the text on buttons, so they are not a watertight block. Don't let it handle large payments.
 - English words inside Chinese sentences are sometimes misheard.
 - It only sees the main display, not additional monitors.

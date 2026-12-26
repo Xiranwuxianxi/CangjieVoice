@@ -200,14 +200,19 @@ def audio_processes(playing: bool = False) -> List[Tuple[int, bool]]:
     return out
 
 
+def works_for(pid: int) -> int:
+    """这个辅助进程是替哪个进程干活的；没有就是它自己。"""
+    ask = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid
+    ask.argtypes, ask.restype = [ctypes.c_int], ctypes.c_int
+    return max(0, ask(pid)) or pid
+
+
 def _owner(pid: int) -> str:
     """这个辅助进程是替哪个软件干活的 → 那个软件的程序文件；没有就是空的。"""
     import psutil
     try:
-        ask = ctypes.CDLL(None).responsibility_get_pid_responsible_for_pid
-        ask.argtypes, ask.restype = [ctypes.c_int], ctypes.c_int
-        own = ask(pid)
-        return psutil.Process(own).exe() if own > 0 and own != pid else ""
+        own = works_for(pid)
+        return psutil.Process(own).exe() if own != pid else ""
     except (AttributeError, psutil.Error, OSError):
         return ""
 

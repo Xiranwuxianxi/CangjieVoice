@@ -1,0 +1,116 @@
+# 说着填表：哪张表 | 说的话 | 哪一栏=写成什么（; 隔开；下拉、单选写选了哪项；√ 勾上，× 去掉勾，人=光标放过去他自己打，空=清空）
+# ---- 作者真说过的
+leet|帮我填写一下这个表单名字叫夕阳。|Username=夕阳
+leet|帮我填写一下这个表单，名字叫夕阳|Username=夕阳
+leet|用户名填 XIN|Username=XIN
+leet|名字叫夕阳|Username=夕阳
+leet|用户名是 X I N|Username=XIN
+leet|用户名填大写 X 小写 i n|Username=Xin
+leet|用户名是 x i n 一二三|Username=xin123
+leet|昵称叫夕阳|Username=夕阳
+leet|账号填 xiaoming 下划线 88|Username=xiaoming_88
+leet|email 是 abc@qq.com|E-mail=abc@qq.com
+leet|username 填 sunset|Username=sunset
+leet|名字叫夕阳，邮箱是 abc 艾特 qq 点 com，密码是 abc12345|Username=夕阳;E-mail=abc@qq.com;Password=人
+# ---- 联系我们
+contact|姓名张三，电话13800138000，邮箱zhangsan@example.com|姓名=张三;手机=13800138000;邮箱=zhangsan@example.com
+contact|帮我填表：姓名张三，邮箱 a@b.com，电话 13800138000|姓名=张三;手机=13800138000;邮箱=a@b.com
+contact|填表 姓名=李四 邮箱=l@b.com|姓名=李四;邮箱=l@b.com
+contact|名字叫王小明邮箱是一二三四五六艾特163点com手机是一三八零零一三八零零零|姓名=王小明;邮箱=123456@163.com;手机=13800138000
+contact|手机号一三八，零零一三，八零零零|手机=13800138000
+contact|电话填幺三八 0013 8000|手机=13800138000
+contact|邮箱是 A B C 艾特 163 点 com|邮箱=abc@163.com
+contact|邮箱填 zhang 点 san 艾特 gmail 点 com|邮箱=zhang.san@gmail.com
+contact|我的邮箱是123456789艾特QQ邮箱|邮箱=123456789@qq.com
+contact|这里填一下，姓名是李雷，手机号是 138 0013 8000|姓名=李雷;手机=13800138000
+contact|麻烦把姓名写成欧阳娜娜|姓名=欧阳娜娜
+contact|姓名那一栏写李雷|姓名=李雷
+contact|姓名那里填李雷吧|姓名=李雷
+contact|在姓名里填李雷|姓名=李雷
+contact|把李雷填到姓名里|姓名=李雷
+contact|留言写你好，我想问一下报价，电话打不通就发邮件|留言=你好，我想问一下报价，电话打不通就发邮件
+contact|姓名填李雷，留言写周末方便的时候回我电话|姓名=李雷;留言=周末方便的时候回我电话
+contact|把姓名改成韩梅梅|姓名=韩梅梅
+contact|姓名不对，是韩梅梅|姓名=韩梅梅
+contact|把手机清空|手机=空
+contact|第一个框填李雷，第二个框填 a@b.com|姓名=李雷;邮箱=a@b.com
+contact|姓名填李雷，雷是打雷的雷|姓名=李雷
+contact|姓名叫夕阳，夕阳的夕，太阳的阳|姓名=夕阳
+contact|性名填李雷，油箱是 a@b.com|姓名=李雷;邮箱=a@b.com
+contact|先填手机，13800138000，然后名字叫李雷|姓名=李雷;手机=13800138000
+contact|帮我登记一下信息，我叫李雷，手机13800138000|姓名=李雷;手机=13800138000
+# ---- 注册
+register|用户名叫夕阳，勾上同意|用户名=夕阳;我已阅读并同意《用户协议》=√
+register|勾上同意|我已阅读并同意《用户协议》=√
+register|把同意协议勾上|我已阅读并同意《用户协议》=√
+register|同意那个框打个勾|我已阅读并同意《用户协议》=√
+register|把记住我的勾去掉|记住我=×
+register|不要勾记住我|记住我=×
+register|勾选记住我|记住我=√
+register|密码填 123456|密码=人
+register|验证码是 8842|验证码=人
+register|注册一下，用户名 sunset，邮箱 sunset@qq.com|用户名=sunset;邮箱=sunset@qq.com
+# ---- 应聘
+job|姓名李雷，性别男，生日是1998年3月5号|姓名=李雷;性别=男;出生日期=1998-03-05
+job|性别选男|性别=男
+job|选男|性别=男
+job|性别女|性别=女
+job|出生日期是九八年三月五号|出生日期=1998-03-05
+job|生日填一九九八年十二月二十一日|出生日期=1998-12-21
+job|毕业院校是北京大学城市学院，专业是计算机科学|毕业院校=北京大学城市学院;专业=计算机科学
+job|学历选本科|学历=本科
+job|学历是硕士，应聘职位填前端工程师，期望薪资一万五|学历=硕士;应聘职位=前端工程师;期望薪资=15000
+job|帮我填写这张报名表，我叫李雷，我是男的，毕业院校是清华大学|姓名=李雷;性别=男;毕业院校=清华大学
+job|自我介绍写我做过三年前端，喜欢钻研，姓名里有个雷字|自我介绍=我做过三年前端，喜欢钻研，姓名里有个雷字
+# ---- 收货地址
+address|收货人李雷，手机13800138000，地址是北京市海淀区中关村大街1号，邮编100080|收货人=李雷;手机号码=13800138000;详细地址=北京市海淀区中关村大街1号;邮政编码=100080
+address|收货人填李雷，详细地址填中关村大街一号，三单元502室|收货人=李雷;详细地址=中关村大街一号，三单元502室
+address|省份选北京，城市选北京|省份=北京;城市=北京
+address|名字是李雷，地址写望京街道阜通东大街6号|收货人=李雷;详细地址=望京街道阜通东大街6号
+address|邮编是幺零零零八零|邮政编码=100080
+# ---- 英文页面
+english|名字叫李雷，邮箱是 lilei@gmail.com，公司是白泽科技|Last name=李;First name=雷;Email address=lilei@gmail.com;Company=白泽科技
+english|姓李名雷|Last name=李;First name=雷
+english|名字叫欧阳娜娜|Last name=欧阳;First name=娜娜
+english|first name 是 John，last name 是 Smith|First name=John;Last name=Smith
+english|职位填 Product Manager，国家选中国|Job title=Product Manager;Country=China
+english|电话 13800138000，留言写 Hello there|Phone number=13800138000;Message=Hello there
+english|勾上同意条款|I agree to the Terms of Service=√
+english|订阅那个别勾|Subscribe to newsletter=×
+english|公司叫 Mail Group，电话是 010-88886666|Company=Mail Group;Phone number=010-88886666
+# ---- 问卷
+survey|年龄二十五岁，性别女，城市杭州|您的年龄=25;性别=女;所在城市=杭州
+survey|年龄填25|您的年龄=25
+survey|爱好选篮球和音乐|篮球=√;音乐=√
+survey|对我们的建议写界面再简单一点|对我们的建议=界面再简单一点
+# ---- 两栏很像
+twins|手机是13800138000，备用手机是13900139000|手机=13800138000;备用手机=13900139000
+twins|备用手机号填13900139000|备用手机=13900139000
+twins|工作邮箱是 a@b.com，个人邮箱是 c@d.com|工作邮箱=a@b.com;个人邮箱=c@d.com
+twins|紧急联系人是韩梅梅，紧急联系人电话是13700137000|紧急联系人=韩梅梅;紧急联系人电话=13700137000
+twins|手机号码写13800138000|手机=13800138000
+# ---- 框没有名字
+nameless|第一个填李雷，第二个填13800138000，第三个填北京|1=李雷;2=13800138000;3=北京
+nameless|第二栏写 abc|2=abc
+nameless|帮我填一下这个表单，第一个框是李雷|1=李雷
+# ---- 登录：一个框管两样
+login|账号填 13800138000|手机号/邮箱=13800138000
+login|邮箱是 a@b.com|手机号/邮箱=a@b.com
+login|手机号是13800138000，密码是abc|手机号/邮箱=13800138000;密码=人
+# ---- 会议预约
+meeting|主题写产品评审，人数是12个人，日期是2027年1月8号|会议主题=产品评审;参会人数=12;预约日期=2027-01-08
+meeting|会议主题叫周会，联系人是李雷，备注写带上投影仪，别迟到|会议主题=周会;联系人=李雷;备注=带上投影仪，别迟到
+# ---- 第二轮练习：更多栏目、念符号、英文页面、改口、是不是
+resume|工作年限五年|Years of experience=5
+resume|网址就填 github 点 com 斜杠 alice|Website=github.com/alice
+resume|网址是 https 冒号双斜杠 www 点 abc 点 com 斜杠 a 下划线 b|Website=https://www.abc.com/a_b
+resume|网址填 abc 点 com 斜杠 my 横杠 page|Website=abc.com/my-page
+resume|求职信写我很喜欢这份工作|Cover letter=我很喜欢这份工作
+clinic|名字叫李四，不对，李思，年龄三十二|患者姓名=李思;年龄=32
+clinic|电话13800138000不对是13800138001|联系电话=13800138001
+clinic|就诊科室内科就诊日期2027年1月8号|就诊科室=内科;就诊日期=2027-01-08
+clinic|没有过敏史，已婚，需要发票|有无药物过敏史=无;婚姻状况=已婚;是否需要发票=是
+clinic|发票抬头写杭州白泽科技有限公司，税号91330100MA2XXXXX1K|发票抬头=杭州白泽科技有限公司;纳税人识别号=91330100MA2XXXXX1K
+trip|目的地东京，出发日期2027年3月1号，返回日期3月8号|Destination=东京;Departure date=2027-03-01;Return date=2027-03-08
+trip|护照号 E12345678，国籍中国，预算两万|Passport number=E12345678;Nationality=中国;Budget=20000
+trip|紧急联系人是王强，关系填父亲|Emergency contact=王强;Relationship=父亲

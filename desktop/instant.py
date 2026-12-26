@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional
 
 from . import apps, editing, everyday, explorer, sites
+from .roll import HERE, PAGE, roll
 from .protocol import Platform
 
 REPEAT_WINDOW_S = 15.0
@@ -64,6 +65,8 @@ class InstantMatch:
     dsl: List[str]
     browser_only: bool = False
     elapsed_ms: float = 0.0
+    where: str = ""          # 滚动：说了滚哪一块（见 Roll）
+    side: str = ""
 
 
 @dataclass
@@ -104,6 +107,12 @@ class InstantRouter:
             if m.label.startswith("scroll"):
                 self.state.last_scroll, self.state.last_scroll_at = list(m.dsl), self.clock()
         return m
+
+    def _recent_scroll(self) -> str:
+        """刚才往哪边滚的，反过来；没滚过返回空串。"""
+        st = self.state
+        way = next((w for w in ("down", "up", "left", "right") if w in " ".join(st.last_scroll or ())), "") if self.clock() - st.last_scroll_at <= REPEAT_WINDOW_S else ""
+        return {"down": "up", "up": "down", "left": "right", "right": "left"}.get(way, "")
 
     # ------------------------------------------------------------------
     def _route(self, text, plat, proc, title) -> Optional[InstantMatch]:
@@ -160,13 +169,19 @@ class InstantRouter:
 
         if len(raw) > MAX_LEN:
             return None
+        r = roll(raw)      # 放在分步的判断前面：“接着往下滑”里的“接着”不是下一步
+        if r is not None:
+            part = r.where not in ("", PAGE, HERE) or bool(r.side)
+            if r.pages and not part and r.where != HERE:
+                return InstantMatch("page-" + r.direction, [f"press page{r.direction}"] * r.pages)
+            return InstantMatch("scroll-part" if part else "scroll-" + r.direction, [f"scroll {r.direction} {r.amount}"], where=r.where, side=r.side)
         s = _SUFFIX.sub("", _PREFIX.sub("", raw)).strip()
         if not s or _MULTI_STEP.search(s):
             return None
         low = s.lower()
 
         # 上网搜：直接开搜索结果页，不去页面上找搜索框
-        hit = everyday.web_search(s, sites.of_title(title) if browser else None, browser)
+        hit = everyday.web_search(s, sites.of_title(title) if browser else None, browser or "cangjievoice" in (proc or "").lower())      # 正往我的输入框里打字：前面那个窗口是我自己，照样上网搜
         if hit is not None:
             return InstantMatch("web-search", [f"open {_q(hit[0])}"])
         if re.fullmatch(r"(?:最大化窗口|窗口最大化)", low):
@@ -238,14 +253,12 @@ class InstantRouter:
             return None
 
         # 滚动
-        m = re.fullmatch(r"(?:再|继续|接着)(?:往|向)(下|上)(?:一?点儿?|一?些|去)?()", low) or re.fullmatch(r"(?:往|向)(下|上)(?:一?点儿?|一些)?(?:看看)?()", low) or re.fullmatch(r"(?:你|帮我)?(?:再|继续|接着|还要|还)*(?:往|向)?(下|上|左|右)(?:滚动?|滑动?|翻|拉|划)(?:一?(?:点|下|些)|[翻拉滑])?(?:看看?|吧|啊|呀)?(?:(?<=[翻滚滑拉划])[^，。\d]{0,6}(?:历史|记录|列表|页面|网页|评论|内容))?|scroll\s*(down|up|left|right)(?:\s*(?:a bit|a little))?", low)
+        m = re.fullmatch(r"scroll\s*(down|up|left|right)(?:\s*(a bit|a little|a lot|more))?", low)
         if m:
-            d = {"下": "down", "上": "up", "左": "left", "右": "right"}.get(m.group(1) or "", m.group(2))
-            return InstantMatch("scroll-" + d, [f"scroll {d} 5"])
-        m = re.fullmatch(r"(?:往|向)?(下|上)(?:滚动?|滑动?)(?:很多|多一点|多|一大段)|scroll\s*(down|up)\s*(?:a lot|more)", low)
-        if m:
-            d = {"下": "down", "上": "up"}.get(m.group(1) or "", m.group(2))
-            return InstantMatch("scroll-" + d, [f"scroll {d} 15"])
+            return InstantMatch("scroll-" + m[1], [f"scroll {m[1]} {15 if m[2] in ('a lot', 'more') else 5}"])
+        if re.fullmatch(r"(?:翻|滚|滑|拉|划|刷)过(?:头)?了?|往回(?:再)?(?:翻|滚|滑|拉|划|走)?(?:一?点儿?|一些|一下)?|(?:滚|滑|翻|拉|划)回(?:去|来)?一?点儿?", low):
+            back = self._recent_scroll()      # 滚过头了：往反方向退一点
+            return InstantMatch("scroll-" + back, [f"scroll {back} 3"], where=HERE) if back else None
         if re.fullmatch(r"(?:直接)?(?:滚|回|跳|翻|拉|滑|划|去|到)?(?:动)?(?:到|去)?(?:页面|网页)?(?:的)?(?:最)?(?:顶部|(?<=[到去])顶|顶端|顶上|开头|最上面|最上边|(?<=[到去])上面)(?:去)?|(?:scroll to |go to )?(?:the )?top", low):
             return InstantMatch("scroll-top", [f"press {'cmd+up' if mac else 'ctrl+home'}"])
         if re.fullmatch(r"(?:直接)?(?:滚|回|跳|翻|拉|滑|划|去|到)?(?:动)?(?:到|去)?(?:页面|网页)?(?:的)?(?:最)?(?:底部|(?<=[到去])底|底端|(?<=[到去最])底下|结尾|最下面|最下边|(?<=[到去])下面)(?:去)?|(?:scroll to |go to )?(?:the )?bottom", low):
@@ -301,6 +314,8 @@ class InstantRouter:
         ).strip() or s
         if (go := re.fullmatch(r"(?:去|上|逛|刷)(?:一下|一?逛|逛)?(.{2,10}?)(?:逛逛|看看|玩玩|转转)?", s_open)) and sites.find(go[1]) is not None:
             s_open = "打开" + go[1]      # “上淘宝”“去B站看看”：真是认识的网站才算
+        if (go := re.fullmatch(r"(?:访问|浏览|进入?|去|上|看看?)(?:一下)?\s*(\S+)", s_open)) and apps.is_domain(go[1]):
+            s_open = "打开" + go[1]      # “访问 xiranya.cn”
         s_open = re.sub(r"^再(?=打开|开|启动|切)|(?<=打开)一次(?=.{2})|(?<=^打开)那个(?=.{2})|(?<=^开一下)那个(?=.{2})", "", s_open)
         if re.match(r"^.{0,8}?(?:在|用)浏览器", s) and (web := re.match(r"(?:打开|进入|上|开)\s*(.+)$", s_open)) and sites.find(web.group(1)):
             s_open = f"打开{web.group(1).strip()}网页版"     # 点名要在浏览器里开：别去开软件
@@ -332,11 +347,14 @@ class InstantRouter:
             two = [x.strip() for x in re.split(r"和|跟|还有|、|(?:然后|再|，)+(?:打开|开)", target)]
             if len(two) > 1 and not self._openable(target) and all(x and self._openable(x) for x in two):
                 return InstantMatch("open", [f"open {_q(x)}" for x in two])
+            if re.match(r"(?:搜索|搜一?下)(?![栏框])\S", target):      # “打开搜索xiranya”：是要搜，没有软件叫这个
+                hit = everyday.web_search(target, sites.of_title(title) if browser else None, True)
+                return InstantMatch("web-search", [f"open {_q(hit[0])}"]) if hit is not None else None
             if not target or len(target) > 60 or re.search(r"[，,；;。]{1,}|[|&<>`$]", target):
                 return None
             if re.search(r".{2,}(?:看看|看一下|算一?下|算算|搜一?下|搜索(?!栏|框)|查一?下|找一?下|写上|写一|写(?=[今明昨我他她你])|输入(?!法)|帮我|告诉我|播放(?!器)|放一?首)", target):
                 return None   # “打开计算器算一下……”：后面还有事，整句不是一个软件名
-            if re.fullmatch(r"(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:/\S*)?", target, re.I) and not target.startswith("http"):
+            if re.fullmatch(r"(?:https?://)?(?:[a-z0-9_-]+\.)+[a-z]{2,}(?:/\S*)?", target, re.I) and not target.startswith("http"):
                 target = "https://" + target
             return InstantMatch("open", [f"open {_q(target)}"])
         return None

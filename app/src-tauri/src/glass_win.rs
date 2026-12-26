@@ -41,6 +41,7 @@ extern "system" {
 }
 
 /// 露出来（最小化了也还原），不抢键盘焦点
+#[tauri::command]
 pub fn appear(window: WebviewWindow) {
     let main = window.label() == "main";
     if main && super::shell::QUIET.load(Ordering::SeqCst) {
@@ -58,6 +59,7 @@ pub fn appear(window: WebviewWindow) {
 }
 
 /// 收起来，不退出
+#[tauri::command]
 pub fn vanish(window: WebviewWindow) {
     if let Ok(h) = window.hwnd().map(|h| h.0 as isize) {
         // SAFETY: 同上；0 是隐藏

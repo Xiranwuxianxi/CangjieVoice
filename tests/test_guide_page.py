@@ -53,6 +53,28 @@ class PageTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("node"), "没有 node")
+class RingTests(unittest.TestCase):
+    """最后一页：圆环在哪、要不要藏，拨了就存；没存上就拨回去。"""
+
+    def flip(self, on: bool, ok: bool, where: str = "WIN"):
+        cut = lambda a, b: SCRIPT[SCRIPT.index(a):SCRIPT.index(b, SCRIPT.index(a))]
+        js = """const MAC = false, WIN = IS_WIN, el = {}, sent = []; const $ = (id) => el[id] ||= { checked: false }; const put = (id, t) => { $(id).textContent = t; };
+globalThis.fetch = async (url, o) => { sent.push([url, o.method, JSON.parse(o.body)]); return { ok: IS_OK, json: async () => ({ ok: IS_OK }) }; };
+""" + cut("let ringSet", "async function tick()") + cut("const BACK", '$("begin").onclick') + '$("hideRing").checked = IS_ON; $("hideRing").onchange().then(() => console.log(JSON.stringify([sent, $("hideRing").checked, $("endMsg").textContent])));'
+        return node(js.replace("IS_WIN", json.dumps(where == "WIN")).replace("IS_OK", json.dumps(ok)).replace("IS_ON", json.dumps(on)))
+
+    def test_the_switch_saves_at_once(self):
+        self.assertIn("小圆环在屏幕左上角", HTML)
+        sent, on, says = self.flip(True, True)
+        self.assertEqual(sent, [["/api/settings", "PATCH", {"preferences": {"hide_ring": True}}]])
+        self.assertTrue(on)
+        self.assertIn("Ctrl、Alt 和空格", says)
+        self.assertIn("再打开一次", self.flip(True, True, "Linux")[2])
+        self.assertEqual(self.flip(False, True)[1:], [False, "好，它一直在桌面上。"])
+        self.assertEqual(self.flip(True, False)[1:], [False, "没存上，等几秒再点一次。"])
+
+
+@unittest.skipUnless(shutil.which("node"), "没有 node")
 class TickTests(unittest.TestCase):
     """勾只给念对了、又真办成了的。"""
 

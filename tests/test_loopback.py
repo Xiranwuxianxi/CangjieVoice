@@ -130,6 +130,23 @@ class VideoTests(unittest.TestCase):
         self.assertGreater(loud(out[a:b]), 0.5 * loud(me[a:b]))
         self.assertEqual(said, {"video": True, "person": False})
 
+    def test_the_first_second_of_a_video(self):
+        """真机上出过的错：视频刚响、还没开始录的那一两秒，里面的话被当成他说的。跨过去的长话照样分得清是谁。"""
+        e, now = ready(), 100.0
+        with mock.patch.object(loopback.time, "monotonic", lambda: now):
+            e.src = SimpleNamespace(blind=(97.0, 0.0))
+            self.assertTrue(e.only_playback(2 * SR, 0))              # 还没录到
+            self.assertFalse(e.only_playback(4 * SR, 0))             # 视频响之前就开口了：是人
+            e.src.blind = (97.0, 98.2)
+            self.assertTrue(e.only_playback(int(2.5 * SR), int(1.4 * SR)))      # 录到以后只剩一点点，对照不出来
+            with mock.patch.object(e.cleaner, "compare", return_value=(0.2, 0.2)) as f:
+                self.assertFalse(e.only_playback(int(2.5 * SR), 0))      # 后面对得出来、不是视频：是人
+                self.assertLess(f.call_args.args[1] - f.call_args.args[0], 1.8 * SR / loopback.B)
+            with mock.patch.object(e.cleaner, "compare", return_value=(0.9, 0.9)):
+                self.assertTrue(e.only_playback(int(2.5 * SR), 0))
+            e.src = SimpleNamespace(blind=(0.0, 0.0))
+            self.assertFalse(e.only_playback(2 * SR, 0))
+
     def test_someone_talks_while_the_computer_plays_into_headphones(self):
         """戴着耳机：电脑在放，麦克风里没有。人说的话一句都不能丢。"""
         me, e, got = voice(7, 12), ready(), []

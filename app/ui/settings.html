@@ -337,7 +337,11 @@
             <button type="button" data-v="30">30 分钟</button>
             <button type="button" data-v="60">1 小时</button>
           </div>
-          <div class="hint">随时说“别听了”也会马上关。关了就听不见你说话，要用时点一下圆环，或者按 Ctrl+Alt+空格；Mac 上圆环会收起来，点菜单栏的话筒，或者按 ⌃⌥空格。想整个退出，说“把你自己关掉”。</div>
+          <div class="hint">随时说“别听了”也会马上关。关了就听不见你说话，要用时点一下圆环，或者按 Ctrl+Alt+空格（Mac 上是 ⌃⌥空格）。想整个退出，说“把你自己关掉”。</div>
+        </div>
+        <div class="field" id="pHideRow">
+          <label class="switch"><input id="pHide" type="checkbox"><span class="tr"></span><span>关掉收音时把圆环藏起来</span></label>
+          <div class="hint">不开的话，圆环一直在桌面上，收音关了就变灰。藏起来以后，<span id="pHideHow">按 Ctrl+Alt+空格，或者点任务栏右下角的图标</span>，它就回来。</div>
         </div>
         <div class="field">
           <span class="lbl">你和它说话时，别的声音</span>
@@ -355,7 +359,7 @@
         </div>
         <div class="field">
           <label class="switch"><input id="pIgnore" type="checkbox"><span class="tr"></span><span>电脑放的声音，不当成有人说话</span></label>
-          <div class="hint">放视频时，拿电脑正在放的声音对照一下，视频里的话就不会被当成你说的。这些声音不存、不上传。</div>
+          <div class="hint">放视频时，拿电脑正在放的声音对照一下，视频里的话就不会被当成你说的。让它做听力题、盯会议这种要边听边办的活，它也只听那一个窗口放的声音，办完就不听。这些声音不存、不上传。</div>
           <div class="hint hidden" id="pIgnoreMac"></div>
         </div>
         <div class="field">
@@ -393,7 +397,7 @@
       <!-- ================= 模型与 API ================= -->
       <section class="card" id="secChat">
         <h2><span class="dot"></span>模型</h2>
-        <div class="desc">它靠这个想事情。选一家，贴上那家的密钥。型号<b>必须能看图</b>，不然看不见屏幕；不知道填哪个，<a href="/welcome">让它自己挑</a>。</div>
+        <div class="desc">它靠这个想事情。选一家，贴上那家的密钥。型号<b>必须是能看图的多模态模型</b>，存的时候会出一道看图题考它。语音模型、只会文字的都不行；听你说话、念给你听都在这台电脑里做，不用另外配。不知道填哪个，<a href="/welcome">让它自己挑</a>。</div>
         <div class="presets" id="presets"></div>
         <div class="field">
           <label for="cBase">接口地址（选了上面哪家会自动填）</label>
@@ -982,6 +986,7 @@ function render() {
   setUpdateMode(p.update_mode || "ask"); setDownloadFrom(p.download_from); setRest(p.rest_min);
   $("mLearn").checked = p.learn_me !== false;
   $("pIgnore").checked = p.ignore_playback !== false;
+  $("pHide").checked = p.hide_ring === true;
   drawMacSound();
   setHold(p.hold_s == null ? 3 : p.hold_s);
   $("pPath").textContent = data.config_path || "（仅内存，未落盘）";
@@ -1236,15 +1241,17 @@ $("wWipe").addEventListener("click", () => {
 });
 
 // 有改动才把保存条摆出来；自己会马上存的、只是试一试的不算
-const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secWho, #secUp, #secUse, #pRest, #aTry, #profName, .mp-search, #bBatch")) document.body.classList.add("dirty"); };
+const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secWho, #secUp, #secUse, #pRest, #pHideRow, #aTry, #profName, .mp-search, #bBatch")) document.body.classList.add("dirty"); };
 document.addEventListener("input", touched);
 document.addEventListener("click", (e) => { if (e.target.closest(".seg button, .preset, .model-chip, .mp-status button, #cKeyClear, #dKeyClear")) touched(e); });
 for (const id of ["pDuckMac", "pIgnoreMac"]) $(id).classList.toggle("hidden", !/Mac/.test(navigator.platform));
-// 这张卡说的是“改完马上生效”，这个开关也得是
-$("mLearn").addEventListener("change", async () => {
-  const on = $("mLearn").checked;
-  try { const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ preferences: { learn_me: on } }) }); if (j.error || j.ok === false) throw new Error(j.error || "未知错误"); toast("好了，马上生效 ✓", "ok"); }
-  catch (e) { $("mLearn").checked = !on; toast("没改成：" + e.message, "bad"); }
+if (/Mac/.test(navigator.platform)) $("pHideHow").textContent = "按 ⌃⌥空格，或者点菜单栏的话筒";
+else if (/Linux/.test(navigator.platform)) $("pHideHow").textContent = "再打开一次 CangjieVoice";      // Linux 上没有图标和快捷键
+// 这两个开关一拨就存，马上生效
+for (const [id, key] of [["mLearn", "learn_me"], ["pHide", "hide_ring"]]) $(id).addEventListener("change", async () => {
+  const on = $(id).checked;
+  try { const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ preferences: { [key]: on } }) }); if (j.error || j.ok === false) throw new Error(j.error || "未知错误"); toast("好了，马上生效 ✓", "ok"); }
+  catch (e) { $(id).checked = !on; toast("没改成：" + e.message, "bad"); }
 });
 
 // Mac 上打开这个开关时，系统会问一次能不能录系统声音：问之前先说明白，不答应也说清楚
@@ -1300,6 +1307,7 @@ async function save(btn) {
   }
   if (btn) btn.disabled = true;
   try {
+    if (!await examine()) return null;
     const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify(patch) });
     if (j.error || j.ok === false) { toast("没存上：" + (j.error || "未知错误"), "bad"); return null; }
     data = j; render();
@@ -1310,6 +1318,22 @@ async function save(btn) {
   } catch (e) {
     toast("保存失败：" + e.message, "bad"); return null;
   } finally { if (btn) btn.disabled = false; }
+}
+
+const needsEyes = (target) => target === "desktop" || brainMode === "direct";      // 要替你看屏幕办事的，型号得能看图
+const UNFIT = "此模型不可用，请更换多模态模型";
+
+// 换了接口、型号或密钥：存之前先出一道看图题。看不了图的不存；密钥不对、网不通的照存，把原因摆出来
+async function examine() {
+  for (const target of ["chat", "desktop"]) {
+    if (target === "chat" ? !needsEyes("chat") : $("dReuse").checked) continue;
+    const p = modelPrefix(target), sec = data.settings[target] || {}, v = (id) => $(p + id).value.trim();
+    if (!v("Base") || !v("Model") || $(p + "Wire").value === "custom_http") continue;
+    if (!v("Key") && v("Base") === (sec.base_url || "") && v("Model") === (sec.model || "") && data.settings.brain_mode === brainMode) continue;
+    toast("正在出一道看图题考考这个型号…");
+    if (await testConn(target) === "unfit") { $(p + "Result").scrollIntoView({ block: "center", behavior: "smooth" }); toast(UNFIT + "，没有保存", "bad"); return false; }
+  }
+  return true;
 }
 
 async function testConn(target) {
@@ -1329,10 +1353,12 @@ async function testConn(target) {
     }
   } catch (e) { out.className = "result bad"; out.textContent = e.message; return; }
   btn.disabled = true;
-  out.className = "result"; out.textContent = "测试中…";
+  body.look = needsEyes(target);
+  out.className = "result"; out.textContent = body.look ? "正在连，再出一道看图题考考它…" : "测试中…";
   try {
     const r = await api("/api/settings/test", { method: "POST", body: JSON.stringify(body) });
-    if (r.ok) { out.className = "result ok"; out.textContent = `✓ 连通，首响 ${Math.round(r.latency_ms)} ms · 模型回复：${r.reply || "（空）"}`; }
+    if (r.ok) { out.className = "result ok"; out.textContent = body.look && r.look_ms ? `✓ 能用：看得懂图，看一张 ${(r.look_ms / 1000).toFixed(1)} 秒` : `✓ 连通，首响 ${Math.round(r.latency_ms)} ms · 模型回复：${r.reply || "（空）"}`; }
+    else if (r.unfit) { out.className = "result bad"; out.textContent = "✗ " + r.error; return "unfit"; }
     else { out.className = "result bad"; out.textContent = `✗ ${r.error || "失败"}${r.latency_ms ? `（${Math.round(r.latency_ms)} ms）` : ""}`; }
   } catch (e) { out.className = "result bad"; out.textContent = "✗ " + e.message; }
   finally { btn.disabled = false; }

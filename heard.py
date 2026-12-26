@@ -93,6 +93,51 @@ def tokens(text: str, table: Mapping[str, str]) -> List[Tuple[str, int, int]]:
     return [(table.get(m.group(), m.group().lower()), m.start(), m.end()) for m in TOKEN.finditer(str(text or ""))]
 
 
+_SYLLABLES: Dict[int, FrozenSet[str]] = {}
+
+
+def spelt(word: str, table: Mapping[str, str]) -> List[str]:
+    """用拼音写的名字念出来是哪几个音：xiranya → xi ran ya。不是拼音（claude、python）返回空的。"""
+    w = str(word or "").lower()
+    if not 4 <= len(w) <= 24 or not w.isascii() or not w.isalpha():
+        return []
+    if len(table) not in _SYLLABLES:
+        _SYLLABLES.clear()
+        _SYLLABLES[len(table)] = frozenset(x for x in table.values() if x.isascii() and x.isalpha())
+    ok = _SYLLABLES[len(table)]
+    best: Dict[int, List[str]] = {0: []}
+    for i in range(1, len(w) + 1):
+        ways = [[*best[j], w[j:i]] for j in range(max(0, i - 6), i) if j in best and w[j:i] in ok]
+        if ways:
+            best[i] = min(ways, key=len)
+    got = best.get(len(w), [])
+    return got if len(got) >= 2 else []
+
+
+_DOT = re.compile(r"(?:\.(?:com|cn|org|net|io|ai|dev|app|edu|gov|co|me|tv|cc|gg|xyz|top))+$", re.I)
+
+
+def sounded(name: str, table: Mapping[str, str]) -> List[str]:
+    """这个名字念出来的一串音，拼音写的也算；后面的 .cn、.com 他多半不念。不是拼音写的返回空的。"""
+    return spelt(re.sub(r"^www\.", "", _DOT.sub("", str(name or "").strip()), flags=re.I), table)
+
+
+_PARTICLE = "呀啊吧呢啦哦嘛了哇哈"
+
+
+def loose(wrong: str, common: Callable[[str], bool]) -> bool:
+    """“西洋呀”：一个普通词带个语气词，平常说话也会这么说。只有整个就是要搜、要打开的那个东西时才换。"""
+    return len(wrong) >= 3 and wrong[-1] in _PARTICLE and common(wrong[:-1])
+
+
+def swap_object(text: str, words: Mapping[str, str], common: Callable[[str], bool]) -> str:
+    """“搜索一下西洋呀” → “搜索一下xiranya.cn”；“西洋呀，真好看”不动。"""
+    for wrong, right in words.items():
+        if wrong in text and loose(wrong, common):
+            text = re.sub(rf"((?:{_DO}|搜|查一?下|查|上|去)(?:一下)?\s*){re.escape(wrong)}(?=[\s。.!！~]*$)", lambda m: m[1] + right, text)
+    return text
+
+
 def _latin(t: str, raw: str) -> bool:
     return raw.isascii() and raw.isalpha()
 
@@ -181,7 +226,7 @@ def is_name(text: str) -> bool:
 
 
 def alike(a: str, b: str, table: Mapping[str, str]) -> float:
-    x, y = [t[0] for t in tokens(a, table)], [t[0] for t in tokens(b, table)]
+    x, y = (sounded(s, table) or [t[0] for t in tokens(s, table)] for s in (a, b))
     if not x or not y:
         return 0.0
     return 1.0 if pair(a, b, table) or pair(b, a, table) else SequenceMatcher(None, [fold(t) for t in x], [fold(t) for t in y], autojunk=False).ratio()
@@ -190,6 +235,8 @@ def alike(a: str, b: str, table: Mapping[str, str]) -> float:
 def align(spoken: str, typed: str, table: Mapping[str, str]) -> Tuple[str, str]:
     """先说了一遍、又打字写了一遍 → (听成的, 正确的)；说的不是一回事、或者没听错，返回空的。"""
     a, b = name_in(spoken), name_in(typed) or (typed.strip() if is_name(typed) else "")
+    if a and sounded(b, table) and (m := re.search(re.escape(a) + f"[{_PARTICLE}]", spoken)) and alike(m[0], b, table) > alike(a, b, table):
+        a = m[0]      # “搜索一下西洋呀”，他写的是 xiranya：那个“呀”不是语气词，是名字里的
     if not a or not b or plain(a) == plain(b) or alike(a, b, table) < 0.6:
         return "", ""
     da, db = (re.findall(r"\d+|第.", x) for x in (a, b))
@@ -273,7 +320,9 @@ def _shapes(words: Mapping[str, str], table: Mapping[str, str]) -> list:
     out: Dict[str, List[list]] = {}
     for k, v in words.items():
         for w in dict.fromkeys((v, k)):
-            t = tokens(w, table)
+            if w != v and loose(w, common_word):
+                continue      # 平常也会这么说的，见 swap_object
+            t = [(x, 0, 0) for x in sounded(w, table)] or tokens(w, table)
             if len(t) >= 3 and t not in out.setdefault(v, []):
                 out[v].append(t)
     while len(_kept) >= 4:      # 学到的一份、屏幕上的一份，屏幕会换

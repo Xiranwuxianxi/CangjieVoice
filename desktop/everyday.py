@@ -227,10 +227,12 @@ _NOT_GOODS = re.compile(r"天气|气温|新闻|是什么|什么是|什么意思|
 def web_search(text: str, front_site=None, web_front: bool = False) -> Optional[Tuple[str, str]]:
     """“在B站搜猫”“搜一下哈尼斯是什么”→ (网址, 在哪搜)。说的是本机文件、聊天记录之类的返回 None。
     没说在哪搜：前台网页自己能搜就在那儿搜，否则用搜索引擎；前台根本不是网页时也返回 None，让看屏幕的那一路判断。"""
-    from . import sites
+    from . import apps, sites
     s = re.sub(r"[。.!！?？~\s]+$", "", str(text or "").rsplit("当前用户要求：", 1)[-1].strip())
     m = _SITE_FIRST.fullmatch(s)
     m = m if m and (m["site"] in ("网上", "上网", "网") or sites.find(m["site"])) else _VIA.fullmatch(s) or _FIND.fullmatch(s)
+    if m is None and (v := re.fullmatch(r"(百度|谷歌|google|必应|bing)\s*([a-z0-9_.-]+)(?:/\S*)?", s, re.I)) and apps.is_domain(v[2]):      # “百度 xiranya.cn”
+        m = _VIA.fullmatch(f"{v[1]}一下{s[v.end(1):]}")
     if m is None:
         return None
     q = re.sub(r"(?:一下|吧|呗|好吗|可以吗|行吗)$", "", m.group("q").strip(" “”\"'「」")).strip()
@@ -247,6 +249,8 @@ def web_search(text: str, front_site=None, web_front: bool = False) -> Optional[
         if site is None or not site.search:
             return None
         return sites.search_url(q, site), site.names[0]
+    if apps.is_domain(q):      # “搜索 xiranya.cn”：搜的是一个网址，在B站里搜没有用，也不管前面是哪个窗口
+        return sites.search_url(q), "网上"
     if not web_front:
         return None
     if front_site is not None and front_site.search and front_site.names[0] not in ("ChatGPT", "chatgpt") \

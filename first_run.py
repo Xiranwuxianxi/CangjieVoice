@@ -540,7 +540,7 @@ FLOW = Flow()
 
 # ---------------------------------------------------------------- 接模型：选一家、贴密钥，型号自己挑
 
-_COLORS = {"红": (220, 30, 30), "绿": (30, 160, 60), "蓝": (30, 80, 220), "黄": (245, 210, 30)}
+_COLORS = {"红": (220, 30, 30), "绿": (30, 160, 60), "蓝": (30, 80, 220), "黄": (245, 210, 30), "紫": (140, 50, 180), "黑": (20, 20, 20)}
 _NOT_FOR_THIS = re.compile(r"embed|tts|asr|audio|speech|realtime|live|rerank|whisper|dall|imagen|image|video|wan|sora|moderation|ocr|coder|math|search|transcribe|instruct-\d|aqa|learnlm|gemma|translat|character", re.I)
 _LIKE = (r"vl.*flash|flash.*vl", r"gemini.*flash(?!.*lite)", r"gemini.*flash", r"gpt.*mini", r"haiku", r"omni.*flash|flash.*omni", r"vl.*(?:plus|turbo)", r"vl|vision", r"flash", r"mini|lite|turbo", r"plus|sonnet|gpt")
 
@@ -562,8 +562,9 @@ def _png(w: int, h: int, rows: bytes) -> str:
 
 
 def _picture() -> tuple:
-    left, right = random.sample(list(_COLORS), 2)
-    return _png(128, 64, (b"\0" + bytes(_COLORS[left]) * 64 + bytes(_COLORS[right]) * 64) * 64), left, right
+    """四个不同颜色的大色块排一排：看不了图的瞎猜，三百六十次才蒙对一次。返回 (图, 四种颜色从左到右)。"""
+    names = random.sample(list(_COLORS), 4)
+    return _png(256, 64, (b"\0" + b"".join(bytes(_COLORS[n]) * 64 for n in names)) * 64), "".join(names)
 
 
 def _targets() -> tuple:
@@ -639,15 +640,34 @@ def spare_for(cfg: Dict[str, Any], transport: Any = None, keep_s: float = 7 * 86
     return name
 
 
+BLIND = "看不了图"
+UNFIT = "此模型不可用，请更换多模态模型"
+
+
+def exam(cfg: Dict[str, Any], transport: Any = None) -> Dict[str, Any]:
+    """填好的型号出一道看图题。unfit：确实看不了图（只会文字的、语音的）；密钥不对、网不通、没这个型号的，照实说原因，不冤枉它。"""
+    why = ""
+    for _ in range(2):      # 偶尔会看走眼，给两次机会
+        ok, ms, why = sees(cfg, transport)
+        if ok:
+            return {"ok": True, "unfit": False, "ms": round(ms), "error": ""}
+        if why != BLIND:
+            break
+    unfit = why == BLIND
+    if not unfit and re.match(r"HTTP (?:400|415|422)\b", why) and not re.search(r"key|密钥|auth|thinking|balance|quota|余额|欠费", why, re.I):
+        unfit = True      # 收到图就报错：多半是不收图片的，或者只收声音的
+    return {"ok": False, "unfit": unfit, "ms": 0, "error": f"{UNFIT}（{'给它看图，它答不上来' if why == BLIND else '它不收图片'}；语音模型、只会文字的模型都不行）" if unfit else why}
+
+
 def sees(cfg: Dict[str, Any], transport: Any = None, timeout: float = 15.0) -> tuple:
-    """给它看两个色块，说对了颜色才算真能看图。返回 (能不能, 毫秒, 出错原因)。"""
-    pic, left, right = _picture()
-    ask = "图里左右两个色块分别是什么颜色？只回答两个字，先左后右，从红绿蓝黄里选。"
+    """给它看四个色块，颜色都说对才算真能看图。返回 (能不能, 毫秒, 出错原因)。"""
+    pic, right = _picture()
+    ask = f"图里从左到右四个色块分别是什么颜色？只回答四个字，从{''.join(_COLORS)}里选。"
     t0 = time.perf_counter()
     try:
         said = _show(cfg, pic, ask, transport, timeout)
-        got = re.findall(r"[红绿蓝黄]", said)
-        return got[:2] == [left, right], (time.perf_counter() - t0) * 1000, "" if got[:2] == [left, right] else "看不了图"
+        ok = "".join(re.findall(f"[{''.join(_COLORS)}]", said))[:4] == right
+        return ok, (time.perf_counter() - t0) * 1000, "" if ok else BLIND
     except Exception as e:  # noqa: BLE001
         return False, 0.0, settings_store.describe_error(e, (str(cfg.get("api_key") or ""),))
 

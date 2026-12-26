@@ -69,6 +69,7 @@ class ScreenWatch:
         self._small: Optional[np.ndarray] = None
         self.looks = self.changes = 0
         self.busy_s = 0.0
+        self.calm: Callable[[], bool] = lambda: False      # 有东西正盯着（follow.Gaze）：两边抢着截屏会互相拖慢，这边看慢一半
 
     def start(self) -> "ScreenWatch":
         self._thread = threading.Thread(target=self._loop, name="screen-watch", daemon=True)
@@ -94,7 +95,7 @@ class ScreenWatch:
                     return
             took, used = time.perf_counter() - t0, time.thread_time() - cpu
             self.busy_s += used
-            self._stop.wait(max(0.03, self.every_s - took, used / SHARE - took))
+            self._stop.wait(max(0.03, self.every_s * (2 if self.calm() else 1) - took, used / SHARE - took))
 
     def look(self, px: np.ndarray, at: float) -> bool:
         """记一张；返回画面变了没有。"""
@@ -169,6 +170,26 @@ class ScreenWatch:
             last = self._last
         views = [s.view for s in old[-1:]] + [s.view for s in gone[::step]]
         return views + ([shrink(last[1], self.side)] if last is not None else [])
+
+    def pace(self, every_s: float, n: int, side: int) -> None:
+        """长活里看多勤、留几张、小图多大：要把上次看完以后发生的事连着给模型看。"""
+        with self._lock:
+            self.every_s, self.side = every_s, side
+            if n > (self._shots.maxlen or 0):
+                self._shots = deque(self._shots, maxlen=n)
+
+    film_at: List[float] = []
+
+    def film(self, at: float, most: int = 6, until: float = float("inf")) -> List[np.ndarray]:
+        """at 之后（到 until 为止）画面一路怎么变的，挑几张，按时间排好；没变过就是空的。"""
+        with self._lock:
+            old, new = [s for s in self._shots if s.at <= at][-1:], [s for s in self._shots if at < s.at <= until]
+        if not new:
+            return []
+        shots = old + new
+        pick = sorted({round(i * (len(shots) - 1) / max(1, most - 1)) for i in range(most)}) if len(shots) > most else range(len(shots))
+        self.film_at = [shots[i].at for i in pick]      # 每一张是什么时候的：要盯的东西可能只在其中一张里看得见
+        return [shots[i].view for i in pick]
 
     def flashed(self, at: float, most: int = 2) -> List[np.ndarray]:
         """闪过又没了的那一块原图（一条提示、一个小气泡），从新到旧。"""

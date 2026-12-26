@@ -4,8 +4,8 @@
 
   click X Y [left|right|middle]   click #N      click（原地）；click / double 末尾可带目标上的字 "…"
   double X Y                      double #N     double（原地）
-  move X Y                        drag X1 Y1 X2 Y2
-  scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]
+  move X Y                        drag X1 Y1 X2 Y2 ["拖的那个" "拖到哪"]（后面再多写几个 X Y：按住一笔画过这些点；末尾写 curve 就画成圆滑的弯线）
+  scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]（也认 scroll #N down；末尾多写了那一块的名字不碍事）
   type "文本"                     type #N "文本"（先聚焦 #N 再输入）
   code "整份代码"                  code X Y "整份代码"（把代码框里的内容整份换掉，并读回来核对，见 desktop.codebox）
   press ctrl+f                    press #N（按下元素，等同 click #N）
@@ -73,6 +73,7 @@ def _tool_line(name: str, params: Dict[str, str]) -> str:
         return " ".join(x for x in (verb, first("x1", "x"), first("y1", "y"), first("x2"), first("y2")) if x)
     return " ".join(x for x in (verb, eid or xy, "" if eid else p.get("button", "")) if x)
 MAX_SCROLL = 50
+MAX_STROKE = 60          # 一笔最多几个点
 
 # 千问一类的模型会写成另一种工具调用：<tool_call> <function=open> <parameter=url> … </parameter> </function> </tool_call>，或者里面放一段 JSON
 _CALL_OPEN = re.compile(r"<\s*(?:tool_call|function\s*=)", re.I)
@@ -174,6 +175,7 @@ class LineParser:
         self.width, self.height = width, height
         self.space = "px" if space == "pixel" else space  # 兼容旧代码对 .space == "px" 的判断
         self.mapper = CoordMapper(space, max(1, width), max(1, height), image_size)
+        self.seen = image_size        # 发给模型的那张图有多大；没发图、不知道是 None
         self.elements = elements if elements is not None else ElementTable()
         self.source = source
         self._buf = ""
@@ -266,8 +268,20 @@ class LineParser:
 
     def _pt(self, x: float, y: float) -> Tuple[int, int]:
         """模型坐标 → 屏幕像素（五种坐标系见 protocol.CoordMapper）。"""
+        if (at := self._as_pixels(x, y)) is not None:
+            return at
         self._in_range((x, y))
         return self.mapper.to_px(x, y)
+
+    def _as_pixels(self, x: float, y: float) -> Optional[Tuple[int, int]]:
+        """该写 0–1000 的写成了屏幕像素：大得连发给它的那张图都装不下、又在屏幕里面，只可能是屏幕像素，照着换。
+        图里也有这个位置的说不准是哪一种，不猜。"""
+        m, seen = self.mapper, self.seen
+        if self.source != "model" or m.space != "norm1000" or max(x, y) <= 1020 or min(x, y) < 0 or x >= m.width or y >= m.height or seen is None:
+            return None
+        if tuple(seen) == (m.width, m.height) or x >= seen[0] or y >= seen[1]:
+            return int(round(x)), int(round(y))
+        return None
 
     def _in_range(self, nums) -> None:
         """明显出界的坐标是写错了（多半用错了坐标系）：拉回屏幕边上只会点到别的窗口，所以不点。"""
@@ -292,6 +306,11 @@ class LineParser:
             m = re.search(r'\s*"((?:[^"\\]|\\.)*)"?\s*$', rest)
             if m and m.start() > 0:
                 label, rest = m.group(1).strip(), rest[:m.start()].strip()
+        onto = ""
+        if verb == "drag":      # 末尾可带拖的是哪个、拖到哪个上：drag 200 300 700 600 "滑雪.jpg" "2月"
+            names = re.findall(r'"((?:[^"\\]|\\.)*)"', rest)
+            rest = re.sub(r'\s*"(?:[^"\\]|\\.)*"?|\s*(?:→|->)\s*', " ", rest).strip()
+            label, onto = [*(n.strip() for n in names[:2]), "", ""][:2]
         toks = re.sub(r"(?<=\d)\s*[,，]\s*(?=-?\d)", " ", rest).split() if verb in ("click", "double", "move", "drag") else rest.split()      # “382,109” 也认
         held: Tuple[str, ...] = ()
         if verb == "click" and len(toks) > 1 and toks[-1].lower() in ("ctrl", "shift", "cmd"):
@@ -327,13 +346,22 @@ class LineParser:
             return mk(verb=verb, x=x, y=y, button=button, label=label, keys=held)
 
         if verb == "drag":
-            a = _nums(toks, 4, line)
-            x, y = self._pt(a[0], a[1])
-            x2, y2 = self._pt(a[2], a[3])
-            return mk(verb="drag", x=x, y=y, x2=x2, y2=y2)
+            bent = toks.pop().lower() if len(toks) > 4 and toks[-1].lower() == "curve" else None
+            n = len(toks) if 4 < len(toks) <= 2 * MAX_STROKE and len(toks) % 2 == 0 else 4
+            a = _nums(toks, n, line)
+            pts = tuple(self._pt(a[i], a[i + 1]) for i in range(0, n, 2))
+            return mk(verb="drag", x=pts[0][0], y=pts[0][1], x2=pts[-1][0], y2=pts[-1][1], path=pts if n > 4 else (), direction=bent, label=label, text=onto or None)
 
+        if verb in ("scroll", "press", "wait", "focus") and '"' in rest and (names := re.findall(r'"([^"]*)"?', rest)):      # 顺手把那一块、那个键的名字也写上了：不碍事，记下来
+            bare = re.sub(r'\s*"[^"]*"?\s*', " ", rest).strip()
+            if bare:
+                rest, label, toks = bare, names[-1].strip()[:40], bare.split()
         if verb == "scroll":
-            pt = None
+            pt, eid = None, None
+            toks = re.sub(r"(?<=\d)\s*[,，]\s*(?=-?\d)", " ", re.sub(r"(?<=\d)\s*(?:格|下|次|times?|lines?)$", "", rest)).split()
+            if toks and _elem_ref(toks[0]) is not None:
+                eid = _elem_ref(toks[0])
+                pt, toks = self._element_center(eid, line), toks[1:]
             if len(toks) >= 3 and re.fullmatch(_NUM, toks[0]) and re.fullmatch(_NUM, toks[1]):
                 pt = self._pt(float(toks[0]), float(toks[1]))
                 toks = toks[2:]
@@ -347,8 +375,8 @@ class LineParser:
             elif len(toks) > 2:
                 raise DSLError(f"多余参数：{line!r}")
             amount = max(1, min(MAX_SCROLL, amount))
-            return mk(verb="scroll", x=pt[0] if pt else None, y=pt[1] if pt else None,
-                      direction=toks[0].lower(), amount=amount)
+            return mk(verb="scroll", x=pt[0] if pt else None, y=pt[1] if pt else None, element_id=eid,
+                      direction=toks[0].lower(), amount=amount, label=label)
 
         if verb == "type":
             eid = None
@@ -442,6 +470,24 @@ class LineParser:
 
         if verb == "talk":      # 后面写的话不念，只用来看它是不是光说打算、没动手
             return mk(verb=verb, text=_unquote(rest) if rest.startswith('"') else rest)
+        if verb == "watch":      # 接下来画面要传多密：fast 连着传，slow 隔一会儿传几张，off 只看截图
+            how = rest.strip('" ').lower()
+            if how not in ("fast", "slow", "off"):
+                raise DSLError(f"watch 后面要写 fast、slow 或 off：{line!r}")
+            return mk(verb="watch", text=how)
+        if verb == "follow":      # 盯住这个东西，它怎么动都在本机跟着（follow.py）；不算动手
+            if rest.strip('" ').lower() == "off":
+                return mk(verb="watch", text="follow off")
+            m = re.match(rf'(?:#(\d+)|({_NUM})[\s,，]+({_NUM}))\s*(?:"([^"]*)")?\s*(?:图\s*(\d+))?', rest)
+            if not m:
+                raise DSLError(f'follow 需要位置：follow X Y "是什么"：{line!r}')
+            x, y = self._element_center(int(m.group(1)), line) if m.group(1) else self._pt(float(m.group(2)), float(m.group(3)))
+            return mk(verb="watch", text="follow" + (f" {m.group(5)}" if m.group(5) else ""), x=x, y=y, label=(m.group(4) or "").strip()[:20])
+        if verb == "listen":      # 听不听窗口里说什么：跟 watch 一样只改怎么看怎么听，不算动手
+            how = rest.strip('" ').lower() or "on"
+            if how not in ("on", "off"):
+                raise DSLError(f"listen 后面要写 on 或 off：{line!r}")
+            return mk(verb="watch", text=f"listen {how}")
         if verb == "look":
             return mk(verb=verb)
 

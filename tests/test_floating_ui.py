@@ -51,6 +51,26 @@ class FloatingUiHooksTest(unittest.TestCase):
         for cls in ("rz rz-n", "rz rz-s", "rz rz-e", "rz rz-w", "rz rz-nw", "rz rz-ne", "rz rz-sw", "rz rz-se"):
             self.assertIn(cls, self.html)
 
+    @unittest.skipUnless(shutil.which("node"), "没有 node")
+    def test_words_hold_still_while_it_works(self):
+        """一秒做好几步的时候，大字至少停一会儿才换，中间的跳过；做完那句话马上出来。"""
+        js = extract_script(self.html)
+        part = js[js.index("const CALM"):js.index("function caption(")]
+        code = """let now = 0, jobs = [], shown = []; const performance = { now: () => now }, setTimeout = (f, ms) => jobs.push([now + ms, f]);
+const el = { dataset: { kind: "wait" }, textContent: "正在做…" }, $ = () => el;
+function caption(kind, text) { capNext = null; capAt = now; el.dataset.kind = kind; if (el.textContent !== text) shown.push(text); el.textContent = text; }
+""" + part + """
+for (let i = 0; i < 60; i++) { now = i * 100; jobs = jobs.filter(([t, f]) => t > now || (f(), false)); if (i % 3 === 0) calmly("plan", "第" + i); }
+const busy = shown.length; calmly("plan", "还没换上的"); caption("agent", "做好了"); now += 5000; jobs.forEach(([, f]) => f());
+console.log(JSON.stringify([busy, el.textContent]));"""
+        out = subprocess.run(["node", "-"], input=code, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        busy, last = json.loads(out.stdout)
+        self.assertLessEqual(busy, 4)      # 六秒里报了二十步
+        self.assertGreaterEqual(busy, 3)
+        self.assertEqual(last, "做好了")
+        self.assertIn('case "plan": calmly(', js)
+
     def test_rests_as_a_bare_orb(self):
         self.assertIn('<div class="card rest" id="card"', self.html)      # 一打开就只有光球
         rule = re.search(r"\.card\.rest \.mid,[^{]*\{ display: none; \}", self.html)
@@ -73,7 +93,7 @@ class FloatingUiHooksTest(unittest.TestCase):
         """Windows 也有图标、快捷键；设置和更新是自己的窗口；× 只是收起来。两个系统用同一份 shell.rs。"""
         script, src = extract_script(self.html), ROOT / "app" / "src-tauri" / "src"
         self.assertIn("const TRAY = /Mac|Win/.test(navigator.platform)", script)
-        for s in ("if (TRAY) sync(s);", 'if (TRAY) window.__TAURI__.event.listen("tray"', 'case "update": if (TRAY)', 'if (TRAY) shell("open_page", { name: "settings" })',
+        for s in ('if (TRAY) shell("tray_state"', 'if (window.__TAURI__) window.__TAURI__.event.listen("tray"', 'case "update": if (TRAY)', 'if (TRAY) shell("open_page", { name: "settings" })',
                   "return TRAY ? collapse() : quit();", "收起（退出在任务栏右下角的图标里）"):
             self.assertIn(s, script)
         main, shell = (src / "main.rs").read_text("utf-8"), (src / "shell.rs").read_text("utf-8")

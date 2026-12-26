@@ -6,6 +6,7 @@ import re
 from .protocol import ActionCommand
 
 LOOK = "看屏幕"
+THINK = "想一想"
 _WINDOW = {"go": "切到", "close": "关掉", "minimize": "收起", "maximize": "放大", "restore": "恢复", "left": "靠左放", "right": "靠右放"}
 _WAY = {"up": "往上翻", "down": "往下翻", "left": "往左翻", "right": "往右翻"}
 

@@ -222,6 +222,8 @@ People talking in a video must not be taken for you, and you must still be under
 
 Windows uses the system's own WASAPI loopback. Linux uses the monitor of the default output (needs `parec` or `pw-record`). macOS 14.2 and later use a Core Audio process tap (`macloop.py`); it is off until the user turns it on in settings. ScreenCaptureKit is not used: other developers report that while it runs, macOS treats the screen as shared and may hide notifications.
 
+When a long job needs to hear one window (`ear.py`, rule 59 in [Behavior](BEHAVIOR.md)), a separate capture takes only the sound of that app and the processes it started: process loopback on Windows 10 2004 and later, a process tap holding only those processes on macOS, `parec --monitor-stream` on Linux. The same local models cut and recognize it; the assistant's brain collects the text every 0.4 seconds and puts it inside an UNTRUSTED fence, never on the path the user's own words take.
+
 On a Mac:
 
 - Only turning the switch on lets the system ask, once, whether system audio may be recorded. A refusal gives no error, only silence, so the answer is read from the system (`TCCAccessPreflight`, which is not a public interface; if it ever disappears, the feature is simply absent).
@@ -264,7 +266,7 @@ Looking at a screenshot takes 2–4 s, and “往下滚” ("scroll down") does 
 | 2.5 | Office | “字号改成小四” ("change the font size to Small Four", a Chinese size name), “按总分从高到低排” ("sort by total score, high to low"), “标题居中” ("center the title") | No | No |
 | 3 | Tabs | “切到我的队伍那个标签” ("switch to the My Team tab") | Mostly reads elements | No |
 | 4 | Spoken commands | “往下滚” ("scroll down"), “打开计算器” ("open the calculator"), “在B站搜猫” ("search for cats on Bilibili"), “恢复标签页” ("restore the tab") | Mostly no | No |
-| 5 | Forms | “帮我填表：姓名张三” ("fill in the form for me: name Zhang San") | Reads elements | No |
+| 5 | Forms | “名字叫张三，邮箱是……” (name is Zhang San, e-mail is…), then “重写” (write it again), “不对，是李四” (no, it's Li Si) | Reads elements | No; one short text question only when it cannot tell which box is meant |
 | 6 | Vision planning | Everything else | Yes | Yes |
 
 **Why is media handled separately?** The play key is a toggle. If you press it without knowing the current state, something that is playing gets stopped. So the real playback state is read from the system first, and if it is already playing, nothing is done. This kind of operation is called idempotent: doing it once or ten times gives the same result.
@@ -652,6 +654,7 @@ Both layers rely on button text and shortcuts. A button that is only an icon is 
 - A Tauri shell plus a single-file web page, `app/ui/index.html`, with no framework and no external resources.
 - Status is updated through SSE (one-way push from the server) and reconnects automatically after a disconnect.
 - Normally the window is only as big as the ring and has no text. Hovering for 0.14 s expands the conversation, status and settings. It collapses about half a second after the mouse leaves, but not while you are typing. When it collapses, the ring stays in the same place on screen; near the right or bottom edge, it expands to the left or upward.
+- On all three systems the ring is always visible by default, also when listening is off. It hides only if the user chose “关掉收音时把圆环藏起来” (hide the ring when listening is off; `preferences.hide_ring`, sent to the page with `/state`). `tuck` in `index.html` decides when, and `appear` and `vanish` in the shell do it, without taking the keyboard focus. While hidden, it comes out by itself for a task, a reply or the shortcut, then hides again.
 - The shell asks the system whether the mouse is over the window. It does not rely on the page's `mouseleave`, because the page misses it when the mouse moves fast. Position and size are changed in a single `SetWindowPos` call; doing it in two makes the window jump.
 - The orb is drawn with canvas 2D (`startC`, `LOOK`): the letter C on white with three sound bars inside, the same shape as the app icon. While listening, the bars follow your voice. While thinking, the C spins and the bars shrink to three dots. While speaking, the opening moves like a mouth. When something is done, the C closes into a full circle with a check mark. When muted, it turns gray with a crossed-out microphone in the middle. Transitions between states are smooth. To save power, it draws about twenty times a second when quiet and checks every 0.4 s when muted. When the size changes, it is redrawn at the actual pixels, with a thicker ring at small sizes. For how it was chosen, see [Icon history](icon-history/README.md).
 - When expanded, the right side shows what you said, its answer, and the last three steps. The brain reports the steps: each time a step is done (`desktop/steps.py` writes it as a few words, such as “点「弹幕」”, "click Live Comments", or “打字”, "type", without the text being typed), it is sent out as an SSE event through `step` on `/control`. Elapsed time is counted from the moment you finish speaking. Progress is reported on a separate thread and connection, so if it is slow or drops, the work is not affected.
@@ -754,6 +757,8 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `asr_homophone.py` | Homophone correction |
 | `asr_context.py` | Guessing from context: picks rare words out of the recent conversation, and uses one when a character was unclear and sounds the same |
 | `aec.py` | Echo cancellation wrapper |
+| `ear.py`, `desktop/ears.py` | During a long job, hears only the window being operated: the first captures and recognizes in the voice service, the second collects the text in the brain |
+| `desktop/ponder.py` | Stops to think when it should: gives the pictures from before and after, the steps taken and the user's words to the cloud model with thinking on, and gets back what to do next |
 | `loopback.py`, `macloop.py` | Compares the microphone with what the computer is playing, so a video is not taken for a person; `macloop.py` captures it on a Mac |
 | `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |

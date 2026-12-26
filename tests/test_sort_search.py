@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from desktop import everyday, page, sites, spot  # noqa: E402
+from desktop import apps, everyday, instant, page, sites, spot  # noqa: E402
 from tests.test_page import H, TITLES, W, Screen, frame, line, runner, shop  # noqa: E402
 
 PRICES = [32.9, 12.9, 45, 18.8, 9.9, 24.9, 21.9, 30.9]
@@ -122,6 +122,16 @@ class SearchHereTests(unittest.TestCase):
         self.assertTrue(everyday.web_search("帮我搜一下牙膏", here, True)[0].startswith("https://s.taobao.com/search"))
         for q in ("帮我搜一下明天天气", "搜一下量子计算是什么意思"):
             self.assertTrue(everyday.web_search(q, here, True)[0].startswith("https://www.bing.com"), q)
+        for q in ("搜索xiranya.cn", "搜索 xiranya.cn", "百度xiranya.cn", "帮我搜一下github.com/a"):      # 网址不在淘宝里搜，“搜索”两个字也不会混进网址
+            for front in ((here, True), (None, False)):
+                self.assertRegex(everyday.web_search(q, *front)[0], r"^https://www\.(?:bing|baidu)\.com/\S+=(?:xiranya\.cn|github\.com%2Fa)$", q)
+        go = lambda t, p="CangjieVoice": (m := instant.InstantRouter().route(t, process_name=p)) and m.dsl[0]  # noqa: E731
+        for q in ("搜索xiranya", "打开搜索xiranya"):      # 正在我自己的输入框里打字，也照样去搜
+            self.assertEqual(go(q), 'open "https://www.bing.com/search?q=xiranya"', q)
+        self.assertIsNone(go("搜索xiranya", "Finder"))
+        for q in ("访问xiranya.cn", "打开xiranya.cn", "去 xiranya.cn"):
+            self.assertEqual(go(q), 'open "https://xiranya.cn"', q)
+        self.assertFalse(apps.is_domain("搜索xiranya.cn"))
         self.assertTrue(everyday.web_search("在淘宝搜天气瓶", here, True)[0].startswith("https://s.taobao.com"))
 
 

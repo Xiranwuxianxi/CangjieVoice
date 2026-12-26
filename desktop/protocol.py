@@ -276,6 +276,8 @@ class UIElement:
     enabled: bool = True
     multiline: bool = False
     value: str = ""
+    group: str = ""           # 单选、勾选属于哪一问（“性别”）；输入框不用填
+    hint: str = ""           # 框里的灰字（“年-月-日”“请输入真实姓名”）：名字换成了旁边的字，它还在这儿
     where: str = ""           # 不在最前面的窗口里时写它在哪（“任务栏”或窗口标题）
 
     @property
@@ -345,7 +347,7 @@ SCENE_VERBS = frozenset({"go", "minimize", "maximize", "restore", "left", "right
 # 摆窗口的更多花样：只有快通道会用（window_words），不教给模型
 PLACE_VERBS = frozenset({"center", "topleft", "topright", "bottomleft", "bottomright", "top", "bottom", "bigger", "smaller", "screen", "fullscreen", "unfull", "quit"})
 WRITE_VERBS = WRITE_VERBS | PLACE_VERBS
-ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think", "talk", "find", "look"}  # talk：这句不用动手，交给语音大脑好好聊；find：在硬盘里找，只读
+ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think", "talk", "find", "look", "watch"}  # talk：这句不用动手，交给语音大脑好好聊；find：在硬盘里找，只读
 
 
 @dataclass
@@ -355,6 +357,7 @@ class ActionCommand:
     y: Optional[int] = None
     x2: Optional[int] = None
     y2: Optional[int] = None
+    path: Tuple[Tuple[int, int], ...] = ()      # drag 一笔画过的所有点（折线、弯线）；只有起点终点时是空的
     text: Optional[str] = None
     keys: Tuple[str, ...] = ()       # press 的按键；click 时是按住不放的键（ctrl / shift 多选）
     direction: Optional[str] = None  # scroll: up/down/left/right
@@ -389,7 +392,7 @@ class ActionCommand:
             suffix += "".join(f" {k}" for k in self.keys) if v == "click" else ""
             return f"{v} {self.x} {self.y}{suffix}"
         if v == "drag":
-            return f"drag {self.x} {self.y} {self.x2} {self.y2}"
+            return "drag " + " ".join(f"{x} {y}" for x, y in self.path or ((self.x, self.y), (self.x2, self.y2))) + (" curve" if self.direction == "curve" else "")
         if v == "scroll":
             at = f"{self.x} {self.y} " if self.has_point else ""
             return f"scroll {at}{self.direction} {self.amount}"

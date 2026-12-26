@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from typing import List, Optional, Tuple
 
 WAIT_S = 2.5         # 最多等模型这么久
@@ -79,6 +80,24 @@ class Asides:
 
 def prompt(doing: str, did: str, said: str) -> str:
     return f"手上：{doing[:120]}\n已经做了：{did[:120] or '刚开始'}\n他说：{said[:80]}"
+
+
+_STOPS = re.compile(r"停|别(?:再)?(?:弄|做|搞|点|玩|考|动|管|继续)|不(?:用|要|必|想)?.{0,3}(?:弄|做|搞|玩|考|要|管)了|不用了|算了|够了|行了|好了|取消|到此为止|打住|罢了|\b(?:stop|cancel|enough|quit)\b", re.I)
+
+
+def says_stop(said: str) -> bool:
+    """长活里模型说这句是喊停，也得话里真有停的意思：旁边飘来一句“睡觉吧”“老说老师说”，不能就把活扔了。"""
+    return bool(_STOPS.search(said or ""))
+
+
+def echoed(said: str, lines: List[str]) -> bool:
+    """这句是不是正听着的那个窗口里自己放出来的（会议里的人、页面上的旁白，从麦克风又进来一遍）。"""
+    bare = lambda x: re.sub(r"[\W_]+", "", str(x or "")).lower()      # noqa: E731
+    s, heard = bare(said), bare("".join(lines))
+    if len(s) < 3 or not heard:
+        return False
+    same = sum(b.size for b in SequenceMatcher(None, heard, s, autojunk=False).get_matching_blocks() if b.size > 1 or len(s) < 5)
+    return same >= 0.7 * len(s)
 
 
 def read(answer: str) -> Optional[str]:

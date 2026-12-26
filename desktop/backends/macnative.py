@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import threading
@@ -17,7 +18,7 @@ import Quartz
 from AppKit import NSRunningApplication, NSScreen, NSWorkspace  # noqa: F401
 from Foundation import NSData, NSMutableData
 
-from .. import codebox
+from .. import codebox, labels
 
 # 这些名字第一次用到时才去系统里取，好几个线程同时取会出错（截屏、压图、读控件是同时做的）：先挨个取好
 for _name in ("CGColorSpaceCreateDeviceGray", "CGColorSpaceCreateDeviceRGB", "CGDataProviderCreateWithCFData", "CGImageCreate", "CGImageDestinationAddImage",
@@ -93,6 +94,8 @@ class Node:
     multiline: bool = False
     popup: bool = False
     value: str = ""
+    el: object = field(default=None, repr=False, compare=False)      # 能填、能勾的留着它本身，写完直接问它里面是什么
+    hint: str = ""      # 框里的灰字
 
 
 _AWAKE: Dict[int, bool] = {}
@@ -126,6 +129,26 @@ def app_name(pid: int, shown: str = "") -> str:
     return got or shown
 
 
+_WIN_NUM: list = []
+
+
+def window_number(el) -> int:
+    """这个窗口在系统里的编号（截它、往它里面送点击都要用）。没有公开的接口能从控件问到；问不到是 0，由调用方按位置对。"""
+    if not _WIN_NUM:
+        import objc
+        try:
+            f = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")._AXUIElementGetWindow
+            f.restype, f.argtypes = ctypes.c_int32, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            _WIN_NUM.append(lambda e: (f, objc.pyobjc_id(e)))
+        except (OSError, AttributeError):
+            _WIN_NUM.append(None)
+    if _WIN_NUM[0] is None:
+        return 0
+    f, at = _WIN_NUM[0](el)
+    n = ctypes.c_uint32(0)
+    return int(n.value) if f(at, ctypes.byref(n)) == 0 else 0
+
+
 def is_self(name: str, pid: int = 0) -> bool:
     return pid == os.getpid() or any(n in (name or "").lower() for n in SELF_NAMES)
 
@@ -153,6 +176,23 @@ def onscreen_windows() -> List[dict]:
         out.append({"pid": pid, "app": name, "title": str(w.get("kCGWindowName") or ""), "num": int(w.get("kCGWindowNumber", 0)),
                     "box": (float(b["X"]), float(b["Y"]), float(b["Width"]), float(b["Height"]))})
     return out
+
+
+_SCREEN_OWNERS = ("Window Server", "WindowManager", "Dock", "程序坞", "Control Center", "控制中心", "Notification Center", "通知中心", "Spotlight", "聚焦")
+
+
+def under(x: float, y: float, pid: int = 0) -> Optional[dict]:
+    """这个点上最上面的窗口，菜单、下拉单这些浮着的也算。给了 pid 就只在那个软件里找，压在上面的别人不管。自己的窗口不算。"""
+    for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID) or []:
+        b, own = w.get("kCGWindowBounds") or {}, int(w.get("kCGWindowOwnerPID", 0))
+        if float(w.get("kCGWindowAlpha", 1)) < 0.05 or not (b.get("X", 0) <= x < b.get("X", 0) + b.get("Width", 0) and b.get("Y", 0) <= y < b.get("Y", 0) + b.get("Height", 0)):
+            continue
+        shown = str(w.get("kCGWindowOwnerName") or "")
+        if (own != pid if pid else is_self(app_name(own, shown), own) or shown in _SCREEN_OWNERS and b.get("Width", 0) > 1000):
+            continue
+        return {"pid": own, "num": int(w.get("kCGWindowNumber", 0)), "layer": int(w.get("kCGWindowLayer", 0)), "app": app_name(own, shown),
+                "box": (float(b["X"]), float(b["Y"]), float(b["Width"]), float(b["Height"]))}
+    return None
 
 
 def front_app() -> Tuple[int, str]:
@@ -185,8 +225,15 @@ def window_title(win) -> str:
     return f"{head} - {title}" if head else title
 
 
-def walk(root, screen: Tuple[float, float], budget: float = 0.35, limit: int = 160, popup: bool = False) -> List[Node]:
-    """一层一层往里看，收能点、能填的控件。到时间或够数就停；看不见的（屏幕外、被滚走的）不收。"""
+def _label_of(el) -> str:
+    """网页、软件自己连好的名字（<label for>、标题控件）。"""
+    t = attr(el, "AXTitleUIElement")
+    return "" if t is None else labels.clean(_text(attr(t, "AXValue")) or _text(attr(t, "AXTitle")) or _text(attr(t, "AXDescription")) or first_text(attr(t, "AXChildren"), time.perf_counter() + 0.02))
+
+
+def walk(root, screen: Tuple[float, float], budget: float = 0.35, limit: int = 160, popup: bool = False, texts: Optional[list] = None, frames: Optional[list] = None) -> List[Node]:
+    """一层一层往里看，收能点、能填的控件。到时间或够数就停；看不见的（屏幕外、被滚走的）不收。
+    texts、frames：路过的字、有名字的一圈（“性别”），连位置记下来，给没名字的框找名字用；本来就要看它们，不多问系统。"""
     end = time.perf_counter() + budget
     out: List[Node] = []
     queue = [(root, (0.0, 0.0, screen[0], screen[1]), popup, 0)]
@@ -211,14 +258,21 @@ def walk(root, screen: Tuple[float, float], budget: float = 0.35, limit: int = 1
                 inner = (x0, y0, x1, y1)
             pop = pop or role in ("AXSheet", "AXMenu") or sub in ("AXDialog", "AXSystemDialog")
             kind = "tab" if sub == "AXTabButton" else ROLES.get(role)
+            if role == "AXIncrementor" and s[0] >= 40 and s[0] > 1.5 * s[1]:      # 网页里填数字的框也叫这个；真的上下小箭头很窄
+                kind = "edit"
+            if texts is not None and role == "AXStaticText" and seen:
+                texts.append((_text(value) or _text(title) or _text(desc), (x0, y0, x1 - x0, y1 - y0)))
+            elif frames is not None and role in ("AXGroup", "AXRadioGroup") and seen and (_text(title) or _text(desc)):
+                frames.append((_text(title) or _text(desc), (x0, y0, x1 - x0, y1 - y0)))
             if kind and seen and kids is not None:
-                label = _text(title) or _text(desc) or _text(hint) or (_text(value)[:60] if kind in ("link", "menuitem", "combobox") else "")
+                box = kind in labels.FIELDS
+                label = _text(title) or _text(desc) or (_label_of(el) if box and time.perf_counter() < end else "") or _text(hint) or (_text(value)[:60] if kind in ("link", "menuitem", "combobox") else "")
                 if not label and kind in ("listitem", "link", "button", "menuitem"):
                     label = first_text(kids, end)
-                if label or kind in ("edit", "searchbox", "combobox", "checkbox"):
+                if label or box:
                     secure = role == "AXSecureTextField" or sub == "AXSecureTextField"
                     out.append(Node(kind, label[:120], (x0, y0, x1 - x0, y1 - y0), enabled is not False and enabled != 0, secure,
-                                    role == "AXTextArea", pop, "" if secure or kind not in ("edit", "searchbox", "combobox") else _text(value)[:200]))
+                                    role == "AXTextArea", pop, "" if secure or kind not in ("edit", "searchbox", "combobox") else _text(value)[:200], el if box else None, _text(hint)[:80] if box else ""))
         if depth < 40:
             use = rows if isinstance(rows, (list, tuple)) and len(rows) else kids      # 长表格只看露出来的那几行
             if hasattr(use, "__iter__") and not isinstance(use, str):
@@ -596,7 +650,26 @@ def finder_folders() -> List[dict]:
 
 # ---------------------------------------------------------------- 焦点里的字、粘贴
 
+def box_text(el, role: str) -> Tuple[bool, Optional[str]]:
+    """(这个框还在不在, 里面是什么)。勾着的是 "1"，没勾的是 "0"；密码框、半勾的说不上来，是 None。"""
+    AX.AXUIElementSetMessagingTimeout(el, 0.3)
+    err, v = AX.AXUIElementCopyMultipleAttributeValues(el, ["AXRole", "AXSubrole", "AXValue"], 0, None)
+    if err != 0 or v is None or not _text(v[0]):
+        return False, None
+    if "AXSecureTextField" in (_text(v[0]), _text(v[1])):
+        return True, None
+    v = v[2]
+    if role in labels.TICKS:
+        return True, {0: "0", 1: "1"}.get(int(v)) if isinstance(v, (int, float)) else None
+    return True, v if isinstance(v, str) else str(int(v) if v == int(v) else v) if isinstance(v, (int, float)) else None
+
+
+HELD = 0      # 认准的那个窗口是哪个进程的：问“光标在哪”时问它，不问他正在用的软件
+
+
 def focused():
+    if HELD:
+        return attr(AX.AXUIElementCreateApplication(HELD), "AXFocusedUIElement")
     err, el = AX.AXUIElementCopyAttributeValue(AX.AXUIElementCreateSystemWide(), "AXFocusedUIElement", None)
     return el if err == 0 else None
 

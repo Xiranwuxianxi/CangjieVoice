@@ -71,6 +71,30 @@ class MatchTests(unittest.TestCase):
         self.assertNotIn("小猫", hint)
 
 
+class SpeltTests(unittest.TestCase):
+    """真出过：说“搜索一下西然呀”听成“西洋呀”，他打字写了 xiranya.cn，却没跟听错的那个对上。"""
+    BOOK = {**T, **dict(zip("西洋然呀你好搜索一下", "xi yang ran ya ni hao sou suo yi xia".split()))}
+    COMMON = staticmethod(lambda w: w in ("西洋", "你好", "搜索", "一下"))
+
+    def test_pinyin_names(self):
+        self.assertEqual(heard.sounded("xiranya.cn", self.BOOK), ["xi", "ran", "ya"])
+        for w in ("claude", "python.org", "abc", "github"):
+            self.assertEqual(heard.sounded(w, self.BOOK), [], w)
+
+    def test_said_then_typed(self):
+        self.assertEqual(heard.align("帮我搜索一下西洋呀。", "搜索xiranya.cn", self.BOOK), ("西洋呀", "xiranya.cn"))
+        self.assertEqual(heard.align("帮我搜索一下你好。", "搜索xiranya.cn", self.BOOK), ("", ""))
+
+    def test_next_time_it_is_right(self):
+        svc = ServerTests.service(self)
+        with mock.patch.object(heard, "pinyin", lambda: self.BOOK), mock.patch.object(heard, "common_word", self.COMMON):
+            svc.control("learn", {"heard": "西洋呀", "word": "xiranya.cn"})
+            self.assertEqual(svc.known_names("帮我搜索一下西洋呀。"), "帮我搜索一下xiranya.cn。")
+            self.assertEqual(svc.known_names("搜索西然呀"), "搜索xiranya.cn")      # 换个听错法，读音对得上也认得
+            for plain in ("西洋呀，真好看", "这是西洋呀", "搜索西洋画"):      # 平常的话不动
+                self.assertEqual(svc.known_names(plain), plain)
+
+
 class ServerTests(unittest.TestCase):
     def service(self):
         svc = server.VoiceService.__new__(server.VoiceService)
@@ -217,6 +241,30 @@ class LearnTests(unittest.TestCase):
         self.now[0] += 30
         self.brain.settle_names()
         self.assertEqual(self.words, {"青茶山爱抚": "青茶山IF"})
+
+    def test_special_word_typed_once(self):
+        with mock.patch.object(phonetic, "_table", SpeltTests.BOOK):
+            self.brain.try_instant = lambda *a, **k: setattr(self.brain, "_instant_report", self.report("搜出来了。")) or "搜出来了。"
+            self.turn("帮我搜索一下西洋呀。")
+            self.turn("搜索xiranya.cn", typed=True)
+            self.assertEqual(self.words, {"西洋呀": "xiranya.cn"})
+            self.words.clear()
+            self.brain.words, self.brain._attempts = {}, []
+            self.turn("搜索xiranya", typed=True)      # 没先说过，光打了一次，也记住
+            self.assertEqual(self.words, {"xiranya": "xiranya"})
+            self.turn("搜索python教程", typed=True)
+            self.assertEqual(self.words, {"xiranya": "xiranya"})
+
+    def test_name_read_on_screen_is_kept(self):
+        """“我要看苍山老猫的视频”，屏幕上单独写着“苍山老猫 · 3天前”：用过就记住。标题里的半截、普通词不记。"""
+        for said, label, kept in (("我要看苍山老猫的视频", "苍山老猫 · 3天前", {"苍山老猫": "苍山老猫"}),
+                                  ("我要看冬雪季度的视频", "冬雪季度报表全记录", {})):
+            self.words, self.brain.words, self.brain._attempts = {}, {}, []
+            self.turn(said, self.report("在播了。", label))
+            self.assertEqual(self.words, {})
+            self.now[0] += 30
+            self.brain.settle_names()
+            self.assertEqual(self.words, kept)
 
     def test_forget(self):
         self.brain._learn_name(heard="青茶山爱抚", word="青茶山IF")

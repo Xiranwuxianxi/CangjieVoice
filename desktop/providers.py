@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tupl
 
 from . import model_adapter
 from . import prefs as _prefs
-from .deepseek import (CODE_RULE, CODE_TOKENS, KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
+from .deepseek import (CODE_RULE, CODE_TOKENS, HEARD, KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
                        frame_image, iter_sse, new_nonce, redact)
 from .protocol import COORD_SPACES, CoordMapper, ExecutionMode, Platform, image_dims, parse_coord_space
 
@@ -379,7 +379,7 @@ def build_system_prompt(spec: CustomModelSpec, mapper: CoordMapper,
     elif spec.action_protocol == "tool_call":
         body = TOOL_PROTOCOL
     else:
-        body = "每行输出一条 DSL，不要输出任何解释、Markdown 或代码围栏。\n" + DSL_COMMANDS
+        body = "每行一条 DSL，第一个字就写命令，不要解释、Markdown 或代码围栏。\n" + DSL_COMMANDS
     coords = "坐标系：" + mapper.describe()
     if spec.system_prompt:
         return spec.system_prompt.replace("{coords}", coords).replace("{commands}", body)
@@ -407,6 +407,8 @@ def build_context_text(req: PlanRequest, mapper: CoordMapper, nonce: str, vision
     parts.append(fence_untrusted("元素表", table, nonce))
     if req.history:
         parts.append(fence_untrusted("历史动作与结果", "\n".join(req.history[-max(1, max_history):]), nonce))
+    if req.heard:
+        parts.append(fence_untrusted(HEARD, req.heard, nonce))
     if req.code is not None:
         parts += [fence_untrusted("程序读出来的代码", req.code, nonce, marks=False)] * bool(req.code) + [CODE_RULE]
     parts.append("用户指令（可信，来自用户本人）：" + req.task.strip())
@@ -517,6 +519,9 @@ def action_to_dsl(a: Any, space: str = "norm1000") -> List[str]:
     if act == "drag":
         start = _point(a, space, arr_keys=("start_coordinate", "from", "start"))
         end = _point(a, space, "x2", "y2", ("end_coordinate", "to", "end", "coordinate"))
+        path = a.get("path") or a.get("points")
+        if isinstance(path, list) and len(path) > 2 and all(isinstance(p, (list, tuple)) and len(p) == 2 for p in path):
+            return ["drag " + " ".join(f"{p[0]} {p[1]}" for p in path)]
         if start and end and not start.startswith("#") and len(start.split()) == 2:
             return [f"drag {start} {end}"]
         return []

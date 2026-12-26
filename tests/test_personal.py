@@ -100,6 +100,10 @@ class LearnTests(unittest.TestCase):
         self.assertEqual(b.learned, [{"word": "药灵科技"}])      # 没打过的、普通的词都不记
         self.assertIn("用户（打字）：", b.sent[1]["messages"][-1]["content"])
 
+    def test_passing_things_are_not_facts(self):
+        got = converse.parse_learned('{"add": ["用户正在玩网页游戏「就这张！」", "用户正在使用 LeetCode。", "用户正在准备雅思考试", "用户在上海上班"]}')
+        self.assertEqual(got["add"], ["用户正在准备雅思考试", "用户在上海上班"])
+
     def test_spoken_words_teach_no_names(self):
         b = self.brain("好名字。", '{"names": ["要领科技"]}')
         b.turn("我的公司叫要领科技，你有什么建议")

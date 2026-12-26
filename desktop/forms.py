@@ -25,7 +25,7 @@ SUBMIT_ROLES = frozenset({"button", "menuitem", "link"})
 
 # 敏感输入框关键词：即使控件没标 ES_PASSWORD，也不允许自动静默填写
 _SENSITIVE_FIELD_RE = re.compile(
-    r"密码|口令|验证码|校验码|动态码|短信码|银行卡|卡号|cvv|cvc|pin|password|passwd|passcode|otp|secret|token|ssn",
+    r"密码|口令|验证码|校验码|动态码|短信码|银行卡|卡号|cvv|cvc|password|passwd|passcode|(?<![a-z])(?:pin|otp|secret|token|ssn)(?![a-z])",      # 短的要整个词：shipping 里也有 pin
     re.I,
 )
 
@@ -56,7 +56,7 @@ FIELD_SYNONYMS: Tuple[Tuple[str, ...], ...] = (
     ("备注", "留言", "说明", "简介", "描述", "内容", "正文", "消息", "note", "notes", "comment", "message", "description", "bio", "remark", "details"),
 )
 
-_SUBMIT_LABELS = ("提交", "发送", "保存", "确定", "确认", "下一步", "注册", "登录", "submit", "send", "save", "confirm", "next", "ok")
+_SUBMIT_LABELS = ("提交", "submit", "注册", "报名", "signup", "register", "createaccount", "发送", "send", "保存", "save", "确定", "确认", "confirm", "下一步", "next", "登录", "signin", "login", "ok")
 
 _FORM_TRIGGER_RE = re.compile(
     r"^(?:请|麻烦|帮我|给我|你)?\s*(?:填写表单|填表单|填一下表|填个表|填表|自动填表|填入表单|fill\s+(?:in\s+|out\s+)?(?:the\s+)?form)\s*[:：,\s]*(.*)$",
@@ -215,6 +215,22 @@ def _q(s: str) -> str:
     return json.dumps(s, ensure_ascii=False)
 
 
+def submit_button(elements) -> Optional[UIElement]:
+    """提交这张表的按钮。按钮排在链接前面，“提交”排在“下一步”“登录”前面：页头常有个“登录”链接。"""
+    best = None
+    for el in elements:
+        role, ek = (el.role or "").lower(), _norm(el.name)
+        if role not in SUBMIT_ROLES or not el.enabled or len(ek) > 24:
+            continue
+        for i, lbl in enumerate(_SUBMIT_LABELS):
+            if ek == lbl or (ek.startswith(lbl) if lbl.isascii() and len(lbl) > 2 else not lbl.isascii() and lbl in ek):      # “Cookies”里也有 ok
+                rank = (role != "button", i)
+                if best is None or rank < best[0]:
+                    best = (rank, el)
+                break
+    return best[1] if best else None
+
+
 def plan_form_fill(elements: ElementTable, fields: Dict[str, str], platform: Platform = None,
                    clear_first: bool = True, submit: bool = False) -> FormPlan:
     """把字段字典与当前无障碍控件表匹配，生成标准安全 DSL（不直接执行，由 DesktopRunner 过 SafetyGate）。"""
@@ -256,13 +272,8 @@ def plan_form_fill(elements: ElementTable, fields: Dict[str, str], platform: Pla
             plan.dsl.append("press backspace")
         plan.dsl.append(f"type {_q(val)}")
 
-    if submit and plan.matched:
-        for el in elements:
-            if (el.role or "").lower() in SUBMIT_ROLES:
-                ek = _norm(el.name)
-                if any(lbl in ek for lbl in _SUBMIT_LABELS):
-                    plan.submit_element_id = el.id
-                    plan.dsl.append(f"click #{el.id}")
-                    break
+    if submit and plan.matched and (el := submit_button(elements)) is not None:
+        plan.submit_element_id = el.id
+        plan.dsl.append(f"click #{el.id}")
 
     return plan

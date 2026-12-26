@@ -8,7 +8,8 @@ In December 2026 we took ideas from Skydive, Freefall and MiniSkydive and compar
 
 - Do it locally when that is possible, ask the vision model only when it isn't, and keep watching the screen in the background while a task runs. This combination did best in the tests below.
 - Sending every round to the model as video was just as reliable and took about the same total time, but the first action came 1.3 s later and it used 20% more tokens. So a few frames are attached only when something on screen flashed by.
-- Listening still uses on-device recognition. Audio tokens hear more accurately, but they are slower, and the vision model in use does not accept audio.
+- Your speech is recognized on your own computer, and replies are spoken by a voice made on your own computer. Neither goes online or uses tokens. You connect just one cloud model, which looks at the screen and does the work; it must be able to see images and does not need to hear or speak.
+- Sending the sound straight to a cloud model (audio tokens) was tried too. It hears more accurately but is slower, so it is not part of the app.
 - We tried asking the model once more at the end whether the goal had been reached. It helped once in 108 runs and made every task more than a second slower, so it was removed.
 
 ## Four approaches, the same tasks
@@ -49,18 +50,20 @@ The same twelve tasks: twice each with the code from before the update (c30e7fa)
 
 What did not get faster: a submenu takes 10–14 s (about 9 s before, but it failed); slow-loading pages still take 7–9 s; and when a page shifts, looking again costs a few extra seconds.
 
-## Listening: on-device recognition or audio tokens
+## Listening: why recognition stays on your computer
 
-70 sentences in natural synthetic voices, plus the same set with other people talking. Audio tokens used qwen-audio-3.0-realtime-plus.
+**The app always recognizes your speech on your own computer.** "Audio tokens" below is the alternative it was compared with: sending the sound straight to a cloud model. That comparison borrowed qwen-audio-3.0-realtime-plus. It was used only in this test, **it is not part of the app, and you should not enter it in Settings**.
+
+70 sentences in natural synthetic voices, plus the same set with other people talking.
 
 | | Correct, quiet | Correct, others talking | End of speech to text (median) |
 |---|---|---|---|
-| On-device recognition | 64/70 | 57/70 | 0.11 s |
-| Audio tokens | 67/70 | 67/70 | 0.6–1.3 s, depending on the network |
+| **On-device recognition (what the app uses)** | 64/70 | 57/70 | 0.11 s |
+| Audio tokens (compared only, not used) | 67/70 | 67/70 | 0.6–1.3 s, depending on the network |
 
 We also tried both together: the local text first, then a short wait for the online result when it is noisy. With a realistic limit (about 0.8 s after you stop talking), only 10 of 70 answers arrived in time and correct sentences went from 57 to 58. Waiting a full 4 s only reached 64. Slowing every sentence down to get one more right is a bad trade, so it was not kept.
 
-When to look at this again: once there is a model that takes audio and screenshots together and is just as fast. Audio could then go straight into the model that does the work, with no extra step.
+When to look at this again: once a single model can both hear and see images and is as fast as the one in use now. It would still be one model, with the sound going straight to it. There is none today, so listening stays on the computer.
 
 ## Compared with the other three
 
@@ -77,7 +80,7 @@ Taken from their own pages on 24 December 2026. All of them are still changing, 
 | Knows who is speaking | Not stated | Not stated | Not stated | Say “记住我的声音，我是小王” (remember my voice, I am Xiao Wang) once to enrol, then choose whose orders count; does nothing if nobody enrols |
 | A video playing nearby | Not stated | Judges whether speech is meant for it; nothing stated about sound from the computer itself | Not stated | Compares with what the computer is playing to sort out speech from it, and now and then misses some; on a Mac this is off until you turn it on |
 | Actions that cannot be undone | Pauses a few seconds for you to look before sending, permanent deletion and the like; also real-time monitoring | Asks before sending, deleting, paying or entering a password | Verifies afterwards | Rules plus a model check, then a 3-second countdown you can stop; asks before paying or shutting down; you type passwords yourself |
-| You touch the mouse | You have priority and it pauses | Background mode leaves your mouse alone; in the mode that uses the real mouse, it stops when you move | Not stated | Uses the real mouse; gives way when you move, looks again, carries on |
+| You touch the mouse | You have priority and it pauses | Background mode leaves your mouse alone; in the mode that uses the real mouse, it stops when you move | Not stated | Uses its own pointer during a long job in one window, so you can work in another; a few things need the real mouse, and it waits until your hands are still. If you use its window, it gives way, looks again and carries on |
 
 A few more things ours does:
 
@@ -90,7 +93,7 @@ A few more things ours does:
 
 - **Public results.** Skydive and MiniSkydive have both been tested on public benchmarks. Freefall wrote its own tasks and publishes the raw runs. We have not run a public benchmark, so we cannot claim to match them.
 - **Skydive**: the model is their own, continuous video and sound go into the same one, and it can start before you finish talking. We have to join separate parts for hearing, seeing and thinking.
-- **Freefall**: Background mode works in another app without moving your pointer, so you can carry on with your own work. Used directly, our app moves your real mouse. Other agents can also use it through MCP, with the same safety checks. We have MCP too, but every step takes a detour, so we do not recommend it for controlling the computer.
+- **Freefall**: Background mode works in another app without moving your pointer, so you can carry on with your own work. Ours does the same during a long job in one window; short one-line requests are still done in the window in front of you. On Linux with Wayland it cannot do this yet and uses the real mouse. Other agents can also use it through MCP, with the same safety checks. We have MCP too, but every step takes a detour, so we do not recommend it for controlling the computer.
 - **Languages.** Freefall can be set to many languages. Ours is built for Chinese: it copes with English words inside Chinese sentences, but its interface and replies are in Chinese.
 
 ### Where we still fall short

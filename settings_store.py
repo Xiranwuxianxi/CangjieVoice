@@ -86,6 +86,7 @@ _PREFS_DEFAULT: Dict[str, Any] = {
     "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
     "cursor_preset": None, "cursor_theme": None, "update_mode": None, "download_from": None, "rest_min": None, "hold_s": None, "learn_me": None,
     "ignore_playback": None,   # 不把电脑放的声音当成有人说话（loopback.py）；没设过：Mac 上关着，别的系统开着
+    "hide_ring": None,         # 关掉收音时把圆环藏起来；没设过就一直露着
     "token_prices": None,      # {型号: [发出去, 收回来, 命中缓存的]}，每一百万 token 多少钱；他自己填的，没填就不算钱
 }
 
@@ -414,7 +415,7 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             out[k] = _as_float(v, "preferences.hold_s", 0, 10)
         elif k == "token_prices":
             out[k] = _token_prices(v)
-        elif k in ("learn_me", "ignore_playback"):
+        elif k in ("learn_me", "ignore_playback", "hide_ring"):
             if not isinstance(v, bool):
                 raise SettingsError(f"preferences.{k} 只能是 true / false")
             out[k] = v
