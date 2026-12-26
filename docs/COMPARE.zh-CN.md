@@ -106,12 +106,12 @@
 ### 怎么挑
 
 - 已经在用 ChatGPT Pro，想省事：先试 Skydive。
-- 用 Mac，想让它在后台干、自己接着用电脑，或者要说中文以外的话：看看 Freefall。
-- 平时说中文，用普通的 Windows 电脑或苹果芯片的 Mac，不想把录音传出去，模型想自己选：可以试试 CangjieVoice。
+- 要说中文以外的话：看看 Freefall。
+- 平时说中文，用普通的 Windows 电脑或苹果芯片的 Mac，不想把录音传出去，模型想自己选：可以试试 CangjieVoice。做长活时它有自己的鼠标，你可以在别的窗口接着用电脑；少数动作仍要借真鼠标，Linux 的 Wayland 桌面上还不行。
 
 借来的是想法，没有抄代码。来源：
 
-- Skydive：[发布页](https://openai.com/index/meet-skydive/)（12 月 18 日补了 Windows）、[帮助页](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)、[使用说明](https://learn.chatgpt.com/docs/features/skydive)、[价格](https://learn.chatgpt.com/docs/pricing)。Pro 用户在欧洲经济区、英国和瑞士还用不了；Plus 用户有限时试用，到 2027 年 1 月 2 日为止。
+- Skydive：[发布页](https://openai.com/index/meet-skydive/)（12 月 18 日补了 Windows）、[帮助页](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)、[使用说明](https://learn.chatgpt.com/docs/features/skydive)、[价格](https://learn.chatgpt.com/docs/pricing)。Pro 用户在欧洲经济区、英国和瑞士还用不了；Plus 用户有限时试用，到 2027 年 1 月 2 日为止。额度：发布页说，全拿来用 Skydive，默认速度下 100 美元那档一周约 5 小时，200 美元约 10 小时，500 美元约 25 小时；帮助页说额度跟 ChatGPT Work、Codex 共用，开着听、没说话也算，用完可以买点数接着用。
 - Freefall：[说明](https://github.com/walidboulanouar/freefall)，安装一节写的是 0.3.0 版（2026 年 12 月 17 日），别处已经提到 0.3.1；[测试成绩](https://github.com/walidboulanouar/freefall/blob/HEAD/BENCHMARKS.md)。
 - MiniSkydive：[说明](https://github.com/MiG-NJU/MiniSkydive)。
 

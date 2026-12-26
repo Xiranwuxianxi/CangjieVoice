@@ -54,6 +54,7 @@ All three let you talk and have the computer do the work, in different ways. Thi
 | | OpenAI Skydive | Freefall | CangjieVoice |
 |---|---|---|---|
 | Price | ChatGPT Pro (from $100 a month) or a Business Premium seat | Free and open source, you pay for the model | Free and open source, you pay for the model |
+| How long you can use it | About 5 hours a week on the $100 plan if you use the allowance for nothing else; it is shared with ChatGPT Work and Codex, and waiting while it listens counts too | Depends on the model you connect | Depends on the model you connect; the app itself sets no limit |
 | Systems | Mac, Windows | Mac; Windows and Linux in preview | Windows 10 (version 2004 or later) and 11, Mac with Apple silicon; not used on a real Linux machine yet |
 | Model | OpenAI's own | Your choice, including one on your computer | Your choice, including local Ollama |
 | Where your speech is recognised | Sound goes straight to OpenAI's model | Online by default, on-device optional | On-device by default, CPU only, recordings are not uploaded |
@@ -61,7 +62,7 @@ All three let you talk and have the computer do the work, in different ways. Thi
 | Several people, or a video playing | Not stated | Judges whether speech is meant for it | Can learn voices, and then others have to call it by name; speech from a video is still sometimes taken as an order |
 | Public benchmark results | Yes | Results on its own tasks | None |
 
-This one suits you if you speak Chinese, want to choose the model, and do not want recordings sent anywhere. If you want it to work in the background while you keep using the mouse, Freefall fits better, and if you speak another language, do not pick ours. Tasks that need arithmetic or comparing and choosing are still unreliable here. For more detail, where the others are stronger, and sources, see [Compared with the other three](docs/COMPARE.md#compared-with-the-other-three).
+This one suits you if you speak Chinese, want to choose the model, and do not want recordings sent anywhere. During a long job in one window it has a pointer of its own, so you can carry on in other windows with yours. That is still new: a few actions borrow the real mouse, and Linux with Wayland cannot do it yet. If you speak another language, ours is not the right choice for now. Tasks that need arithmetic or comparing and choosing are still unreliable here. For more detail, where the others are stronger, and sources, see [Compared with the other three](docs/COMPARE.md#compared-with-the-other-three).
 
 ## Why it is fast
 

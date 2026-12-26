@@ -106,12 +106,12 @@ A few more things ours does:
 ### Which one to pick
 
 - You already pay for ChatGPT Pro and want the least setup: try Skydive first.
-- You use a Mac and want it to work in the background while you carry on, or you speak a language other than Chinese: look at Freefall.
-- You speak Chinese, use an ordinary Windows PC or an Apple silicon Mac, do not want recordings sent anywhere, and want to choose the model: give CangjieVoice a try.
+- You speak a language other than Chinese: look at Freefall.
+- You speak Chinese, use an ordinary Windows PC or an Apple silicon Mac, do not want recordings sent anywhere, and want to choose the model: give CangjieVoice a try. In long jobs it has its own pointer, so you can carry on in other windows; a few actions still borrow the real mouse, and Linux with Wayland cannot do it yet.
 
 We borrowed ideas and copied no code. Sources:
 
-- Skydive: [announcement](https://openai.com/index/meet-skydive/) (Windows added on 18 December), [help page](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac), [guide](https://learn.chatgpt.com/docs/features/skydive), [pricing](https://learn.chatgpt.com/docs/pricing). Pro users in the European Economic Area, the UK and Switzerland cannot use it yet. Plus users have a limited trial that ends on 2 January 2027.
+- Skydive: [announcement](https://openai.com/index/meet-skydive/) (Windows added on 18 December), [help page](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac), [guide](https://learn.chatgpt.com/docs/features/skydive), [pricing](https://learn.chatgpt.com/docs/pricing). Pro users in the European Economic Area, the UK and Switzerland cannot use it yet. Plus users have a limited trial that ends on 2 January 2027. On allowance, the announcement says that spending all of it on Skydive gives about 5 hours a week on the $100 plan, 10 on the $200 plan and 25 on the $500 plan at default speed; the help page says it is shared with ChatGPT Work and Codex, that silent listening counts, and that you can go on with purchased credits.
 - Freefall: [README](https://github.com/walidboulanouar/freefall), whose install section gives version 0.3.0 (17 December 2026) while other parts already mention 0.3.1; [benchmarks](https://github.com/walidboulanouar/freefall/blob/HEAD/BENCHMARKS.md).
 - MiniSkydive: [README](https://github.com/MiG-NJU/MiniSkydive).
 
