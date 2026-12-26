@@ -640,6 +640,9 @@ _FREE = SCENE_VERBS | PLACE_VERBS | {"open", "office"}      # 不靠按键、鼠
 STOP_HOLD_S = 10.0     # 别的 agent 连着发指令时，急停要管住紧跟着的几步；用户自己又开口说话，立刻就不算了
 
 
+_NO_LIST = "没选成，点开没看到选项"
+
+
 class _Stop(Exception):
     """急停：中止本次运行余下的全部动作。"""
 
@@ -2653,7 +2656,7 @@ class DesktopRunner:
         ctx.rep.route, ctx.rep.rounds = "form", 1
         return self._form_do(ctx, boxes, talk, memo or formtalk.Memo(), text)
 
-    def _form_do(self, ctx: "_Ctx", boxes: List[formtalk.Box], talk: formtalk.Talk, memo: formtalk.Memo, text: str = "") -> RunReport:
+    def _form_do(self, ctx: "_Ctx", boxes: List[formtalk.Box], talk: formtalk.Talk, memo: formtalk.Memo, text: str = "") -> Optional[RunReport]:
         rep, wrote, bad, handed = ctx.rep, [], [], []
         memo.where, slow = self._form_where(), False
         done: set = set()
@@ -2715,6 +2718,9 @@ class DesktopRunner:
                               "unmatched": list(talk.missing), "skipped_sensitive": [st.word or st.box.say for st in handed]}
         if rep.stopped or ctx.finished:
             return ctx.finish()
+        if len(bad) == 1 and not wrote and not handed and bad[0][1] == _NO_LIST:      # 点了没弹出选项：不是平常的下拉框，让看着屏幕的去弄
+            ctx.round_failed, ctx.notes, rep.route, rep.rounds, self._form = False, [], "", 0, None
+            return None
         said = self._form_said(wrote, bad, memo)
         asked = None
         if handed:
@@ -2944,7 +2950,7 @@ class DesktopRunner:
             return why
         if why := self._form_act(ctx, "pick", box.el, text=want):
             tell = re.search(r"有：(.+)$|好几项都像：(.+?)，写", why)
-            return f"没选成，里面有{(tell[1] or tell[2])[:40]}" if tell else "没选成"
+            return f"没选成，里面有{(tell[1] or tell[2])[:40]}" if tell else _NO_LIST if "没看到选项" in why else "没选成"
         if ctx.picked or not ctx.mode.executes:
             ctx.picked = False
             return ""

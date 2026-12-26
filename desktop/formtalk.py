@@ -64,10 +64,12 @@ KINDS: Dict[str, Tuple[str, str, str]] = {
     "finish": ("结束日期", "结束日期 离职日期 截止日期", "end date|to date"),
     "date": ("日期", "日期 预约日期 就诊日期 毕业时间 入学时间 参加工作时间", "date|appointment date|graduation date|preferred date"),
     "measure": ("里程", "里程 行驶里程 公里数 面积 建筑面积 使用面积 套内面积", "mileage|area|floor area"),
+    "year": ("年份", "年份 出版年份 入学年份 毕业年份 年度", "year|graduation year|year of graduation"),
+    "temp": ("体温", "体温", "temperature|body temperature"),
     "time": ("时间", "时间 预约时间 开始时间 结束时间 上门时间 取件时间 会议时间 活动时间", "time"),
     "age": ("年龄", "年龄 年纪 岁数", "age"),
     "gender": ("性别", "性别", "gender|sex"),
-    "count": ("人数", "人数 数量 库存 库存数量 件数 随行人数 份数 房间数 成人数 儿童数 天数 晚数", "adults|children|rooms|nights|number of nights|number of rooms|quantity|qty|number of guests|number of people|guests"),
+    "count": ("人数", "人数 数量 库存 库存数量 件数 随行人数 份数 房间数 成人数 儿童数 天数 晚数 成人 儿童 婴儿", "adults|children|rooms|nights|number of nights|number of rooms|quantity|qty|number of guests|number of people|guests"),
     "salary": ("薪资", "薪资 期望薪资 期望薪水 薪水 月薪 工资 月收入 年收入 收入 年薪", "salary|expected salary|monthly income|annual income|income|household income"),
     "idno": ("证件号", "身份证 身份证号 身份证号码 证件号 证件号码 护照号 护照号码 护照", "id number|passport number|passport no|passport|national id"),
     "years": ("工作年限", "工作年限 经验年限 从业年限 工作年数 工龄 司龄 教龄 驾龄 经验年数 从业时间", "years of experience|years experience|years of work experience|experience years|total experience|work experience years"),
@@ -81,7 +83,7 @@ KINDS: Dict[str, Tuple[str, str, str]] = {
     "head": ("发票抬头", "发票抬头 抬头 开票单位", "invoice title|bill to|billing name"),
     "taxno": ("税号", "税号 纳税人识别号 统一社会信用代码 信用代码", "tax id|tax number|vat number|vat id|tax identification number"),
     "bank": ("开户行", "开户行 开户银行 开户网点", "bank name|bank"),
-    "amount": ("金额", "金额 价格 预算 报销金额 费用 单价 总价 总金额 租金 房租 月租 押金 定金 运费 每月支出", "amount|price|budget|cost|total amount"),
+    "amount": ("金额", "金额 价格 预算 报销金额 费用 单价 总价 总金额 租金 房租 月租 押金 定金 运费 每月支出 人均消费", "amount|price|budget|cost|total amount"),
     "plate": ("车牌号", "车牌号 车牌 车牌号码", "license plate|plate number|license plate number"),
     "flight": ("航班号", "航班号 航班 车次", "flight number|flight no|train number|flight"),
     "from": ("出发地", "出发地 始发地 出发城市 出发站", "departure city|origin|leaving from|from"),
@@ -94,7 +96,7 @@ KINDS: Dict[str, Tuple[str, str, str]] = {
     "skill": ("技能", "技能 专业技能", "skills|skill"),
     "ielts": ("雅思成绩", "雅思 雅思成绩 雅思分数", "ielts|ielts score"),
     "toefl": ("托福成绩", "托福 托福成绩 托福分数", "toefl|toefl score"),
-    "score": ("成绩", "成绩 绩点 分数 总分", "gpa|score"),
+    "score": ("成绩", "成绩 绩点 分数 总分 评分", "gpa|score"),
     "size": ("尺码", "尺码 尺寸 鞋码", "size"),
     "marital": ("婚姻状况", "婚姻状况 婚姻", "marital status"),
     "party": ("政治面貌", "政治面貌", "political status"),
@@ -103,7 +105,7 @@ KINDS: Dict[str, Tuple[str, str, str]] = {
     "nation": ("民族", "民族", "ethnicity"),
     "native": ("籍贯", "籍贯 户籍", "hometown"),
     "hobby": ("爱好", "爱好 兴趣 兴趣爱好 特长", "hobby|hobbies|interests"),
-    "note": ("备注", "备注 留言 说明 简介 描述 内容 正文 自我介绍 个人简介 个人介绍 意见 建议 反馈 理由 原因 申请理由 工作经历 工作经验 项目经历 教育经历 补充说明 自我评价 签名 个性签名 事由 来访事由 出行目的 求职信 特殊要求 议程 配送说明",
+    "note": ("备注", "备注 留言 说明 简介 描述 内容 正文 自我介绍 个人简介 个人介绍 意见 建议 反馈 理由 原因 申请理由 工作经历 工作经验 项目经历 教育经历 补充说明 自我评价 签名 个性签名 事由 来访事由 出行目的 求职信 特殊要求 议程 配送说明 介绍 店铺介绍 经过 事故经过 短评 评语 感想",
              "note|notes|comment|comments|message|description|bio|remark|remarks|details|feedback|suggestion|suggestions|about you|about me|cover letter|additional information|reason|summary|purpose|purpose of visit|special requests|special requirements|anything else|instructions|delivery instructions|special instructions|agenda|notes for driver"),
     "password": ("密码", "密码 口令 登录密码 支付密码", "password|passcode|passwd|pass word|pin"),
     "code": ("验证码", "验证码 校验码 动态码 短信验证码 图形验证码", "verification code|captcha|otp|one time code"),
@@ -112,13 +114,13 @@ KINDS: Dict[str, Tuple[str, str, str]] = {
 _DATES = frozenset({"issued", "expiry", "birthday", "date", "depart", "back", "checkin", "checkout", "begin", "finish"})
 SECRET = frozenset({"password", "code", "pay"})
 _SECRET_NAME = re.compile(r"信用卡|银行账[号户]|收款账号|account number|iban|routing number|安全码|持卡人|card ?holder|name on card|card number|security code|expir(?:y|ation)", re.I)
-_PROSE = frozenset({"note"})                                       # 一整段话：逗号、别的栏的名字都可能是内容
+_PROSE = frozenset({"health", "note"})                                       # 一整段话：逗号、别的栏的名字都可能是内容
 _NAMES_ONLY = frozenset({"name", "surname", "given", "to", "doctor", "urgent"})      # 人名里没有数字
 _LONG = frozenset({"note", "head", "hospital", "bank", "address", "company", "school", "title", "job"})      # 里面常常带着别的栏的名字（“大学城”“城市广场”）
 _SHAPED = _DATES | frozenset({"email", "phone", "age", "gender", "zip", "qq", "count", "idno"})      # 看样子就知道对不对
 # 数字、号码、网址：光答一个值，样子不对就不是在答它。_SOFT 里的，点了名说的可以写成别的（“薪资填面议”）
-_SOFT = frozenset({"measure", "ielts", "toefl", "salary", "years", "amount", "height", "weight", "score", "room", "size", "blood", "insure", "sid", "wechat", "invite", "order"})
-_PLAIN = _SHAPED | {"amount", "salary", "issued", "expiry", "measure", "ielts", "toefl", "score", "years", "height", "weight", "taxno", "plate"}      # 名字和值连着念、没说“是”，也认得出是在填
+_SOFT = frozenset({"year", "temp", "measure", "ielts", "toefl", "salary", "years", "amount", "height", "weight", "score", "room", "size", "blood", "insure", "sid", "wechat", "invite", "order"})
+_PLAIN = _SHAPED | {"temp", "amount", "salary", "issued", "expiry", "measure", "ielts", "toefl", "score", "years", "height", "weight", "taxno", "plate"}      # 名字和值连着念、没说“是”，也认得出是在填
 _STRICT = _SHAPED | _SOFT | {"website", "taxno", "plate", "flight", "fax"}
 _CHOICE = frozenset({"years", "blood", "relation", "language", "size", "marital", "party", "source", "gender", "degree", "province", "city", "district", "country", "nation", "count", "time", "grade"})
 # 他说的那栏页面上没有，就看这几种
@@ -543,6 +545,14 @@ def tidy(kind: str, raw: str, hint: str = "") -> Tuple[str, str]:
         return n, ""
     if kind in ("salary", "years", "amount", "height", "weight", "score", "ielts", "toefl", "measure"):
         return _amount("score" if kind in ("ielts", "toefl") else kind, s) or ("面议" if s == "面议" else ""), ""
+    if kind == "year":
+        return (_digits(m[1]), "") if (m := re.fullmatch(rf"([{_DH}\d]{{4}})\s*(?:年|届|级)?", s)) else ("", "")
+    if kind == "temp":      # “三十八度五”
+        m = re.fullmatch(rf"([{_DH}十\d]{{1,3}}(?:[点.][{_DH}\d]{{1,2}})?)\s*(?:摄氏)?度?\s*([{_DH}\d])?", re.sub(r"度半$", "度五", s))
+        n = _amount("score", m[1]) if m else ""
+        return (n + (f".{_digits(m[2])}" if m[2] else ""), "") if n else ("", "")
+    if kind == "" and re.fullmatch(rf"[{_DH}\d][{_DH}\d\s-]{{3,}}", s) and re.search(rf"[{_DH}]", s):      # 一串号码：“九七八七五零……”
+        return re.sub(r"\s+", "", _digits(s)), ""
     if kind == "blood":
         m = re.fullmatch(r"(A\s?B|[ABO0欧])\s*型?(?:血)?", s, re.I)
         return (m[1].upper().replace(" ", "").replace("0", "O").replace("欧", "O") + "型", "") if m else ("", "")
@@ -584,7 +594,7 @@ def tidy(kind: str, raw: str, hint: str = "") -> Tuple[str, str]:
 
 
 # 选项里的同一个意思
-_SAME = (("男", "男性", "男生", "男的", "男士", "先生", "男孩", "male", "man", "m", "mr", "mr."), ("女", "女性", "女生", "女的", "女士", "小姐", "女孩", "female", "woman", "f", "ms", "ms.", "mrs"),
+_SAME = (("邮箱", "邮件", "电子邮件", "email", "e-mail"), ("电话", "打电话", "phone", "phone call"), ("男", "男性", "男生", "男的", "男士", "先生", "男孩", "male", "man", "m", "mr", "mr."), ("女", "女性", "女生", "女的", "女士", "小姐", "女孩", "female", "woman", "f", "ms", "ms.", "mrs"),
          ("是", "有", "需要", "要", "可以", "能", "yes", "y"), ("否", "不是", "没有", "无", "不需要", "不要", "不可以", "不能", "no", "n"), ("本科", "学士", "大学本科", "大学", "bachelor", "bachelor's", "bachelors", "bachelor's degree"),
          ("硕士", "研究生", "硕士研究生", "master", "master's", "masters", "master's degree"), ("博士", "博士研究生", "phd", "doctor", "doctorate"), ("大专", "专科", "associate"), ("高中", "high school"),
          ("中国", "中国大陆", "中华人民共和国", "china", "mainland china"), ("美国", "united states", "usa", "united states of america"), ("英国", "united kingdom", "uk"), ("全职", "full-time", "full time"), ("兼职", "part-time", "part time"), ("实习", "internship", "intern"), ("合同工", "合同制", "contract", "contractor"), ("已婚", "married"), ("未婚", "单身", "single"),
@@ -600,7 +610,7 @@ def _same_word(s: str) -> str:
 
 def option(options: Sequence[UIElement], said: str) -> Optional[UIElement]:
     """他说的是哪一项；拿不准（两项都像）回 None。"""
-    s = re.sub(r"^(?:是|选|那个|这个)+|(?:那个|这个|那一?项|的)$", "", _TAIL.sub("", str(said or "")).strip()) or str(said or "")
+    s = re.sub(r"^(?:是|选|用|通过|那个|这个)+|(?:那个|这个|那一?项|联系|的)$", "", _TAIL.sub("", str(said or "")).strip()) or str(said or "")
     want, key = _same_word(s), norm(s)
     if not key:
         return None
@@ -614,6 +624,10 @@ def option(options: Sequence[UIElement], said: str) -> Optional[UIElement]:
     n = number(m[1]) if m else None
     if n:
         return options[n - 1] if n <= len(options) else None
+    from .dropdown import minutes
+    if (t := minutes(s)) is not None:      # “14:00”和“下午2:00”是一回事
+        hits = [o for o in options if minutes(o.name) == t]
+        return hits[0] if len(hits) == 1 else None
     if (n := number(re.sub(r"(?:周?年|周?岁|人|个|元|块|k|千)$", "", s))) is not None:      # “五年”落在“3-5年”“5年以上”哪一档
         hits = [o for o in options if (span := _span(o.name)) and span[0] <= n <= span[1]]
         return hits[-1] if hits and (len(hits) == 1 or _span(hits[-1].name)[0] == n) else None
@@ -989,7 +1003,7 @@ def _write(box: Box, raw: str, word: str = "", append: bool = False, bare: bool 
         return (Step(box, "tick", o.name.strip(), word, o), "") if o is not None else (None, f"{word or box.say}选{'还是'.join(o.name.strip()[:8] for o in box.options[:4])}？")
     if box.type == "pick":
         v = _TAIL.sub("", raw).strip(" ，," + _QUOTES)
-        got = tidy(box.kind, v, box.el.name)[0] if box.kind in _DATES | {"gender", "count", "age"} else v
+        got = tidy(box.kind, v, box.el.name)[0] if box.kind in _DATES | {"gender", "count", "age", "time"} else v
         v = got or v
         if v and box.name and not re.search(rf"[{_HAN}]", box.name):      # 英文页面，选项也是英文的
             v = next((w.title() for g in _SAME if _same_word(v) == g[0] for w in g if w.isascii()), v)
@@ -1072,7 +1086,7 @@ def _shares(a: str, b: str) -> bool:
 def _says(s: str, boxes: Sequence[Box], asked: Optional[Box]) -> Optional[Step]:
     """一小句话正好是哪道选择题的答案。"""
     t = re.sub(rf"^{_PLEASE}(?:我(?:的)?)?|(?:的话|吧|啊|呀|哦|了)+$", "", s.strip(" ，,。；;")) or s
-    t = re.sub(r"^(?:我|它|他|她)?(?:还|都|也|现在|目前|暂时|从来)+(?=.)", "", t.replace("抽烟", "吸烟"))
+    t = re.sub(r"^(?:我|它|他|她)?(?:还|都|也|现在|目前|暂时|从来|已经|早就)+(?=.)", "", t.replace("抽烟", "吸烟"))
     if _COMMA.search(t):      # 两小句答两道题的，拆开一句一句来
         return None
     ask = [(b, w.replace("抽烟", "吸烟")) for b in boxes if b.type in ("radio", "pick") for w in _whether(b)]
@@ -1506,7 +1520,7 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
         return None
     if asked is not None and _BYE.fullmatch(s):
         return Talk(closing=True, sure=True)
-    if asked is not None and asked.type in ("radio", "pick") and re.fullmatch(rf"{_NO}(?:了|的|过)?", s) and (got := _choice(asked, False)) is not None and (asked.type == "radio" or _whether(asked)):      # “签证被拒过吗”“没有”：是答案，不是跳过
+    if asked is not None and asked.type in ("radio", "pick") and re.fullmatch(rf"(?:从来|还|都|暂时|目前|我)*{_NO}(?:了|的|过)?", s) and (got := _choice(asked, False)) is not None and (asked.type == "radio" or _whether(asked)):      # “签证被拒过吗”“没有”：是答案，不是跳过
         return Talk([got], sure=True)
     if asked is not None and _SKIP.fullmatch(s):
         return Talk(skip=asked, sure=True)
@@ -1538,7 +1552,7 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
                 return b, memo.say(b)
         return _label(word, boxes, memo)
 
-    m = _REDO.fullmatch(s)
+    m = _REDO.fullmatch(s) if not re.match(r"从来[没不]", s) else None
     if m:
         box, word = which(m["w"].strip())
         v = re.sub(r"^(?:叫做?|是|写成?|填)(?=.)", "", (m["v"] or "").strip(" ，,。吧"))
@@ -1608,7 +1622,8 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
         return None
     if re.match(r"(?:选|勾)", v):
         return None
-    coded = asked.type == "text" and re.search(r"[A-Za-z]", v) is not None and asked.kind != "" and re.fullmatch(r"[\x21-\x7e]+", tidy(asked.kind, v)[0]) is not None or asked.kind == "time" and _CLOCK.fullmatch(v) is not None      # “lilei 下划线 2026”
+    coded = asked.type == "text" and re.search(r"[A-Za-z]", v) is not None and asked.kind != "" and re.fullmatch(r"[\x21-\x7e]+", tidy(asked.kind, v)[0]) is not None or asked.kind == "time" and _CLOCK.fullmatch(v) is not None \
+        or asked.kind in ("hobby", "skill") and len(v) <= 14 and not (known is not None and known(s)) and not _QUESTION.search(s) and not _PRONOUN.search(v)      # “lilei 下划线 2026”
     if not coded and asked.type in ("text", "pick") and asked.kind not in _SHAPED | _PROSE and (elsewhere(s, known) or elsewhere(v, known)):
         return None
     if (asked.kind not in _PROSE or len(s) <= 8) and (got := _says(s, boxes, asked)) is not None:      # 正等着紧急联系人，他说“已婚”：那是另一道题的答案
@@ -1669,7 +1684,7 @@ def _fits(box: Box, v: str) -> int:
         return 2 if len(v.split()) <= (4 if who else 8) else 1
     if box.kind == "address" and _ADDRESSY.search(v) or box.kind in ("company", "school", "dept", "hospital", "bank", "head") and _ORG.search(v) or box.kind == "job" and _JOBS.search(v):
         return 2
-    if box.kind == "time" and tidy("time", v)[0] != v or re.fullmatch(rf"每[天日周月年][{_HAN}\d]{{1,4}}", v):
+    if box.kind == "time" and (tidy("time", v)[0] != v or re.search(r"[点:：]|全天|小时", v)) or box.kind == "" and re.fullmatch(rf"[{_DH}\d][{_DH}\d\s-]{{3,}}", v) or re.fullmatch(rf"每[天日周月年][{_HAN}\d]{{1,4}}", v):
         return 2
     if _LABELLED.fullmatch(v):      # “工作年限五年”：自己就带着栏名，不是在答这一栏
         return 1
@@ -1802,14 +1817,15 @@ def sounds(text: str, memo: Optional[Memo] = None, now: float = 0.0, known: Opti
     if _TURN.search(s):
         s = _corrected(s, ())
     for i, m in enumerate(_TERM.finditer(s)):
-        if i and _shaped(_kind_of(m[0]), s[m.end():]):      # “学生姓名李小明电话138……”：一路念下来
+        k, rest = _kind_of(m[0]), s[m.end():]
+        if (i or k in ("phone", "email", "idno")) and _shaped(k, rest):      # “学生姓名李小明电话138……”：一路念下来
             return True
         if _LEFT.search(s[:m.start()]) or m.start() <= 6 and not _ORDER.search(s):
-            if _COLD_LINK.match(s, m.end()) or _shaped(_kind_of(m[0]), s[m.end():]) or _just_so(_Hit(0, 0, m[0], value=s[m.end():])):
+            if _COLD_LINK.match(s, m.end()) or _shaped(_kind_of(m[0]), s[m.end():]) or _just_so(_Hit(0, 0, m[0], value=_COMMA.split(rest)[0])):
                 return True
     if _ORDER.search(re.sub(r"^把|^将", "", s)):
         return False
-    return bool(_COLD_VERB.match(s) or _NTH.search(s) and re.search(r"填|写|选", s) or (m := re.match(rf"{_PLEASE}(?:选择?|勾选?)(?:一?个|那个|上)?(.{{1,8}})$", s)) and _same_word(m[1]) in _SAME_OF.values() or (m := _POINT.match(s)) and re.match(r"(?:里|就|要)*(?:填|写|选)", s[m.end():]) or _INTO.fullmatch(s) and re.search(r"填|写|输", s) and _TERM.search(s)
+    return bool(_COLD_VERB.match(s) or re.fullmatch(rf"{_PLEASE}选(?:择|上|中)?\s*[A-Za-z][A-Za-z -]{{1,20}}", s) or _NTH.search(s) and re.search(r"填|写|选", s) or (m := re.match(rf"{_PLEASE}(?:选择?|勾选?)(?:一?个|那个|上)?(.{{1,8}})$", s)) and _same_word(m[1]) in _SAME_OF.values() or (m := _POINT.match(s)) and re.match(r"(?:里|就|要)*(?:填|写|选)", s[m.end():]) or _INTO.fullmatch(s) and re.search(r"填|写|输", s) and _TERM.search(s)
                 or re.match(rf"(?:我)?姓\s*(?:[{_HAN}]{{1,2}}|[A-Za-z]{{2,20}})[，,\s]*名", s))
 
 
