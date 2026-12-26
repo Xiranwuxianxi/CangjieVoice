@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import threading
@@ -126,6 +127,26 @@ def app_name(pid: int, shown: str = "") -> str:
     return got or shown
 
 
+_WIN_NUM: list = []
+
+
+def window_number(el) -> int:
+    """这个窗口在系统里的编号（截它、往它里面送点击都要用）。没有公开的接口能从控件问到；问不到是 0，由调用方按位置对。"""
+    if not _WIN_NUM:
+        import objc
+        try:
+            f = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")._AXUIElementGetWindow
+            f.restype, f.argtypes = ctypes.c_int32, [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            _WIN_NUM.append(lambda e: (f, objc.pyobjc_id(e)))
+        except (OSError, AttributeError):
+            _WIN_NUM.append(None)
+    if _WIN_NUM[0] is None:
+        return 0
+    f, at = _WIN_NUM[0](el)
+    n = ctypes.c_uint32(0)
+    return int(n.value) if f(at, ctypes.byref(n)) == 0 else 0
+
+
 def is_self(name: str, pid: int = 0) -> bool:
     return pid == os.getpid() or any(n in (name or "").lower() for n in SELF_NAMES)
 
@@ -153,6 +174,23 @@ def onscreen_windows() -> List[dict]:
         out.append({"pid": pid, "app": name, "title": str(w.get("kCGWindowName") or ""), "num": int(w.get("kCGWindowNumber", 0)),
                     "box": (float(b["X"]), float(b["Y"]), float(b["Width"]), float(b["Height"]))})
     return out
+
+
+_SCREEN_OWNERS = ("Window Server", "WindowManager", "Dock", "程序坞", "Control Center", "控制中心", "Notification Center", "通知中心", "Spotlight", "聚焦")
+
+
+def under(x: float, y: float, pid: int = 0) -> Optional[dict]:
+    """这个点上最上面的窗口，菜单、下拉单这些浮着的也算。给了 pid 就只在那个软件里找，压在上面的别人不管。自己的窗口不算。"""
+    for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements, Quartz.kCGNullWindowID) or []:
+        b, own = w.get("kCGWindowBounds") or {}, int(w.get("kCGWindowOwnerPID", 0))
+        if float(w.get("kCGWindowAlpha", 1)) < 0.05 or not (b.get("X", 0) <= x < b.get("X", 0) + b.get("Width", 0) and b.get("Y", 0) <= y < b.get("Y", 0) + b.get("Height", 0)):
+            continue
+        shown = str(w.get("kCGWindowOwnerName") or "")
+        if (own != pid if pid else is_self(app_name(own, shown), own) or shown in _SCREEN_OWNERS and b.get("Width", 0) > 1000):
+            continue
+        return {"pid": own, "num": int(w.get("kCGWindowNumber", 0)), "layer": int(w.get("kCGWindowLayer", 0)), "app": app_name(own, shown),
+                "box": (float(b["X"]), float(b["Y"]), float(b["Width"]), float(b["Height"]))}
+    return None
 
 
 def front_app() -> Tuple[int, str]:
@@ -596,7 +634,12 @@ def finder_folders() -> List[dict]:
 
 # ---------------------------------------------------------------- 焦点里的字、粘贴
 
+HELD = 0      # 认准的那个窗口是哪个进程的：问“光标在哪”时问它，不问他正在用的软件
+
+
 def focused():
+    if HELD:
+        return attr(AX.AXUIElementCreateApplication(HELD), "AXFocusedUIElement")
     err, el = AX.AXUIElementCopyAttributeValue(AX.AXUIElementCreateSystemWide(), "AXFocusedUIElement", None)
     return el if err == 0 else None
 

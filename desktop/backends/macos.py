@@ -267,7 +267,7 @@ class _Quartz:
             ("CGEventSetIntegerValueField", None, [vp, u32, ctypes.c_int64]),
             ("CGEventCreateScrollWheelEvent2", vp, [vp, u32, u32, i32, i32, i32]),
             ("CGEventCreate", vp, [vp]), ("CGEventGetLocation", CGPoint, [vp]),
-            ("CGWarpMouseCursorPosition", i32, [CGPoint]),
+            ("CGWarpMouseCursorPosition", i32, [CGPoint]), ("CGEventPostToPid", None, [i32, vp]), ("CGEventSetLocation", None, [vp, CGPoint]),
             ("CGAssociateMouseAndMouseCursorPosition", i32, [ctypes.c_bool]),
             ("CGEventSourceKeyState", ctypes.c_bool, [u32, u16]),
             ("CGEventSourceSecondsSinceLastEventType", ctypes.c_double, [i32, u32]),
@@ -283,6 +283,22 @@ class _Quartz:
                                 ("CFDataGetLength", ctypes.c_long, [vp])]:
             f = getattr(self.cf, name)
             f.restype, f.argtypes = res, args
+
+        self.can_give = True
+
+    def give(self, event, to: dict, at: Optional[CGPoint]) -> None:
+        """把一个事件直接交给某个软件的某个窗口，不经过系统的鼠标键盘。"""
+        if not event:
+            raise OSError("CGEvent 创建失败（检查“辅助功能”权限）")
+        try:
+            f = self.cg.CGEventSetIntegerValueField
+            f(event, 42, EVENT_MARK)
+            if at is not None:
+                f(event, 91, to["num"])      # 91 / 92 = 指针底下是哪个窗口、哪个窗口来接
+                f(event, 92, to["num"])
+            self.cg.CGEventPostToPid(to["pid"], event)
+        finally:
+            self.cf.CFRelease(event)
 
     def post(self, event):
         if not event:
@@ -394,7 +410,10 @@ class MacOSBackend(DesktopBackend):
                 return super().glimpse(wide)
             n = q.cf.CFDataGetLength(data)
             raw = np.ctypeslib.as_array(ctypes.cast(q.cf.CFDataGetBytePtr(data), ctypes.POINTER(ctypes.c_uint8)), (n,))
-            gray, step = thin(raw[:row * h].reshape(h, row)[:, 1:w * 4:4], wide)      # 直接看原始画面，不抄出来
+            green = raw[:row * h].reshape(h, row)[:, 1:w * 4:4]      # 直接看原始画面，不抄出来
+            if self._held is not None:
+                green = self._own_view(green, (self._scale or 1.0) / k)
+            gray, step = thin(green, wide)
             return gray, round(step * k)
         finally:
             if data:
@@ -435,7 +454,89 @@ class MacOSBackend(DesktopBackend):
             self._scale = px.shape[1] / lw if lw else 1.0
         except (OSError, AttributeError, BackendUnavailable):
             self._scale = 1.0
-        return px
+        return self._own_view(px, self._scale)
+
+    # -- 认准一个窗口：他把别的窗口盖上来，这边照样看得见它、点得着它
+    _held: Optional[tuple] = None      # (进程, 软件名, 窗口, 窗口编号)
+    _hidden = (0.0, None)              # 上次看它被挡着没有：(什么时候, 它的位置和压在它上面的那些)
+
+    def hold(self, hwnd: int) -> bool:
+        n = native()
+        self._held, self._hidden, self._last_fg, self._last_ax = None, (0.0, None), None, None
+        if n is None:
+            return False
+        n.HELD = 0
+        item = n.HANDLES.get(hwnd) if hwnd else None
+        if item is None:
+            return False
+        pid, el = item
+        num, box = n.window_number(el), n.box_of(el)
+        if not num and box:
+            num = next((w["num"] for w in n.onscreen_windows() if w["pid"] == pid and all(abs(a - b) <= 3 for a, b in zip(w["box"], box))), 0)
+        if not num:
+            return False
+        self._held, n.HELD = (pid, n.app_name(pid), el, num), pid
+        return True
+
+    def _above(self) -> Tuple[Optional[tuple], list]:
+        """(它的位置, 压在它上面的那些窗口的位置)，单位是点。0.2 秒内不重问：盯着看的时候一秒要用三十次。"""
+        at, got = self._hidden
+        if got is not None and time.monotonic() - at < 0.2:
+            return got
+        ws = native().onscreen_windows()
+        i = next((i for i, w in enumerate(ws) if w["num"] == self._held[3]), None)
+        if i is None:
+            got = (None, [])
+        else:
+            x, y, w, h = ws[i]["box"]
+            got = (x, y, w, h), [o["box"] for o in ws[:i] if min(x + w, o["box"][0] + o["box"][2]) - max(x, o["box"][0]) > 2 and min(y + h, o["box"][1] + o["box"][3]) - max(y, o["box"][1]) > 2]
+        self._hidden = (time.monotonic(), got)
+        return got
+
+    def covered(self, x: int, y: int) -> bool:
+        if self._held is None:
+            return False
+        p = self._to_points(x, y)
+        return any(b[0] <= p.x < b[0] + b[2] and b[1] <= p.y < b[1] + b[3] for b in self._above()[1])
+
+    def busy_here(self) -> bool:
+        n = native()
+        if self._held is None or n is None:
+            return True
+        pid = n.front_app()[0]
+        return pid == self._held[0] and n.front_window(pid) == self._held[2]
+
+    def _own_view(self, px: np.ndarray, k: float) -> np.ndarray:
+        """整屏的图里，它被挡住的话换成它自己的画面，位置不变。k 是一个点有几个像素。没被挡着就原样返回。"""
+        if self._held is None:
+            return px
+        box, above = self._above()
+        if box is None or not above:
+            return px
+        q = self.q
+        img = q.cg.CGWindowListCreateImage(CGRect(CGPoint(float("inf"), float("inf")), CGSize(0, 0)), 8, self._held[3], 1 | (1 << 4 if k <= 1 else 1 << 3))      # 只要这一个窗口，不带影子
+        if not img:
+            return px
+        data = None
+        try:
+            w, h, row = q.cg.CGImageGetWidth(img), q.cg.CGImageGetHeight(img), q.cg.CGImageGetBytesPerRow(img)
+            data = q.cg.CGDataProviderCopyData(q.cg.CGImageGetDataProvider(img))
+            if not data or q.cg.CGImageGetBitsPerPixel(img) != 32 or w < 2 or h < 2:
+                return px
+            raw = np.ctypeslib.as_array(ctypes.cast(q.cf.CFDataGetBytePtr(data), ctypes.POINTER(ctypes.c_uint8)), (q.cf.CFDataGetLength(data),))[:row * h].reshape(h, row)[:, :w * 4].reshape(h, w, 4)
+            x0, y0, x1, y1 = [int(round(v * k)) for v in (box[0], box[1], box[0] + box[2], box[1] + box[3])]
+            l, t, r, b = max(0, x0), max(0, y0), min(px.shape[1], x1), min(px.shape[0], y1)
+            if r <= l or b <= t:
+                return px
+            xs, ys = (np.arange(l, r) - x0) * w // max(1, x1 - x0), (np.arange(t, b) - y0) * h // max(1, y1 - y0)
+            part = raw[ys[0]:ys[-1] + 1, xs[0]:xs[-1] + 1] if w == x1 - x0 and h == y1 - y0 else raw[ys][:, xs]
+            px = px if px.flags.writeable else px.copy()
+            px[t:b, l:r] = part[..., 2::-1] if px.ndim == 3 else part[..., 1]
+            return px
+        finally:
+            if data:
+                q.cf.CFRelease(data)
+            q.cg.CGImageRelease(img)
 
     def capture(self) -> ScreenFrame:
         # 截屏（约 80 毫秒）和读控件（约 150 毫秒）同时做；读好的控件留着，紧接着的 elements() 直接用
@@ -477,11 +578,10 @@ class MacOSBackend(DesktopBackend):
         n = native()
         if n is None:
             return None
-        pid, app = n.front_app()
+        pid, app, win = self._front(n)
         if not pid:
             return "", "", []
         n.wake_web(pid, app)
-        win = n.front_window(pid)
         if win is None:
             return app, "", []
         w, h = self.logical_size()
@@ -501,7 +601,14 @@ class MacOSBackend(DesktopBackend):
 
     def front_pid(self) -> int:
         n = native()
-        return n.front_app()[0] if n is not None else 0
+        return self._front(n, False)[0] if n is not None else 0
+
+    def _front(self, n, window: bool = True) -> Tuple[int, str, object]:
+        """(进程, 软件名, 窗口)：认准了就是那个窗口，没认准就是最前面的。"""
+        if self._held is not None:
+            return self._held[:3]
+        pid, app = n.front_app()
+        return pid, app, n.front_window(pid) if pid and window else None
 
     def foreground_info(self) -> Tuple[str, str]:
         """只问前台应用名和窗口标题（不遍历元素、不截屏），0.3 秒内复用。"""
@@ -511,8 +618,8 @@ class MacOSBackend(DesktopBackend):
             return self._last_fg[1]
         self._require()
         if n is not None:
-            pid, app = n.front_app()
-            info = (n.window_title(n.front_window(pid)) if pid else "", app)
+            pid, app, win = self._front(n)
+            info = (n.window_title(win) if pid else "", app)
             self._last_fg = (now, info)
             return info
         try:
@@ -748,8 +855,7 @@ class MacOSBackend(DesktopBackend):
 
     def front_box(self) -> Optional[Tuple[int, int, int, int]]:
         n = native()
-        pid = n.front_app()[0] if n is not None else 0
-        el = n.front_window(pid) if pid else None
+        el = self._front(n)[2] if n is not None else None
         b = n.box_of(el) if el is not None else None
         size = self.screen_size() if b else None
         if b is None or size is None:
@@ -823,11 +929,50 @@ class MacOSBackend(DesktopBackend):
         ev = self.q.cg.CGEventCreateMouseEvent(None, etype, self._to_points(x, y), button)
         if ev:       # 没按着就写明没按着：不然刚用过 cmd 快捷键，接着的一下点击会变成 cmd+点击
             self.q.cg.CGEventSetFlags(ev, self._held)
-        if ev and clicks > 1:
+        if ev and (clicks > 1 or self._to is not None and etype != EV_MOVED):
             self.q.cg.CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, clicks)
-        self.q.post(ev)
+        self._post(ev, self._to_points(x, y))
+        if self._to is not None:
+            self._spot = (x, y)
+
+    def _post(self, ev, at: Optional[CGPoint] = None) -> None:
+        if self._to is None:
+            self.q.post(ev)
+        else:
+            self.q.give(ev, self._to, at)
+
+    # -- 自己的鼠标：事件直接交给目标窗口，不进系统的鼠标队列，所以他的光标不动、最前面的窗口也不换
+    _to: Optional[dict] = None      # 正往哪个窗口里送（macnative.under 给的）；None 是走真鼠标
+    _spot: Optional[Tuple[float, float]] = None      # 自己的鼠标现在停在哪
+
+    def _ghost(self, cmd: ActionCommand) -> Optional[str]:
+        n, v = native(), cmd.verb
+        if n is None or v == "open" or not n.trusted() or not getattr(self.q, "can_give", False):
+            return None
+        held = self._held
+        x, y = (cmd.x, cmd.y) if cmd.has_point else self._spot or (None, None)
+        if v in ("press", "type") and not cmd.has_point:
+            if held is None:
+                return None      # 按键本来就只进最前面的窗口，用不着鼠标
+            to = {"pid": held[0], "num": held[3], "layer": 0, "box": self._above()[0] or (0.0, 0.0, 0.0, 0.0)}
+        else:
+            if x is None:
+                return None
+            p = self._to_points(x, y)
+            to = n.under(p.x, p.y, held[0] if held else 0)
+            if to is None or held is None and to["layer"] != 0:      # 菜单、程序坞、菜单栏这些归系统管的，还得用真鼠标
+                return None
+            if cmd.has_point:
+                self._spot = (x, y)
+        self._to = to
+        try:
+            return self._drive(cmd).replace("Quartz", "自己的鼠标", 1)
+        finally:
+            self._to = None
 
     def _here(self) -> Tuple[int, int]:
+        if self._to is not None and self._spot is not None:
+            return int(self._spot[0]), int(self._spot[1])
         return self.cursor_position() or (0, 0)
 
     def _warp_to(self, x: float, y: float) -> None:
@@ -841,7 +986,7 @@ class MacOSBackend(DesktopBackend):
 
     def _click(self, x, y, button="left", count=1, restore: Optional[bool] = None):
         down, up, btn = MOUSE_EVENTS[button]
-        use_restore = self.restore_cursor if restore is None else bool(restore)
+        use_restore = self._to is None and (self.restore_cursor if restore is None else bool(restore))
         orig = self.cursor_position() if use_restore else None
         self._mouse_event(EV_MOVED, x, y)
         for i in range(1, count + 1):
@@ -855,7 +1000,7 @@ class MacOSBackend(DesktopBackend):
         if ev:      # 每次都写明带哪些修饰键：系统会把上一个键的 cmd、方向键的 fn 带进下一个键，
             # 不写明的话，按过“到底部”再复制、粘贴、新建全都失灵，按完 cmd+n 再退格就把整行删了
             self.q.cg.CGEventSetFlags(ev, flags | _NATURAL.get(keycode, 0))
-        self.q.post(ev)
+        self._post(ev)
 
     def _put_text(self, line: str) -> bool:
         """不经过输入法把字写进去：先直接放到光标处，不行就粘贴。密码框照旧一个个按。"""
@@ -885,7 +1030,7 @@ class MacOSBackend(DesktopBackend):
                     if ev:
                         self.q.cg.CGEventSetFlags(ev, 0)
                         self.q.cg.CGEventKeyboardSetUnicodeString(ev, len(chunk), arr)
-                    self.q.post(ev)
+                    self._post(ev)
 
     def _drive(self, cmd: ActionCommand) -> str:
         self._require()
@@ -920,9 +1065,12 @@ class MacOSBackend(DesktopBackend):
             dy = cmd.amount if cmd.direction == "up" else -cmd.amount if cmd.direction == "down" else 0
             dx = cmd.amount if cmd.direction == "left" else -cmd.amount if cmd.direction == "right" else 0
             ev = self.q.cg.CGEventCreateScrollWheelEvent2(None, K_CG_SCROLL_UNIT_LINE, 2, dy, dx, 0)
+            at = self._to_points(*self._here()) if self._to is not None else None
             if ev:
                 self.q.cg.CGEventSetFlags(ev, 0)
-            self.q.post(ev)
+                if at is not None:
+                    self.q.cg.CGEventSetLocation(ev, at)
+            self._post(ev, at)
             return f"Quartz scroll {cmd.direction} {cmd.amount}"
         if v == "type":
             if cmd.has_point:
