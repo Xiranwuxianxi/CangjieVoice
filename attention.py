@@ -669,6 +669,9 @@ class Gate:
             return Verdict(True, "answer", raw)
         if (v := self.plain(s, raw)).why == "quiet":
             return v
+        import habits
+        if habits.wants_wipe(s) or habits.wants_drop(s):      # “忘掉我的习惯”：只会是对它说的。没叫它就先问一声再清
+            return Verdict(True, "usual", raw, sure=False)
         got = Verdict(False, "piece", raw) if torn else self.weigh(s, raw, v)
         if not got.ok and waits and self.chat and self.surely and now - self.replied_at < CHAT_S and not noise and not torn and not _VIEWERS.search(s) and not _NOD.match(s) \
                 and (re.match(r"^我(?!们)[^你他她它们]{2,15}$", s) or 2 <= len(s) <= 5 and _HAN.search(s) and _WH.search(self.ask) and not re.search(r"[你他她了啊呀]", s)):

@@ -136,6 +136,11 @@ class WordTests(unittest.TestCase):
         for s in ("忘掉我的生日", "习惯了", "删掉这个文件", "我的习惯是早起"):
             self.assertFalse(habits.wants_wipe(s) or habits.wants_drop(s), s)
         self.assertEqual(habits.wants_drop("忘掉打开微信这个习惯"), "打开微信")
+        for s in ("忘掉我的习惯", "忘掉打开微信这个习惯"):      # 没叫它、也没正说着话，照样听得见；没把握，所以先问一声再清
+            v = attention.Gate().judge(s)
+            self.assertEqual((v.ok, v.sure), (True, False), s)
+        for s in ("他忘掉了我的习惯", "忘掉一个习惯要三周", "老样子"):
+            self.assertFalse(attention.Gate().judge(s).ok, s)
 
     def test_the_door_lets_it_in_right_after_use(self):
         now = [1000.0]
