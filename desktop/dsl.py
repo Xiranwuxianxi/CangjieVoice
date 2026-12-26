@@ -14,6 +14,8 @@
   open "应用名、网址或路径"       say "要对用户说的话"
   office "第二段字号改成小四"      （Word / Excel / PPT 里直接办，标准说法见 desktop.office.MENU）
   find "名字"                     find "名字" E（在本机硬盘里找文件夹 / 文件，结果下一轮给模型看）
+  chase X Y "是什么" [秒]          追着点一下会动的；cover 罩着不放；avoid 躲开它
+  align X1 Y1 X2 Y2 [秒]          按住前一个，一直对着后一个，到时候松手（这四条在本机闭环做，见 desktop.chase）
   done ["总结"]
 
 坐标默认按 norm1000（0–1000）解释并转成屏幕像素；coordinate_space 还支持 norm1 / pixel(px) / image_pixel / box_yx，
@@ -32,6 +34,7 @@ _STR = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _NUM = r"-?\d+(?:\.\d+)?"
 _DIRS = ("up", "down", "left", "right")
 MAX_WAIT_S = 10.0
+CHASE_S, CHASE_MOST_S = 4.0, 20.0      # 跟着会动的东西：没写多久就这么久；最多多久
 _TOOL_MARK = re.compile(r"<\s*/?\s*[｜|]\s*DSML\s*[｜|]")
 
 
@@ -344,6 +347,25 @@ class LineParser:
                 return mk(verb=verb, x=x, y=y, button=button, label=label, keys=held)
             x, y = self._pt(*_nums(toks, 2, line))
             return mk(verb=verb, x=x, y=y, button=button, label=label, keys=held)
+
+        if verb in ("chase", "cover", "avoid", "align"):
+            m = re.search(r'\s+(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*$', rest) if '"' in rest else None
+            names = re.findall(r'"((?:[^"\\]|\\.)*)"', rest)
+            bare = re.sub(r"(?<=\d)\s*[,，]\s*(?=-?\d)", " ", re.sub(r'\s*"(?:[^"\\]|\\.)*"?', " ", rest[:m.start()] if m else rest)).split()
+            secs = float(m.group(1)) if m else 0.0
+            need = 4 if verb == "align" else 2
+            if bare and (eid := _elem_ref(bare[0])) is not None and need == 2:
+                pts, bare = [self._element_center(eid, line)], bare[1:]
+            else:
+                if len(bare) < need:
+                    raise DSLError(f'{verb} 需要位置：{verb} {"X1 Y1 X2 Y2" if need == 4 else "X Y"} "是什么" 秒：{line!r}')
+                a, bare = _nums(bare[:need], need, line), bare[need:]
+                pts = [self._pt(a[i], a[i + 1]) for i in range(0, need, 2)]
+            if bare:
+                secs = _nums(bare[:1], 1, line)[0]
+            secs = max(0.5, min(CHASE_MOST_S, secs or CHASE_S))
+            return mk(verb={"chase": "click", "align": "drag"}.get(verb, "move"), x=pts[0][0], y=pts[0][1], x2=pts[-1][0] if need == 4 else None, y2=pts[-1][1] if need == 4 else None,
+                      direction="avoid" if verb == "avoid" else None, seconds=secs, label=names[0].strip() if names else "", text=names[1].strip() if len(names) > 1 else None)
 
         if verb == "drag":
             bent = toks.pop().lower() if len(toks) > 4 and toks[-1].lower() == "curve" else None

@@ -31,7 +31,7 @@ from typing import Callable, List, Optional, Tuple
 import numpy as np
 
 from . import chat, office, forms, formtalk, steps
-from . import guard, hand
+from . import chase, guard, hand
 from . import ponder as pondering
 from . import model_adapter
 from . import phonetic
@@ -3824,6 +3824,38 @@ class DesktopRunner:
             self._stop_gaze(ctx)
             ctx.rep.timing["watched"] = {"looks": eye.looks, "changes": eye.changes, "cpu_ms": round(eye.busy_s * 1000)}
 
+    errand: Optional[chase.Errand] = None      # 正在后台跟着动的事
+    reel: Optional[chase.Reel] = None      # 有几个一样的在跑时，留着的最近几秒画面
+
+    def _errand_done(self, ctx: "_Ctx", wait: bool = False) -> str:
+        """手上跟着的事收个尾：wait 等它做到时候，不然马上停。返回怎么收场的。"""
+        e, self.errand = self.errand, None
+        if e is None:
+            return ""
+        while wait and not e.over.wait(0.05):
+            if self.cancel.is_set():
+                break
+        e.halt()
+        secs = time.monotonic() - e.began
+        ctx.rep.extra.setdefault("errands", []).append({"what": e.name, "why": e.why, "s": round(secs, 2), "looks": e.quarry.looks, "cpu_ms": round(e.quarry.cpu * 1000)})
+        if e.why == "他喊停了" and not e.called_off:
+            ctx.rep.stopped = True
+        return f"[{e.name}：" + ("到时候了，松手停下了]" if not e.why else "它不见了，停了" + ("，手上的退回了原处]" if e.name.startswith("按住") else "]") if e.why == "lost" else "停了，因为来了新指令]" if e.why == "他喊停了" else f"停了，{e.why}]")
+
+    def _beside(self, ctx: "_Ctx", history: List[str]) -> None:
+        """后台正跟着：隔一会儿才让模型看一眼对不对，做完了马上看。"""
+        e = self.errand
+        end = time.monotonic() + chase.CHECK_S
+        while time.monotonic() < end and not e.over.wait(0.05):
+            if self.cancel.is_set() or self.backend.emergency_stop():
+                break
+        if e.over.is_set():
+            self.remember(history, self._errand_done(ctx), NOTE_CHARS)
+        else:
+            self.remember(history, f"[程序还{e.name}。对就写 wait 接着；不对就写新指令，旧的马上停]", NOTE_CHARS)
+        self.invalidate_frame()
+        ctx.frame, ctx.elements = self.observe()
+
     def _newest(self, ctx: "_Ctx") -> float:
         """长活里送出去之前再看一眼：截图以后又冒出一块新东西，就重新截。不然小视频里有、大图里没有，模型会当它已经过去了。"""
         got = self.watch.now() if self.watch is not None else None
@@ -3967,6 +3999,8 @@ class DesktopRunner:
             left = ctx.time_left()
             if left <= 0:
                 break
+            if self.errand is not None:
+                self._beside(ctx, history)
             if ctx.lasting and time.perf_counter() - began - ctx.waited > longjob.MOST_S:
                 rep.done = longjob.LONG_ENOUGH
                 break
@@ -4429,6 +4463,8 @@ def _told(cmd: ActionCommand, parser: Optional[LineParser], elements: ElementTab
     at = (lambda x, y: "{} {}".format(*(parser.mapper.from_px(x, y) if parser is not None else (x, y))))
     if cmd.verb == "scroll":
         return f"scroll {at(cmd.x, cmd.y)} {cmd.direction} {cmd.amount}" + (f' "{name}"' if name else "")
+    if cmd.moving:
+        return f"{cmd.moving} {at(cmd.x, cmd.y)}" + (f" {at(cmd.x2, cmd.y2)}" if cmd.verb == "drag" else "") + (f' "{name}"' if name else "")
     if cmd.verb == "pick":
         return f'pick {at(cmd.x, cmd.y)} "{cmd.text}"' + (f"（「{name}」这个下拉框）" if name else "")
     if cmd.verb == "drag":
@@ -4663,6 +4699,8 @@ class _Ctx:
         """想的这一两秒里，要点的地方已经不是模型看到的样子。滚了一截、被横幅挤下去、窗口挪了：本机当场把同一个东西找回来接着点；
         找不到、有两个一样的、换了页：不点，重新看。只看这一轮的第一下。"""
         eye, self.mark, self.drop = self.r.watch, None, None
+        if cmd.moving:      # 本来就是会动的，自己追
+            return False
         if eye is None or cmd.verb not in ("click", "double", "drag") or not cmd.has_point or self.frame.pixels is None \
                 or any(r.command.is_write and r.status == "executed" for r in self.rep.results[self.round_start:]):
             return False
@@ -4689,7 +4727,7 @@ class _Ctx:
         self.round_failed = True
         self.held += 1
         self.r.invalidate_frame()
-        why = {"twins": "，现在有几个一样的，分不清是哪个", "moving": "，它一直在动，停不下来"}.get(how, "，那个位置已经不是原来的东西")
+        why = {"twins": "，现在有几个一样的，分不清是哪个", "moving": "，它一直在动，停不下来：写 chase X Y \"是什么\"，程序追着点"}.get(how, "，那个位置已经不是原来的东西")
         self.notes.append(f"[没有点：你看图的工夫画面变了{why}。看新截图重新找]")
         self._add(ActionResult(cmd, "skipped", "画面变了，重新看一眼再点", "L0"))
         return True
@@ -4709,6 +4747,9 @@ class _Ctx:
         """前面的核对全按模型看的那张画面做完了，手要动了：换成它现在的位置。核对花了工夫（倒数、等模型点头）就再看一眼。返回能不能点。"""
         mark, eye = self.mark, self.r.watch
         if mark is None or eye is None:
+            return True
+        if (int(cmd.x), int(cmd.y)) != (mark.x, mark.y):      # 后面的核对改点了别处：照改过的来
+            self.mark = self.drop = None
             return True
         if eye.clock() - self.marked[0] > LAST_LOOK_S and (now := eye.now()) is not None:
             spot, self.marked = mark.look(now[1]), now
@@ -4734,6 +4775,95 @@ class _Ctx:
             cmd.path = tuple((x + dx, y + dy) for x, y in cmd.path)
             cmd.x2, cmd.y2 = cmd.path[-1]
         self.frame = replace(self.frame, pixels=pixels, png=None)
+
+    def _chase(self, cmd: ActionCommand) -> ActionResult:
+        """跟着会动的东西做（desktop/chase.py）。追着点做完才往下走；罩住、躲开、对齐在后台做，这边隔一会儿让模型看一眼对不对。"""
+        r, back, was = self.r, self.r.backend, self.frame.pixels
+        glimpse = getattr(back, "glimpse", None)
+        if glimpse is None or was is None:
+            return self._no_chase(cmd, "这台电脑上跟不了会动的，看图点")
+        since, name = time.monotonic() - (time.time() - self.frame.timestamp), (cmd.label or "那个")[:16]      # 模型看的那张是什么时候截的
+        crowd = cmd.moving == "avoid"
+        try:
+            at = (cmd.x2, cmd.y2) if cmd.verb == "drag" else (cmd.x, cmd.y)
+            q = chase.Quarry(glimpse, was, *at, crowd=crowd, reel=r.reel, at=since)
+        except chase.Twins:
+            r.reel = r.reel or chase.Reel(glimpse)      # 从现在起留着画面：下一轮它再指，就能从它看的那一刻跟过来
+            end = time.monotonic() + 0.3
+            while not r.reel.covers(time.monotonic()) and time.monotonic() < end:
+                time.sleep(0.005)
+            return self._no_chase(cmd, f"有几个跟「{name}」一样的，分不出是哪个；已经开始盯着了，看新截图再写一次")
+        except ValueError as e:
+            return self._no_chase(cmd, f"{e}，看准了再指")
+        lead, stop = getattr(back, "lead_s", chase.LEAD_S), chase.Shoo(back, r.cancel.is_set)
+        if cmd.moving == "chase":
+            hit: List[ActionResult] = []
+
+            def press(x, y):
+                hit.append(back.execute(replace(cmd, x=round(x), y=round(y), element_id=None, seconds=0.0), self.mode))
+            why = chase.strike(q, press, stop, cmd.seconds, lead, self._asked_where(q, cmd))
+            if hit:
+                cmd.x, cmd.y, cmd.element_id = hit[0].command.x, hit[0].command.y, None
+                return replace(hit[0], command=cmd)
+            if why == "他喊停了":
+                self.rep.stopped = True
+            return self._no_chase(cmd, {"lost": f"「{name}」没了，没有点", "late": f"追了 {cmd.seconds:g} 秒，「{name}」动得太乱，估不准，没有点"}.get(why, f"{why}，没有点"))
+
+        def go(x, y):
+            stop.sent.append((x, y))
+            back.execute(ActionCommand("move", x=round(x), y=round(y), source=cmd.source), self.mode)
+            if self._cursor_visible() and not (r.apart and back.covered(round(x), round(y))):
+                r.cursor.move_to(round(x), round(y), duration_ms=0)
+        if cmd.moving == "cover":
+            work = lambda: chase.shade(q, go, stop, cmd.seconds, lead, self._asked_where(q, cmd))      # noqa: E731
+        elif crowd:
+            box = back.front_box() or (0, 0, self.frame.width, self.frame.height)
+            inside = (box[0] + 40, box[1] + 40, max(box[0] + 41, box[2] - 40), max(box[1] + 41, box[3] - 40))
+            here = back.cursor_position() or (cmd.x, cmd.y)
+            work = lambda: chase.dodge(q, here, inside, go, stop, cmd.seconds)      # noqa: E731
+        else:
+            try:
+                own = chase.Quarry(glimpse, was, cmd.x, cmd.y)
+            except (chase.Twins, ValueError):
+                own = None
+
+            step = replace(cmd, seconds=0.0)
+            stop.sent.append((cmd.x, cmd.y))
+            step.steer = chase.Align(q, (cmd.x, cmd.y), stop, cmd.seconds, lead, own, lambda x, y: stop.sent.append((x, y)))
+
+            def work():
+                got = back.execute(step, self.mode)
+                return step.steer.stopped or ("" if got.status == "executed" else got.detail or "没拖动")
+        if (why := stop()):
+            return self._no_chase(cmd, why)
+        doing = {"cover": f"罩着「{name}」", "avoid": f"躲着「{name}」", "align": "按住对着它"}[cmd.moving]
+        r.errand = chase.Errand(doing, work)
+        r.errand.quarry, r.errand.stop = q, stop
+        stop.cancelled = lambda e=r.errand: r.cancel.is_set() or e.called_off
+        return ActionResult(cmd, "executed", f"程序正{doing}，{cmd.seconds:g} 秒")
+
+    def _no_chase(self, cmd: ActionCommand, why: str) -> ActionResult:
+        self.round_failed = True
+        self.held += 1
+        self.notes.append(f"[{why}]")
+        return ActionResult(cmd, "skipped", why)
+
+    def _asked_where(self, q, cmd: ActionCommand):
+        """跟丢了，再问模型一次它在哪（短问法，只问一次）；指出来就从那张画面接着跟。"""
+        where, grab = getattr(self.r.planner, "where", None), getattr(self.r.backend, "grab", None)
+        if where is None or grab is None or not cmd.label or cmd.source != "model":
+            return None
+
+        def again():
+            px = grab()
+            at = where(px, cmd.label)
+            if at is None or self.r.cancel.is_set():
+                return None
+            try:
+                return chase.Quarry(q.glimpse, px, int(at[0] * px.shape[1]), int(at[1] * px.shape[0]))
+            except (chase.Twins, ValueError):
+                return None
+        return again
 
     def _put_back(self, cmd: ActionCommand, res: ActionResult) -> ActionResult:
         """拖到半路，要放的地方没了：已经退回原处松的手，这一步不算做成。"""
@@ -5629,6 +5759,8 @@ class _Ctx:
         if (x, y) != (cmd.x, cmd.y) and abs(cmd.x - x) < 0.7 * w and abs(cmd.y - y) < 0.7 * h:
             self.rep.extra.setdefault("spot", []).append([cmd.x, cmd.y, x, y])
             cmd.x, cmd.y, cmd.element_id = x, y, None
+            if self.mark is not None:      # 这是它现在的位置：从刚才那一眼接着看
+                self.mark = hand.Mark(self.marked[1], int(x), int(y))
 
     def _follow(self, cmd: ActionCommand) -> None:
         """盯住模型指的那个东西。它指的是送给它看的那张画面里的，所以从那一刻起跟。"""
@@ -6130,6 +6262,8 @@ class _Ctx:
             self.rep.stopped = True
             self._add(ActionResult(cmd, "skipped", "急停已触发"))
             raise _Stop()
+        if self.r.errand is not None and (cmd.is_write and cmd.verb != "wait" or cmd.verb == "done"):      # 来了新指令，手上跟着的马上停；说做完了，就等它做到时候
+            self.r._errand_done(self, wait=cmd.verb == "done")
         if self.mode.executes and cmd.is_write and cmd.verb not in _FREE and (why := self.r._keys_off()):
             self.r._shut = self.rep.extra["shut_out"] = why
             self._add(ActionResult(cmd, "error", why, "L0"))
@@ -6313,7 +6447,7 @@ class _Ctx:
             if at != (cmd.x, cmd.y):
                 self.rep.extra.setdefault("aimed", []).append([cmd.x, cmd.y, *at])
                 cmd.x, cmd.y = at
-            if not self.r.aimer.sure:
+            if not self.r.aimer.sure and not cmd.moving:
                 self._second_look(cmd)
         if self.mode.executes and cmd.source == "model" and cmd.verb == "drag" and cmd.has_point and cmd.x2 is not None and not cmd.path:      # 按着的是别的东西：挪到它说的那个上再拖
             was = (cmd.x, cmd.y, cmd.x2, cmd.y2)
@@ -6414,15 +6548,17 @@ class _Ctx:
                     return
             if self.r.hold_s is not None and not self._cleared(cmd, target, d.level):
                 return
-            if not self._last_look(cmd) or not self._cursor_before(cmd):
+            if not cmd.moving and (not self._last_look(cmd) or not self._cursor_before(cmd)):
                 return
             if cmd.is_write:
                 self.r.aimer.forget()
             box_like = target is not None and target.is_input or (cmd.label or "").rstrip().endswith("框")
-            if cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and not box_like:     # 点输入框只多一条光标，看不出变化
+            if cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and not box_like and not cmd.moving:     # 点输入框只多一条光标，看不出变化
                 self.r.aimer.clicked(self.frame, cmd.x, cmd.y, cmd.label or (target.name if target is not None else ""))
             self.r.about_to(cmd, self.mode)
-            if cmd.verb == "pick":
+            if cmd.moving:
+                res = self._chase(cmd)
+            elif cmd.verb == "pick":
                 res = self._pick(cmd, target)
             elif cmd.verb == "code":
                 res = self._code(cmd)
@@ -6489,6 +6625,10 @@ class _Ctx:
         return "他没让你提交，没有点。写好了就 done，问他要不要运行" if sends else ""
 
     def finish(self) -> RunReport:
+        self.r._errand_done(self)
+        if self.r.reel is not None:
+            self.r.reel.stop()
+            self.r.reel = None
         self.r.let_go()
         if self.code_bad and not self.rep.stopped and self._says_written(self.rep.done):
             self.rep.done = self.code_bad      # 没核对过的，绝不说写好了

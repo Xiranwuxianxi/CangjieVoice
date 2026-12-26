@@ -350,6 +350,9 @@ WRITE_VERBS = WRITE_VERBS | PLACE_VERBS
 ALL_VERBS = WRITE_VERBS | {"wait", "say", "done", "think", "talk", "find", "look", "watch"}  # talk：这句不用动手，交给语音大脑好好聊；find：在硬盘里找，只读
 
 
+MOVING = {"click": {"": "chase"}, "move": {"": "cover", "avoid": "avoid"}, "drag": {"": "align"}}
+
+
 @dataclass
 class ActionCommand:
     verb: str
@@ -379,11 +382,19 @@ class ActionCommand:
     def has_point(self) -> bool:
         return self.x is not None and self.y is not None
 
+    @property
+    def moving(self) -> str:
+        """跟着会动的东西做的（desktop/chase.py）：chase 追着点 / cover 罩住 / avoid 躲开 / align 对齐；平常的是空的。
+        动词还是 click、move、drag，付款、发送那些核对一条都不会漏。"""
+        return MOVING.get(self.verb, {}).get(self.direction or "", "") if self.seconds else ""
+
     def to_dsl(self) -> str:
         def q(s):
             import json
             return json.dumps(s or "", ensure_ascii=False)
         v = self.verb
+        if self.seconds and v in MOVING:
+            return f"{self.moving} {self.x} {self.y} " + (f"{self.x2} {self.y2} " if v == "drag" else f"{q(self.label)} ") + f"{self.seconds:g}"
         if v in ("click", "double", "move", "focus"):
             if v == "focus" or (self.element_id is not None and not self.has_point):
                 return f"{v} #{self.element_id}"

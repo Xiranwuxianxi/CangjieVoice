@@ -164,9 +164,13 @@ class World(DesktopBackend):
     def glimpse(self, wide=480):
         return thin(self.grab()[..., 1], wide)
 
+    seen_at = 0.0      # 送给模型看的那张是什么时候的
+
     def capture(self):
+        at = self.now()
         px = self.grab()
-        return ScreenFrame(W, H, pixels=px, platform=self.platform, window_title=self.title, process_name="edge.exe")
+        self.seen_at = at
+        return ScreenFrame(W, H, pixels=px, timestamp=time.time() - (self.now() - at), platform=self.platform, window_title=self.title, process_name="edge.exe")
 
     def elements(self, frame=None):
         return ElementTable([])
@@ -376,6 +380,47 @@ def drag_scene(seed, kind):
         elif kind == "自己让开":      # 排序的列表：要放的那一格给手上这个腾地方，别的都不动
             home.move = lambda t, x=home.x, y=home.y: (x, y + 40)
     return w, f, home, change
+
+
+MOVES = ["直着走", "碰边弹回", "绕圈", "忽快忽慢", "忽然掉头", "一样的几个交错"]
+
+
+def path_of(rng, kind, speed, inside=(200, 150, 1720, 930)):
+    """一条走法：t → (x, y)。"""
+    l, t0, r, b = inside
+    x0, y0, a = float(rng.uniform(l + 200, r - 200)), float(rng.uniform(t0 + 150, b - 150)), float(rng.uniform(0, 2 * np.pi))
+    fold = lambda v, lo, hi: hi - abs((v - lo) % (2 * (hi - lo)) - (hi - lo))      # noqa: E731 碰边弹回
+    if kind == "绕圈":
+        w = speed / 220
+        return lambda t: (x0 + 220 * np.cos(a + w * t), min(max(y0, t0 + 220), b - 220) + 220 * np.sin(a + w * t))
+    if kind == "忽快忽慢":
+        return lambda t: (fold(x0 + speed * np.cos(a) * (t + 0.35 * np.sin(2.6 * t)), l, r), fold(y0 + speed * np.sin(a) * (t + 0.35 * np.sin(2.6 * t)), t0, b))
+    if kind == "忽然掉头":
+        turns = np.cumsum(rng.uniform(0.5, 1.3, 40))
+
+        def at(t):
+            d, last, sign = 0.0, 0.0, 1
+            for v in turns:
+                if t <= v:
+                    break
+                d, last, sign = d + sign * (v - last), v, -sign
+            d += sign * (t - last)
+            return fold(x0 + speed * np.cos(a) * d, l, r), fold(y0 + speed * np.sin(a) * d, t0, b)
+        return at
+    return lambda t: (fold(x0 + speed * np.cos(a) * t, l, r), fold(y0 + speed * np.sin(a) * t, t0, b))
+
+
+def moving_scene(seed, kind, speed=260.0, size=56, others=6):
+    """(画面, 会动的那个)。一地站着不动的东西，中间有一个在走；“一样的几个交错”是几个一模一样的一起走。"""
+    w = World(seed)
+    rng = np.random.default_rng(seed + 3000)
+    for i in range(others):
+        w.add(f"站着{i}", box(90, 40, (225, 230, 240), words(w.rng, 3)), int(rng.integers(100, 1700)), int(rng.integers(100, 950)))
+    color = tuple(int(v) for v in rng.integers(40, 200, 3))
+    pic = box(size, size, color, words(w.rng, 2, size=12), (20, 20, 20))
+    n = 4 if kind == "一样的几个交错" else 1
+    goal = [w.add(f"球{i}", pic, 0, 0, at=path_of(rng, "碰边弹回" if n > 1 else kind, speed)) for i in range(n)][0]
+    return w, goal
 
 
 def norm(p):

@@ -498,6 +498,8 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
 
 def _with_pictures(req: PlanRequest, text: str, img, clips: bool) -> Union[str, List[dict]]:
     if img:
+        if not req.lean and longjob.chases(req.task):      # 说的是会动的东西才加这一句，平常的话一个字都不多
+            text += "\n\n" + longjob.MOVING
         mime, data = img
         url = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
         film = clip_part(req.clip) if clips and req.clip and not req.tracking else None
@@ -966,6 +968,17 @@ class _PooledResponse:
 
 # ---------------------------------------------------------------- 规划器
 
+WHERE_SIDE = 1000        # 只问“在哪”时图的长边
+
+
+def _two_numbers(text: str) -> Optional[Tuple[float, float]]:
+    """“x y”（0-1000）→ 0 到 1；答的是别的就没有。"""
+    m = re.fullmatch(r"\D{0,6}(\d{1,4})\D{1,6}(\d{1,4})\D{0,6}", text.strip())
+    if m is None or max(int(m.group(1)), int(m.group(2))) > 1000:
+        return None
+    return int(m.group(1)) / 1000.0, int(m.group(2)) / 1000.0
+
+
 class DeepSeekFlashPlanner:
     coordinate_space = COORDINATE_SPACE
     supports_text_only = True   # PlanRequest.vision=False 时不上传截图
@@ -1095,10 +1108,25 @@ class DeepSeekFlashPlanner:
             text = "".join(t for _, t in self._run(payload, PlanTiming(model=c.model, kind="aim")))
         except PlannerError:
             return None
-        m = re.fullmatch(r"\D{0,6}(\d{1,4})\D{1,6}(\d{1,4})\D{0,6}", text.strip())
-        if m is None or max(int(m.group(1)), int(m.group(2))) > 1000:
+        return _two_numbers(text)
+
+    def where(self, pixels: np.ndarray, name: str, side: int = WHERE_SIDE) -> Optional[Tuple[float, float]]:
+        """整屏里「name」现在在哪 → (0-1 的横, 纵)；没有或没答上来 → None。说明只有一句、只回两个数，比平常的一轮快四分之一（只在静止页上量过，见 docs/BEHAVIOR 第 72 条）。
+        整屏一起给，不裁：裁出来的一块不更快，靠边的小图标反而认偏。side：图的长边；要看清小字才分得出是哪个的，给 1800。"""
+        from .backends.base import encode_jpeg_rgb
+        c = self.config
+        if not c.vision or not c.api_key:
             return None
-        return int(m.group(1)) / 1000.0, int(m.group(2)) / 1000.0
+        url = "data:image/jpeg;base64," + base64.b64encode(encode_jpeg_rgb(_downscale(np.asarray(pixels)[:, :, :3], side), 70)).decode("ascii")
+        payload = {"model": c.model, "stream": True, "stream_options": {"include_usage": True}, "max_tokens": 20, "temperature": 0, "messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": url}},
+            {"type": "text", "text": f"屏幕上的「{name}」在哪？只回它中心的坐标 x y（0-1000，左上角是 0 0）；没有就只回 无"}]}]}
+        if c.thinking:
+            payload["thinking"] = {"type": c.thinking}
+        try:
+            return _two_numbers("".join(t for _, t in self._run(payload, PlanTiming(model=c.model, kind="aim"))))
+        except PlannerError:
+            return None
 
     def ask(self, prompt: str, pixels: Optional[np.ndarray] = None, max_tokens: int = 60) -> str:
         """问一句、要一句短答（安全核对、收工前核对用）；没答上来抛 PlannerError。"""

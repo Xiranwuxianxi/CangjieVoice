@@ -1,6 +1,6 @@
 """手跟不跟得上画面：东西挪了、被盖了、自己在走，点中多少、点错多少、从画面变到手到位多久、占多少 CPU。
 
-    python bench/hand.py [click|late|drag|chase|cover|align|avoid|daily|track] [--n 40] [--out 结果.json]
+    python bench/hand.py [click|late|drag|chase|cover] [--n 40] [--out 结果.json]
 
 全在假屏幕上（tests/hand_world.py），不碰真鼠标、不联网、不问模型：“模型”是照它看到的那张画面写一行命令的替身，想多久是给定的。
 要跟改之前比，把 bench/hand.py、tests/hand_world.py 放进旧代码里照样跑。"""
@@ -20,18 +20,23 @@ import hand_world as hw  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.runner import DesktopRunner  # noqa: E402
 
+try:
+    import desktop.chase  # noqa: F401
+    CHASE = True
+except ImportError:
+    CHASE = False
 THINK_S = 0.35      # 替身想多久；报总时间时照真的 1.8 秒算
 REAL_S = 1.8
 
 
-def runner(world, answer, think=THINK_S, rounds=5, cursor=True):
+def runner(world, answer, think=None, rounds=5, cursor=True):
     from desktop.cursor import CursorConfig, VirtualCursor, _OverlayBase
     p = FakePlanner(answer)
     old = p.stream
 
     def stream(req):
         got = old(req)      # 照这一刻看到的画面答，想完才说出来
-        time.sleep(think)
+        time.sleep(THINK_S if think is None else think)
         return got
     p.stream = stream
     r = DesktopRunner(world, planner=p, mode="drive", instant=False, input_guard_ms=0, max_rounds=rounds, text_first="off", confirm=lambda *_: True,
@@ -114,6 +119,73 @@ def drags(n):
     return out
 
 
+def one_chase(seed, kind, speed):
+    """点一下正在走的那个。模型照它看到的那一刻指位置，想完了东西已经走开。没有 chase 的旧代码就照位置点。"""
+    w, goal = hw.moving_scene(seed, kind, speed)
+    asked = []
+
+    def answer(req):
+        asked.append(w.now())
+        if w.log or len(asked) > 5:
+            return 'done "点了。"\n'
+        return f'{"chase" if CHASE else "click"} {hw.norm(w.middle(goal, w.seen_at))} "球"\n'
+    r, _ = runner(w, answer)
+    cpu = time.process_time()
+    rep = r.run("点一下那个会动的球")
+    cpu = time.process_time() - cpu
+    first = w.log[0] if w.log else None
+    hit = first is not None and first.hit == goal.name
+    return {"hit": hit, "wrong": first is not None and not hit, "none": first is None, "asks": len(asked), "one": hit and len(asked) <= 2, "ms": None,
+            "click_ms": (first.t - asked[0] - THINK_S) * 1000 if first is not None else None, "why": [x.detail for x in rep.results], "cpu": cpu}
+
+
+def chases(n):
+    out = {}
+    for k in hw.MOVES:
+        for speed in (120, 300, 600):
+            rows = [one_chase(s, k, speed) for s in range(n)]
+            out[f"{k} {speed}"] = summary(rows)
+            print(f"追着点 {k} 一秒{speed}点", json.dumps(out[f"{k} {speed}"], ensure_ascii=False), flush=True)
+    return out
+
+
+def one_shade(seed, kind, speed, secs=4):
+    """罩住：光标离它中心多远、有多少时间压在它身上。"""
+    w, goal = hw.moving_scene(seed, kind, speed)
+    asked, cpu = [], []
+
+    def answer(req):
+        asked.append(1)
+        if len(asked) > 1:
+            return "wait 1\n" if len(asked) < 4 else 'done "好了。"\n'
+        return f'cover {hw.norm(w.middle(goal, w.seen_at))} "球" {secs}\n'
+    r, _ = runner(w, answer)
+    rep = r.run("把鼠标罩在那个会动的球上")
+    e = (rep.extra.get("errands") or [{}])[0]
+    off, on = [], 0
+    start = next((t for t, *_ in w.paths), None)
+    if start is None:
+        return None
+    i = 0
+    for t in np.arange(start + 0.3, start + secs - 0.3, 0.005):      # 每 5 毫秒对一次：那一刻光标在哪、它在哪
+        while i + 1 < len(w.paths) and w.paths[i + 1][0] <= t:
+            i += 1
+        gx, gy = w.middle(goal, t)
+        off.append(max(abs(gx - w.paths[i][1]), abs(gy - w.paths[i][2])))
+        on += off[-1] <= goal.size[0] / 2
+    return {"离中心": st.median(off), "压着": on / len(off), "looks": e.get("looks", 0) / max(0.1, e.get("s", 1)), "cpu": e.get("cpu_ms", 0) / 10 / max(0.1, e.get("s", 1))}
+
+
+def shades(n):
+    out = {}
+    for k in hw.MOVES[:-1]:
+        for speed in (120, 300, 600):
+            rows = [x for x in (one_shade(s, k, speed) for s in range(n)) if x]
+            out[f"{k} {speed}"] = {a: round(st.mean(x[a] for x in rows), 3) for a in rows[0]} if rows else None
+            print(f"罩住 {k} 一秒{speed}点", json.dumps(out[f"{k} {speed}"], ensure_ascii=False), flush=True)
+    return out
+
+
 def summary(rows):
     n = len(rows)
     ms = [r["ms"] for r in rows if r["ms"] is not None and r["hit"]]
@@ -130,7 +202,7 @@ def clicks(n, late=False):
     return out
 
 
-PARTS = {"click": lambda n: clicks(n), "late": lambda n: clicks(n, True), "drag": drags}
+PARTS = {"click": lambda n: clicks(n), "late": lambda n: clicks(n, True), "drag": drags, "chase": chases, "cover": shades}
 
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
