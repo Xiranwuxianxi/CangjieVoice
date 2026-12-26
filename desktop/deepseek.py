@@ -42,7 +42,7 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 import numpy as np
 
 from . import longjob, office
-from .protocol import ElementTable, ExecutionMode, Platform, ScreenFrame
+from .protocol import ElementTable, ExecutionMode, Platform, ScreenFrame, image_dims
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-flash"
@@ -202,7 +202,7 @@ def iter_sse(lines: Iterable[Union[bytes, str]]) -> Iterator[str]:
 
 # ---------------------------------------------------------------- 提示词
 
-SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前屏幕并操控鼠标键盘。根据截图、元素表和用户指令输出 DSL，每行一条命令，直接写成纯文本；不要输出命令之外的解释、Markdown 或代码围栏，也不要用工具调用、函数调用、XML 标签的格式。
+SYSTEM_PROMPT = """你是用户的电脑语音操作助手，可以查看当前屏幕并操控鼠标键盘。根据截图、元素表和用户指令输出 DSL，每行一条命令，第一个字就写命令：不写分析、解释、Markdown，也不用工具调用、XML 标签的格式。
 用户要求点开、播放、搜索、输入、发送、切换、滚动或浏览时，直接执行操作。对于 B 站视频封面、网页卡片、播放器按钮等元素表没有 #N 的视觉目标，根据截图用 click X Y（norm1000 坐标）点击目标中心。
 整个屏幕都归你操作，不只是最前面的窗口：截图里看得见的任何东西（并排的窗口、任务栏、程序坞、托盘、桌面图标、弹窗、右键菜单）都能直接点。“窗口清单”“标签页清单”列出了所有开着的窗口和浏览器标签页，包括被挡住的、最小化的、滚到看不见的，截图里没有不等于没开。
 电脑硬盘里的文件夹和文件也归你找：用户说的文件夹、文件在屏幕上看不到时，用 find "名字"（知道在哪个盘就 find "名字" E），程序会扫遍硬盘，下一轮把完整路径告诉你，再 open "E:/完整/路径"。绝不要在屏幕上到处点着找，也不要往别的窗口里打字去搜。
@@ -490,6 +490,8 @@ def build_messages(req: PlanRequest, nonce: Optional[str] = None, vision: bool =
     if img and annotate and f.pixels is not None and elements:
         ctx.append("（截图上已给元素表里的控件画了彩色框，框角的数字就是 #N：目标有框时直接用 click #N / type #N，"
                    "执行时会自动命中控件中心并校验没被遮挡；只有没框的目标才用坐标）")
+    if not req.retry:      # 日志里它有时先写六行分析再点，那几秒全在干等。重试那轮要它先写 think，不加
+        ctx.append("第一个字就写命令。")
     text = "\n\n".join(ctx)
     return [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": _with_pictures(req, text, img, clips)}]
 
@@ -1072,7 +1074,8 @@ class DeepSeekFlashPlanner:
         self.last_payload = payload
         if hasattr(self.transport, "eager"):
             self.transport.eager = req.pace == "fast"
-        return PlanStream(self._run(payload, timing), timing)
+        seen = image_dims(req.frame.width, req.frame.height, int(self.config.max_image_side)) if timing.kind == "screen" else None
+        return PlanStream(self._run(payload, timing), timing, image_size=seen)
 
     def point(self, pixels: np.ndarray, name: str) -> Optional[Tuple[float, float]]:
         """只看这一小块图，「name」在哪 → (0-1 的横, 纵)；没有或没答上来 → None。没写字的小图标在整屏缩图里看不清，单看窗口就准（约 0.8 秒）。"""

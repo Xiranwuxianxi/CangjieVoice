@@ -5,7 +5,7 @@
   click X Y [left|right|middle]   click #N      click（原地）；click / double 末尾可带目标上的字 "…"
   double X Y                      double #N     double（原地）
   move X Y                        drag X1 Y1 X2 Y2 ["拖的那个" "拖到哪"]（后面再多写几个 X Y：按住一笔画过这些点；末尾写 curve 就画成圆滑的弯线）
-  scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]
+  scroll up|down|left|right [N]   scroll X Y up|down|left|right [N]（也认 scroll #N down；末尾多写了那一块的名字不碍事）
   type "文本"                     type #N "文本"（先聚焦 #N 再输入）
   code "整份代码"                  code X Y "整份代码"（把代码框里的内容整份换掉，并读回来核对，见 desktop.codebox）
   press ctrl+f                    press #N（按下元素，等同 click #N）
@@ -175,6 +175,7 @@ class LineParser:
         self.width, self.height = width, height
         self.space = "px" if space == "pixel" else space  # 兼容旧代码对 .space == "px" 的判断
         self.mapper = CoordMapper(space, max(1, width), max(1, height), image_size)
+        self.seen = image_size        # 发给模型的那张图有多大；没发图、不知道是 None
         self.elements = elements if elements is not None else ElementTable()
         self.source = source
         self._buf = ""
@@ -267,8 +268,20 @@ class LineParser:
 
     def _pt(self, x: float, y: float) -> Tuple[int, int]:
         """模型坐标 → 屏幕像素（五种坐标系见 protocol.CoordMapper）。"""
+        if (at := self._as_pixels(x, y)) is not None:
+            return at
         self._in_range((x, y))
         return self.mapper.to_px(x, y)
+
+    def _as_pixels(self, x: float, y: float) -> Optional[Tuple[int, int]]:
+        """该写 0–1000 的写成了屏幕像素：大得连发给它的那张图都装不下、又在屏幕里面，只可能是屏幕像素，照着换。
+        图里也有这个位置的说不准是哪一种，不猜。"""
+        m, seen = self.mapper, self.seen
+        if self.source != "model" or m.space != "norm1000" or max(x, y) <= 1020 or min(x, y) < 0 or x >= m.width or y >= m.height or seen is None:
+            return None
+        if tuple(seen) == (m.width, m.height) or x >= seen[0] or y >= seen[1]:
+            return int(round(x)), int(round(y))
+        return None
 
     def _in_range(self, nums) -> None:
         """明显出界的坐标是写错了（多半用错了坐标系）：拉回屏幕边上只会点到别的窗口，所以不点。"""
@@ -339,8 +352,16 @@ class LineParser:
             pts = tuple(self._pt(a[i], a[i + 1]) for i in range(0, n, 2))
             return mk(verb="drag", x=pts[0][0], y=pts[0][1], x2=pts[-1][0], y2=pts[-1][1], path=pts if n > 4 else (), direction=bent, label=label, text=onto or None)
 
+        if verb in ("scroll", "press", "wait", "focus") and '"' in rest and (names := re.findall(r'"([^"]*)"?', rest)):      # 顺手把那一块、那个键的名字也写上了：不碍事，记下来
+            bare = re.sub(r'\s*"[^"]*"?\s*', " ", rest).strip()
+            if bare:
+                rest, label, toks = bare, names[-1].strip()[:40], bare.split()
         if verb == "scroll":
-            pt = None
+            pt, eid = None, None
+            toks = re.sub(r"(?<=\d)\s*[,，]\s*(?=-?\d)", " ", re.sub(r"(?<=\d)\s*(?:格|下|次|times?|lines?)$", "", rest)).split()
+            if toks and _elem_ref(toks[0]) is not None:
+                eid = _elem_ref(toks[0])
+                pt, toks = self._element_center(eid, line), toks[1:]
             if len(toks) >= 3 and re.fullmatch(_NUM, toks[0]) and re.fullmatch(_NUM, toks[1]):
                 pt = self._pt(float(toks[0]), float(toks[1]))
                 toks = toks[2:]
@@ -354,8 +375,8 @@ class LineParser:
             elif len(toks) > 2:
                 raise DSLError(f"多余参数：{line!r}")
             amount = max(1, min(MAX_SCROLL, amount))
-            return mk(verb="scroll", x=pt[0] if pt else None, y=pt[1] if pt else None,
-                      direction=toks[0].lower(), amount=amount)
+            return mk(verb="scroll", x=pt[0] if pt else None, y=pt[1] if pt else None, element_id=eid,
+                      direction=toks[0].lower(), amount=amount, label=label)
 
         if verb == "type":
             eid = None

@@ -138,8 +138,9 @@ class HardJobs(unittest.TestCase):
         page = mock.Mock(segs=[1, 2, 3, 4])
         for said in ("写完他。", "代码写到里面去", "把这个函数补全", "帮我改好这个报错", "写一封请假邮件", "这段话帮我润色一下", "解一下这道题"):
             self.assertEqual(r.text_first_decision([], said, page), (False, "hard"), said)
-        for said in ("打开第三个标签页", "往下滑", "点进去", "点一下报告", "打开代码仓库那个文件夹"[:6]):
+        for said in ("打开第三个标签页", "点进去", "点一下报告", "打开代码仓库那个文件夹"[:6]):
             self.assertEqual(r.text_first_decision([], said, page), (True, "page"), said)
+        self.assertEqual(r.text_first_decision([], "往下滑", page), (False, "roll"))      # 滚哪一块，光看字看不出来
 
     def test_what_counts_as_writing_code(self):
         from desktop import page

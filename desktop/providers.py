@@ -379,7 +379,7 @@ def build_system_prompt(spec: CustomModelSpec, mapper: CoordMapper,
     elif spec.action_protocol == "tool_call":
         body = TOOL_PROTOCOL
     else:
-        body = "每行输出一条 DSL，不要输出任何解释、Markdown 或代码围栏。\n" + DSL_COMMANDS
+        body = "每行一条 DSL，第一个字就写命令，不要解释、Markdown 或代码围栏。\n" + DSL_COMMANDS
     coords = "坐标系：" + mapper.describe()
     if spec.system_prompt:
         return spec.system_prompt.replace("{coords}", coords).replace("{commands}", body)
