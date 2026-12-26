@@ -1959,7 +1959,7 @@ class DesktopRunner:
             self._msg_ask = (time.monotonic(), replace(got.want, app=app), tuple(got.options))
         if want.what:
             self._msg_last = (time.monotonic(), replace(want, app=app, who=got.name or want.who, nth=0 if got.name else want.nth), app, want)
-        rep.extra["message"] = {"ok": got.ok, "app": app, "draft": got.ok and "再发" in got.say}
+        rep.extra["message"] = {"ok": got.ok, "app": app, "draft": got.ok and "再发" in got.say, "who": "" if want.only else got.name or want.who}
         return ctx.finish()
 
     @staticmethod

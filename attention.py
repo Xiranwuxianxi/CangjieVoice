@@ -228,11 +228,15 @@ def front_title() -> str:
     return _front()[0]
 
 
+def is_chat(process: str) -> bool:
+    from desktop import deepseek
+    return bool(deepseek._CHAT.search(process or ""))
+
+
 def chat_in_front() -> bool:
     """最前面是不是微信、QQ 这类聊天软件。只在听到“跟他说……”时才查；查不了就当不是。"""
     try:
-        from desktop import deepseek
-        return bool(deepseek._CHAT.search(front_process()))
+        return is_chat(front_process())
     except Exception:  # noqa: BLE001
         return False
 
@@ -437,9 +441,12 @@ _OF_IT = re.compile(r"^(?:你(?!.{0,4}(?:关掉|关了))|声音|说话|别|小�
 def _exact(s: str) -> str:
     """整句就是一条办得了的事。返回是哪一类，不是返回空串。"""
     import calc
+    import habits
     import pc
     import reminders
     t = _WRAP.sub("", s)
+    if (got := habits.wants(t)) is not None and got.plainly or habits.wants_wipe(t) or habits.wants_drop(t):      # “老样子”“忘掉我的习惯”
+        return "usual"
     if re.match(r"^(?:他|她|你们|我们|老[师板]|领导|同事|朋友)", t):
         return ""
     if len(t) > 3 and calc.knows(t):

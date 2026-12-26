@@ -182,6 +182,9 @@ class Memory:
             n = len(self.facts)
             self.facts, self.wiped = [], self.wiped + 1
             self._save()
+        import habits      # 数出来的“他常做的事”放在旁边那个文件里：一起清
+        beside = habits.default_path() if self.path == default_path() else self.path.with_name("habits.json")
+        habits.Habits(beside).wipe()
         return n
 
     def lines(self, ids: bool = False, kind: str = "") -> str:

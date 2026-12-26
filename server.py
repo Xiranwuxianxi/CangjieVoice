@@ -86,6 +86,7 @@ import settings_store
 import usage
 import agents
 import smart_ack
+import habits
 import memory as longterm
 from memory import SECRET
 import warmcopy
@@ -423,6 +424,23 @@ def change_memory(store, body: dict) -> dict:
     else:
         error = "不认识的操作"
     return {"ok": not error, "items": store.facts, **({"error": error} if error else {})}
+
+
+def change_habits(store, body: dict) -> dict:
+    """设置页对“他常做的事”的改、删、清空。"""
+    what, error = body.get("action"), ""
+    if what == "edit":
+        if SECRET.search(str(body.get("name") or "")):
+            error = "像是密码、证件或卡号，这类不存"
+        elif not store.edit(body.get("id"), str(body.get("name") or "")):
+            error = f"写名字就行，2 到 {habits.MAX_NAME} 个字"
+    elif what == "remove":
+        store.remove([body.get("id")])
+    elif what == "wipe":
+        store.wipe()
+    else:
+        error = "不认识的操作"
+    return {"ok": not error, "items": store.items(), **({"error": error} if error else {})}
 
 
 def flag(value, default: bool = True) -> bool:
@@ -2528,6 +2546,8 @@ def make_handler(svc: VoiceService):
                 return self._settings_get(path)
             if path == "/api/memory":
                 return self._json({"items": longterm.Memory().facts})
+            if path == "/api/habits":
+                return self._json({"items": habits.Habits().items()})
             if path == "/api/voices":
                 return self._json(svc.voices.status())
             if path == "/health":
@@ -2591,6 +2611,9 @@ def make_handler(svc: VoiceService):
                 return self._json({"error": "语音模型还没下好"}, 503)
             if path == "/api/memory":
                 r = change_memory(longterm.Memory(), body)
+                return self._json(r, 200 if r["ok"] else 400)
+            if path == "/api/habits":
+                r = change_habits(habits.Habits(), body)
                 return self._json(r, 200 if r["ok"] else 400)
             if path == "/api/voices":
                 return self._json(svc.voices.act(body))

@@ -49,6 +49,7 @@ import converse  # noqa: E402
 import dictation  # noqa: E402
 import filejobs  # noqa: E402
 import finder  # noqa: E402
+import habits  # noqa: E402
 import interject  # noqa: E402
 import manners  # noqa: E402
 import pc  # noqa: E402
@@ -329,6 +330,16 @@ _AGAIN_OK = re.compile(r"翻|滚|滑|下一|上一|下个|上个|再|继续|快�
 _CLEAR_ALONE = re.compile(r"(?:请|麻烦|帮我|给我)*(?:(?:关闭|关掉|关了|刷新)(?:一下)?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)"
                           r"|把?(?:当前|这个|这一?)(?:标签页?|网页|页面|页)(?:给我)?(?:关闭|关掉|关了|关上))(?:吧|了|一下)*")
 _CONTRAST = ("左右", "上下", "大小", "开关", "前后", "一二两三四五六七八九十百零0123456789", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _took_back(text: str) -> bool:
+    """他这句是在说刚才那件没做对（“不对”“不是这个”“没打开”“关掉它”）：刚才那次不能算进他的习惯。"""
+    s = text.strip()
+    return bool(manners.is_no(s) or _COMPLAIN.search(s) or _CHANGE.search(s) or _WRONG_NOW.search(s) or _NOT_THERE.search(s) or re.match(r"撤销|撤回|算了", s)) or manners.correction(s) is not None
+
+
+def _bare_end(text: str) -> str:
+    return re.sub(r"[\s。.!！]+$", "", text.strip())
 
 
 def _place(name: str) -> str:
@@ -735,6 +746,11 @@ class LocalAVClient:
 class FastVoiceBrain:
     """极速语音大脑：本地 0-LLM 秒通道 + 持久化 Keep-Alive 无思考流式直连。"""
 
+    habits: Optional[habits.Habits] = None         # 他常做的事（habits.py）；只有真实对话才接上
+    front = ""                                     # 最前面是哪个软件（ScreenWords 顺手报来的）
+    _deed: Optional[tuple] = None                  # (时刻, 他的话, 办成的几件, 清空过几次, 改正的是哪个时段)：他没说不对，才数进习惯
+    _by_habit: Optional[dict] = None               # 刚才照哪条习惯办的 / 问的：他说不对就记住
+    _teaching: Optional[tuple] = None              # (时刻, 哪类事, 时段)：猜错了，等着看他真正要的是哪个
     _long: Optional[Tuple[str, float]] = None      # 最近一件长活（原话, 时刻）：说“继续”就接着办它
     _resuming = False
     hear_app: Optional[Callable[[int], dict]] = None      # 办长活时听一个软件在说什么（服务那边的 ear.py）；没接上就是听不了
@@ -784,6 +800,7 @@ class FastVoiceBrain:
         self._attempts: List[dict] = []  # 同一件事最近几次怎么做的：用户重复 / 纠正时拿来反省，换个办法
         self._instant_report = None
         self.memory: Optional[mem.Memory] = None   # 长期记忆；只有真实对话（run_loop）才接上
+        self._counted: List[tuple] = []                 # 数好了、等着写进习惯文件的：闲下来再写，不耽误说话
         self._talked: Tuple[float, str] = (-1e9, "")  # 上次聊天的时间和我说的话
         self._to_learn: List[tuple] = []               # 聊过的、还没整理进记忆的：(他说的, 我说的, 是不是打字)
         self._acted: List[tuple] = []                  # 动手的那些话：攒够几句才看一次习惯
@@ -1779,7 +1796,7 @@ class FastVoiceBrain:
             return "", ""
         if mem.wants_wipe(text):
             n = self.memory.wipe()
-            self._to_learn, self._acted = [], []
+            self._to_learn, self._acted, self._deed, self._counted = [], [], None, []
             return (f"关于你的 {n} 条都清掉了。" if n else "我这儿本来就没记什么。"), ""
         what = mem.wants_keep(text)
         if what:
@@ -1999,6 +2016,8 @@ class FastVoiceBrain:
             return False
         now = self.clock()
         text = _neat(text)
+        if self.habits is not None and habits.wants(text) is not None:
+            return False      # “老样子”：换成哪件事还没定，先问模型是白花钱
         if self._form_runner(text) is not None:
             return False      # 填表本机就办了：不替他先花一次模型
         if self._stray(text) or self._messaging(text) or self._retry_note(text, now) or converse.route(text, now - self._talked[0], self._talked[1]) not in ("act", ""):
@@ -2121,7 +2140,156 @@ class FastVoiceBrain:
     def _known(self) -> str:
         """给模型看的：用户告诉过的事，加上他常说的名字。"""
         me, facts = (self.memory.lines(kind=k) if self.memory is not None else "" for k in ("me", "fact"))
-        return "\n".join(x for x in (me, heard.note(getattr(self, "words", None) or {}), facts) if x)
+        usual = self.habits.brief() if self._counts() else ""
+        return "\n".join(x for x in (me, usual, heard.note(getattr(self, "words", None) or {}), facts) if x)
+
+    # ------------------------------------------------ 他常做的事
+    def _counts(self) -> bool:
+        """设置里关了“边用边记”：不数，也不用。"""
+        if getattr(self, "habits", None) is None or not self.config.desktop_enabled:
+            return False
+        from desktop.prefs import read_desktop_prefs
+        return read_desktop_prefs().get("learn_me") is not False
+
+    def _usual(self, said: str, text: str, say_fn, record_fn, t0: float):
+        """“老样子”“打开平时那个”“老样子搜猫”“给他发消息”：按他常做的补全。返回要办的话；问了、答了就返回结果。平常的话原样返回。"""
+        if self.habits is None or not self.config.desktop_enabled or self.notes.on or self._lesson is not None or self._name_asked is not None and self.typed:
+            return text
+        say = lambda line: self._answered(said, line, say_fn, record_fn, t0)      # noqa: E731
+        by, self._by_habit = self._by_habit, None
+        by = by if by is not None and t0 - by["at"] < RETRY_WINDOW_S else None
+        if by is not None and by["asked"]:
+            if text in by["asked"]:      # 问了他，他挑了这个：下回同一个时段就不用再问
+                self._counted.append(("right", by["asked"][text], by["part"], self.habits.wiped))
+                return text
+            if text != said and self._counts():      # 都不是，他另外说了一个：等它办成了再记
+                self._teaching = (t0, by["kind"], by["part"])
+        elif by is not None and _took_back(said):
+            if self._counts():
+                self._counted.append(("wrong", by["id"], by["part"], self.habits.wiped))
+                self._teaching = (t0, by["kind"], by["part"])
+            if manners.is_no(said):
+                if by["kind"] == "full":
+                    return say("好，记住了，下回不自己全屏。")
+                self._open = (t0, by["task"], habits.SLOT)
+                self._attempts = []
+                return say("好，记住了，不是它。那你要的是哪个？说名字就行。")
+        if habits.wants_wipe(text):
+            if self.unsure:
+                self._pick = (t0, "", "", [_bare_end(text)])
+                return say("要把我记的你常做的那些都清掉吗？")
+            n = self.habits.wipe()
+            self._deed, self._counted, self._teaching = None, [], None
+            more = self.memory is not None and bool(self.memory.lines(kind="me"))
+            return say(("你常做的那些都清掉了。" if n else "你常做的事，我这儿本来就没记。") + ("性格和说话习惯那几条还在，要清就说清空记忆。" if more else ""))
+        if (one := habits.wants_drop(text)) and (gone := self.habits.forget(one)):
+            self._deed = None
+            return say(f"好，{'、'.join(gone[:3])}这条忘掉了。")
+        ask = habits.wants(text)
+        if ask is None:
+            return text
+        if any(x is not None and t0 - x[0] < 20 for x in (self._sure, self._sure_pc)):      # 正等他点头：关机、清空这类，“老样子”不算答应
+            return say("这一步得你亲口说，要还是不要？") if ask.plainly else text
+        acting = self._desktop_runner or self._runner
+        waits = getattr(acting, "awaiting", None)
+        if self._ask is not None or callable(waits) and waits(text) is True:
+            return text
+        asked = self._asked if self._asked is not None and t0 - self._asked[0] <= ASKED_TTL_S else None
+        if asked is not None and not ask.kind:
+            if not re.search(r"打开.{0,6}哪|哪.{0,6}打开", asked[1]):
+                return text      # “最近怎么样？”“要关掉它吗？”“老样子”：是在答话，不是吩咐，更不算答应
+            ask = ask._replace(kind="open", task="打开" + habits.SLOT)
+        lately = self._dialogue[-1][0] if self._dialogue else -1e9
+        if not ask.plainly and (t0 - lately < 120 or self._sent is not None and t0 - self._sent[0] < 600):
+            return text      # 刚说过别的：“那个”“他”指的是刚才的
+        if not self._counts():
+            return say("设置里的“边用边记”关着，我没记你平时怎么做。直接说要做什么就行。") if ask.plainly else text
+        fg = getattr(acting, "_foreground_fast", lambda: None)()
+        self.front = fg[1] if isinstance(fg, tuple) else self.front
+        if ask.kind == "msg" and not ask.plainly and attention.is_chat(self.front):
+            return text      # 眼前就是聊天窗口：“他”是这个人
+        self._keep_habits()      # 刚纠正过的先写下来，这句就要用
+        rows, clear = self.habits.usual((ask.kind,) if ask.kind else ("open", "msg"), self.front)
+        part = habits.part_of_day(self.habits.clock())
+        if not rows:
+            if not ask.plainly:
+                return text
+            if self.unsure and t0 - lately > 60:
+                return dict(_HUSH)
+            return ask.rest or say("我还没摸清你平时怎么弄。这回直接说要做什么，做过几次我就记住了。")
+        whole = lambda r: ask.task.replace(habits.SLOT, r["name"]) if ask.task else f"打开{r['name']}" if r["kind"] == "open" else f"给{r['name']}发消息"      # noqa: E731
+        top = rows[0]
+        # 收信人是猜的，一定先问；没把握是不是对我说的，也先问，绝不自己动手
+        if clear and top["kind"] != "msg" and not (self.unsure and t0 - lately > 60):
+            self._by_habit = {"at": t0, "id": top["id"], "part": part, "kind": top["kind"], "asked": {}, "task": ask.task or "打开" + habits.SLOT, "name": top["name"]}
+            self.on_plan(f"照你平时的习惯：{whole(top)}", "")
+            return whole(top)
+        rows = rows[:1] if clear else rows[:3]
+        tasks = {whole(r): r["id"] for r in rows}
+        self._by_habit = {"at": t0, "id": 0, "part": part, "kind": ask.kind or "open", "asked": tasks, "task": ask.task}
+        names = [r["name"] for r in rows] if ask.task and ask.kind != "full" else list(tasks)
+        self._pick = (t0, ask.task, habits.SLOT, names) if ask.task and ask.kind != "full" else (t0, "", "", names)
+        return say(f"是发给「{names[0]}」吗？" if ask.kind == "msg" and len(names) == 1 else manners.which(names))
+
+    def _aloud(self, by: dict, say_fn, record_fn):
+        """照习惯办的，开口第一句说明白是照哪条，他才好马上纠正。"""
+        def lead(text: str) -> str:
+            head = {"search": f"照老样子在{by['name']}搜", "full": "照老样子放全屏"}.get(by["kind"], "照老样子" if by["name"] in text else f"照老样子打开{by['name']}")
+            return f"{head}，{text}"
+
+        told = {"say": False, "record": False}
+
+        def once(which: str, text: str) -> str:
+            if told[which] or not text.strip():
+                return text
+            told[which] = True
+            return lead(text)
+
+        return (lambda text, wait=False, record=False: say_fn(once("say", text), wait, record)), \
+            (None if record_fn is None else lambda text: record_fn(once("record", text))), lambda: told["say"]
+
+    def _count_last(self, said: str) -> None:
+        """他又开口了：上一件没说不对，就算数；说了不对、又说了一遍同样的，不算。"""
+        last, self._deed = self._deed, None
+        if last is None or self.clock() - last[0] < RETRY_WINDOW_S and (_took_back(said) or _same_ask(said, last[1])):
+            return
+        self._counted.append(("saw", last[2], last[4], last[3]))
+
+    def _note_deed(self, text: str, res: dict) -> None:
+        """这件真办成了：先放着，等他下一句。没做成、被打断、没把握是对我说的、长活和考试，都不算。"""
+        rep = self._last_report if self._last_report is not None else self._instant_report
+        if not self._counts() or rep is None or self.unsure or res.get("noted") or res.get("talk") or getattr(rep, "ok", False) is not True \
+                or getattr(rep, "stopped", False) or getattr(rep, "errors", None) or len(text) > 40 or "\n" in text or longjob.lasts(text) \
+                or manners.judge(str(res.get("reply") or getattr(rep, "done", "") or ""), True) != manners.DONE:
+            return
+        extra, timing = (x if isinstance(x, dict) else {} for x in (getattr(rep, "extra", None), getattr(rep, "timing", None)))
+        msg = extra.get("message") if isinstance(extra.get("message"), dict) else {}
+        steps = [(r.command.verb, r.command.text or "", r.command.label or "", getattr(r, "detail", "")) for r in getattr(rep, "results", None) or [] if getattr(r, "status", "") == "executed"]
+        got = habits.deeds(text, steps, str(timing.get("instant") or ""), msg.get("who") or "" if msg.get("ok") and not msg.get("draft") else "")
+        if not got:
+            return
+        teach, self._teaching = self._teaching, None
+        part = teach[2] if teach is not None and self.clock() - teach[0] < FIX_TTL_S and any(d.kind == teach[1] for d in got) else ""
+        at = self.habits.clock()
+        self._deed = (self.clock(), text, [(d, at, self.front) for d in got], self.habits.wiped, part)
+
+    def _keep_habits(self) -> None:
+        """攒着的写进文件。设置页刚清空过、刚关掉开关的，不再写。"""
+        todo, self._counted = self._counted, []
+        if not todo or not self._counts():
+            return
+        wiped = self.habits.sync().wiped
+        for what, a, b, before in todo:
+            if before == wiped:
+                self.habits.saw(a, b) if what == "saw" else self.habits.judged(a, b, what == "right")
+
+    def settle_habits(self, after_s: float = 25.0) -> None:
+        """做完一阵子他都没说不对：算数，写下来。在后台闲着时做，不占他说话的工夫。"""
+        if self.habits is None or self.busy:
+            return
+        if self._deed is not None and self.clock() - self._deed[0] >= after_s:
+            self._count_last("")
+        self._keep_habits()
 
     def _learn_name(self, **v) -> bool:
         """交给语音服务存（它那边听写时要用）；真有变化返回 True。不带参数就是取一份现有的。"""
@@ -2381,11 +2549,11 @@ class FastVoiceBrain:
                 return say("好，不弄了。")
             got = manners.pick(options, s, phonetic.table())
             if got:
-                if wrong and heard.pair(wrong, got, phonetic.table()):
+                if wrong and wrong != habits.SLOT and heard.pair(wrong, got, phonetic.table()):
                     self._learn_name(heard=wrong, word=got)
                 return self._again_with(task.replace(wrong, got, 1) if wrong else got)
             if got == "":
-                self._open = (now, task, wrong)
+                self._open = (now, task, wrong) if wrong or self._by_habit is None else (now, "打开" + habits.SLOT, habits.SLOT)
                 return say("好，都不是。那它叫什么？说名字就行。")
         if live(opened) and heard.is_name(re.sub(r"^(?:是|叫|就是)(?=.{2})", "", s.rstrip("。.!！ "))) and converse.route(s) != "talk":
             name = re.sub(r"^(?:是|叫|就是)(?=.{2})", "", s.rstrip("。.!！ "))
@@ -2494,12 +2662,27 @@ class FastVoiceBrain:
         if self._as_told:      # 还是刚才那一句，换成了明白话接着办：收场、记账都由外面那一层做一次
             return self._turn(user_text, say_fn, record_fn, is_interrupted, on_clause)
         self._began = t0
+        self._count_last(user_text)
         self._chatting(False)
         filled = self._fill_in(user_text, say_fn, record_fn, t0)      # 正填着表的时候，“重写”“X I N”都是在说那张表：得赶在别的猜法前面
         text = filled if filled is not None else self._meant(user_text, say_fn, record_fn, t0)
-        res = text if isinstance(text, dict) else self._turn(text, say_fn, record_fn, is_interrupted, on_clause)
+        by = None
+        if filled is None and isinstance(text, str):
+            text = self._usual(user_text, text, say_fn, record_fn, t0)
+            by = self._by_habit if isinstance(text, str) and self._by_habit is not None and not self._by_habit["asked"] else None
+        if isinstance(text, dict):
+            res = text
+        elif by is None:
+            res = self._turn(text, say_fn, record_fn, is_interrupted, on_clause)
+        else:
+            say, record, told = self._aloud(by, say_fn, record_fn)
+            res = self._turn(text, say, record, is_interrupted, on_clause)
+            if not told() and not getattr(self._last_report, "stopped", False):      # 一声没吭就办完了：也得说是照习惯办的
+                say_fn(f"照你平时的习惯，{text}。", False, False)
         try:
             self._settle(user_text if isinstance(text, dict) and filled is None else self._full or text, res)
+            if not isinstance(text, dict):
+                self._note_deed(text, res)
         except Exception as e:  # noqa: BLE001 —— 只是展示和记账，不能让办好的事变成“出错了”
             print(f"收尾没记上：{type(e).__name__}: {e}", flush=True)
         if self._sum[1] < t0:
@@ -2974,6 +3157,7 @@ class ScreenWords:
         if now - self._at < gap:
             return False
         self._seen, self._at = front, now
+        self.brain.front = str(front[1] or "")
         scene = backend.scene()
         names = [n for _, n in scene.names()] if scene else []
         names += [e.name for e in backend.elements() if not e.sensitive and len(e.name) <= 24]
@@ -3137,6 +3321,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     usage.start()
     brain.finder = finder.search
     brain.memory = mem.Memory()
+    brain.habits = habits.Habits()
     brain.style = lambda: str(settings_store.SettingsStore.default().get("smart_ack").get("style_hint") or "")      # 他设的“语气风格”，改了下一句就用上
     brain.pc = pc
     brain.reminders = reminders.Reminders()
@@ -3155,6 +3340,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         while not done.wait(5.0):
             brain.learn_when_idle()
             brain.settle_names()
+            brain.settle_habits()
 
     threading.Thread(target=keep_learning, name="learn", daemon=True).start()
 
@@ -3278,6 +3464,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             if crew is not None:
                 crew.close()
         head.stop()
+        brain.settle_habits(3.0)
         brain.learn_when_idle(0.0)
         if words is not None:
             words.stop()
