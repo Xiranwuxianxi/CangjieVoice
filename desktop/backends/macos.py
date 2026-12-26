@@ -1160,11 +1160,13 @@ class MacOSBackend(DesktopBackend):
             self._mouse_event(EV_MOVED, cmd.x, cmd.y)
             self._mouse_event(EV_LEFT_DOWN, cmd.x, cmd.y)
             time.sleep(0.12)      # 访达等软件要按住一小会儿才认成拖动
-            for x, y in way(cmd, stroke(cmd) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * i / 12, cmd.y + (cmd.y2 - cmd.y) * i / 12) for i in range(1, 13)]):
-                self._mouse_event(EV_LEFT_DRAGGED, x, y)
-                time.sleep(0.008 if cmd.path else 0.012)
-            rest(cmd, 0.1)
-            self._mouse_event(EV_LEFT_UP, cmd.x2, cmd.y2)
+            try:
+                for x, y in way(cmd, stroke(cmd) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * i / 12, cmd.y + (cmd.y2 - cmd.y) * i / 12) for i in range(1, 13)]):
+                    self._mouse_event(EV_LEFT_DRAGGED, x, y)
+                    time.sleep(0.008 if cmd.path else 0.012)
+                rest(cmd, 0.1)
+            finally:      # 半路出了什么错都要松手
+                self._mouse_event(EV_LEFT_UP, cmd.x2, cmd.y2)
             return f"Quartz drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
         if v == "scroll":
             if cmd.has_point:

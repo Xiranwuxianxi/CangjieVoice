@@ -4796,8 +4796,11 @@ class _Ctx:
         try:
             at = (cmd.x2, cmd.y2) if cmd.verb == "drag" else (cmd.x, cmd.y)
             q = chase.Quarry(glimpse, was, *at, crowd=crowd, reel=r.reel, at=since)
-        except chase.Twins:
-            r.reel = r.reel or chase.Reel(glimpse)      # 从现在起留着画面：下一轮它再指，就能从它看的那一刻跟过来
+        except chase.Twins as e:
+            if r.reel is not None and r.reel.wide != e.wide:
+                r.reel.stop()
+                r.reel = None
+            r.reel = r.reel or chase.Reel(glimpse, e.wide)      # 从现在起留着画面：下一轮它再指，就能从它看的那一刻跟过来
             end = time.monotonic() + 0.3
             while not r.reel.covers(time.monotonic()) and time.monotonic() < end:
                 time.sleep(0.005)
@@ -4805,10 +4808,12 @@ class _Ctx:
         except ValueError as e:
             return self._no_chase(cmd, f"{e}，看准了再指")
         lead, stop = getattr(back, "lead_s", chase.LEAD_S), chase.Shoo(back, r.cancel.is_set)
+        keep = lambda x, y: (min(max(x, 2), self.frame.width - 3), min(max(y, 2), self.frame.height - 3))      # noqa: E731 它跑出屏幕，手也不出去；也不碰屏幕的边角（有的系统一碰就弹东西）
         if cmd.moving == "chase":
             hit: List[ActionResult] = []
 
             def press(x, y):
+                x, y = keep(x, y)
                 hit.append(back.execute(replace(cmd, x=round(x), y=round(y), element_id=None, seconds=0.0), self.mode))
             why = chase.strike(q, press, stop, cmd.seconds, lead, self._asked_where(q, cmd))
             if hit:
@@ -4819,6 +4824,7 @@ class _Ctx:
             return self._no_chase(cmd, {"lost": f"「{name}」没了，没有点", "late": f"追了 {cmd.seconds:g} 秒，「{name}」动得太乱，估不准，没有点"}.get(why, f"{why}，没有点"))
 
         def go(x, y):
+            x, y = keep(x, y)
             stop.sent.append((x, y))
             back.execute(ActionCommand("move", x=round(x), y=round(y), source=cmd.source), self.mode)
             if self._cursor_visible() and not (r.apart and back.covered(round(x), round(y))):
@@ -4838,7 +4844,7 @@ class _Ctx:
 
             step = replace(cmd, seconds=0.0)
             stop.sent.append((cmd.x, cmd.y))
-            step.steer = chase.Align(q, (cmd.x, cmd.y), stop, cmd.seconds, lead, own, lambda x, y: stop.sent.append((x, y)))
+            step.steer = chase.Align(q, (cmd.x, cmd.y), stop, cmd.seconds, lead, own, lambda x, y: stop.sent.append((x, y)), keep)
 
             def work():
                 got = back.execute(step, self.mode)

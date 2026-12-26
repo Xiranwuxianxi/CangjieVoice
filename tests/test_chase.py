@@ -65,6 +65,15 @@ class ChaseTests(unittest.TestCase):
                 self.assertEqual([x.hit for x in w.log], [goal.name])
                 self.assertEqual(len(asked), 2)
 
+    def test_still_hits_when_the_screen_refreshes_slowly(self):
+        for seed, speed in ((1, 250), (2, 400), (3, 400)):
+            w, goal = hw.moving_scene(seed, "碰边弹回", speed)
+            w.refresh_s, w.grab_s = 0.04, 0.016      # 一秒只刷新二十五次：好几眼看到的是同一张
+            r = runner(w, lambda req: 'done "点了。"\n' if w.log else f'chase {hw.norm(w.middle(goal, w.seen_at))} "球" 3\n', think=0.3)
+            r.run("点一下那个会动的球")
+            with self.subTest(seed=seed):
+                self.assertEqual([x.hit for x in w.log], [goal.name])
+
     def test_tells_the_same_looking_ones_apart(self):
         for seed in (1, 4):
             w, goal, r, asked = self.click(seed, "一样的几个交错")
@@ -212,6 +221,11 @@ class BesideTests(unittest.TestCase):
             with self.subTest(slow=slow):
                 self.assertEqual(rep.extra["errands"][0]["why"], "")
                 self.assertLess(w.miss[0], 60)
+
+    def test_the_hand_never_leaves_the_screen(self):
+        w, _, rep = self.align(0.4)      # 走得比手慢一半多：照比例算，手得伸到屏幕外面去
+        self.assertEqual(rep.extra["errands"][0]["why"], "")
+        self.assertTrue(all(0 < x < hw.W - 1 and 0 < y < hw.H - 1 for _, x, y in w.paths))
 
     def test_lets_go_where_it_was_when_the_other_one_is_gone(self):
         w, tray, rep = self.align(gone=True)

@@ -372,6 +372,7 @@ def win32() -> _Win32:
 class WindowsBackend(DesktopBackend):
     accessibility = "uia"
     name = "windows"
+    lead_s = 0.06      # 从看到到手落下去要多久（量过：画面刷出来、消息送到都比另外两个系统慢一点）
     platform = Platform.WINDOWS
 
     def __init__(self, esc_window: float = 0.6, cursor_glide_ms: Optional[float] = None, uia: Optional[bool] = None,
@@ -1492,12 +1493,14 @@ class WindowsBackend(DesktopBackend):
             self._send([self._mouse(down)])
             time.sleep(0.08)      # 太快的拖动，文件管理器和网页都不认：按住一下、慢慢走、到了停一下再松
             w, h = self.screen_size()
-            for px, py in way(cmd, stroke(cmd) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.03, 0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1.0)]):
-                ax, ay = absolute_coords(px, py, w, h)
-                self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)])
-                time.sleep(0.008 if cmd.path else 0.03)
-            rest(cmd, 0.12)
-            self._send([self._mouse(up)])
+            try:
+                for px, py in way(cmd, stroke(cmd) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.03, 0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1.0)]):
+                    ax, ay = absolute_coords(px, py, w, h)
+                    self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)])
+                    time.sleep(0.008 if cmd.path else 0.03)
+                rest(cmd, 0.12)
+            finally:      # 半路出了什么错都要松手
+                self._send([self._mouse(up)])
             return f"SendInput drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
         if v == "scroll":
             if cmd.has_point:

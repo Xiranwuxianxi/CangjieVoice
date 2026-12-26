@@ -1662,17 +1662,22 @@ class LinuxBackend(DesktopBackend):
         if way:
             before = own.dragging()
             own.send(w, PRESS, x, y, 1, state)
-            for i, at in enumerate(steered(cmd, way) if cmd is not None else way):
-                own.send(w, MOVE, *at, 0, down)
-                time.sleep(0.008)
-                look = 25 if i == min(2, len(way) - 1) else 1      # 网页要过一会儿才说得出这东西能不能拖：头几步走完等它一下，不能没等到就松手
-                if any(own.dragging() not in (0, before) or look > 1 and time.sleep(0.01) for _ in range(look)):      # 拖的是能放到别的窗口去的东西：从这儿起它只认用户那个鼠标，趁还没放下赶紧退掉
-                    own.layout()
-                    own.tap([own.code("Escape")], win)
-                    time.sleep(0.1)
-                    own.send(w, RELEASE, x, y, 1, down)
-                    time.sleep(0.5)      # 接着用真鼠标拖：挨得太近会算成双击，拖不起来
-                    return False
+            at = (x, y)
+            try:
+                for i, at in enumerate(steered(cmd, way) if cmd is not None else way):
+                    own.send(w, MOVE, *at, 0, down)
+                    time.sleep(0.008)
+                    look = 25 if i == min(2, len(way) - 1) else 1      # 网页要过一会儿才说得出这东西能不能拖：头几步走完等它一下，不能没等到就松手
+                    if any(own.dragging() not in (0, before) or look > 1 and time.sleep(0.01) for _ in range(look)):      # 拖的是能放到别的窗口去的东西：从这儿起它只认用户那个鼠标，趁还没放下赶紧退掉
+                        own.layout()
+                        own.tap([own.code("Escape")], win)
+                        time.sleep(0.1)
+                        own.send(w, RELEASE, x, y, 1, down)
+                        time.sleep(0.5)      # 接着用真鼠标拖：挨得太近会算成双击，拖不起来
+                        return False
+            except BaseException:      # 半路出了什么错都要松手
+                own.send(w, RELEASE, *at, 1, down)
+                raise
             own.send(w, RELEASE, *at, 1, down)
             return True
         for i in range(times):
@@ -1835,10 +1840,12 @@ class LinuxBackend(DesktopBackend):
             return f"xdotool move {cmd.x},{cmd.y}"
         if v == "drag":
             x("mousemove", cmd.x, cmd.y, "mousedown", "1")
-            for px, py in steered(cmd, stroke(cmd, 24.0, 120) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.25, 0.5, 0.75, 1.0)]):
-                x("mousemove", int(px), int(py))
-                time.sleep(0.008 if cmd.path else 0.02)
-            x("mouseup", "1")
+            try:
+                for px, py in steered(cmd, stroke(cmd, 24.0, 120) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.25, 0.5, 0.75, 1.0)]):
+                    x("mousemove", int(px), int(py))
+                    time.sleep(0.008 if cmd.path else 0.02)
+            finally:      # 半路出了什么错都要松手
+                x("mouseup", "1")
             return f"xdotool drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
         if v == "scroll":
             button, n = scroll_plan(cmd.direction, cmd.amount)
@@ -1878,9 +1885,11 @@ class LinuxBackend(DesktopBackend):
         if v == "drag":
             y("mousemove", "--absolute", "-x", cmd.x, "-y", cmd.y)
             y("click", hex(0x40))
-            for px, py in steered(cmd, stroke(cmd, 24.0, 120)):
-                y("mousemove", "--absolute", "-x", int(px), "-y", int(py))
-            y("click", hex(0x80))
+            try:
+                for px, py in steered(cmd, stroke(cmd, 24.0, 120)):
+                    y("mousemove", "--absolute", "-x", int(px), "-y", int(py))
+            finally:
+                y("click", hex(0x80))
             return f"ydotool drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
         if v == "scroll":
             step = cmd.amount if cmd.direction in ("down", "right") else -cmd.amount

@@ -21,7 +21,9 @@ from .backends.base import thin
 from .follow import _Crowd, nearest
 from .hand import places
 
-WIDE = 960               # 看的时候缩到多宽：小图标也剩十来个点
+WIDE, FINE = 480, 960    # 看的时候缩到多宽；缩完它剩不到 BIG 个点的（小图标）才用大一点的那张
+BIG = 22
+SAME_S = 0.08            # 正动着的，这么久以内一点没挪：多半是画面还没刷新，不算又看见一回
 EVERY_S = 0.022          # 多久看一眼
 SHARE = 0.28             # 最多占一个核的这么多：截图慢、电脑慢的自己少看几眼
 LEAD_S = 0.035           # 从看到到手落下去，除了截图和找它的工夫，还要这么久
@@ -35,14 +37,18 @@ CLEAR = 120              # 躲的时候离它的边至少这么远
 
 
 class Twins(Exception):
-    """有几个一模一样的，又没有从模型看的那一刻起一直盯着：分不出是哪个。"""
+    """有几个一模一样的，又没有从模型看的那一刻起一直盯着：分不出是哪个。wide：要盯的话缩到多宽。"""
+
+    def __init__(self, wide: int = FINE):
+        super().__init__(wide)
+        self.wide = wide
 
 
 class Reel:
     """一直截着，留最近几秒：有几个一样的混在一起跑，得从模型看的那一刻起一帧一帧跟过来才分得清。只在碰上这种时候才开。"""
 
-    def __init__(self, glimpse: Callable, clock: Callable[[], float] = time.monotonic):
-        self.glimpse, self.clock = glimpse, clock
+    def __init__(self, glimpse: Callable, wide: int = FINE, clock: Callable[[], float] = time.monotonic):
+        self.glimpse, self.wide, self.clock = glimpse, wide, clock
         self.frames: "deque[Tuple[float, np.ndarray, int]]" = deque()
         self.lock, self.off, self.cpu = threading.Lock(), threading.Event(), 0.0
         threading.Thread(target=self._loop, name="hand-reel", daemon=True).start()
@@ -52,13 +58,15 @@ class Reel:
         while not self.off.is_set() and bad < 5:
             at, used = self.clock(), time.thread_time()
             try:
-                gray, k = self.glimpse(WIDE)
+                gray, k = self.glimpse(self.wide)
                 bad = 0
             except Exception:  # noqa: BLE001 —— 一张没截到再截，老截不到就算了
                 bad += 1
                 continue
             finally:
                 self.off.wait(max(0.002, REEL_S - (self.clock() - at)))
+            if self.frames and np.array_equal(gray, self.frames[-1][1]):      # 画面还没刷新
+                continue
             with self.lock:
                 self.frames.append((at, gray, k))
                 while at - self.frames[0][0] > KEEP_S:
@@ -94,7 +102,7 @@ class Quarry:
         green = seen[..., 1]
         rough, r = thin(green, 480)
         _, _, (l, t, R, b) = nearest(rough, min(max(int(x) // r, 0), rough.shape[1] - 1), min(max(int(y) // r, 0), rough.shape[0] - 1))
-        self.wide = 480 if crowd else WIDE      # 躲的时候每一眼都得满屏找
+        self.wide = WIDE if crowd or min(R - l, b - t) >= BIG else FINE      # 躲的时候每一眼都得满屏找
         fine, self.k = thin(green, self.wide)
         k = r / self.k
         l, t, R, b = (max(0, round(v * k)) for v in (l, t, R, b))
@@ -106,8 +114,8 @@ class Quarry:
             raise ValueError("那儿是空的")
         same = [] if crowd else places(fine.astype(np.float32), [(self.patch, TWIN, 14)])[0]
         if len(same) > 1:      # 有一样的：得从模型看的那一刻起一帧一帧跟过来
-            if reel is None or not reel.covers(at):
-                raise Twins()
+            if reel is None or reel.wide != self.wide or not reel.covers(at):
+                raise Twins(self.wide)
             self.reel, self.done = reel, at
             self.flock = _Crowd([(x + self.w / 2, y + self.h / 2, 1.0) for x, y, _ in same], ((l + R) / 2, (t + b) / 2), (self.w, self.h), at)
 
@@ -123,7 +131,7 @@ class Quarry:
             raise ValueError("屏幕大小变了")
         hit = self._near(gray, at) if self.track else None
         if hit is None and (not self.track or at - self.track[-1][0] > 0.1):      # 附近没有：满屏找一遍
-            got = places(gray.astype(np.float32), [(self.patch, 0.75, 14 if self.crowd else 3)])[0]
+            got = self._everywhere(gray)
             self.others = [self._mid(*g[:2]) for g in got]
             if got and (self.crowd or len(got) == 1 or got[0][2] > got[1][2] + 0.08):
                 hit = got[0][:2]
@@ -137,6 +145,20 @@ class Quarry:
             return False
         self._note(at, *self._mid(*hit))
         return True
+
+    def _everywhere(self, gray: np.ndarray) -> List[Tuple[float, float, float]]:
+        """满屏找。够大的先缩一半粗找，再到那几处对准：省一大半工夫，慢的电脑上也跟得回来；粗找没找着（字太细，缩完糊了）再细找。"""
+        if not self.crowd and min(self.h, self.w) >= BIG:
+            half = lambda a: a[:a.shape[0] // 2 * 2, :a.shape[1] // 2 * 2].reshape(a.shape[0] // 2, 2, a.shape[1] // 2, 2).mean(axis=(1, 3), dtype=np.float32)      # noqa: E731
+            out: List[Tuple[float, float, float]] = []
+            for x, y, _ in places(half(gray), [(half(self.patch), 0.6, 6)])[0]:
+                l, t = max(0, 2 * x - 3), max(0, 2 * y - 3)
+                part = gray[t:t + self.h + 7, l:l + self.w + 7].astype(np.float32)
+                out += [(a + l, b + t, v) for a, b, v in places(part, [(self.patch, 0.75, 1)])[0]]
+            out.sort(key=lambda p: -p[2])
+            if out and out[0][2] > 0.85:
+                return out
+        return places(gray.astype(np.float32), [(self.patch, 0.75, 14 if self.crowd else 3)])[0]
 
     def _mid(self, x: float, y: float) -> Tuple[float, float]:
         return (x + self.w / 2) * self.k, (y + self.h / 2) * self.k
@@ -217,6 +239,10 @@ class Quarry:
 
     def _note(self, at: float, x: float, y: float) -> None:
         if len(self.track) >= 2:
+            (was, lx, ly), (vx, vy) = self.track[-1], self.pace
+            if at - was < SAME_S and hypot(x - lx, y - ly) < 0.3 * self.k and hypot(vx, vy) * (at - was) > 1.5 * self.k:
+                self.found_at = at
+                return
             px, py = self.predict(at)
             off = hypot(px - x, py - y)
             self.miss.append(off)
@@ -240,6 +266,11 @@ class Quarry:
     def predict(self, at: float) -> Tuple[float, float]:
         t, x, y = self.track[-1]
         vx, vy = self.pace
+        if len(self.track) >= 4:      # 截图有早有晚，最后一眼单看不准：跟前几眼连成的线对半
+            n = len(self.track)
+            back = sum(p[0] for p in self.track) / n - t
+            x = 0.5 * x + 0.5 * (sum(p[1] for p in self.track) / n - vx * back)
+            y = 0.5 * y + 0.5 * (sum(p[2] for p in self.track) / n - vy * back)
         d = min(max(0.0, at - t), 0.3)
         return x + vx * d, y + vy * d
 
@@ -255,7 +286,7 @@ class Quarry:
         """估得准不准：最近几眼都落在估的地方附近；老是忽然跳走的，两跳之间站得再稳也不算。"""
         if self.track and (self.track[-1][0] - (self.turns or [self.met])[-1] < 0.1 or len(self.turns) == 2 and self.track[-1][0] - self.turns[0] < 0.4):
             return False
-        return len(self.track) >= 4 and len(self.miss) >= 3 and max(list(self.miss)[-3:]) <= max(4.0, 0.2 * self.size)
+        return len(self.track) >= 4 and len(self.miss) >= 3 and max(list(self.miss)[-3:]) <= max(4.0, 0.2 * self.size, min(0.3 * self.size, 0.03 * hypot(*self.pace)))
 
     @property
     def lost(self) -> bool:
@@ -379,8 +410,9 @@ class Align:
     """按住一个，让它一直对着另一个会动的，到时候松手（cmd.steer 的一种，见 backends.base.way）。
     按住的那个也看得见时，拿它真正到了哪来改：有的只能横着走，有的走得比手慢。"""
 
-    def __init__(self, goal: Quarry, start: Tuple[int, int], stop: Callable[[], str], secs: float, lead: float = LEAD_S, own: Optional[Quarry] = None, moved: Callable[[float, float], object] = lambda x, y: None):
-        self.goal, self.own, self.start, self.stop, self.secs, self.lead, self.moved = goal, own, start, stop, secs, lead, moved
+    def __init__(self, goal: Quarry, start: Tuple[int, int], stop: Callable[[], str], secs: float, lead: float = LEAD_S, own: Optional[Quarry] = None, moved: Callable[[float, float], object] = lambda x, y: None,
+                 keep: Callable[[float, float], Tuple[float, float]] = lambda x, y: (x, y)):
+        self.goal, self.own, self.start, self.stop, self.secs, self.lead, self.moved, self.keep = goal, own, start, stop, secs, lead, moved, keep
         self.stopped, self.rested = "", 0.0
         self.fix, self.rate = [0.0, 0.0], [0.0, 0.0]      # 还差多少；手走一点它走多少（0：这个方向上它不动，或者还没看出来）
         self.base: Optional[Tuple[float, float]] = None
@@ -420,7 +452,7 @@ class Align:
             if self.goal.see():
                 want = self.goal.predict(self.goal.clock() + self.lead)
                 self._learn(want)
-                to = self._hand(want)
+                to = self.keep(*self._hand(want))
                 dx, dy = to[0] - x, to[1] - y
                 far = hypot(dx, dy)
                 k = min(1.0, max(140.0, 0.5 * far) / far) if far > 140 else 1.0      # 离得远就分几步走过去，不一下子跳到

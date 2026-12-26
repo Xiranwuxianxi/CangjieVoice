@@ -157,13 +157,14 @@ class World(DesktopBackend):
             t = self.now()
             self._due(t)
             self.grabs += 1
-            px = self.paint(t)
+            px = self.paint(t // self.refresh_s * self.refresh_s if self.refresh_s else t)
         time.sleep(max(0.0, end - time.perf_counter()))
         return px
 
     def glimpse(self, wide=480):
         return thin(self.grab()[..., 1], wide)
 
+    refresh_s = 0.0      # 画面多久才刷新一次：慢的电脑上连截两张常常一模一样
     seen_at = 0.0      # 送给模型看的那张是什么时候的
 
     def capture(self):
