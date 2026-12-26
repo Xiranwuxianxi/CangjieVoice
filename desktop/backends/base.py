@@ -12,7 +12,7 @@ import threading
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
@@ -108,6 +108,16 @@ def stroke(cmd, gap: float = 16.0, most: int = 260) -> List[Tuple[float, float]]
         n = max(3, int(np.ceil(d / gap)))
         out += [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(1, n + 1)]
     return out
+
+
+def way(cmd, pts) -> Iterator[Tuple[float, float]]:
+    """按着往前走：照 pts 走，路上看着要放的地方，它挪了就跟着改（cmd.steer）。走完以后 cmd.x2、y2 是真正松手的地方。"""
+    return iter(pts) if cmd.steer is None else cmd.steer.along(cmd, pts)
+
+
+def rest(cmd, s: float) -> None:
+    """到了停一下再松手；路上看着的，到了以后看的那一眼也算在里头。"""
+    time.sleep(s if cmd.steer is None else max(0.0, s - cmd.steer.rested))
 
 
 def encode_jpeg_rgb(pixels, quality: int = 80) -> Optional[bytes]:

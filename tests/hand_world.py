@@ -13,15 +13,13 @@ from desktop.backends.base import DesktopBackend, thin
 from desktop.protocol import ElementTable, Platform, ScreenFrame
 
 try:
-    from desktop.backends.base import way
+    from desktop.backends.base import rest, way
 except ImportError:      # 拿改之前的代码来比：那时候拖动只照算好的路线走
-    from desktop.backends.base import stroke
-
     def way(cmd, pts):
         yield from pts
 
-    def _plain(cmd):
-        return stroke(cmd) if cmd.path else None
+    def rest(cmd, s):
+        time.sleep(s)
 
 W, H = 1920, 1080
 
@@ -87,8 +85,10 @@ class World(DesktopBackend):
         self.items.append(s)
         return s
 
+    when = None      # 正在补做一件早该发生的事：按它该发生的那一刻算
+
     def now(self):
-        return self.clock() - self.t0
+        return self.clock() - self.t0 if self.when is None else self.when
 
     def later(self, after, what):
         with self.lock:
@@ -101,13 +101,17 @@ class World(DesktopBackend):
 
     def _due(self, t):
         while self.plans and self.plans[0][0] <= t:
-            self.plans.pop(0)[1]()
+            self.when, what = self.plans.pop(0)
+            try:
+                what()
+            finally:
+                self.when = None
 
     def off(self, pane, t):
         x, y = self.shift.get(pane, (0, 0))
         for p, t0, over, dx, dy in self.slides:
             if p == pane or p == "win" and pane != "top":
-                k = 1.0 if t >= t0 + over else max(0.0, (t - t0) / over)
+                k = 1.0 if t >= t0 + over else max(0.0, (t - t0) / over) if over else 0.0
                 k = 1 - (1 - k) ** 3
                 x, y = x + dx * k, y + dy * k
         return x, y
@@ -237,7 +241,7 @@ class World(DesktopBackend):
                 self._to(x, y)
                 self.paths.append((self.now(), x, y))
                 time.sleep(0.03)
-            time.sleep(0.12)
+            rest(cmd, 0.12)
             onto = self._lift()
             self.log.append(SimpleNamespace(verb=v, t=self.now(), hit=s.name if s else "", onto=onto.name if onto else "", x=self.pointer[0], y=self.pointer[1]))
             return f"把 {s.name if s else '空处'} 拖到 {onto.name if onto else '空处'}"
@@ -341,6 +345,37 @@ def scene(seed, kind):
             for s in w.items:
                 s.name = "新" + s.name
     return w, goal, change
+
+
+DRAGS = ["没变", "想着就挪了", "半路滚动", "半路横幅", "半路连着滚", "半路弹窗", "自己让开"]
+
+
+def drag_scene(seed, kind):
+    """(画面, 要拖的文件, 要放的文件夹, 叫一下画面就变)。半路变的只有右边那一栏跟着滚，手上的文件不动。"""
+    w = World(seed)
+    rng = np.random.default_rng(seed + 2000)
+    files, homes = folders(w)
+    for s in files:
+        s.pane = "win"
+    w.clip["page"] = (1000, 100, 1900, 1060)
+    for i in range(12):
+        w.add(f"说明{i}", words(w.rng, 6, ink=90), 1420, 130 + i * 76, solid=False)
+    f, home = files[int(rng.integers(0, 4))], homes[int(rng.integers(1, 4))]
+
+    def change():
+        if kind in ("想着就挪了", "半路滚动"):
+            w.slide("page", 0, float(rng.choice([-1, 1]) * rng.integers(60, 130)), 0.0 if seed % 2 else 0.15)
+        elif kind == "半路横幅":
+            w.add("横幅", box(900, 70, (255, 244, 214), words(w.rng, 10)), 1000, 100, "win")
+            w.slide("page", 0, 70)
+        elif kind == "半路连着滚":
+            w.slide("page", 0, float(rng.integers(150, 260) * rng.choice([-1, 1]) * (1 if home not in (homes[1], homes[3]) else 0.4)), 0.4)
+        elif kind == "半路弹窗":
+            x, y = w.middle(home)
+            popup(w, round(x - 280), round(min(700, max(20, y - 180))))
+        elif kind == "自己让开":      # 排序的列表：要放的那一格给手上这个腾地方，别的都不动
+            home.move = lambda t, x=home.x, y=home.y: (x, y + 40)
+    return w, f, home, change
 
 
 def norm(p):

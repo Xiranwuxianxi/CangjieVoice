@@ -40,7 +40,7 @@ from .. import apps, labels, sites, window_words
 from ..cursor import out_of_shot
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_WINDOWS, Scene, WindowInfo
-from .base import (stroke, thin, BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb,  # noqa: F401
+from .base import (stroke, thin, way as steered, BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb,  # noqa: F401
                    has_modifier, is_sensitive_field, which)  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
 
 IS_LINUX = sys.platform.startswith("linux")
@@ -1637,10 +1637,10 @@ class LinuxBackend(DesktopBackend):
             if was and was[0] == win and line[5] - was[5] < 60 and all(abs(a - b) <= 12 for a, b in zip(line[1:5], was[1:5])):
                 self._line = None
                 return None
-        ok = (self._sent if how else self._pushed)(own, win, x, y, v, button, times, hold, way)
+        ok = (self._sent if how else self._pushed)(own, win, x, y, v, button, times, hold, way, cmd)
         if not ok:
             return None
-        self._spot = (win if not own.loose(win) else self._held or (self._spot or (0,))[0], *(way[-1] if way else (x, y)), own.active())
+        self._spot = (win if not own.loose(win) else self._held or (self._spot or (0,))[0], *((cmd.x2, cmd.y2) if way else (x, y)), own.active())
         name = "寄给窗口" if how else "第二个鼠标"
         if v == "type":
             time.sleep(0.05)
@@ -1649,7 +1649,7 @@ class LinuxBackend(DesktopBackend):
             return f"{name} drag {x},{y} → {cmd.x2},{cmd.y2}"
         return f"{name} {v}" + (f" {cmd.direction} {cmd.amount}" if v == "scroll" else "") + f" @ {x},{y}"
 
-    def _sent(self, own: OwnMouse, win: int, x: int, y: int, v: str, button: int, times: int, hold: List[str], way) -> bool:
+    def _sent(self, own: OwnMouse, win: int, x: int, y: int, v: str, button: int, times: int, hold: List[str], way, cmd=None) -> bool:
         if not own.loose(win):
             self._light(own, win)
         w, state = own.inner(win, x, y), 0
@@ -1662,8 +1662,8 @@ class LinuxBackend(DesktopBackend):
         if way:
             before = own.dragging()
             own.send(w, PRESS, x, y, 1, state)
-            for i, (px, py) in enumerate(way):
-                own.send(w, MOVE, px, py, 0, down)
+            for i, at in enumerate(steered(cmd, way) if cmd is not None else way):
+                own.send(w, MOVE, *at, 0, down)
                 time.sleep(0.008)
                 look = 25 if i == min(2, len(way) - 1) else 1      # 网页要过一会儿才说得出这东西能不能拖：头几步走完等它一下，不能没等到就松手
                 if any(own.dragging() not in (0, before) or look > 1 and time.sleep(0.01) for _ in range(look)):      # 拖的是能放到别的窗口去的东西：从这儿起它只认用户那个鼠标，趁还没放下赶紧退掉
@@ -1673,7 +1673,7 @@ class LinuxBackend(DesktopBackend):
                     own.send(w, RELEASE, x, y, 1, down)
                     time.sleep(0.5)      # 接着用真鼠标拖：挨得太近会算成双击，拖不起来
                     return False
-            own.send(w, RELEASE, *way[-1], 1, down)
+            own.send(w, RELEASE, *at, 1, down)
             return True
         for i in range(times):
             if i and v == "double":
@@ -1685,7 +1685,7 @@ class LinuxBackend(DesktopBackend):
         return True
 
     @staticmethod
-    def _pushed(own: OwnMouse, win: int, x: int, y: int, v: str, button: int, times: int, hold: List[str], way) -> bool:
+    def _pushed(own: OwnMouse, win: int, x: int, y: int, v: str, button: int, times: int, hold: List[str], way, cmd=None) -> bool:
         own.push(x, y)
         if v == "move":
             return True
@@ -1700,7 +1700,7 @@ class LinuxBackend(DesktopBackend):
                     time.sleep(0.03)
                 own.press(x, y, button)
                 try:
-                    for p in way:
+                    for p in steered(cmd, way) if cmd is not None else way:
                         own.push(*p)
                         time.sleep(0.008)
                 finally:
@@ -1835,7 +1835,7 @@ class LinuxBackend(DesktopBackend):
             return f"xdotool move {cmd.x},{cmd.y}"
         if v == "drag":
             x("mousemove", cmd.x, cmd.y, "mousedown", "1")
-            for px, py in stroke(cmd, 24.0, 120) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.25, 0.5, 0.75, 1.0)]:
+            for px, py in steered(cmd, stroke(cmd, 24.0, 120) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.25, 0.5, 0.75, 1.0)]):
                 x("mousemove", int(px), int(py))
                 time.sleep(0.008 if cmd.path else 0.02)
             x("mouseup", "1")
@@ -1878,7 +1878,7 @@ class LinuxBackend(DesktopBackend):
         if v == "drag":
             y("mousemove", "--absolute", "-x", cmd.x, "-y", cmd.y)
             y("click", hex(0x40))
-            for px, py in stroke(cmd, 24.0, 120):
+            for px, py in steered(cmd, stroke(cmd, 24.0, 120)):
                 y("mousemove", "--absolute", "-x", int(px), "-y", int(py))
             y("click", hex(0x80))
             return f"ydotool drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"

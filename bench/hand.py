@@ -69,6 +69,51 @@ def one_click(seed, kind, late=False):
             "click_ms": (first.t - asked[0] - THINK_S) * 1000 if first is not None else None}
 
 
+def one_drag(seed, kind):
+    """把左边的文件拖进右边的文件夹；想着的时候、拖到半路画面变了。"""
+    w, f, home, change = hw.drag_scene(seed, kind)
+    rng = np.random.default_rng(seed + 9)
+    asked, changed, spot = [], [], []
+
+    def turn():
+        changed.append(w.now())
+        change()
+    press = w._press
+
+    def grabbed(x, y):
+        if kind.startswith(("半路", "自己")):
+            w.later(0.1 + 0.15 * float(rng.random()), turn)
+        return press(x, y)
+    w._press = grabbed
+
+    def answer(req):
+        asked.append(w.now())
+        if w.log:
+            return 'done "放好了。"\n'
+        if kind == "想着就挪了" and len(asked) == 1:
+            w.later(THINK_S * 0.5, turn)
+        spot[:] = [w.middle(home)]
+        return f"drag {hw.norm(w.middle(f))} {hw.norm(spot[0])}\n"
+    was = (f.x, f.y)
+    r, _ = runner(w, answer)
+    t0 = time.perf_counter()
+    r.run("把这个文件放进那个文件夹")
+    d = w.log[0] if w.log else None
+    back = d is not None and max(abs(f.x - was[0]), abs(f.y - was[1])) < 12
+    want = home.name if kind != "自己让开" else None
+    good = d is not None and d.hit == f.name and (d.onto == want if want else max(abs(d.x - spot[0][0]), abs(d.y - spot[0][1])) < 6)
+    return {"hit": good and kind != "半路弹窗", "wrong": d is not None and not good and not back, "none": back or d is None, "asks": len(asked), "one": good and len(asked) <= 2,
+            "ms": (d.t - changed[0]) * 1000 if good and changed else None, "click_ms": (d.t - asked[0] - THINK_S) * 1000 if d is not None else None}
+
+
+def drags(n):
+    out = {}
+    for k in hw.DRAGS:
+        out[k] = summary([one_drag(s, k) for s in range(n)])
+        print("拖动 " + k, json.dumps(out[k], ensure_ascii=False), flush=True)
+    return out
+
+
 def summary(rows):
     n = len(rows)
     ms = [r["ms"] for r in rows if r["ms"] is not None and r["hit"]]
@@ -85,7 +130,7 @@ def clicks(n, late=False):
     return out
 
 
-PARTS = {"click": lambda n: clicks(n), "late": lambda n: clicks(n, True)}
+PARTS = {"click": lambda n: clicks(n), "late": lambda n: clicks(n, True), "drag": drags}
 
 if __name__ == "__main__":
     a = argparse.ArgumentParser()

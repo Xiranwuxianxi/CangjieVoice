@@ -36,7 +36,7 @@ from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from . import winapps
 from .winclip import WinClipboard
-from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier, stroke, thin  # noqa: F401
+from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, encode_png_rgb, has_modifier, stroke, thin, way, rest  # noqa: F401
 from .uia import DEFAULT_TIMEOUT as UIA_TIMEOUT, MAX_ELEMENTS as UIA_MAX_ELEMENTS, UIAFinder, records_to_elements
 from .uia import drop_occluded, occlusion_suspects, visible_point  # noqa: F401
 
@@ -1492,11 +1492,11 @@ class WindowsBackend(DesktopBackend):
             self._send([self._mouse(down)])
             time.sleep(0.08)      # 太快的拖动，文件管理器和网页都不认：按住一下、慢慢走、到了停一下再松
             w, h = self.screen_size()
-            for px, py in stroke(cmd) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.03, 0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1.0)]:
+            for px, py in way(cmd, stroke(cmd) if cmd.path else [(cmd.x + (cmd.x2 - cmd.x) * t, cmd.y + (cmd.y2 - cmd.y) * t) for t in (0.03, 0.08, 0.2, 0.35, 0.5, 0.65, 0.8, 0.92, 1.0)]):
                 ax, ay = absolute_coords(px, py, w, h)
                 self._send([self._mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, ax, ay)])
                 time.sleep(0.008 if cmd.path else 0.03)
-            time.sleep(0.12)
+            rest(cmd, 0.12)
             self._send([self._mouse(up)])
             return f"SendInput drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"
         if v == "scroll":
@@ -2199,13 +2199,13 @@ class WindowsBackend(DesktopBackend):
             return f"PostMessage scroll {cmd.direction} {cmd.amount}"
         if not u.PostMessageW(box, WM_MOUSEMOVE, 0, self._at(box, x, y)):
             return None      # 窗口的权限比我们高
-        path, end, fox, front = stroke(cmd), (cmd.x2, cmd.y2), self._fox(box), u.GetForegroundWindow() or 0
+        path, end, fox, front = stroke(cmd), None, self._fox(box), u.GetForegroundWindow() or 0
 
         def walk():
-            for px, py in path:
+            for px, py in way(cmd, path):
                 self._post(box, WM_MOUSEMOVE, 1, self._at(box, px, py))
                 time.sleep(0.008)
-            time.sleep(0.05)
+            rest(cmd, 0.05)
         down = False
         try:
             with self._keys_down(box, (), "left" if kind == "web" else "") as ok:
@@ -2225,7 +2225,7 @@ class WindowsBackend(DesktopBackend):
                 walk()
         finally:
             if down:
-                self._post(box, 0x202, 0, self._at(box, *end))
+                self._post(box, 0x202, 0, self._at(box, *(end or (cmd.x2, cmd.y2))))
                 self._give_back(front, root, 0.02)
         self._clicked = root, box, front
         return f"PostMessage drag {cmd.x},{cmd.y} → {cmd.x2},{cmd.y2}"

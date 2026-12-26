@@ -1416,7 +1416,9 @@ class VirtualCursor:
         if len(self.events) > 200:
             self.events = self.events[-100:]
 
-    def move_to(self, x: int, y: int, start: Optional[Tuple[int, int]] = None, duration_ms: Optional[float] = None) -> List[Tuple[int, int]]:
+    def move_to(self, x: int, y: int, start: Optional[Tuple[int, int]] = None, duration_ms: Optional[float] = None,
+                aim: Optional[Callable[[], Optional[Tuple[int, int]]]] = None) -> List[Tuple[int, int]]:
+        """aim：路上问一声要去的地方现在在哪，挪了就边走边改过去；None 是没了，停在半路。"""
         if not self.config.enabled:
             return []
         target = (int(x), int(y))
@@ -1440,6 +1442,19 @@ class VirtualCursor:
                 if elapsed >= duration:
                     break
                 idx = min(len(pts) - 1, int(elapsed / duration * (len(pts) - 1)))
+                if aim is not None:
+                    to = aim()
+                    if to is None:
+                        with self._lock:
+                            self.position = pts[idx]
+                        return pts[:idx + 1]
+                    if to != target:
+                        k = idx / (len(pts) - 1)      # 剩下的路匀着弯过去，不在半空里跳一下
+                        dx, dy = to[0] - target[0], to[1] - target[1]
+                        pts = pts[:idx + 1] + [(round(px + dx * (i / (len(pts) - 1) - k) / max(1e-6, 1 - k)), round(py + dy * (i / (len(pts) - 1) - k) / max(1e-6, 1 - k)))
+                                               for i, (px, py) in enumerate(pts) if i > idx]
+                        target = to
+                self._at = pts[idx]
                 self._overlay.move(*pts[idx])
                 next_t = min(t0 + duration, t0 + (idx + 1) * duration / (len(pts) - 1))
                 time.sleep(min(0.012, max(0.001, next_t - time.perf_counter())))
@@ -1450,9 +1465,14 @@ class VirtualCursor:
                 if step_s > 0 and idx < len(pts) - 1:
                     self._sleep(step_s)
         with self._lock:
-            self.position = target
+            self.position = self._at = target
             self._record("move", x=target[0], y=target[1], steps=len(pts))
         return pts
+
+    def in_the_way(self) -> Tuple[Tuple[int, int, int, int], ...]:
+        """画出来的光标在截图里挡着哪一块。Windows、Mac 上它截不进去，挡不着；Linux 上截得到。"""
+        at = self._at
+        return ((at[0] - 24, at[1] - 24, at[0] + 40, at[1] + 40),) if at is not None and isinstance(self._overlay, LinuxX11CursorOverlay) else ()
 
     def pulse(self, x: int, y: int, button: str = "left", count: int = 1) -> None:
         if not self.config.enabled:

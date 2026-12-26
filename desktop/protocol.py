@@ -9,7 +9,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Callable, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -369,6 +369,7 @@ class ActionCommand:
     raw: str = ""
     told: str = field(default="", compare=False)   # 写给规划器看的样子：坐标用它自己的坐标系，带目标名字
     source: str = "model"             # model / instant / mcp
+    steer: Any = field(default=None, compare=False, repr=False)      # 拖动、跟着动的时候边走边看（desktop/hand.py）；没有就照算好的路线走
 
     @property
     def is_write(self) -> bool:

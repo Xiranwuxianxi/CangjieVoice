@@ -142,6 +142,11 @@ class ScreenWatch:
             got = self.fresh()
         return got
 
+    def raw(self) -> Tuple[float, np.ndarray]:
+        """只截一张，不记账：手在路上时一秒要看很多张。"""
+        at = self.clock()
+        return at, self._grab()
+
     def since(self, at: float) -> List[Shot]:
         with self._lock:
             return [s for s in self._shots if s.at > at]

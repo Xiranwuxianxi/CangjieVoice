@@ -6,7 +6,9 @@
 绝不点错比快重要：光长得一样不算，它旁边的字也得跟着挪到同样的地方；有两处都说得通、旁边的字没了、整页换了，都不猜，交回去重新看。"""
 from __future__ import annotations
 
-from typing import List, NamedTuple, Optional, Sequence, Tuple
+import threading
+import time
+from typing import Callable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -19,6 +21,8 @@ SIZES = ((24, 14), (46, 24), (80, 40), (140, 60), (220, 90))      # 认它用多
 SAME = 28                # 差这么多才算这个点变了
 PEAKS = 28               # 最多核对几处长得像的
 NEAR = 150.0             # 同一排的字，离它这么远分量减一半
+FRESH_S = 0.06           # 点下去之前，最后看的那一眼不能比这更旧
+SETTLE_S = 0.6           # 到了还在挪，最多等它停这么久
 
 Box = Tuple[int, int, int, int]
 
@@ -138,9 +142,11 @@ class Mark:
     def __init__(self, seen: np.ndarray, x: int, y: int):
         self.seen, self.green, self.x, self.y = seen, seen[..., 1], int(x), int(y)
         self.dx = self.dy = 0      # 上次看它挪了多少
+        self.whole = True      # 是一整片都挪了，还是就它自己挪了窝
         H, W = self.green.shape
         self._near: Optional[_Area] = None
         self._far: Optional[_Area] = None
+        self._alone: Optional[bool] = None
         for hw, hh in SIZES:      # 认它自己用的那一块：里头要有横的也有竖的边，不然顺着一条线挪了也看不出来
             l, t, r, b = max(0, self.x - hw), max(0, self.y - hh), min(W, self.x + hw), min(H, self.y + hh)
             a = self.green[t:b, l:r].astype(np.int16)
@@ -199,9 +205,10 @@ class Mark:
             return Seen(self.x, self.y, "page")
         green = now[..., 1]
         l, t, r, b = self.core
-        if any(l + self.dx < s[2] and r + self.dx > s[0] and t + self.dy < s[3] and b + self.dy > s[1] for s in skip):
+        hid = any(l + self.dx < s[2] and r + self.dx > s[0] and t + self.dy < s[3] and b + self.dy > s[1] for s in skip)
+        if hid and not self.blown(green, skip):
             return Seen(self.x + self.dx, self.y + self.dy, "busy")
-        for dx, dy in dict.fromkeys(((self.dx, self.dy), (0, 0))):      # 多半还在上次看见的地方
+        for dx, dy in dict.fromkeys(((self.dx, self.dy), (0, 0))) if not hid else ():      # 多半还在上次看见的地方
             if same_place(self.seen, now, self.x, self.y) if (dx, dy) == (0, 0) else self._own(green, dx, dy):
                 fit, off = self.near.fits(green, dx, dy, skip)
                 w = self.near.weight
@@ -210,15 +217,24 @@ class Mark:
                         return Seen(self.x, self.y, "page")
                     return self._at(dx, dy)
         got = self._search(now, skip)
-        return Seen(self.x, self.y, got) if isinstance(got, str) else self._at(*got)
+        if isinstance(got, str):
+            return Seen(self.x, self.y, got)
+        came, stayed = self.far.fits(green, *got, skip)[0], self.far.fits(green, 0, 0, skip)[0]
+        self.whole = int((came & ~stayed).sum()) >= int((stayed & ~came).sum())
+        return self._at(*got)
+
+    def blown(self, green: np.ndarray, skip: Sequence[Box] = ()) -> bool:
+        """它没了，周围也大半不是原来的样子：弹窗盖住了、换了页。只是它自己变了样（亮起来等着接）不算。"""
+        fit, off = self.far.fits(green, self.dx, self.dy, skip)
+        return off.sum() >= 3 and off.sum() >= 0.6 * (off.sum() + fit.sum())
 
     def _at(self, dx: int, dy: int) -> Seen:
         self.dx, self.dy = dx, dy
         return Seen(self.x + dx, self.y + dy, "moved" if dx or dy else "same")
 
-    def _new_page(self, green, before, skip, most: float) -> bool:
+    def _new_page(self, green, before, skip, most: float, dx: int = 0, dy: int = 0) -> bool:
         """东西还在老地方，可周围大半都换了。"""
-        fit, off = self.far.fits(green, 0, 0, skip)
+        fit, off = self.far.fits(green, dx, dy, skip)
         if off.sum() >= 6 and before is not None and before.shape[:2] == green.shape:
             f = self.far
             a, b = (_cut(g, f.l, f.t, COLS * TW, ROWS * TH)[0] for g in (before[..., 1], green))
@@ -243,6 +259,8 @@ class Mark:
         if not spots:
             return "gone"
         spots = sorted(spots)
+        if len(spots) == 1 and self.alone and not self._new_page(green, None, skip, 0.6, *spots[0]):      # 满屏就它一个长这样（名字、独一份的图标）：光凭它自己就认得准，隔壁那一栏变没变不相干
+            return spots[0]
         for area, need in ((self.near, 2), (self.far, 3)):      # 先看同一排的，再看四周
             fits = [area.fits(green, *d, skip) for d in spots]
             tells = np.ones(area.tells.shape, bool)
@@ -267,9 +285,151 @@ class Mark:
             if area is self.far:
                 return "twins"
         # 周围没有认得出来的东西：满屏只有这一个才算
-        if len(spots) > 1 or len(places(was, [(was[t // k:b // k, l // k:r // k], 0.8, 2)])[0]) > 1:
-            return "twins"
-        return spots[0]
+        return spots[0] if len(spots) == 1 and self.alone else "twins"
+
+    @property
+    def alone(self) -> bool:
+        """模型看的那张画面里，长这样的只有它一个。"""
+        if self._alone is None:
+            (was, k), (l, t, r, b) = small(self.green), self.core
+            like = places(was, [(was[t // k:b // k, l // k:r // k], 0.8, 4)])[0]
+            self._alone = sum(self._own(self.green, *self._fine(self.green, x * k - l // k * k, y * k - t // k * k, k)) for x, y, _ in like) <= 1
+        return self._alone
 
 
-__all__ = ["Mark", "Seen", "places", "small"]
+class Lookout:
+    """手在路上时一直看着要去的那个地方。只在动的那一小会儿看，动完就停；看得久了自己放慢，不超过一个核的三成。"""
+
+    def __init__(self, eye, mark: Mark, skip: Callable[[], Sequence[Box]] = tuple):
+        self.eye, self.mark, self.skip = eye, mark, skip
+        self.at, self.frame = float("-inf"), None      # 看完的最近一张是什么时候截的
+        self.spot = Seen(mark.x + mark.dx, mark.y + mark.dy, "moved" if mark.dx or mark.dy else "same")      # 最近一次认准的
+        self.moved_at = float("-inf")      # 上次挪窝是哪一眼
+        self.missing = 0      # 连着几眼没认出来
+        self.blown = False      # 不光它没了，周围也全换了样
+        self.why = ""
+        self.dead = False      # 截不到屏幕了
+        self.looks, self.cpu = 0, 0.0
+        self._off, self._new = threading.Event(), threading.Condition()
+
+    def __enter__(self) -> "Lookout":
+        threading.Thread(target=self._loop, name="hand-look", daemon=True).start()
+        return self
+
+    def __exit__(self, *_) -> None:
+        self._off.set()
+
+    def _loop(self) -> None:
+        began, bad = time.perf_counter(), 0
+        while not self._off.is_set():
+            used = time.thread_time()
+            try:
+                at, px = self.eye.raw()
+                got = self.mark.look(px, self.skip())
+                blown = not got.ok and got.how != "busy" and self.mark.blown(px[..., 1], self.skip())
+            except Exception:  # noqa: BLE001 —— 一张没截到再截；老截不到就算了，照原来的路走
+                bad += 1
+                if bad >= 3:
+                    with self._new:
+                        self.dead = True
+                        self._new.notify_all()
+                    return
+                continue
+            bad = 0
+            used = time.thread_time() - used
+            self.cpu += used
+            with self._new:
+                self.at, self.frame, self.looks = at, px, self.looks + 1
+                if got.ok:
+                    if got[:2] != self.spot[:2]:
+                        self.moved_at = at
+                    self.spot, self.missing, self.blown = got, 0, False
+                elif got.how != "busy":
+                    self.missing, self.blown, self.why = self.missing + 1, blown, got.how
+                self._new.notify_all()
+            self._off.wait(0.003 if time.perf_counter() - began < 0.4 else max(0.003, used * 2.4))
+
+    def after(self, at: float, most_s: float = 1.0) -> bool:
+        """等到看完一张 at 以后截的。"""
+        with self._new:
+            return self._new.wait_for(lambda: self.at >= at or self.dead, most_s) and not self.dead
+
+    def target(self) -> Optional[Tuple[int, int]]:
+        """给光标问路用：现在往哪走；没了是 None。"""
+        return None if self.missing >= 2 else self.spot[:2]
+
+    def settle(self, most_s: float = SETTLE_S) -> Optional[Seen]:
+        """手到了，要点了：得是刚看过的、站住了的（又看了一眼还在那儿）。没了、一直停不下来是 None。"""
+        end, need = self.eye.clock() + most_s, self.eye.clock() - FRESH_S
+        while True:
+            if not self.after(need):      # 截不到了：照最后认准的位置
+                return self.spot
+            if self.missing >= 2:
+                return None
+            if not self.missing and self.at > self.moved_at:
+                return self.spot
+            if self.eye.clock() > end:
+                self.why = self.why if self.missing else "moving"
+                return None
+            need = self.at + 1e-6
+
+
+class Steer:
+    """拖着东西往那边走，路上一直看着要放的那个地方：它跟着整页挪了就改道；被弹窗盖住、换了页就退回起点放下，不松在别的东西上。"""
+
+    def __init__(self, eye, mark: Mark, start: Tuple[int, int]):
+        self.eye, self.mark, self.start = eye, mark, start
+        self.hand = start
+        self.stopped = ""      # 为什么停手
+        self.rested = 0.0      # 到了以后已经停了多久
+        self.shift = (mark.dx, mark.dy)      # 走之前已经挪过的
+
+    def _mine(self) -> List[Box]:
+        """自己手上拖着的东西挡着的那一小片。"""
+        x, y = self.hand
+        return [(int(x) - 70, int(y) - 50, int(x) + 70, int(y) + 50)]
+
+    def _off(self, out: Lookout) -> Tuple[int, int]:
+        """要放的地方又挪了多少。只它自己让开了（排序的列表给手上这个腾位置）不追，整片都挪了才算。"""
+        x, y, how = out.spot
+        dx, dy = x - self.mark.x - self.shift[0], y - self.mark.y - self.shift[1]
+        return (dx, dy) if (dx or dy) and self.mark.whole else (0, 0)
+
+    def along(self, cmd, pts) -> Iterator[Tuple[int, int]]:
+        pts, last = list(pts), (0, 0)
+        with Lookout(self.eye, self.mark, self._mine) as out:
+            for i, (x, y) in enumerate(pts, 1):
+                if out.missing >= 2 and out.blown:
+                    break
+                last = self._off(out)
+                self.hand = (round(x + last[0] * i / len(pts)), round(y + last[1] * i / len(pts)))
+                yield self.hand
+            began = self.eye.clock()
+            end = began + SETTLE_S
+            while self.eye.clock() < end and not (out.missing >= 2 and out.blown):      # 到了：到了以后再看一眼，还在挪就跟着
+                since = self.eye.clock()
+                if not out.after(since, 0.15):
+                    break
+                if out.missing and out.blown:
+                    out.after(out.at + 1e-6, 0.15)
+                    continue
+                if (now := self._off(out)) == last:
+                    if out.at > out.moved_at:
+                        break
+                    continue
+                last, x, y = now, *pts[-1]
+                self.hand = (round(x + now[0]), round(y + now[1]))
+                yield self.hand
+            if out.missing >= 2 and out.blown:
+                self.stopped = out.why or "gone"
+            self.rested = self.eye.clock() - began
+        if self.stopped:
+            (x, y), (sx, sy) = self.hand, self.start
+            self.rested = 0.0
+            for k in range(1, 7):
+                self.hand = (round(x + (sx - x) * k / 6), round(y + (sy - y) * k / 6))
+                yield self.hand
+        cmd.x2, cmd.y2 = self.hand
+
+
+__all__ = ["Lookout", "Mark", "Seen", "Steer", "places", "small"]

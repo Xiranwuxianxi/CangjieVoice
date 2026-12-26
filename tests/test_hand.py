@@ -11,6 +11,7 @@ import numpy as np
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
 import hand_world as hw  # noqa: E402
 from desktop import hand  # noqa: E402
+from desktop.cursor import CursorConfig, VirtualCursor, _OverlayBase  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.runner import DesktopRunner  # noqa: E402
 
@@ -114,6 +115,57 @@ class ClickTests(unittest.TestCase):
         rep = r.run("看看这个列表")
         self.assertEqual(w.log, [])
         self.assertTrue(rep.extra.get("held"))
+
+    def test_follows_it_while_the_cursor_is_on_its_way(self):
+        """说出来的时候还没动，光标滑过去的路上才挪：改道跟过去，不停在半路点空处。"""
+        for kind, hit in (("滚动", True), ("横幅", True), ("弹窗", False), ("换了页", False)):
+            w, goal, change = hw.scene(4, kind)
+            asked = []
+
+            def answer(req):
+                asked.append(1)
+                at = w.middle(goal)
+                if w.log or at is None or w.under(*at) is not goal:
+                    return 'done "好了。"\n'
+                w.later(0.15 + 0.06, change)
+                return f"click {hw.norm(at)}\n"
+            r = runner(w, answer)
+            r.cursor = VirtualCursor(CursorConfig(), overlay=_OverlayBase())
+            r.run("点一下那个按钮")
+            with self.subTest(kind=kind):
+                self.assertEqual([x.hit for x in w.log], [goal.name] if hit else [])
+
+
+class DragTests(unittest.TestCase):
+    def drag(self, seed, kind, after=0.18):
+        w, f, home, change = hw.drag_scene(seed, kind)
+        press, at = w._press, w.middle(home)
+
+        def grabbed(x, y):
+            w.later(after, change)
+            return press(x, y)
+        w._press = grabbed
+        r = runner(w, lambda req: 'done "放好了。"\n' if w.log else f"drag {hw.norm(w.middle(f))} {hw.norm(at)}\n")
+        return w, f, home, at, r.run("把这个文件放进那个文件夹")
+
+    def test_changes_course_when_the_folder_moves(self):
+        for kind in ("半路滚动", "半路横幅", "半路连着滚"):
+            for seed in (1, 2):
+                w, f, home, _, _ = self.drag(seed, kind)
+                with self.subTest(kind=kind, seed=seed):
+                    self.assertEqual([(d.hit, d.onto) for d in w.log], [(f.name, home.name)])
+
+    def test_puts_it_back_when_a_window_pops_up(self):
+        for after in (0.1, 0.3):
+            w, f, _, _, rep = self.drag(2, "半路弹窗", after)
+            with self.subTest(after=after):
+                self.assertEqual(w.log[0].onto, "")
+                self.assertLess(max(abs(f.x - 360), abs(f.y - 600)), 12)
+                self.assertIn("半路上要放的地方没了，退回原处松手", [x.detail for x in rep.results])
+
+    def test_a_row_making_room_is_not_chased(self):
+        w, _, _, at, _ = self.drag(2, "自己让开")
+        self.assertLess(max(abs(w.log[0].x - at[0]), abs(w.log[0].y - at[1])), 4)
 
 
 if __name__ == "__main__":

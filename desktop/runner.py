@@ -4504,6 +4504,7 @@ class _Ctx:
         self.just_opened: Optional[tuple] = None  # 这一轮刚 open 的：(目标, 打开前的前台窗口)
         self.notes: List[str] = []     # 本轮查到的事实 / 没看懂的行，下一轮告诉规划器
         self.mark: Optional[hand.Mark] = None      # 这一下要点的东西长什么样、现在在哪
+        self.drop: Optional[hand.Mark] = None      # 拖动要放的那个地方
         self.marked = (0.0, None)      # 上次看它是什么时候、那张画面
         self.held = 0                  # 前一步没成，跟着没做的步数
         self.waited = 0.0              # 让给用户用键鼠，一共等了多久
@@ -4661,8 +4662,8 @@ class _Ctx:
     def _moved_on(self, cmd: ActionCommand) -> bool:
         """想的这一两秒里，要点的地方已经不是模型看到的样子。滚了一截、被横幅挤下去、窗口挪了：本机当场把同一个东西找回来接着点；
         找不到、有两个一样的、换了页：不点，重新看。只看这一轮的第一下。"""
-        eye, self.mark = self.r.watch, None
-        if eye is None or cmd.verb not in ("click", "double") or not cmd.has_point or self.frame.pixels is None \
+        eye, self.mark, self.drop = self.r.watch, None, None
+        if eye is None or cmd.verb not in ("click", "double", "drag") or not cmd.has_point or self.frame.pixels is None \
                 or any(r.command.is_write and r.status == "executed" for r in self.rep.results[self.round_start:]):
             return False
         now = eye.now()
@@ -4674,15 +4675,21 @@ class _Ctx:
             spot = mark.look(again, before=now[1], turns=turns)
         if spot.ok and not (spot.how == "moved" and self._other_page()):
             self.mark, self.marked = mark, now
+            if cmd.verb == "drag" and not cmd.path:      # 要放的地方也认一下；认不出来（空地、一条滑轨）就照原来的位置，路上再看
+                self.drop = hand.Mark(self.frame.pixels, int(cmd.x2), int(cmd.y2))
+                if not self.drop.look(now[1]).ok and self.drop.blown(now[1][..., 1]):
+                    return self.moved_on < 2 and self._not_there(cmd, spot.how)
             return False
-        return (self.moved_on < 2 or self.lasting) and self._not_there(cmd, spot.how)
+        if cmd.path:      # 画线多半落在一片空白上，认不准是常事：照原来的位置画
+            return False
+        return (self.moved_on < 2 or self.lasting and cmd.verb != "drag") and self._not_there(cmd, spot.how)
 
     def _not_there(self, cmd: ActionCommand, how: str) -> bool:
         self.moved_on += 1
         self.round_failed = True
         self.held += 1
         self.r.invalidate_frame()
-        why = {"twins": "，现在有几个一样的，分不清是哪个"}.get(how, "，那个位置已经不是原来的东西")
+        why = {"twins": "，现在有几个一样的，分不清是哪个", "moving": "，它一直在动，停不下来"}.get(how, "，那个位置已经不是原来的东西")
         self.notes.append(f"[没有点：你看图的工夫画面变了{why}。看新截图重新找]")
         self._add(ActionResult(cmd, "skipped", "画面变了，重新看一眼再点", "L0"))
         return True
@@ -4705,13 +4712,51 @@ class _Ctx:
             return True
         if eye.clock() - self.marked[0] > LAST_LOOK_S and (now := eye.now()) is not None:
             spot, self.marked = mark.look(now[1]), now
-            if not spot.ok:
+            if self.drop is not None:
+                self.drop.look(now[1])
+            if not spot.ok and not cmd.path:
                 self._not_there(cmd, spot.how)
                 return False
-        if mark.dx or mark.dy:
-            self.rep.extra.setdefault("chased", []).append([cmd.x, cmd.y, mark.dx, mark.dy])
-            cmd.x, cmd.y, cmd.element_id = mark.x + mark.dx, mark.y + mark.dy, None
-            self.frame = replace(self.frame, pixels=self.marked[1], png=None)
+        self._now_at(cmd, (mark.x + mark.dx, mark.y + mark.dy), self.marked[1])
+        if self.drop is not None:
+            cmd.x2, cmd.y2 = self.drop.x + self.drop.dx, self.drop.y + self.drop.dy
+            cmd.steer = hand.Steer(eye, self.drop, (cmd.x, cmd.y))
+        return True
+
+    def _now_at(self, cmd: ActionCommand, at: Tuple[int, int], pixels) -> None:
+        """它挪到这儿了：从现在起按新位置来。"""
+        dx, dy = at[0] - cmd.x, at[1] - cmd.y
+        if not dx and not dy:
+            return
+        self.rep.extra.setdefault("chased", []).append([cmd.x, cmd.y, *at])
+        cmd.x, cmd.y, cmd.element_id = *at, None
+        if cmd.path:
+            cmd.path = tuple((x + dx, y + dy) for x, y in cmd.path)
+            cmd.x2, cmd.y2 = cmd.path[-1]
+        self.frame = replace(self.frame, pixels=pixels, png=None)
+
+    def _put_back(self, cmd: ActionCommand, res: ActionResult) -> ActionResult:
+        """拖到半路，要放的地方没了：已经退回原处松的手，这一步不算做成。"""
+        self.round_failed = True
+        self.held += 1
+        self.notes.append("[拖到半路画面变了，要放的地方不见了（多半弹出了窗口，或者换了页）：没有放下去，退回原来的地方松的手。看新截图，先处理挡着的，再重新拖]")
+        return replace(res, status="skipped", detail="半路上要放的地方没了，退回原处松手")
+
+    def _glide(self, cmd: ActionCommand, start) -> bool:
+        """手往那边走，路上一直看着它：挪了就改道，没了、被盖住就停手。返回能不能点。"""
+        cur, mark = self.r.cursor, self.mark
+        with hand.Lookout(self.r.watch, mark, cur.in_the_way) as out:
+            cur.move_to(cmd.x, cmd.y, start=start, aim=out.target)
+            spot = out.settle()
+            while spot is not None and spot[:2] != cur.position:      # 最后一刻又挪了：再跟过去一小步
+                cur.move_to(spot.x, spot.y, start=cur.position, duration_ms=40)
+                spot = out.settle()
+        self.rep.extra["glide_looks"] = self.rep.extra.get("glide_looks", 0) + out.looks
+        if spot is None:
+            self._not_there(cmd, out.why)
+            return False
+        if out.frame is not None:
+            self._now_at(cmd, spot[:2], out.frame)
         return True
 
     def _just_scrolled(self) -> bool:
@@ -6019,24 +6064,28 @@ class _Ctx:
             self.r.step(steps.words(res.command))
         self.r.log(f"[{res.status}] {res.command.to_dsl()} {res.level} {res.detail}")
 
-    def _cursor_before(self, cmd: ActionCommand) -> None:
+    def _cursor_before(self, cmd: ActionCommand) -> bool:
+        """光标滑过去。返回能不能接着做：路上发现要点的东西没了，就别点。"""
         cur = self.r.cursor
         if cur is None or not cur.enabled:
-            return
+            return True
         if self.mode is ExecutionMode.DRY_RUN and not cur.config.preview_dry_run:
-            return
+            return True
         if not cmd.has_point or self.r.apart and self.r.backend.covered(int(cmd.x), int(cmd.y)):
-            return
+            return True
         start = cur.position
         if start is None:
             try:
                 start = self.r.backend.cursor_position()
             except Exception:
                 start = None
+        if self.mark is not None and self.r.watch is not None and self.mode.executes and not cmd.path:
+            return self._glide(cmd, start)
         if cmd.verb == "drag" and cmd.x2 is not None and cmd.y2 is not None:
             cur.move_to(cmd.x, cmd.y, start=start)
         elif cmd.verb in ("click", "double", "focus", "move", "scroll", "type"):
             cur.move_to(cmd.x, cmd.y, start=start)
+        return True
 
     def _cursor_visible(self) -> bool:
         cur = self.r.cursor
@@ -6365,9 +6414,8 @@ class _Ctx:
                     return
             if self.r.hold_s is not None and not self._cleared(cmd, target, d.level):
                 return
-            if not self._last_look(cmd):
+            if not self._last_look(cmd) or not self._cursor_before(cmd):
                 return
-            self._cursor_before(cmd)
             if cmd.is_write:
                 self.r.aimer.forget()
             box_like = target is not None and target.is_input or (cmd.label or "").rstrip().endswith("框")
@@ -6388,6 +6436,8 @@ class _Ctx:
             if cmd.is_write:
                 self.r.invalidate_frame()  # 界面可能已变：标脏，后续 observe 必拿新帧
                 self.wrote, self.did_at = True, time.monotonic()
+            if cmd.steer is not None and cmd.steer.stopped and res.status == "executed":
+                res = self._put_back(cmd, res)
             self._cursor_after(cmd)
             if res.status == "executed":
                 if cmd.verb == "type":
