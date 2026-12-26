@@ -7,12 +7,15 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -52,6 +55,12 @@ FORMS = {
     "twins": table("手机", "备用手机", "工作邮箱", "个人邮箱", "紧急联系人", "紧急联系人电话"),
     "nameless": table("", "", ""),
     "login": table("手机号/邮箱", "密码", ("button", "登录")),
+    "resume": table("Full name", "Website", "Years of experience", "Cover letter", ("button", "Submit")),
+    "clinic": table("患者姓名", "年龄", "联系电话", "就诊科室", "就诊日期", ("radio", "有", "有无药物过敏史"), ("radio", "无", "有无药物过敏史"), ("radio", "已婚", "婚姻状况"), ("radio", "未婚", "婚姻状况"),
+                    ("radio", "是", "是否需要发票"), ("radio", "否", "是否需要发票"), "发票抬头", "纳税人识别号", ("button", "保存")),
+    "trip": table("Full name *", "Passport number", "Nationality", "Destination", "Departure date", "Return date", "Emergency contact", "Relationship", "Budget",
+                  ("radio", "Yes", "Do you have any allergies?"), ("radio", "No", "Do you have any allergies?"), ("checkbox", "Subscribe to newsletter"), "Special requests"),
+    "dorm": table("姓名", "邮箱", "网址", "出生日期", "手机", "邮政编码", "工龄", ("radio", "是", "是否住宿"), ("radio", "否", "是否住宿"), ("checkbox", "设为默认地址"), ("button", "提交报名")),
     "meeting": table("会议主题", "联系人", "参会人数", "预约日期", "备注"),
 }
 
@@ -105,6 +114,71 @@ class HearTests(unittest.TestCase):
             memo = formtalk.Memo(("", "", 0), 0.0, boxes, real[0], asked, {real[0].key: "夕阳"})
             for s in ("打开微信", "声音大一点", "往下翻", "今天几号", "帮我看看邮箱有没有新邮件", "谁把我的杯子拿走了", "电话响了你接一下", "搜一下夕阳是什么意思", "这一页写得不错", "再来一个新标签页"):
                 self.assertIsNone(formtalk.understand(s, boxes, memo, 1.0, fast_chat.FastVoiceBrain._an_order), f"{asked.say}：{s}")
+
+
+def answer(form: str, asked: str, said: str):
+    """刚问完 asked 那一栏，他说了这句。→ (写了什么, 要不要先问一句)"""
+    boxes = formtalk.boxes_of(ElementTable(FORMS[form]))
+    box = next(b for b in boxes if asked in (b.el.name.rstrip(" *"), b.el.group))
+    talk = formtalk.understand(said, boxes, formtalk.Memo(("", "", 0), 0.0, boxes, boxes[0], box, {boxes[0].key: "李雷"} if box is not boxes[0] else {}), 1.0, fast_chat.FastVoiceBrain._an_order)
+    return ({}, False) if talk is None else ({raw_name(st.box, boxes): st.value if st.box.type in ("text", "radio") else st.how for st in talk.steps}, talk.doubt)
+
+
+class AnswerTests(unittest.TestCase):
+    """问完一栏，他回的话未必就是这一栏的答案。"""
+
+    def test_wrong_shape_is_never_written(self):
+        """邮箱、网址、日期、电话、邮编：样子不对就绝不往里写。整份闲聊和吩咐都拿来试。"""
+        said = ["工作年限五年", "部门写市场部", "李雷", "杭州白泽科技有限公司", "我想想", "三楼的那个", "下面进入实操环节", "本科毕业"]
+        said += [ln.split("|", 1)[1] for ln in (ROOT / "attention_data" / "chatter.txt").read_text("utf-8").splitlines() if "|" in ln and ln[0] != "#"][::4]
+        good = {"邮箱": r"[^@\s]+@[^@\s]+\.\w+", "网址": r"\S+\.\w{2,}\S*", "出生日期": r"\d{4}-\d\d-\d\d", "手机": r"\+?\d{5,}", "邮政编码": r"\d{4,6}"}
+        wrong = [f"{ask}：{s} → {got[0][ask]}" for ask, pat in good.items() for s in said
+                 if (got := answer("dorm", ask, s))[0].get(ask, "clear") != "clear" and not re.fullmatch(pat, got[0][ask])]
+        self.assertEqual(wrong, [])
+
+    def test_a_label_and_a_value_is_not_a_bare_answer(self):
+        self.assertEqual(answer("resume", "Website", "工作年限五年"), ({"Years of experience": "5"}, False))
+        self.assertEqual(answer("dorm", "网址", "部门写市场部"), ({}, False))
+        self.assertEqual(answer("dorm", "网址", "工位写三楼东区")[1], True)
+
+    def test_names_have_a_shape_too(self):
+        for ask, said, sure in (("姓名", "李雷", True), ("姓名", "欧阳娜娜", True), ("姓名", "下面进入实操环节", False), ("姓名", "这一列求个和", False)):
+            got, doubt = answer("dorm", ask, said)
+            self.assertEqual(got.get(ask) == said and not doubt, sure, f"{said} {got} {doubt}")
+
+    def test_yes_and_no(self):
+        for said, want in (("不住宿", "否"), ("不需要住宿", "否"), ("住宿", "是"), ("要住宿", "是"), ("不用", "否"), ("需要", "是"), ("是的", "是"), ("否", "否")):
+            self.assertEqual(answer("dorm", "是否住宿", said)[0], {"是否住宿": want}, said)
+        self.assertEqual(answer("clinic", "发票抬头", "不需要发票")[0], {"是否需要发票": "否"})
+        self.assertEqual(answer("trip", "Emergency contact", "没有过敏")[0], {"Do you have any allergies?": "No"})
+        self.assertEqual(answer("dorm", "手机", "设为默认地址")[0], {"设为默认地址": "tick"})
+
+    def test_a_parents_number_never_lands_on_his(self):
+        """家长那栏还在下面没露出来：不能写到他自己的手机里。"""
+        boxes = formtalk.boxes_of(ElementTable(table("姓名", "手机号码")))
+        talk = formtalk.understand("姓名王芳，手机13911112222，家长姓名王建国，家长电话13833334444", boxes)
+        self.assertEqual([st.value for st in talk.steps], ["王芳", "13911112222"])
+        self.assertEqual(talk.missing, ["家长姓名", "家长电话"])
+
+    def test_asks_in_chinese_and_whole_words(self):
+        boxes = formtalk.boxes_of(ElementTable(FORMS["resume"]))
+        self.assertEqual([formtalk.ask_for(b) for b in boxes][1:3], ["网址填什么？", "工作年限填什么？"])
+        self.assertEqual(formtalk._short("Preferred programming environment"), "Preferred programming")
+
+    def test_labels_that_sound_the_same(self):
+        boxes = formtalk.boxes_of(ElementTable(table("姓名", ("combobox", "省份"))))
+        sound = dict(zip("身份省城", ("shen", "fen", "sheng", "cheng")))
+        with mock.patch("desktop.phonetic.table", lambda: sound):
+            self.assertEqual([(st.box.name, st.value) for st in formtalk.understand("身份选浙江", boxes).steps], [("省份", "浙江")])
+
+    def test_dialog_over_a_dimmed_page(self):
+        """对话框盖着一张表：只填亮着的那一层。没有暗下去就都留着。"""
+        els = [UIElement(1, "edit", "姓名", (300, 200, 300, 40)), UIElement(2, "edit", "公司", (300, 300, 300, 40)), UIElement(3, "edit", "联系人", (400, 220, 300, 40)), UIElement(4, "edit", "电话", (400, 280, 300, 40))]
+        page = np.full((900, 1200, 3), 255, np.uint8)
+        self.assertEqual(formtalk.on_top(els, page), els)
+        page[:] = 140
+        page[150:360, 380:720] = 255
+        self.assertEqual([e.name for e in formtalk.on_top(els, page)], ["联系人", "电话"])
 
 
 class Page(FakeBackend):
@@ -323,6 +397,96 @@ class TalkTests(PageCase):
         reply = self.say("留言写谢谢，然后提交")
         self.assertEqual((page.text("留言"), page.focus.name), ("谢谢", "提交"))
         self.assertIn("点了「提交」", reply)
+
+    def press(self, rows_, after=None, **kw):
+        """按了按钮以后，页面变成 after(page)。"""
+        page = self.open(rows_, **kw)
+        real, self.sent = page._apply, 0
+
+        def apply(c, m):
+            out = real(c, m)
+            if c.verb == "click" and page.focus is not None and page.focus.role == "button":
+                self.sent += 1
+                if after:
+                    page._pixels = 255 - page._pixels
+                    after(page)
+            return out
+        page._apply = apply
+        return page
+
+    def test_submit_says_what_happened(self):
+        self.press(FORMS["contact"])
+        self.say("姓名张三")
+        self.assertEqual(self.say("提交"), "点了「提交」，页面没什么变化。")
+        self.assertEqual((self.sent, self.planner.requests), (1, []))
+
+    def test_submit_without_having_filled_anything(self):
+        self.press(FORMS["contact"])
+        self.assertIn("点了「提交」", self.say("提交"))
+        self.press(FORMS["leet"][:1] + FORMS["leet"][3:])
+        self.assertIn("点了「Sign Up」", self.say("注册"))
+
+    def test_submit_error_goes_back_to_that_box(self):
+        page = self.press(FORMS["contact"], after=lambda p: None)
+        self.say("姓名张三，手机 13800138000")
+        with mock.patch.object(self.runner, "_form_news", lambda *a: ["请输入正确的手机号"]):
+            self.assertEqual(self.say("提交"), "点了「提交」，页面说「请输入正确的手机号」。手机填什么？")
+        self.say("13900139000")
+        self.assertEqual(page.text("手机"), "13900139000")
+
+    def test_next_page(self):
+        def turn(p):
+            p._elements[:] = table("学校", "年级", ("button", "提交"))
+        page = self.press(table("姓名", "手机号", ("button", "下一步")), after=turn)
+        self.say("我叫赵敏，手机是13700001111")
+        self.assertEqual(self.say("下一步"), "点了「下一步」，换到下一页了。学校填什么？")
+        self.say("杭州二中")
+        self.assertEqual(page.text("学校"), "杭州二中")
+
+    def test_never_presses_an_order_he_did_not_name(self):
+        """按钮写着“提交订单”，他只说“提交”：那是花钱的事，不走快路。"""
+        self.press(table("收货人", "手机号码", ("button", "提交订单并付款")))
+        self.say("收货人张三")
+        self.say("提交")
+        self.assertEqual(self.sent, 0)
+
+    def test_blank_password_is_mentioned_once(self):
+        page = self.press(FORMS["leet"])
+        page._pixels[:] = 255
+        self.say("名字叫夕阳")
+        self.assertIn("密码还空着", self.say("注册"))
+        self.assertEqual((self.sent, page.focus.name), (0, "Password"))
+        self.assertIn("点了「Sign Up」", self.say("注册"))
+        self.assertEqual(self.sent, 1)
+
+    def test_asks_when_in_doubt(self):
+        """问公司，他说了句不像公司的话：先对一句，说对才写。"""
+        page = self.open(table("姓名", "公司", "职位"))
+        self.say("姓名张三")
+        reply = self.say("下面进入实操环节")
+        self.assertEqual((page.text("公司"), len(self.asked)), ("", 1))
+        self.assertIn("填在公司这一栏吗？", reply)
+        self.say("不是")
+        self.assertEqual(page.text("公司"), "")
+        self.say("下面进入实操环节")
+        self.say("对")
+        self.assertEqual(page.text("公司"), "下面进入实操环节")
+
+    def test_long_form_scrolls_for_the_rest(self):
+        """一句话说完一整张，下面几栏还没露出来：自己往下滚着填完，不用他再说。"""
+        page = self.open(table("姓名", "手机", "学校"))
+        page.front_box = lambda: (0, 0, page.width, page.height)
+        real = page._apply
+
+        def apply(c, m):
+            out = real(c, m)
+            if c.verb == "scroll" and c.direction == "down":
+                page._elements[:] = table("学校", "专业", "家庭住址", ("button", "提交"))
+            return out
+        page._apply = apply
+        self.say("姓名王芳，手机13911112222，学校济南一中，专业计算机，家庭住址济南市历下区文化东路88号")
+        self.assertEqual([page.text(n) for n in ("姓名", "手机", "学校", "专业", "家庭住址")], ["王芳", "13911112222", "济南一中", "计算机", "济南市历下区文化东路88号"])
+        self.assertEqual(self.planner.requests, [])
 
     def test_reads_back_and_tries_again(self):
         page = self.open(FORMS["leet"])

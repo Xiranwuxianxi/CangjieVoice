@@ -100,3 +100,17 @@ login|手机号是13800138000，密码是abc|手机号/邮箱=13800138000;密码
 # ---- 会议预约
 meeting|主题写产品评审，人数是12个人，日期是2027年1月8号|会议主题=产品评审;参会人数=12;预约日期=2027-01-08
 meeting|会议主题叫周会，联系人是李雷，备注写带上投影仪，别迟到|会议主题=周会;联系人=李雷;备注=带上投影仪，别迟到
+# ---- 第二轮练习：更多栏目、念符号、英文页面、改口、是不是
+resume|工作年限五年|Years of experience=5
+resume|网址就填 github 点 com 斜杠 alice|Website=github.com/alice
+resume|网址是 https 冒号双斜杠 www 点 abc 点 com 斜杠 a 下划线 b|Website=https://www.abc.com/a_b
+resume|网址填 abc 点 com 斜杠 my 横杠 page|Website=abc.com/my-page
+resume|求职信写我很喜欢这份工作|Cover letter=我很喜欢这份工作
+clinic|名字叫李四，不对，李思，年龄三十二|患者姓名=李思;年龄=32
+clinic|电话13800138000不对是13800138001|联系电话=13800138001
+clinic|就诊科室内科就诊日期2027年1月8号|就诊科室=内科;就诊日期=2027-01-08
+clinic|没有过敏史，已婚，需要发票|有无药物过敏史=无;婚姻状况=已婚;是否需要发票=是
+clinic|发票抬头写杭州白泽科技有限公司，税号91330100MA2XXXXX1K|发票抬头=杭州白泽科技有限公司;纳税人识别号=91330100MA2XXXXX1K
+trip|目的地东京，出发日期2027年3月1号，返回日期3月8号|Destination=东京;Departure date=2027-03-01;Return date=2027-03-08
+trip|护照号 E12345678，国籍中国，预算两万|Passport number=E12345678;Nationality=中国;Budget=20000
+trip|紧急联系人是王强，关系填父亲|Emergency contact=王强;Relationship=父亲
