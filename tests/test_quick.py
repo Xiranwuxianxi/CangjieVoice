@@ -247,7 +247,7 @@ class DoneTests(unittest.TestCase):
         if not read:
             s.box_text = lambda el: None
         r, p = runner(s, script)
-        r.text_first = "off"
+        r.text_first, r._form_go = "off", lambda *a, **k: None      # 这里测的是本机没接住、模型来填的时候
         return r.run(said), p, s
 
     def test_typed_and_read_back_is_enough(self):
@@ -266,7 +266,7 @@ class DoneTests(unittest.TestCase):
                                      ("姓名填夕阳公司名称填仓颉", 'click #7\ntype "夕阳"\nclick #9\ntype "仓颉"\n', 1), ("姓名填夕阳公司名称填仓颉", 'click #9\ntype "夕阳"\nclick #7\ntype "仓颉"\n', 2),
                                      ("姓名填夕阳公司名称填仓颉", 'click #7\ntype "夕阳"\n', 2), ("名字不要叫夕阳", 'click #7\ntype "夕阳"\n', 2)):
             r, p = runner(Screen(lines=[], title="报名表", elements=[self.NAME, firm, bare]), [script, 'done "看过了"\n', 'done "看过了"\n'])
-            r.text_first = "off"
+            r.text_first, r._form_go = "off", lambda *a, **k: None
             r.run(said)
             self.assertEqual(len(p.requests), rounds, (said, script))
 
