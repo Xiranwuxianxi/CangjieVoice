@@ -81,7 +81,9 @@ pub fn glass(window: &WebviewWindow, on: bool) -> bool {
         if b.size.width <= BALL + 1.0 {
             shape(b.size, None, false);
         } else {
-            let at = SMALL.lock().ok().and_then(|p| *p).unwrap_or(NSPoint::new(0.0, b.size.height - BALL));
+            // 圆环贴着哪个角，照窗口现在的大小重新算：展开后他可能拉过大小，拿旧位置会在圆环外面多出一个白圆
+            let was = SMALL.lock().ok().and_then(|p| *p).unwrap_or(NSPoint::new(0.0, b.size.height - BALL));
+            let at = NSPoint::new(if was.x > 0.0 { b.size.width - BALL } else { 0.0 }, if was.y > 0.0 { b.size.height - BALL } else { 0.0 });
             if on {
                 shape(b.size, Some(at), false);
             }
@@ -151,6 +153,12 @@ fn shape(size: NSSize, small: Option<NSPoint>, slowly: bool) {
     }
 }
 
+/// 正拉着窗口的边改大小：鼠标跑到外面也别收，不然收到一半又被拉大
+pub fn sizing(window: &WebviewWindow) -> bool {
+    // SAFETY: 只读窗口的状态
+    ns_window(window).is_some_and(|w| unsafe { msg_send![w, inLiveResize] })
+}
+
 /// 位置和大小一次改好。传进来的是左上角为原点的物理像素，换成 macOS 左下角为原点的点
 pub fn place(window: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(), String> {
     let k = window.scale_factor().map_err(|e| e.to_string())?;
@@ -158,6 +166,10 @@ pub fn place(window: &WebviewWindow, x: i32, y: i32, w: u32, h: u32) -> Result<(
     let (w, h) = (f64::from(w) / k, f64::from(h) / k);
     let frame = NSRect::new(NSPoint::new(f64::from(x) / k, top - f64::from(y) / k - h), NSSize::new(w, h));
     let win = ns_window(window).ok_or("没有窗口")?;
+    // 收着时不许拉大小：圆环就这么点，想拖它走常常按在边上，一拉窗口就成了一大块看不见的
+    let (least, most) = if w <= BALL + 1.0 { (NSSize::new(BALL, BALL), NSSize::new(BALL, BALL)) } else { (NSSize::new(390.0, 220.0), NSSize::new(960.0, 900.0)) };
+    let _: () = unsafe { msg_send![win, setContentMinSize: least] };
+    let _: () = unsafe { msg_send![win, setContentMaxSize: most] };
     // SAFETY: 同上
     let was: NSRect = unsafe { msg_send![win, frame] };
     let _: () = unsafe { msg_send![win, setFrame: frame, display: true] };

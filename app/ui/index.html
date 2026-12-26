@@ -878,7 +878,12 @@ document.querySelectorAll(".rz").forEach((el) => {
 // 手动拉大拉小：记住尺寸
 let saveTimer = 0;
 window.addEventListener("resize", () => {
-  if (moving || !expanded) return;
+  if (moving) return;
+  if (!expanded) {      // 收着却被拉大了：缩回圆环那么大，不然旁边一大块看不见的地方鼠标一过就展开
+    clearTimeout(saveTimer);
+    if (tauriWin() && innerWidth > BALL + 2) saveTimer = setTimeout(() => inTurn(() => expanded || innerWidth <= BALL + 2 ? null : place(false)), 200);
+    return;
+  }
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     const w = Math.round(innerWidth), h = Math.round(innerHeight);

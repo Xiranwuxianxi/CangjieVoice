@@ -370,6 +370,10 @@ fn pointer_inside(window: WebviewWindow) -> Result<bool, String> {
     if unsafe { GetAsyncKeyState(0x01) } < 0 && window.is_focused().unwrap_or(false) {
         return Ok(true);
     }
+    #[cfg(target_os = "macos")]
+    if mac::sizing(&window) {
+        return Ok(true);
+    }
     let c = window.cursor_position().map_err(|e| e.to_string())?;
     let p = window.outer_position().map_err(|e| e.to_string())?;
     let s = window.outer_size().map_err(|e| e.to_string())?;
