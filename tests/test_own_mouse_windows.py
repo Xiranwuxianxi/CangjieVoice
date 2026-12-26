@@ -335,6 +335,10 @@ class Others(Case):
         self.b.bring_to_front = lambda h: False
         r = self.b.execute(C(verb="press", keys=("alt", "f4")), "drive")
         self.assertEqual((r.status, len(self.drove)), ("error", 1))
+        self.b.bring_to_front = mock.Mock()      # 他手没停：根本不去换窗口
+        self.b.his_hands_off = mock.Mock(side_effect=OSError("他正在用"))
+        self.assertEqual(self.b.execute(C(verb="press", keys=("alt", "f4")), "drive").status, "error")
+        self.b.bring_to_front.assert_not_called()
 
     def test_nothing_held_his_own_window(self):
         self.d.z, self.d.front = [PAGE, HIS], PAGE

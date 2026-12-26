@@ -40,7 +40,7 @@ It keeps to a few rules:
 - **If it didn't work, it says so.** It looks at the screen again after acting. If it can't see the result, it doesn't say "done".
 - **It asks only when unsure, and offers choices.** "There's Wang Wei (王伟) and Wang Wei (王薇). Which one?", never just "I didn't catch that".
 - **Saying it is agreeing to it.** It does not keep asking. Before something that cannot be undone (sending, posting, paying, permanent deletion), it checks once more and counts down 3 seconds; say “停” (stop) and it won't do it. You can change the seconds in the settings. It asks first before paying, shutting down or restarting, emptying the recycle bin, force-quitting a program or turning off Wi-Fi. You always type passwords and verification codes yourself.
-- **It gives way when you touch the mouse.** Once you stop, it looks at the screen again and carries on.
+- **It gives way when you touch the mouse.** Once you stop, it looks at the screen again and carries on. During a long job in one window it has its own pointer, so you can keep working in another window.
 - **It minds its own business.** A small model on your computer (about 1–2 ms per sentence) decides whether you were asking the computer to do something. If not, nothing is sent anywhere and it says nothing. To ask it a question, start with “电脑” (computer): “电脑，明天天气怎么样”.
 - **You can stop it at any time.** Say “停” (stop), or press Esc twice within 0.6 seconds.
 
@@ -54,7 +54,7 @@ All three let you talk and have the computer do the work, in different ways. Thi
 | Systems | Mac, Windows | Mac; Windows and Linux in preview | Windows 10 (version 2004 or later) and 11, Mac with Apple silicon; not used on a real Linux machine yet |
 | Model | OpenAI's own | Your choice, including one on your computer | Your choice, including local Ollama |
 | Where your speech is recognised | Sound goes straight to OpenAI's model | Online by default, on-device optional | On-device by default, CPU only, recordings are not uploaded |
-| Your mouse while it works | It pauses when you move | Background mode leaves it alone | Uses the real mouse and gives way when you move |
+| Your mouse while it works | It pauses when you move | Background mode leaves it alone | In long jobs it has its own pointer and yours stays put; a few things need the real mouse, and it waits until your hands are still |
 | Several people, or a video playing | Not stated | Judges whether speech is meant for it | Can learn voices, and then others have to call it by name; speech from a video is still sometimes taken as an order |
 | Public benchmark results | Yes | Results on its own tasks | None |
 

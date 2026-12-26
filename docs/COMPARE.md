@@ -80,7 +80,7 @@ Taken from their own pages on 24 December 2026. All of them are still changing, 
 | Knows who is speaking | Not stated | Not stated | Not stated | Say “记住我的声音，我是小王” (remember my voice, I am Xiao Wang) once to enrol, then choose whose orders count; does nothing if nobody enrols |
 | A video playing nearby | Not stated | Judges whether speech is meant for it; nothing stated about sound from the computer itself | Not stated | Compares with what the computer is playing to sort out speech from it, and now and then misses some; on a Mac this is off until you turn it on |
 | Actions that cannot be undone | Pauses a few seconds for you to look before sending, permanent deletion and the like; also real-time monitoring | Asks before sending, deleting, paying or entering a password | Verifies afterwards | Rules plus a model check, then a 3-second countdown you can stop; asks before paying or shutting down; you type passwords yourself |
-| You touch the mouse | You have priority and it pauses | Background mode leaves your mouse alone; in the mode that uses the real mouse, it stops when you move | Not stated | Uses the real mouse; gives way when you move, looks again, carries on |
+| You touch the mouse | You have priority and it pauses | Background mode leaves your mouse alone; in the mode that uses the real mouse, it stops when you move | Not stated | Uses its own pointer during a long job in one window, so you can work in another; a few things need the real mouse, and it waits until your hands are still. If you use its window, it gives way, looks again and carries on |
 
 A few more things ours does:
 
@@ -93,7 +93,7 @@ A few more things ours does:
 
 - **Public results.** Skydive and MiniSkydive have both been tested on public benchmarks. Freefall wrote its own tasks and publishes the raw runs. We have not run a public benchmark, so we cannot claim to match them.
 - **Skydive**: the model is their own, continuous video and sound go into the same one, and it can start before you finish talking. We have to join separate parts for hearing, seeing and thinking.
-- **Freefall**: Background mode works in another app without moving your pointer, so you can carry on with your own work. Used directly, our app moves your real mouse. Other agents can also use it through MCP, with the same safety checks. We have MCP too, but every step takes a detour, so we do not recommend it for controlling the computer.
+- **Freefall**: Background mode works in another app without moving your pointer, so you can carry on with your own work. Ours does the same during a long job in one window; short one-line requests are still done in the window in front of you. On Linux with Wayland it cannot do this yet and uses the real mouse. Other agents can also use it through MCP, with the same safety checks. We have MCP too, but every step takes a detour, so we do not recommend it for controlling the computer.
 - **Languages.** Freefall can be set to many languages. Ours is built for Chinese: it copes with English words inside Chinese sentences, but its interface and replies are in Chinese.
 
 ### Where we still fall short

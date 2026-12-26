@@ -503,7 +503,7 @@ class MacOSBackend(DesktopBackend):
             return False
         n.HELD = 0
         item = n.HANDLES.get(hwnd) if hwnd else None
-        if item is None:
+        if item is None or not getattr(self.q, "can_give", False):      # 送不进去就别认准：不然点的是他正在用的窗口
             return False
         pid, el = item
         num, box = n.window_number(el), n.box_of(el)
@@ -1040,11 +1040,8 @@ class MacOSBackend(DesktopBackend):
 
     def _borrow(self, cmd: ActionCommand) -> str:
         """非得用真鼠标：等他手停下来，把窗口拿到前面做这一下，再把他原来的窗口放回去。他一直在用就不做，照实说。"""
-        n, end = native(), time.monotonic() + 15
-        while (self.user_idle_ms() or 0) < 1500:
-            if time.monotonic() > end or self.emergency_stop():
-                raise OSError("这一下要借他的鼠标才做得了，他正在用，没做")
-            time.sleep(0.1)
+        n = native()
+        self.his_hands_off()
         was = n.front_app()[0]
         theirs = n.front_window(was) if was else None
         n.raise_window(self._kept[0], self._kept[2])

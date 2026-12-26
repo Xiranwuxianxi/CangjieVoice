@@ -740,6 +740,26 @@ class DesktopBackend(abc.ABC):
         """距离用户最近一次真实键鼠操作的毫秒数；不支持或离线假后端返回 None。"""
         return None
 
+    def his_hands_off(self, most: float = 15.0) -> None:
+        """这一下只有真鼠标真键盘才做得了，而他正在别的窗口里忙：等他手停下来再借。一直不停就不做，照实说。"""
+        end, spot, still = time.monotonic() + most, None, time.monotonic()
+        while True:
+            idle, now = self.user_idle_ms(), time.monotonic()
+            if idle is None:      # 这个系统问不出他多久没动：看光标，停住一会儿才算
+                at = self.cursor_position()
+                if at is None:
+                    return
+                if at != spot:
+                    spot, still = at, now
+                idle = (now - still) * 1000
+                if idle >= 800:
+                    return
+            elif idle >= 1500:
+                return
+            if now > end or self.emergency_stop():
+                raise OSError("这一下要借他的鼠标才做得了，他正在用，没做")
+            time.sleep(0.1)
+
     def emergency_stop(self) -> bool:
         """用户触发了急停（如双击 Esc）时返回 True。"""
         return False

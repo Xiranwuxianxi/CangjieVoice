@@ -1425,6 +1425,7 @@ class WindowsBackend(DesktopBackend):
         if held and cmd.has_point and self._ghost_root(cmd.x, cmd.y) == 0:
             held = 0      # 点的是它外面的东西
         if held:      # 只能用真鼠标真键盘的那一下：借一下最前面，做完还回去。绝不敲进他正在用的窗口
+            self.his_hands_off()
             was, at = u.GetForegroundWindow(), self.cursor_position()
             self.bring_to_front(held)
             if not self._until(self.busy_here, 0.5):

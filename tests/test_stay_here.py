@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +103,36 @@ class StayHere(unittest.TestCase):
         for said in ("把这个页面的表单填好，不懂的去网上查一下", "把这个软件装好", "把下载文件夹里的图片按月份整理好", "看这个网页，把价格记到备忘录里"):
             self.assertFalse(longjob.stays(said), said)
         self.assertFalse(longjob.stays(JOB, ("打开微信看一下",)))
+
+
+class HisHands(unittest.TestCase):
+    """非得用真鼠标的那一下，三个系统都走这里：等他手停下来。"""
+
+    def wait(self, idle, spots=((5, 5),)):
+        from desktop.backends.base import DesktopBackend
+        clock, at, idles = [0.0], list(spots), list(idle)
+        b = mock.Mock(user_idle_ms=lambda: idles.pop(0) if len(idles) > 1 else idles[0], cursor_position=lambda: at.pop(0) if len(at) > 1 else at[0], emergency_stop=lambda: False)
+        with mock.patch("desktop.backends.base.time.monotonic", lambda: clock[0]), mock.patch("desktop.backends.base.time.sleep", lambda s: clock.__setitem__(0, clock[0] + s)):
+            DesktopBackend.his_hands_off(b)
+        return clock[0]
+
+    def test_it_waits_until_his_hands_are_still(self):
+        self.assertEqual(self.wait([5000]), 0.0)
+        self.assertGreater(self.wait([0, 100, 200, 1600]), 0.2)
+        with self.assertRaisesRegex(OSError, "他正在用"):
+            self.wait([10])
+        self.assertGreater(self.wait([None], [(i, 0) for i in range(8)]), 1.4)      # 问不出来的系统：看光标停没停
+        self.assertEqual(self.wait([None], [None]), 0.0)      # 光标也看不到的，不干等
+
+    def test_no_value_hides_a_function_of_the_same_name(self):
+        """真出过的错：新加的变量跟原来的一个函数同名，一到要核对的步骤就崩。"""
+        import ast
+        for path in (Path(__file__).resolve().parents[1] / "desktop").rglob("*.py"):
+            for c in [n for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))) if isinstance(n, ast.ClassDef)]:
+                defs = {f.name for f in c.body if isinstance(f, ast.FunctionDef) and not f.decorator_list}
+                for t in [t for n in ast.walk(c) if isinstance(n, (ast.Assign, ast.AnnAssign)) for t in (n.targets if isinstance(n, ast.Assign) else [n.target])]:
+                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                        self.assertNotIn(t.attr, defs, f"{path.name} {c.name} 第 {t.lineno} 行")
 
 
 if __name__ == "__main__":

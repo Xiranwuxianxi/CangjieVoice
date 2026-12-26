@@ -1455,14 +1455,19 @@ class LinuxBackend(DesktopBackend):
             self._listening(own, win, lambda: own.write(text))
         return ("寄给窗口" if how else "第二把键盘") + f" type {len(text)} 字"
 
-    def _bring(self, cmd: ActionCommand) -> None:
-        """要借用户的鼠标键盘了：认准的、刚点过的窗口得先到最前面，不然点的、打的、关掉的都是他正在用的那个窗口。"""
+    def _bring(self, cmd: ActionCommand) -> int:
+        """要借用户的鼠标键盘了：认准的、刚点过的窗口得先到最前面，不然点的、打的、关掉的都是他正在用的那个窗口。
+        返回做完要还给他的窗口；0 是不用还。"""
         win, self._aim = self._held or self._aim, 0
         ks = {k.lower() for k in cmd.keys} if cmd.verb == "press" else set()
         if not win or self._hand is None or self._hand.active() == win or ks & {"win", "printscreen"} or {"alt", "tab"} <= ks or {"ctrl", "alt"} <= ks:      # 后面这些是按给桌面的，跟哪个窗口在前面不相干
-            return
+            return 0
+        was = self._hand.active() if self._held == win else 0
+        if was:
+            self.his_hands_off()
         self._dim(self._hand)
         self._run(xdotool_activate_args(str(win)))
+        return was
 
     # -- drive
     def _drive(self, cmd: ActionCommand) -> str:
@@ -1472,9 +1477,12 @@ class LinuxBackend(DesktopBackend):
         if self.session == "wayland":
             return self._drive_ydotool(cmd)
         if self.session == "x11":
-            if cmd.verb != "open":
-                self._bring(cmd)
-            return self._drive_xdotool(cmd)
+            his = self._bring(cmd) if cmd.verb != "open" else 0
+            try:
+                return self._drive_xdotool(cmd)
+            finally:
+                if his:
+                    self._run(xdotool_activate_args(str(his)))
         raise BackendUnavailable("没有图形会话")
 
     @staticmethod

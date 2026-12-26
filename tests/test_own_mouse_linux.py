@@ -251,8 +251,10 @@ class Hold(Base):
         self.assertNotIn("push", self.names(x))
         with mock.patch.object(linux, "IS_LINUX", True):
             b._drive(self.cmd("click", x=100, y=200))
-        self.assertEqual(b.ran[0], linux.xdotool_activate_args(str(GTK)))
-        self.assertIn("click", b.ran[1])
+        did = [r for r in b.ran if "getmouselocation" not in r]
+        self.assertEqual(did[0], linux.xdotool_activate_args(str(GTK)))
+        self.assertIn("click", did[1])
+        self.assertEqual(did[2:], [linux.xdotool_activate_args(str(TERM))])      # 做完把他的窗口还回去
 
     def test_it_ends(self):
         b, x = self.backend(*self.COVERED)
