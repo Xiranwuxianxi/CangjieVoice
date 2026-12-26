@@ -2159,7 +2159,20 @@ class FastVoiceBrain:
                     self.on_step(f"记住了：{right}")
                 self._attempts = []
                 break
+        else:
+            self._typed_special(text)
         return text
+
+    def _typed_special(self, text: str) -> None:
+        """他打字要搜、要打开的是拼音写的名字或一个网址（xiranya、xiranya.cn）：词典里不会有，打过一次就记住，下回说出来认得。"""
+        from desktop import apps, phonetic
+        name = heard.name_in(text)
+        if not name or not re.fullmatch(r"[A-Za-z0-9.-]{4,24}", name) or not (heard.sounded(name, phonetic.table()) or apps.is_domain(name)) \
+                or mem.SECRET.search(name) or any(heard.plain(name) == heard.plain(v) for v in self.words.values()):
+            return
+        from desktop.prefs import read_desktop_prefs
+        if read_desktop_prefs().get("learn_me") is not False:
+            self._learn_name(heard="", word=name)
 
     def _word_taught(self, text: str, typed: bool, say_fn, now: float) -> bool:
         """“记住，图鸭是图画的图、鸭子的鸭”“教你一个词”“忘掉图鸭”，还有问了以后的回答。每个字都有凭据才直接记；不然把最像的写法放进打字框，请他看一眼。"""
@@ -2230,6 +2243,9 @@ class FastVoiceBrain:
         if not said or retry or report is None or getattr(report, "ok", False) is not True or getattr(report, "stopped", False):
             return
         from desktop import phonetic
+        if (name := self._read_there(said, report)):
+            self._maybe = (self.clock(), "", name)
+            return
         for r in reversed(getattr(report, "results", None) or []):
             cmd = getattr(r, "command", None)
             if getattr(r, "status", "") != "executed" or getattr(cmd, "verb", "") not in ("go", "click", "double", "open"):
@@ -2239,6 +2255,18 @@ class FastVoiceBrain:
             if right and len(heard.plain(said)) >= 3:
                 self._maybe = (self.clock(), said, right)
             return
+
+    def _read_there(self, said: str, report) -> str:
+        """他说的名字，屏幕上一字不差、单独写着（“苍山老猫 · 3天前”）：没听错，值得记住。普通词、标题里的半截不算。"""
+        if len(re.findall(r"[\u4e00-\u9fff]", said)) < 3 or len(heard.plain(said)) > 12 or heard.common_word(said) or mem.SECRET.search(said) \
+                or any(heard.plain(said) == heard.plain(v) for v in self.words.values()):
+            return ""
+        alone = re.compile(rf"(?:^|[\s·|｜《「“\[【(（:：,，/@-]){re.escape(said)}(?=$|[\s·|｜》」”\]】)）:：,，/-])")
+        labels = [str(getattr(getattr(r, "command", None), "label", "") or "") for r in getattr(report, "results", None) or []]
+        if not any(alone.search(x) for x in labels):
+            return ""
+        from desktop.prefs import read_desktop_prefs
+        return said if read_desktop_prefs().get("learn_me") is not False else ""
 
     def settle_names(self, after_s: float = 25.0) -> None:
         """做完一阵子他都没说不对：记下来。"""

@@ -29,7 +29,12 @@ STORE_READ_S = 40.0      # 在后台问系统装了哪些商店应用，最多�
 STORE_WAIT_S = 10.0      # 他明说要打开、别处又都找不到：最多等名单这么久
 
 _URL_RE = re.compile(r"^(?:https?://|ms-settings:|ms-windows-store:|shell:|trash:)", re.I)
-_DOMAIN_RE = re.compile(r"^(?:[\w-]+\.)+(?:com|cn|org|net|io|ai|dev|app|edu|gov|co|me|tv|cc|gg|xyz|top)(?:/\S*)?$", re.I)
+_DOMAIN_RE = re.compile(r"^(?:[a-z0-9_-]+\.)+(?:com|cn|org|net|io|ai|dev|app|edu|gov|co|me|tv|cc|gg|xyz|top)(?:/\S*)?$", re.I)
+
+
+def is_domain(s: str) -> bool:
+    """整个就是一个网址（xiranya.cn、github.com/a）。汉字不算：“搜索xiranya.cn”是一句话，不是网址。"""
+    return _DOMAIN_RE.match(str(s or "").strip()) is not None
 
 
 def _normalize_spoken_domain(raw: str) -> str:

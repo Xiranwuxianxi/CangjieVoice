@@ -280,3 +280,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 67. 一下就是一下，办完就收尾
 “把那个列表往下拉一下”只滚一次，滚的是他说的那一块；接着说“往上”还是那一块；到头了就说到头了。填好一个框、点了一个叫得出名字的按钮，本机核对得了就马上说完成，不再多问模型一轮。核对不了、他还交代了别的、网页弹出“请先登录”这类话，就再看一眼。
 测试：`test_quick.ScrollTests.test_named_panel_is_scrolled_once_without_the_model` `test_quick.ScrollTests.test_next_one_goes_on_in_the_same_panel` `test_quick.ScrollTests.test_at_the_end_it_says_so` `test_quick.DoneTests.test_typed_and_read_back_is_enough` `test_quick.DoneTests.test_a_refusal_on_screen_is_looked_at`
+
+### 68. 特殊的词用过一次就记住，说搜什么就搜什么
+“搜索 xiranya.cn”搜的就是 xiranya.cn：“搜索”两个字是吩咐，不是内容。词典里没有的词（拼音写的名字、网址），他打过一次就记住；刚说过、听错了、接着打字写对的，把听错的那个写法也一起记下，下次说出来直接是对的。他说的名字在屏幕上一字不差单独写着、也办成了，同样记住。普通词、标题里的半截不记；平常也会说的话（“西洋呀，真好看”）不许跟着改。记了哪些，设置页看得到、删得掉；关了“边用边记”就不自动记。此刻在看什么、玩什么，过会儿就变，不当成长期记忆。
+测试：`test_heard.LearnTests.test_special_word_typed_once` `test_heard.SpeltTests.test_said_then_typed` `test_heard.SpeltTests.test_next_time_it_is_right` `test_heard.LearnTests.test_name_read_on_screen_is_kept` `test_personal.LearnTests.test_passing_things_are_not_facts` `test_sort_search.SearchHereTests.test_goods_here_questions_on_the_web`
