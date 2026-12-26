@@ -2951,7 +2951,9 @@ class DesktopRunner:
         done, why = self._form_open(ctx, st, had, alike) if ctx.mode.executes else (False, "")
         if done:
             return why
-        if why := self._form_act(ctx, "pick", box.el, text=want):
+        why = self._form_act(ctx, "pick", box.el, text=want)
+        if why := why or (got if (got := ctx.rep.results[-1].detail if ctx.rep.results else "").startswith("没选成") else ""):
+            ctx.round_failed, ctx.notes = False, []
             tell = re.search(r"有：(.+)$|好几项都像：(.+?)，写", why)
             return f"没选成，里面有{(tell[1] or tell[2])[:40]}" if tell else _NO_LIST if "没看到选项" in why else "没选成"
         if ctx.picked or not ctx.mode.executes:
@@ -2972,7 +2974,7 @@ class DesktopRunner:
                     return f"没选成，里面有{'、'.join(e.name.strip()[:8] for e in new[:6])}"
                 time.sleep(0.05)
             else:
-                return "点开了，没找到这一项"
+                return _NO_LIST
         ok, got = self._form_settles(box, alike)
         return "" if ok is not False else f"没选对，框里现在是「{got.strip()[:20]}」"
 

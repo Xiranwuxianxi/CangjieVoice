@@ -1635,7 +1635,7 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
     story = asked.kind in _PROSE and not (known is not None and known(s)) and not _QUESTION.search(s)      # 问的是简介、备注：什么话都可能是内容
     if story and len(v) >= 8 and _SMALL_TALK.search(v) and not _DOING.match(v):      # “我们是一个喜欢读书的社团……”
         return Talk([Step(asked, "write", tidy(asked.kind, v)[0] or v, memo.say(asked))], sure=True)
-    if asked.kind in _PROSE and len(v) >= 6 and re.match(r"[^，,]{1,5}了[，,]", v) and not _DOING.match(v):      # “看哭了，想再看一遍”：在讲经过，也可能真是吩咐，问一句
+    if asked.kind in _PROSE and len(v) >= 6 and (elsewhere(s, known) or elsewhere(v, known)) and re.match(r"[^，,]{1,5}了[，,]", v) and not _DOING.match(v):      # “看哭了，想再看一遍”：在讲经过，也可能真是吩咐，问一句
         return Talk([Step(asked, "write", v, memo.say(asked))], sure=True, doubt=True, asked=asked)
     if asked.kind in _PROSE and (elsewhere(s, known) or elsewhere(v, known)) and not (story and _ORDER.search(v) and len(v) <= 12):
         return None
