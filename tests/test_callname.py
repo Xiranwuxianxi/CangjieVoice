@@ -281,7 +281,7 @@ class Brain(Base):
             callname._stamp = None
 
     def test_the_planner_is_told_too(self):
-        brain = SimpleNamespace(memory=None, words={})
+        brain = SimpleNamespace(memory=None, words={}, _counts=lambda: False)
         self.assertEqual(fast_chat.FastVoiceBrain._known(brain), "")
         callname.use("小鱼")
         self.assertIn("你现在叫「小鱼」", fast_chat.FastVoiceBrain._known(brain))

@@ -2187,7 +2187,7 @@ class FastVoiceBrain:
                 return say("要把我记的你常做的那些都清掉吗？")
             n = self.habits.wipe()
             self._deed, self._counted, self._teaching = None, [], None
-            more = self.memory is not None and bool(self.memory.lines(kind="me"))
+            more = self.memory is not None and bool(self.memory.lines(False, "me"))
             return say(("你常做的那些都清掉了。" if n else "你常做的事，我这儿本来就没记。") + ("性格和说话习惯那几条还在，要清就说清空记忆。" if more else ""))
         if (one := habits.wants_drop(text)) and (gone := self.habits.forget(one)):
             self._deed = None
@@ -2205,7 +2205,7 @@ class FastVoiceBrain:
         if asked is not None and not ask.kind:
             if not re.search(r"打开.{0,6}哪|哪.{0,6}打开", asked[1]):
                 return text      # “最近怎么样？”“要关掉它吗？”“老样子”：是在答话，不是吩咐，更不算答应
-            ask = ask._replace(kind="open", task="打开" + habits.SLOT)
+            ask = habits.Ask("open", "打开" + habits.SLOT, ask.rest, ask.plainly)
         lately = self._dialogue[-1][0] if self._dialogue else -1e9
         if not ask.plainly and (t0 - lately < 120 or self._sent is not None and t0 - self._sent[0] < 600):
             return text      # 刚说过别的：“那个”“他”指的是刚才的
