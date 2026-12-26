@@ -272,3 +272,11 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 65. 他用他的鼠标，它用它的
 在一个窗口里做长活时，点击、拖动、滚动、打字直接交给那个窗口。他的光标不动，他正在用的窗口不换，剪贴板也不碰。他把别的窗口盖上来，它照样看得见、接着做；他动的正好是它那个窗口，它就停下来让。有的地方只认真鼠标，比如网页里拖文件，那就等他手停下来再借用一下，做完把他的窗口放回前面；他一直在用就不做，照实说。悬浮窗上写着正在做什么的那行字，至少停一会儿才换。
 测试：`test_stay_here.StayHere.test_he_works_elsewhere_and_it_carries_on` `test_own_mouse_mac.OwnMouseMac.test_he_keeps_his_mouse` `test_own_mouse_mac.OwnMouseMac.test_two_people_two_windows` `test_own_mouse_mac.OwnMouseMac.test_a_drag_the_page_ignored_borrows_his_mouse_politely` `test_floating_ui.FloatingUiHooksTest.test_words_hold_still_while_it_works`
+
+### 66. 填表是基本功：平常怎么说就怎么填
+眼前有表，直接说“名字叫夕阳，邮箱是 abc 艾特 qq 点 com”就填，不用固定说法，也不用截图问模型。填完读回来核对，说一句填了什么，接着问下一栏。“重写”“不对，是李雷”“X I N”“跳过”“清空”说的都是刚才那一栏；说别的事就去办别的事。答的跟那一栏的样子对不上（网址框里来了句“工作年限五年”），就找对得上的那一栏，找不到就问，不乱写。框没有名字的，看旁边写着什么字。密码、验证码、卡号由他自己打，光标放过去，不写不念不留底。没说提交就不提交；说了就按，并告诉他网页回了什么。
+测试：`test_form_talk.TalkTests.test_what_really_happened` `test_form_talk.AnswerTests.test_wrong_shape_is_never_written` `test_form_talk.TalkTests.test_reads_back_and_tries_again` `test_form_talk.TalkTests.test_password_is_his` `test_form_talk.TalkTests.test_sends_only_when_told` `test_form_talk.TalkTests.test_submit_says_what_happened` `test_form_talk.HearTests.test_not_a_form`
+
+### 67. 一下就是一下，办完就收尾
+“把那个列表往下拉一下”只滚一次，滚的是他说的那一块；接着说“往上”还是那一块；到头了就说到头了。填好一个框、点了一个叫得出名字的按钮，本机核对得了就马上说完成，不再多问模型一轮。核对不了、他还交代了别的、网页弹出“请先登录”这类话，就再看一眼。
+测试：`test_quick.ScrollTests.test_named_panel_is_scrolled_once_without_the_model` `test_quick.ScrollTests.test_next_one_goes_on_in_the_same_panel` `test_quick.ScrollTests.test_at_the_end_it_says_so` `test_quick.DoneTests.test_typed_and_read_back_is_enough` `test_quick.DoneTests.test_a_refusal_on_screen_is_looked_at`

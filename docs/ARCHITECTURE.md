@@ -266,7 +266,7 @@ Looking at a screenshot takes 2–4 s, and “往下滚” ("scroll down") does 
 | 2.5 | Office | “字号改成小四” ("change the font size to Small Four", a Chinese size name), “按总分从高到低排” ("sort by total score, high to low"), “标题居中” ("center the title") | No | No |
 | 3 | Tabs | “切到我的队伍那个标签” ("switch to the My Team tab") | Mostly reads elements | No |
 | 4 | Spoken commands | “往下滚” ("scroll down"), “打开计算器” ("open the calculator"), “在B站搜猫” ("search for cats on Bilibili"), “恢复标签页” ("restore the tab") | Mostly no | No |
-| 5 | Forms | “帮我填表：姓名张三” ("fill in the form for me: name Zhang San") | Reads elements | No |
+| 5 | Forms | “名字叫张三，邮箱是……” (name is Zhang San, e-mail is…), then “重写” (write it again), “不对，是李四” (no, it's Li Si) | Reads elements | No; one short text question only when it cannot tell which box is meant |
 | 6 | Vision planning | Everything else | Yes | Yes |
 
 **Why is media handled separately?** The play key is a toggle. If you press it without knowing the current state, something that is playing gets stopped. So the real playback state is read from the system first, and if it is already playing, nothing is done. This kind of operation is called idempotent: doing it once or ten times gives the same result.

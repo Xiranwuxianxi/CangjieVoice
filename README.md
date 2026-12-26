@@ -79,7 +79,7 @@ flowchart LR
 
 | Kind of task | Route | How long |
 |---|---|---|
-| Volume, windows, tabs, scrolling, shortcuts, in-site search | Done locally, no model | Recognition starts about 0.3 s after you stop talking and takes 0.1–0.25 s, then it acts |
+| Volume, windows, tabs, scrolling, shortcuts, in-site search, forms | Done locally, no model | Recognition starts about 0.3 s after you stop talking and takes 0.1–0.25 s, then it acts |
 | QQ and WeChat messages | Reads the screen locally and follows fixed, checked steps; chat content is not sent to the model | 2–4 s |
 | Interfaces it hasn't seen | Sends the screen to the vision model | 2–4 s per look; median about 5 s over 49 everyday requests |
 
