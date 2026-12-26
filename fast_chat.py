@@ -40,6 +40,7 @@ if str(ROOT) not in sys.path:
 
 import asr_names  # noqa: E402
 import attention  # noqa: E402
+import callname  # noqa: E402
 import heard  # noqa: E402
 import memory as mem  # noqa: E402
 import settings_store  # noqa: E402
@@ -969,7 +970,7 @@ class FastVoiceBrain:
 
     def build_payload(self, user_text: str) -> dict:
         c = self.config
-        msgs = [{"role": "system", "content": c.system_prompt}]
+        msgs = [{"role": "system", "content": c.system_prompt + (f"\n- {callname.note()}" if callname.current() else "")}]
         if c.max_turns > 0 and self.history:
             msgs.extend(self.history[-(c.max_turns * 2):])
         msgs.append({"role": "user", "content": user_text})
@@ -1030,7 +1031,7 @@ class FastVoiceBrain:
         if not cmd:
             return None
         kind, val = cmd
-        if kind in ("set", "delta") and not _ABOUT_VOICE.search(text) and self._something_plays():      # 正放着歌、看着视频：嫌的是它，不是我说话的声音
+        if kind in ("set", "delta") and not _ABOUT_VOICE.search(callname.plain(text)) and self._something_plays():      # 正放着歌、看着视频：嫌的是它，不是我说话的声音
             try:
                 said = self.pc.run(pc.Do("volume", min(100, round(val * 100))) if kind == "set" else pc.Do("volume-by", 12 if val > 0 else -12))
                 self._dial = ("音量", self.clock())
@@ -1897,7 +1898,7 @@ class FastVoiceBrain:
                     ask = [{"type": "text", "text": ask},
                            {"type": "image_url", "image_url": {"url": f"data:{image[0]};base64," + base64.b64encode(image[1]).decode("ascii")}}]
                 payload = {"model": self.config.model, "stream": True, "max_tokens": 1200 if think else 500, "temperature": 0.6,
-                           "messages": [{"role": "system", "content": converse.SYSTEM}, *self.history[-16:], {"role": "user", "content": ask}],
+                           "messages": [{"role": "system", "content": converse.system()}, *self.history[-16:], {"role": "user", "content": ask}],
                            **self._thinking(think), **(self.config.extra_body or {})}
                 try:
                     got = self._hear_out(payload, full, speak)
@@ -2137,11 +2138,17 @@ class FastVoiceBrain:
         self._asked = (self.clock(), said, user_text) if re.search(r"[？?]\s*$", said) else None
 
     # ------------------------------------------------ 名字：听错了怎么学
+    def answers_to(self, text: str) -> str:
+        """打字说的“小鱼，打开微信”：去掉开头叫它的那一声。刚在那边改了名字，这一句就用上。"""
+        callname.sync()
+        return text if self.notes.on else callname.drop(text)      # 记着东西的时候要留着：靠它分清是吩咐还是内容
+
     def _known(self) -> str:
         """给模型看的：用户告诉过的事，加上他常说的名字。"""
         me, facts = (self.memory.lines(kind=k) if self.memory is not None else "" for k in ("me", "fact"))
         usual = self.habits.brief() if self._counts() else ""
-        return "\n".join(x for x in (me, usual, heard.note(getattr(self, "words", None) or {}), facts) if x)
+        own = f"- {callname.note()}" if callname.current() else ""
+        return "\n".join(x for x in (own, me, usual, heard.note(getattr(self, "words", None) or {}), facts) if x)
 
     # ------------------------------------------------ 他常做的事
     def _counts(self) -> bool:
@@ -3323,6 +3330,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
     brain.memory = mem.Memory()
     brain.habits = habits.Habits()
     brain.style = lambda: str(settings_store.SettingsStore.default().get("smart_ack").get("style_hint") or "")      # 他设的“语气风格”，改了下一句就用上
+    callname.sync()
     brain.pc = pc
     brain.reminders = reminders.Reminders()
     brain._learn_name()      # 把记着的名字取过来
@@ -3436,11 +3444,12 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                 continue
             print(f"你：{text}", flush=True)
             head.used()
+            text = brain.answers_to(text)
             brain.typed, brain.unsure = r.get("typed") is True, r.get("sure") is False
             if EXIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):
                 say_fn("好的，回头聊。", True, True)
                 break
-            if QUIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):      # 把悬浮窗和服务一起关掉
+            if QUIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", callname.plain(text))):      # 把悬浮窗和服务一起关掉
                 say_fn("好，我先退下，要用再打开我。", True, True)
                 client.call("/control", {"action": "quit"}, timeout=5.0)
                 break

@@ -4,7 +4,7 @@
 “是不是在跟我说”，既花钱，又常常想错了蹦出来接话。这里反过来：**像是在让电脑做事，才放行**，拿不准就不理。
 
 放行的四种情况：
-1. 明明白白在叫它：“仓颉，……”“电脑，……”。这时说什么都行，聊天、提问也行。
+1. 明明白白在叫它：“仓颉，……”“电脑，……”，或者他起的名字（callname.py）。这时说什么都行，聊天、提问也行。
 2. 整句是让电脑做的事：“打开微信”“声音小一点”“把这段翻译成英文”。
 3. 它刚办完事或刚问了一句，接着说的短话：“不是这个”“下一个”“对”“发给王伟”。这些话平时单独听到不算。
    办事时问的（“要哪一个？”），答什么都收；闲聊时反问的、没把握的一句引出来的，得真像在答那句才收：
@@ -26,6 +26,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, Optional, Set
 
+import callname
+
 NEXT_S = 30.0          # 刚打过交道：接着来的整句口令不再挑说法
 FOLLOW_S = 15.0        # 办完一件事之后这么久内，短的接话算数
 ANSWER_S = 25.0        # 它问了一句之后，等回答的时间
@@ -42,6 +44,14 @@ _END = re.compile(rf"{_PUNCT}+$")
 
 _NAME = re.compile(rf"^(?:嘿|嗨|喂|hey|hi|你好|哎|诶)?{_PUNCT}*(?:仓颉|苍颉|仓杰|苍杰|仓结|藏颉|cang\s*jie)(?:助手|语音|同学)?{_PUNCT}*", re.I)
 _PC_CALL = re.compile(rf"^(?:嘿|嗨|喂|hey|hi|你好|哎|诶)?{_PUNCT}*电脑(?:助手)?(?:{_PUNCT}+|(?=(?:你|帮我|给我|请)))(?!.{{0,4}}(?:坏|卡|慢|死机|太|好|真))", re.I)
+
+
+
+def called(text: str) -> int:
+    """开头叫了它一声，叫到第几个字为止；没叫就是 0。“电脑”不在这里：它后面得像在吩咐才算（_PC_CALL）。"""
+    m = _NAME.match(text)
+    return m.end() if m else callname.starts(text)
+
 
 # 试它在不在、听不听得到。只在刚打开收音时算数
 _HI = r"(?:喂|嘿|嗨|哈喽|哈[啰罗]|你好|您好|早上好|下午好|晚上好|hello|hi|hey)"
@@ -177,8 +187,10 @@ def wants_quiet(text: str) -> bool:
     s = _END.sub("", str(text or "").strip())
     if _QUIET.match(s) or _QUIET_SELF.match(s):
         return True
-    called = next((s[m.end():] for m in (_NAME.match(s), re.match(rf"^电脑{_PUNCT}+", s)) if m), None)
-    return called is not None and _QUIET_NAMED.match(called) is not None
+    rest = next((s[m.end():] for m in (_NAME.match(s), re.match(rf"^电脑{_PUNCT}+", s)) if m), None)
+    if rest is None and (n := callname.starts(s, whole=True)):
+        rest = s[n:]
+    return rest is not None and _QUIET_NAMED.match(rest) is not None
 
 
 # “跟你没关系，你别吵”：不是要它做事，也不是关收音，是让它先别出声。整句就是这个意思才算；“停”“闭嘴”“安静”照旧归 _STOP
@@ -194,7 +206,7 @@ _CONTENT = re.compile(r"(?:说|写|发|回|输入|打|记|提醒|搜|标题)[^�
 def sent_away(text: str) -> bool:
     """“跟你没关系”“你别吵”“没跟你说话”：让它先别出声。是不是冲着它说的，要看 Gate.meant。"""
     s = _END.sub("", str(text or "").strip())
-    return len(s) <= 30 and _AWAY.match(s) is not None
+    return len(s) <= 30 and _AWAY.match(callname.plain(s)) is not None
 
 
 _HUH = re.compile(r"听不(?:太|大)?(?:清|懂|明白)|没(?:太)?听(?:清|懂|明白)|听不(?:清|懂)|没(?:太)?(?:明白|懂)|再说一[遍次]|^你(?:是|这)(?:想|要|说|指).{0,40}[？?吗呢]")
@@ -245,7 +257,7 @@ def chat_in_front() -> bool:
 class Verdict:
     ok: bool
     why: str
-    text: str           # 去掉“仓颉，”之后真正要办的话
+    text: str           # 去掉“仓颉，”（或他起的名字）之后真正要办的话
     sure: bool = True   # 很有把握。没把握的先不露面，真动手了再出来
 
 
@@ -527,6 +539,10 @@ class Gate:
         self.asked = self.open_ask = self.surely = self.desk = self.bare = self.chat = False
         self.half, self.ask, self.tail, self.near = "", "", (-1e9, ""), (-1e9, "")
 
+    def _asked_name(self) -> bool:
+        """它刚问了叫什么好，正等着。"""
+        return self.ask.endswith(callname.ASK) and self.clock() - self.replied_at < ANSWER_S
+
     def _on_desks(self) -> bool:
         """上一句就是在切桌面，而且刚切完。"""
         return self.desk and self.clock() - self.acted_at < DESK_S
@@ -612,11 +628,11 @@ class Gate:
 
     def _judge(self, raw: str) -> Verdict:
         now = self.clock()
-        for pat in (_NAME, _PC_CALL):
-            m = pat.match(raw)
-            if m:
-                rest = raw[m.end():].strip()
-                return Verdict(True, "called", rest or "在吗")
+        m = _PC_CALL.match(raw)
+        if at := called(raw) or (m.end() if m else 0):
+            return Verdict(True, "called", raw[at:].strip() or "在吗")
+        if callname.parse(raw, self.engaged(), self._asked_name()):      # “以后你就叫小鱼”“你叫什么”
+            return Verdict(True, "name-me", raw)
         if now - self.opened_at < HELLO_S and _HELLO.match(_END.sub("", raw)):
             return Verdict(True, "hello", raw)
         s = _END.sub("", _FILL.sub("", raw)).strip()

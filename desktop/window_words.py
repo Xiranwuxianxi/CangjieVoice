@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import importlib
 import re
 from typing import Optional, Tuple
 
@@ -29,9 +30,18 @@ _KIND = re.compile(r"(?:的)?(?:这个|那个)?(?:窗口|软件|程序|应用|�
 _NOT_MINE = re.compile(r"[别不没勿吗？?]|标签|网页|页面|文档|文件|弹窗|广告|字幕|声音|音乐|视频|所有|全部|其他|别的|两个|都|和|悬浮窗|仓颉|cangjie", re.I)
 
 
+def _its_name(s: str) -> bool:
+    """“把小鱼关掉”：小鱼是它自己的名字，跟“仓颉”一样，不是哪个窗口。"""
+    try:
+        name = importlib.import_module("callname").current()
+    except ImportError:
+        return False
+    return bool(name) and name in s
+
+
 def _one(s: str) -> Optional[Tuple[str, str]]:
     s = _FULLY.sub("", _LEAD.sub("", s.strip()))
-    if not s or len(s) > 24 or _NOT_MINE.search(s):
+    if not s or len(s) > 24 or _NOT_MINE.search(s) or _its_name(s):
         return None
     for op, words in _OPS:
         m = re.fullmatch(rf"(?:把|将)?(.*?)(?:给我)?(?:{words})(?:一下|掉|吧|呗|啊|呀|啦|了|谢谢)*", s) \

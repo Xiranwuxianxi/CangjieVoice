@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 import attention
+import callname
 import first_run
 import where
 
@@ -267,6 +268,7 @@ class Voices:
         """“记住我的声音，我是小王”：说这一句就登记好了。返回要回他的话；不是这句就返回空串。"""
         for pat in (attention._NAME, attention._PC_CALL):      # 接着外部 agent 时，开头叫它的那一声还在
             text = pat.sub("", text.strip(), count=1)
+        text = text[callname.starts(text):]
         m = _ME.match(text.strip())
         if not m:
             return ""

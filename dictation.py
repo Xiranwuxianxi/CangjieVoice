@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Optional, Tuple
 
+import callname
 from desktop.editing import _MARKS
 from desktop.notepads import PAD as _PAD, writes
 
@@ -65,7 +66,7 @@ def order(text: str) -> bool:
         return m is None or len(s) <= 6 or apps.default_index().resolve(m[1], wait=False).known
     if kind == "remind":
         return re.match(rf"^{_LEAD}(?:.{{0,14}}提醒我|(?:定|设).{{0,12}}(?:闹钟|提醒))", s) is not None
-    return bool(kind) or (len(s) <= 40 and _ASKS.match(s) is not None)
+    return bool(kind) or (len(s) <= 40 and _ASKS.match(s) is not None) or callname.starts(s) > 0
 
 
 def split(text: str) -> Tuple[str, str]:
@@ -132,9 +133,9 @@ class Notes:
             return "said", "新建好了，你说我记。" if fresh else "打开了，你说我记。"
         if not self.on or proc != self.proc:
             return None
-        called = attention._NAME.match(text)
-        if called and text[called.end():].strip():
-            return "next", text[called.end():].strip()
+        called = attention.called(text)
+        if called and text[called:].strip():
+            return "next", text[called:].strip()
         body, then = split(text)
         how, words = read(body)
         if how == "end":

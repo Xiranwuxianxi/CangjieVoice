@@ -194,6 +194,11 @@
       <section class="card" id="secBrain">
         <h2><span class="dot"></span>怎么听、怎么做</h2>
         <div class="desc">你说的话由谁来办，哪些话它才理，动手前要不要停一下。</div>
+        <div class="field" id="nField">
+          <label for="nName">给它起个名字</label>
+          <div class="row"><input id="nName" type="text" maxlength="16" placeholder="仓颉" autocomplete="off" spellcheck="false"><button class="btn blue sm" id="nSave" type="button">就叫这个</button><button class="btn sm" id="nClear" type="button">改回原名</button></div>
+          <div class="hint">起好了叫它这个名字就行，“仓颉”“电脑”也照样答应。直接说“以后你就叫小鱼”也能改。两三个字、平常说话不常用的最好认。</div>
+        </div>
         <div class="field">
           <span class="lbl">你说的话由谁来办</span>
           <div class="seg mode" id="bMode">
@@ -780,6 +785,18 @@ function setDownloadFrom(v) {
 function setRest(v) {
   document.querySelectorAll("#pRest button").forEach((b) => { const on = b.dataset.v === String(v || 0); b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
 }
+// 它的名字：点一下就存，马上生效；起得不合适，照它说的原因显示
+function drawName(v) { $("nName").value = v || ""; $("nClear").classList.toggle("hidden", !v); }
+async function chooseName(v) {
+  $("nSave").disabled = $("nClear").disabled = true;
+  try {
+    const j = await api("/api/settings", { method: "PATCH", body: JSON.stringify({ preferences: { own_name: v } }) });
+    if (j.error || j.ok === false) throw new Error(j.error || "未知错误");
+    const now = j.settings.preferences.own_name; data.settings.preferences.own_name = now; drawName(now);
+    toast(now ? `好，以后它就叫${now} ✓` : "好，还叫仓颉 ✓", "ok");
+  } catch (e) { toast("没改成：" + e.message, "bad"); }
+  finally { $("nSave").disabled = $("nClear").disabled = false; }
+}
 async function chooseRest(v) {
   const was = (document.querySelector("#pRest .on") || { dataset: { v: "0" } }).dataset.v; setRest(v);
   try {
@@ -988,7 +1005,7 @@ function render() {
   $("pKeep").value = p.history_keep_days == null ? "" : p.history_keep_days;
   setCursorPreset(p.cursor_preset || "natural");
   setCursorTheme(p.cursor_theme || "cyan");
-  setUpdateMode(p.update_mode || "ask"); setDownloadFrom(p.download_from); setRest(p.rest_min);
+  setUpdateMode(p.update_mode || "ask"); setDownloadFrom(p.download_from); setRest(p.rest_min); drawName(p.own_name);
   $("mLearn").checked = p.learn_me !== false;
   $("pIgnore").checked = p.ignore_playback !== false;
   $("pHide").checked = p.hide_ring === true;
@@ -1277,12 +1294,15 @@ $("wWipe").addEventListener("click", () => {
 });
 
 // 有改动才把保存条摆出来；自己会马上存的、只是试一试的不算
-const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #secWho, #secUp, #secUse, #pRest, #pHideRow, #aTry, #profName, .mp-search, #bBatch")) document.body.classList.add("dirty"); };
+const touched = (e) => { if (e.target.closest(".card") && !e.target.closest("#secMe, #nField, #secWho, #secUp, #secUse, #pRest, #pHideRow, #aTry, #profName, .mp-search, #bBatch")) document.body.classList.add("dirty"); };
 document.addEventListener("input", touched);
 document.addEventListener("click", (e) => { if (e.target.closest(".seg button, .preset, .model-chip, .mp-status button, #cKeyClear, #dKeyClear")) touched(e); });
 for (const id of ["pDuckMac", "pIgnoreMac"]) $(id).classList.toggle("hidden", !/Mac/.test(navigator.platform));
 if (/Mac/.test(navigator.platform)) $("pHideHow").textContent = "按 ⌃⌥空格，或者点菜单栏的话筒";
 else if (/Linux/.test(navigator.platform)) $("pHideHow").textContent = "再打开一次 CangjieVoice";      // Linux 上没有图标和快捷键
+$("nSave").addEventListener("click", () => chooseName($("nName").value.trim()));
+$("nClear").addEventListener("click", () => chooseName(""));
+$("nName").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) chooseName($("nName").value.trim()); });
 // 这两个开关一拨就存，马上生效
 for (const [id, key] of [["mLearn", "learn_me"], ["pHide", "hide_ring"]]) $(id).addEventListener("change", async () => {
   const on = $(id).checked;

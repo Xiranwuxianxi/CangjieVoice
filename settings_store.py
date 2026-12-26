@@ -29,6 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
+import callname
 import mirrors
 from heard import MAX_KEEP
 from wordbook import PACKS
@@ -85,6 +86,7 @@ _SMART_ACK_DEFAULT: Dict[str, Any] = {
 _PREFS_DEFAULT: Dict[str, Any] = {
     "volume": None, "media_duck_mode": None, "media_duck_level": None, "history_keep_days": None,
     "cursor_preset": None, "cursor_theme": None, "update_mode": None, "download_from": None, "rest_min": None, "hold_s": None, "learn_me": None,
+    "own_name": None,          # 他给它起的名字（callname.py）；没改过就叫仓颉
     "ignore_playback": None,   # 不把电脑放的声音当成有人说话（loopback.py）；没设过：Mac 上关着，别的系统开着
     "hide_ring": None,         # 关掉收音时把圆环藏起来；没设过就一直露着
     "token_prices": None,      # {型号: [发出去, 收回来, 命中缓存的]}，每一百万 token 多少钱；他自己填的，没填就不算钱
@@ -419,6 +421,10 @@ def _merge_prefs(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
             if not isinstance(v, bool):
                 raise SettingsError(f"preferences.{k} 只能是 true / false")
             out[k] = v
+        elif k == "own_name":
+            if not isinstance(v, str) or callname.tidy(v) and not callname.shaped(v):
+                raise SettingsError(f"名字要两到{callname.MOST_HAN}个汉字，或者一个英文名")
+            out[k] = callname.tidy(v) or None
         elif k == "download_from":
             if v not in mirrors.PICKS:
                 raise SettingsError(f"preferences.download_from 只能是 {' / '.join(mirrors.PICKS)}")

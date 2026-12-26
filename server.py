@@ -72,6 +72,7 @@ import numpy as np
 import sounddevice as sd
 
 import attention
+import callname
 import dictation
 import asr_context
 import engine
@@ -585,6 +586,7 @@ class VoiceService:
         self._tts_ahead: dict[tuple[str, float], np.ndarray] = {}      # 排着队的下一句，先合成好第一段
         self.last_courtesy = 0.0
         self.last_hello = 0.0
+        self.renamed_at = -1e9    # 上次说给文件改名，是什么时候
         self.said_hello = False   # 刚收下的这句只是在试它听不听得到
         self.sent_off = False     # 刚收下的这句是让它别吵
         self.away_at, self.away_line = 0.0, ""      # 上次让它别吵的时刻、它回的那句
@@ -593,6 +595,7 @@ class VoiceService:
         # 绝不读写用户真实的 %APPDATA%\AgentVoice\config.json
         self.port = int(getattr(a, "port", 8765) or 8765)
         self.settings = self._make_settings(a, realtime)
+        self._take_name()
         self.settings_transport = None  # 测试连接用的传输层（测试可注入 mock）
         if self.settings.persist or getattr(a, "config", ""):
             resolver = None  # 环境变量 → 配置中心 → opencode.json
@@ -1343,7 +1346,7 @@ class VoiceService:
                 fresh = job[2] is self.early_job and self.meaningful(heard) and not self.looks_like_noise(heard)
                 if fresh and self.selective() and not self.taking_notes():
                     v = self.gate.judge(heard, peek=True)
-                    fresh, heard = v.ok and v.why not in ("hello", "away") and not attention.sent_away(v.text), v.text      # 打招呼、让它别吵，在本机就回了，不用惊动大脑
+                    fresh, heard = v.ok and v.why not in ("hello", "away", "name-me") and not attention.sent_away(v.text) and not callname.parse(v.text, True), v.text      # 打招呼、让它别吵，在本机就回了，不用惊动大脑
                     if fresh:                    # 是对电脑说的，大脑这才开始准备
                         if not self.gate.engaged():
                             self.emit("hear", stage="speech")
@@ -1390,6 +1393,8 @@ class VoiceService:
     def recognize(self, samples: np.ndarray) -> str:
         """识别一段声音；用户登记的热词、刚聊过的词和屏幕上的名字一起交给识别器参考。"""
         with self.rec_lock:
+            if hasattr(self.rec, "set_name"):
+                self.rec.set_name(callname.current())
             if hasattr(self.rec, "set_words"):
                 said = self.talk.words(time.monotonic()) if self.talk else ()
                 own = tuple((self.settings.get("hotwords") or {}).values())
@@ -1535,7 +1540,13 @@ class VoiceService:
         """POST /api/settings：校验落盘后热更新运行状态（拟人承接每次读取最新配置，无需额外处理）。"""
         before = [self.settings.get(k) for k in settings_store.ENDPOINT_SECTIONS]
         wanted = self._wants_computer()
+        name = callname.tidy(patch["preferences"].get("own_name")) if isinstance(patch.get("preferences"), dict) else ""
+        if name == callname.DEFAULT:      # 改回仓颉，就是没改过
+            patch = {**patch, "preferences": {**patch["preferences"], "own_name": None}}
+        elif name and name != callname.current() and (why := callname.trouble(name)):
+            raise SettingsError(why + "换一个吧。")
         self.settings.update(patch)
+        self._take_name()
         if before != [self.settings.get(k) for k in settings_store.ENDPOINT_SECTIONS]:
             self.restart_brain()
         prefs_patch = patch.get("preferences") if isinstance(patch.get("preferences"), dict) else {}
@@ -1558,6 +1569,40 @@ class VoiceService:
         self.emit_state()
         self.emit("settings", **self.settings.public_dict())
         return self.settings_payload()
+
+    # ---------- 他给它起的名字 ----------
+    def _take_name(self) -> None:
+        callname.use(self.settings.get("preferences").get("own_name"))
+
+    def naming(self, text: str) -> str:
+        """“以后你就叫小鱼”“你叫什么”“改回原来的名字”：当场办好，返回要回他的话；不是说它的名字就返回空串。"""
+        said = text.strip()
+        n = attention.called(said) or (m.end() if (m := attention._PC_CALL.match(said)) else 0)
+        if not n and (self.taking_notes() or not self._direct_routing_active() and self._active_listener()):
+            return ""      # 正记着东西，或者在跟外部 agent 说话：没叫它，就是说给别人的
+        said = said[n:]
+        got, was = callname.parse(said, True, self.gate._asked_name()), callname.current()
+        if got is None:
+            self.renamed_at = time.monotonic() if re.search(r"重命名|改.{0,3}名|名字?改|改成", said) else self.renamed_at
+            return ""
+        what, name = got
+        if what == "who":
+            return f"我叫{was}。"
+        if what == "wants":
+            return f"好啊，{callname.ASK[5:]}"
+        if what == "back" and not n and not re.search(r"你|仓颉", said) and time.monotonic() - self.renamed_at < 120:
+            return ""      # 刚给文件改过名：“改回原来的名字”说的是它
+        if name and name == was:
+            return f"我就叫{was}呀。"
+        if name and (why := callname.trouble(name)):
+            return why if callname.reserved(name) else why + callname.ASK
+        try:
+            self.apply_settings({"preferences": {"own_name": name or None}})
+        except (SettingsError, OSError) as e:
+            print(f"名字没存上：{type(e).__name__}", flush=True)
+            return "名字没存上，你去设置页改一下试试。"
+        callname.named()
+        return f"好，以后我就叫{name}，叫一声我就在。" if name else "好，改回来了，还叫我仓颉。" if was else "我本来就叫仓颉。"
 
     def _resolve_settings_cfg(self, body: dict):
         """按表单优先 + 空的 / 掩码的密钥沿用已保存配置组装接入段（不含任何界面相关字样）。"""
@@ -1754,6 +1799,7 @@ class VoiceService:
         t0 = time.perf_counter()
         if self.settings.persist:
             self.settings.reload()
+            self._take_name()
         text = self.recognize(seg) if ready is None else ready
         text = self.known_names(text)
         if not text or re.fullmatch(r"[\W_]*", text) or self.voices.taking(seg, text):      # 正在登记声音：念的不是吩咐
@@ -1794,7 +1840,7 @@ class VoiceService:
         if self.sent_off:
             self.be_quiet(text, asr_ms=asr_ms, rms=rms)
             return
-        known = self.voices.hello(seg, text)      # “记住我的声音，我是小王”
+        known = self.voices.hello(seg, text) or self.naming(text)      # “记住我的声音，我是小王”“以后你就叫小鱼”
         if known:
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
             self.history.add("user", text, agent="CangjieVoice", asr_ms=asr_ms)
@@ -1875,6 +1921,13 @@ class VoiceService:
         if self._sends_off(text):
             self.be_quiet(text, asr_ms=0, rms=0.0, source="text")
             return {"ok": True, "queued": False, "interrupted": True}
+        if named := self.naming(text):
+            self.gate.took(text)
+            self.emit("user", text=text, asr_ms=0, rms=0.0, queued=True, source="text", courtesy=True)
+            self.history.add("user", text, agent="CangjieVoice", asr_ms=0, source="text")
+            if self.voice is not None and self.player is not None:
+                self.say_async("CangjieVoice", named)
+            return {"ok": True, "queued": False, "interrupted": False, "reply": named}
         self.typed = text      # 打出来的字是准的：大脑拿它对照刚才听错的那句
         self.gate.took(text)
         if interrupt and self.speaking_agent:

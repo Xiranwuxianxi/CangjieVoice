@@ -321,10 +321,16 @@ const TRIES = [
   { say: "打开系统设置", short: "开软件", why: "这回不用自己找，让它开", or: "打开系统设置", heard: /^(?:帮我)?打开(?:一下)?(?:系统)?设置吧?$/, worked: (u) => u.kind === "done" && (!u.mixed || /设置/.test(u.reply)) || /已经(?:在|开|打开)/.test(u.reply) },
   { say: NAME, short: "念名字", why: "设置左边那一列里有它，光念名字就行", or: "点击" + NAME, heard: new RegExp(`^(?:点击?(?:一下)?)?${NAME}$`), worked: (u) => u.kind === "done" && (!u.mixed || u.reply.includes(NAME)) },
 ];
-const plain = (s) => String(s || "").replace(/[\s\p{P}]/gu, "").replace(/^仓颉/, "");
+let called = "仓颉";      // 他给它改过名字，这一页就照新名字说
+const plain = (s) => { s = String(s || "").replace(/[\s\p{P}]/gu, ""); return s.startsWith(called) ? s.slice(called.length) : s.replace(/^仓颉/, ""); };
 const passed = (t, u) => t.heard.test(plain(u.heard)) && t.worked(u);
 const marks = TRIES.map(() => "");      // "ok" 真成了 / "past" 跳过
 let at = 0, u = {}, es = null, since = 0, loud = 0, levelAt = 0, moving = 0, link = "", limit = "", arming = false, openedAt = 0;
+prefs().then((j) => {
+  const n = j.settings.preferences.own_name; if (!n) return;
+  called = n; TRIES[1].or = `${n}，现在几点了`;
+  const li = $("end").querySelector("li"); li.textContent = li.textContent.replace("“仓颉”", `“${n}”`);
+}).catch(() => {});
 const control = async (action) => (await fetch("/control", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) })).json();
 // 先关再开：刚打开收音的一分钟里，光说“你好”它也会应
 async function listen() {
@@ -359,7 +365,7 @@ function stopTry() {
   if (phase === "try") trying(false);
   clearTimeout(moving); moving = 0; phase = "end";
   if (es) es.close(); es = null;
-  if (marks[2] === "ok") $("end").querySelector("li").textContent = "接着说就行：“把系统设置关掉”“电脑声音小一点”。没理你，就先叫一声“仓颉”";
+  if (marks[2] === "ok") $("end").querySelector("li").textContent = "接着说就行：“把系统设置关掉”“电脑声音小一点”。没理你，就先叫一声“仓颉”".replace("仓颉", called);
   tick().then(() => $("title").focus());
 }
 function onEvent(e) {

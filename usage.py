@@ -18,6 +18,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+import callname
 import settings_store
 
 # 用在哪 → 给人看的说法
@@ -365,7 +366,7 @@ def _clean(text: str) -> str:
 
 def parse(text: str, just_asked: bool = False) -> Optional[Tuple[str, bool]]:
     """是不是在问它自己花了多少 token → (哪一段, 是不是问钱)。just_asked：刚问过一次，接着只说“这个月呢”“昨天用了多少”也算。"""
-    s = _clean(text)
+    s = _clean(callname.plain(text))
     if not 2 <= len(s) <= 30:
         return None
     if not (re.search(_K, s) and _ASKS.fullmatch(s)) and not (just_asked and _BARE.fullmatch(s)):
