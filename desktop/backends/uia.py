@@ -64,6 +64,7 @@ UIA_IsEnabledPropertyId = 30010
 UIA_HelpTextPropertyId = 30013
 UIA_ClassNamePropertyId = 30012
 UIA_IsPasswordPropertyId = 30019
+TYPED = frozenset({50003, 50004, 50016})
 UIA_ValueValuePropertyId, UIA_ToggleStatePropertyId = 30045, 30086
 UIA_SelectionItemIsSelectedPropertyId = 30079
 UIA_IsOffscreenPropertyId = 30022
@@ -168,7 +169,7 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
     extra: List[Tuple[str, str, Tuple[int, int, int, int], bool]] = []
     sensitive: List[Tuple[str, str, Tuple[int, int, int, int], bool]] = []
     seen = set()
-    texts, frames = [], []
+    texts, frames, hints = [], [], {}
     for r in records:
         ctype = int(r.control_type)
         role = CONTROL_ROLES.get(ctype)
@@ -205,6 +206,8 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
         if key in seen:
             continue
         seen.add(key)
+        if ctype in TYPED and getattr(r, "help_text", ""):
+            hints[left, top, w, h] = _clean_name(r.help_text)
         is_secret = bool(r.password) or (role in ("edit", "combobox") and bool(_SENSITIVE_NAME.search(name)))
         item = (role, name, (left, top, w, h), bool(r.enabled))
         if is_secret:
@@ -250,9 +253,9 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
         normal = normal + picked
     out: List[UIElement] = []
     for role, name, bounds, enabled in normal[:limit]:
-        out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled))
+        out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled, hint=hints.get(bounds, "") if hints else ""))
     for role, name, bounds, enabled in sensitive:
-        out.append(UIElement(len(out) + 1, role, name, bounds, sensitive=True, popup=popup, enabled=enabled))
+        out.append(UIElement(len(out) + 1, role, name, bounds, sensitive=True, popup=popup, enabled=enabled, hint=hints.get(bounds, "")))
     labels.named(out, texts, frames)
     return out
 
@@ -434,9 +437,9 @@ class UIAClient:
         r = _RECT()
         vcall(el, 75, HRESULT_T, [ctypes.POINTER(_RECT)], ctypes.byref(r))
         name = self._cached_name(el)
-        # CachedHelpText（vtable 63）：只在 Name 为空时才多读一次，网页输入框的 placeholder 常在这里
-        help_text = "" if name.strip() else self._cached_bstr(el, 63)
         kind = self._cached_int(el, 53)      # 看不看得见不用问：要的时候就只要看得见的（_build_condition）；是不是密码框只有能填的才问
+        # CachedHelpText（vtable 63）：网页输入框的灰字在这里
+        help_text = "" if name.strip() and kind not in TYPED else self._cached_bstr(el, 63)
         return UIARecord(kind, name, (r.left, r.top, r.right, r.bottom), label="" if name.strip() or kind not in FIELD_TYPES or not live else self._labeled(el),
                          enabled=bool(self._cached_int(el, 60)), password=kind in FIELD_TYPES and bool(self._cached_int(el, 67)), help_text=help_text)
 

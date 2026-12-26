@@ -209,7 +209,7 @@ class Inputs(unittest.TestCase):
 
     def test_good_names_stay(self):
         f = Form().t("姓名", 100, 100).e(100, 122, name="Your full name *").t("邮箱", 100, 180).e(100, 202).t("公司", 100, 260).e(100, 282, name="请输入公司")
-        self.assertEqual(f.names(), ["Your full name *", "邮箱", "请输入公司"])
+        self.assertEqual(f.names(), ["Your full name *", "邮箱", "公司"])
 
     def test_wired_label_is_not_stolen(self):
         f = Form().t("姓名", 100, 100).e(100, 122, name="姓名").e(100, 166)
@@ -258,6 +258,36 @@ class Inputs(unittest.TestCase):
         self.assertEqual((f.names(), f.els[0].sensitive), ([""], False))
         f = Form().t("你的密码忘了吗", 290, 596).e(290, 620, 600, 140, multiline=True).run()
         self.assertFalse(f.els[0].sensitive)
+
+
+    def test_words_beside_beat_gray_words(self):
+        """框里的灰字是举例子、叫人怎么填的：旁边写着名字就用旁边的，灰字留在 hint 里。"""
+        for gray in ("张三", "例如：张三", "请输入真实姓名", "至少 8 位", "8-20 位字母和数字", "Enter your name", "北京市海淀区", "登录名或邮箱都行", "John Doe", "年-月-日"):
+            for f in (Form().t("姓名：", 100, 108).e(170, 100, name=gray, hint=gray), Form().t("姓名", 100, 76).e(100, 100, name=gray, hint=gray)):
+                self.assertEqual((f.names(), f.els[0].hint), (["姓名"], gray))
+
+    def test_name_left_at_the_end_of_the_line_above(self):
+        f = Form()
+        for i, (x, y) in enumerate(((100, 20), (300, 20), (500, 20), (40, 60), (240, 60))):
+            f.e(x, y, 80, 24).t(f"第{i}项", *((x - 48, y + 2) if i != 3 else (640, 22)))
+        self.assertEqual(f.names(), [f"第{i}项" for i in range(5)])
+        f = Form().t("金额", 40, 22).e(80, 20, 80, 24).t("按月付", 170, 22).e(40, 60, 300, 24)      # 框后面跟着的说明，折下来的不是它
+        self.assertEqual(f.names()[0], "金额")
+
+    def test_gray_words_stay_when_nothing_else_names_the_box(self):
+        login = Form().t("欢迎回来", 100, 30, 26).t("账号登录", 100, 96)
+        for i, s in enumerate(("请输入手机号", "验证码", "用户名")):
+            login.e(100, 130 + 60 * i, name=s, hint=s)
+        self.assertEqual(login.names(), ["请输入手机号", "验证码", "用户名"])
+        two = Form().t("修改资料", 100, 96).e(100, 130, name="请输入昵称", hint="请输入昵称").e(100, 190, name="请输入城市", hint="请输入城市")
+        self.assertEqual(two.names(), ["请输入昵称", "请输入城市"])
+        self.assertEqual(Form().t("中国大陆 +86", 100, 108).e(210, 100, name="请输入手机号", hint="请输入手机号").names(), ["请输入手机号"])
+        self.assertEqual(Form().t("登录", 100, 66).e(100, 100, name="用户名", hint="用户名").names(), ["用户名"])
+        self.assertEqual(Form().t("好的，明天见", 100, 76).e(100, 100, name="给小明发消息", hint="给小明发消息").names(), ["给小明发消息"])
+        self.assertEqual(Form().t("商品", 40, 108).e(100, 100, name="搜索商品", hint="搜索商品").names(), ["搜索商品"])
+        self.assertEqual(Form().t("邮箱", 40, 108).e(100, 100, name="Work email").names(), ["Work email"])      # 不是灰字：网页自己连好的名字不动
+        f = Form().t("请输入公司名称", 100, 76).t("公司", 40, 108).e(100, 100, name="请输入公司名称")      # 外面写着一样的字，那就是它的名字
+        self.assertEqual(f.names(), ["请输入公司名称"])
 
 
 class Ticks(unittest.TestCase):
@@ -500,7 +530,8 @@ class LinuxTree(unittest.TestCase):
         {"role": "grouping", "name": "性别", "box": (90, 380, 400, 40), "kids": [{"role": "radio button", "name": "男", "box": (100, 390, 14, 14), "on": 1}, {"role": "radio button", "name": "女", "box": (170, 390, 14, 14)}]},
         {"role": "static", "name": "学历", "box": (100, 440, 32, 18)}, {"role": "combo box", "name": "本科", "box": (100, 462, 240, 36), "pick": "本科"}, {"role": "push button", "name": "注册", "box": (100, 520, 240, 36)},
         {"role": "static", "name": "Country", "box": (100, 580, 60, 18)}, {"role": "combo box", "attrs": {"tag": "select", "posinset": "2", "setsize": "2"}, "box": (100, 602, 240, 36), "kids": [
-            {"role": "menu", "kids": [{"role": "menu item", "name": "China"}, {"role": "menu item", "name": "France"}]}]}]}]}
+            {"role": "menu", "kids": [{"role": "menu item", "name": "China"}, {"role": "menu item", "name": "France"}]}]},
+        {"role": "static", "name": "昵称", "box": (100, 650, 32, 18)}, {"role": "entry", "name": "张三", "attrs": {"name-from": "placeholder"}, "box": (100, 672, 240, 36), "text": ""}]}]}
 
     @unittest.skipIf(sys.platform == "win32", "问话的那个只在 Linux 上用，Windows 的管道等不了")
     def test_scripts_with_a_fake_desktop(self):
@@ -516,9 +547,10 @@ class LinuxTree(unittest.TestCase):
                     mock.patch.object(linux, "which", lambda c: sys.executable if c == "python3" else None), mock.patch.object(linux.sys, "platform", "linux"):
                 t = b.elements()
                 self.assertEqual([(e.role, e.name, e.group) for e in t],
-                                 [("edit", "Username", ""), ("edit", "公司", ""), ("edit", "年龄", ""), ("radio", "男", "性别"), ("radio", "女", "性别"), ("combobox", "学历", ""), ("button", "注册", ""), ("combobox", "Country", "")])
+                                 [("edit", "Username", ""), ("edit", "公司", ""), ("edit", "年龄", ""), ("radio", "男", "性别"), ("radio", "女", "性别"), ("combobox", "学历", ""), ("button", "注册", ""), ("combobox", "Country", ""), ("edit", "昵称", "")])
+                self.assertEqual([e.hint for e in t if e.hint], ["年龄", "张三"])
                 self.assertEqual([(e.name, b.box_text(e)) for e in t.masked], [("Password", None)])
-                self.assertEqual([b.box_text(e) for e in t], ["小明", "", "18", "1", "0", "本科", None, "France"])
+                self.assertEqual([b.box_text(e) for e in t], ["小明", "", "18", "1", "0", "本科", None, "France", ""])
                 first = b._ask
                 self.assertEqual(b.box_text(next(iter(t))), "小明")
                 self.assertIs(b._ask, first)

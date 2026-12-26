@@ -95,6 +95,7 @@ class Node:
     popup: bool = False
     value: str = ""
     el: object = field(default=None, repr=False, compare=False)      # 能填、能勾的留着它本身，写完直接问它里面是什么
+    hint: str = ""      # 框里的灰字
 
 
 _AWAKE: Dict[int, bool] = {}
@@ -271,7 +272,7 @@ def walk(root, screen: Tuple[float, float], budget: float = 0.35, limit: int = 1
                 if label or box:
                     secure = role == "AXSecureTextField" or sub == "AXSecureTextField"
                     out.append(Node(kind, label[:120], (x0, y0, x1 - x0, y1 - y0), enabled is not False and enabled != 0, secure,
-                                    role == "AXTextArea", pop, "" if secure or kind not in ("edit", "searchbox", "combobox") else _text(value)[:200], el if box else None))
+                                    role == "AXTextArea", pop, "" if secure or kind not in ("edit", "searchbox", "combobox") else _text(value)[:200], el if box else None, _text(hint)[:80] if box else ""))
         if depth < 40:
             use = rows if isinstance(rows, (list, tuple)) and len(rows) else kids      # 长表格只看露出来的那几行
             if hasattr(use, "__iter__") and not isinstance(use, str):

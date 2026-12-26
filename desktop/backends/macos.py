@@ -641,7 +641,7 @@ class MacOSBackend(DesktopBackend):
         for k in n.walk(win, (w, h), texts=texts, frames=frames):
             out.append(UIElement(len(out) + 1, k.role, k.name, px(k.box),
                                  sensitive=k.secure or is_sensitive_field(k.role, k.name), popup=k.popup, enabled=k.enabled,
-                                 multiline=k.multiline, value=k.value))
+                                 multiline=k.multiline, value=k.value, hint=k.hint))
             if k.el is not None:
                 boxes[k.role, out[-1].bounds] = k.el
         self._boxes = boxes

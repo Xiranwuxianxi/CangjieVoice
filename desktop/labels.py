@@ -43,6 +43,13 @@ _HEAD = re.compile(rf"^\s*[（(\[【]\s*{_ADDED}\s*[)）\]】]\s*", re.I)
 _NOTE = re.compile(
     r"不能为空|不可为空|不得|格式(?:不|有|错)|(?:错误|有误)[!！。]?$|不正确|不一致|不匹配|已被|已存在|已注册|未通过|至少|最多|不少于|不超过|个?字符|位以[上内]|仅支持|仅限|支持.{0,8}格式|^(?:提示|注意?|说明|温馨提示)[:：]|"
     r"\binvalid\b|\bincorrect\b|\bmust\b|\bis required|can(?:'|’|no)t be|\bat (?:least|most)\b|\bcharacters?\b|already (?:taken|in use|exists|registered)|n(?:o|')t match|\bplease (?:enter|provide|fill) (?:a )?valid|we(?:'|’)ll never|^\d+\s*/\s*\d+$", re.I)
+# 框里的灰字：叫人怎么填的、举例子的。旁边清清楚楚写着名字，就不用它
+_HOW = re.compile(r"^(?:请|输入|填写|填入|选择|点击|例如?[:：，,\s]|比如|示例|如[:：])|^(?:please|enter|type|select|choose|pick|input|fill|provide|e\.?g\.?|for example)\b|\d+\s*[-~～至到]\s*\d+\s*(?:位|个?字|characters?)|^(?:不超过|限)?\s*\d+\s*(?:位|个?字)", re.I)
+_TALK = re.compile(r"消息|评论|弹幕|说点|说说|想说|问点|有问题|提问|回复|搜|查找|search|find\b|message|comment|repl(?:y|ies)|\bask\b", re.I)      # 聊天、搜索：旁边的字不是名字
+# 灰字自己就像个名字（“手机号”“Full name”）
+_NOUN = re.compile(r"(?:名|名字|名称|姓名|账[号户]|帐[号户]|手机号?码?|电话|号码?|邮箱|邮件|密码|口令|验证码|地址|公司|单位|学校|专业|职位|日期|生日|年龄|性别|城市|省份?|国家|备注|标题|主题|内容|编号|证件|身份证|邮编|网址|微信|qq|金额|数量|价格)$|"
+                   r"\b(?:name|e-?mail(?: address)?|phone(?: number)?|mobile|password|user ?name|address|city|country|state|company|school|title|subject|zip(?: code)?|code|date|account|amount|notes?)$", re.I)
+_TITLE = re.compile(r"(?:登[录陆]|注册|找回|重置)$|^欢迎|\b(?:sign|log) ?(?:in|up)\b|^(?:register|welcome|create)", re.I)      # 写在第一个框上面的：这张表是干什么的
 _ASK = re.compile(r"请|please |enter |select |choose |type ", re.I)
 _JOIN = frozenset({"或", "或者", "or", "和", "与", "and", "第", "共"})
 _TO = frozenset({"至", "到", "to"})      # “从 [ ] 到 [ ]”里是名字，“时间 [ ] 到 [ ]”里不是
@@ -63,6 +70,16 @@ def useless(name: str) -> bool:
     """这个名字等于没有：空的、“输入框”“text”、程序编的号、“138xxxx”这样的例子。"""
     s = str(name or "").strip(" *＊:：.。…-—_|/\\<>()（）[]【】\"'")
     return not s or not _LETTER.search(s) or bool(_PLAIN.fullmatch(s) or _CODE_ID.fullmatch(str(name).strip()) or _SAMPLE.fullmatch(s))
+
+
+def _stand_in(e: UIElement) -> float:
+    """现在的名字其实是框里的灰字：旁边的字要多像（_costs 的分）才换掉它。0 是不换：它本来就是名字。"""
+    s = clean(e.name)
+    if _TALK.search(s) or e.multiline and e.bounds[3] > 200:
+        return 0
+    if _HOW.search(s) or _NOTE.search(s):
+        return 1.3
+    return 0 if not e.hint or s != clean(e.hint) else 0.45 if _NOUN.search(s) else 1.1
 
 
 def from_segs(segs) -> List[Text]:
@@ -164,6 +181,7 @@ class _Page:
         if not any(t.text.lower() in ("从", "自", "from") for t in self.texts):
             for t in self.texts:
                 t.label = t.label and t.text.lower() not in _TO
+        self.gray: Dict[int, float] = {}      # 名字是灰字的框 → 旁边的字要多像
         self.solid.sort(key=lambda e: e.bounds[1])
         self.tops, self.tallest = [e.bounds[1] for e in self.solid], max((e.bounds[3] for e in self.solid), default=0)
 
@@ -289,7 +307,9 @@ def _costs(p: _Page, e: UIElement) -> List[Tuple[float, str, _T]]:
     tall = h > 2.8 * u
     out, over = [], []
     for t in p.band(y - 4 * u, low + 0.3 * u):
-        if t.taken or t.note or not t.label or t.box[3] > 3.4 * u:
+        if t.taken or t.note or not t.label or t.box[3] > 3.4 * u or e.hint and t.text == clean(e.hint):
+            continue
+        if id(e) in p.gray and (t.wide > 24 or t.text.endswith(("。", "！", "!", ".", "？", "?")) or _inside((t.cx, t.cy), e.bounds) or re.search(r"\+\d", t.raw)):
             continue
         soft = 0.7 if _ASK.match(t.text) else -0.15 if t.colon else 0.0
         gap = x - t.right
@@ -330,6 +350,9 @@ def _field_names(p: _Page, need: List[UIElement], most: Dict[int, float]) -> set
     cand = [(c, side, t, e) for e in need for c, side, t in _costs(p, e)]
     votes = Counter(side for side, _ in {(side, id(e)) for c, side, _, e in cand if c <= 1.9})
     lead = votes.most_common(2)
+    if p.gray:      # 几个框里只有它上面有字：那是这张表的标题
+        up = {id(e) for c, side, _, e in cand if side == "above" and c <= 1.9}
+        cand = [c for c in cand if not (id(c[3]) in p.gray and c[1] == "above" and (_TITLE.search(c[2].text) and not _NOUN.search(c[2].text) or len(need) > 1 and up == {id(c[3])}))]
     best = lead[0][0] if lead and lead[0][1] >= 2 and (len(lead) == 1 or lead[0][1] > lead[1][1]) else ""
     done = set()
     find = {}
@@ -338,15 +361,36 @@ def _field_names(p: _Page, need: List[UIElement], most: Dict[int, float]) -> set
         if e.role in ("searchbox", "search") or any(o.role == "button" and -0.5 * h <= o.bounds[0] - (x + w) <= 1.2 * p.u and _FIND.fullmatch(clean(o.name)) for o in p.things(y + h / 2, y + h / 2 + 1)):
             find[id(e)] = True
     for c, side, t, e in sorted(cand, key=lambda c: c[0] - 0.4 * (c[1] == best)):
-        if id(e) in done or t.taken or c - 0.4 * (side == best) > most[id(e)] or id(e) in find and c > (0.35 if side == "left" else 0.75):
+        if id(e) in done or t.taken or c - 0.4 * (side == best and id(e) not in p.gray) > most[id(e)] or id(e) in find and c > (0.35 if side == "left" else 0.75):
             continue
         e.name, t.taken = t.text, True
         done.add(id(e))
     for e in need:
-        if id(e) in find and id(e) not in done:
+        if id(e) in find and id(e) not in done and id(e) not in p.gray:
             e.name = "搜索"
             done.add(id(e))
     return done
+
+
+def _wrapped(p: _Page, need: List[UIElement], done: set) -> None:
+    """一行接一行排下去的（“第6项 [ ] 第7项 [ ]”），排不下就折行：名字留在上一行末尾，框到了下一行开头。"""
+    u = p.u
+    for e in need:
+        x, y, w, h = e.bounds
+        cy = y + h / 2
+        if id(e) in done or e.role not in INPUT_ROLES or p.between(-1e9, x, cy, (e,)) or any(t.right <= x + 0.3 * u for t in p.band(cy - 0.7 * u, cy + 0.7 * u)):
+            continue
+        last = max((t for t in p.band(y - 1.8 * u, y + 0.2 * u) if t.box[0] > x + w), key=lambda t: t.right, default=None)
+        if last is None or last.taken or last.note or not last.label or p.between(last.right, 1e9, last.cy):
+            continue
+        line = [o for o in p.things(last.cy, last.cy + 1) if o.role in INPUT_ROLES and o.bounds[0] + o.bounds[2] <= last.box[0] + 0.3 * u]
+        if len(line) < 2:      # 一行才一个框的，后面跟着的字多半是说明
+            continue
+        before = max(line, key=lambda o: o.bounds[0])
+        mate = max((t for t in p.band(last.cy - 0.5 * u, last.cy + 0.5 * u) if t.right <= before.bounds[0] + 0.3 * u), key=lambda t: t.right, default=None)
+        if mate is not None and mate.text == before.name and before.bounds[0] - mate.right <= u:      # 前一个框就是这么跟着它的名字的
+            e.name, last.taken = last.text, True
+            done.add(id(e))
 
 
 def _share(p: _Page, fields: List[UIElement], need: List[UIElement], done: set) -> None:
@@ -391,18 +435,28 @@ def named(els: Sequence[UIElement], texts: Sequence[Text], frames: Sequence[Text
     if not fields and not ticks or not texts and not frames:
         return els
     many = Counter(clean(e.name) for e in fields)
-    weak, most = [], {}
+    weak, most, gray = [], {}, {}
     for e in fields:
         poor = useless(e.name) or e.role == "combobox" and e.value and e.name.strip()[:60] == e.value.strip()[:60]
         if poor or many[clean(e.name)] > 1:      # 好几个框叫一样的：旁边的字要很像才换
             weak.append(e)
             most[id(e)] = 2.7 if poor else 1.3
+        elif (sure := _stand_in(e)):
+            weak.append(e)
+            most[id(e)] = gray[id(e)] = sure
     bare = {id(e) for e in ticks if useless(e.name) and not re.search(r"\d", e.name) or _CODE_ID.fullmatch(e.name.strip())}
     if not weak and not ticks:
         return els
     need = weak + ticks
     p = _Page(els, texts, need)
     old = {id(e): e.name for e in need}
+    for e in [e for e in weak if id(e) in gray]:      # 框外面就写着一样的字：那是它的名字，不是灰字
+        same = next((t for t in p.texts if t.text == clean(e.name) and not _inside((t.cx, t.cy), e.bounds)), None)
+        if same is not None:
+            same.taken = True
+            weak.remove(e)
+            del gray[id(e)], most[id(e)]
+    p.gray = gray
     # 有名字的框，它旁边那段字已经是它的了，别让隔壁拿走
     own = {clean(e.name) for e in els if e.role in FIELDS and e.name and id(e) not in most and id(e) not in bare}
     for t in p.texts:
@@ -413,6 +467,7 @@ def named(els: Sequence[UIElement], texts: Sequence[Text], frames: Sequence[Text
         _groups(p, ticks, frames, fields)
     if weak:
         done = _field_names(p, weak, most)
+        _wrapped(p, [e for e in weak if most[id(e)] > 2], done)
         _share(p, fields, [e for e in weak if most[id(e)] > 2], done)
         from .backends.base import is_sensitive_field
         for e in weak:

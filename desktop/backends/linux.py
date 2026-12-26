@@ -153,6 +153,7 @@ def picked(node):  # 下拉框里选着的那一项
 # 遍历可见控件
 ATSPI_SCRIPT = _ATSPI_FIND + r'''
 FIELDS = set("''' + ATSPI_FIELDS + r'''".split("|"))
+TYPED = FIELDS - {"check box", "radio button"}
 def label(node):  # 没名字的才问：软件自己连好的标题，再是框里的灰字、说明。浏览器早把这些算进名字里了，不白问
     if WEB:
         return ""
@@ -162,7 +163,13 @@ def label(node):  # 没名字的才问：软件自己连好的标题，再是框
                 got = " ".join(filter(None, (r.get_target(i).get_name() for i in range(r.get_n_targets()))))
                 if got:
                     return got
-        return (node.get_attributes() or {}).get("placeholder-text") or node.get_description() or ""
+        return hint(node) or node.get_description() or ""
+    except Exception:
+        return ""
+def hint(node):  # 框里的灰字
+    try:
+        at = node.get_attributes() or {}
+        return at.get("placeholder-text") or at.get("placeholder") or (node.get_name() if at.get("name-from") == "placeholder" else "")  # 谷歌浏览器拿灰字当了名字，就只说名字是哪来的
     except Exception:
         return ""
 LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 800
@@ -198,10 +205,11 @@ while stack and seen < LIMIT:
         en = st.contains(S.ENABLED) or st.contains(S.SENSITIVE)
         ml = st.contains(S.MULTI_LINE)
         role, name = clean(node.get_role_name()), clean(node.get_name())
-        print("EL\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s" % (role, name,
+        print("EL\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s" % (role, name,
               e.x, e.y, e.width, e.height, "true" if en else "false", "true" if ml else "false",
               clean(label(node)) if role in FIELDS and not name.strip() else "",
-              clean(picked(node)) if role == "combo box" and name.strip() and not WEB else ""))
+              clean(picked(node)) if role == "combo box" and name.strip() and not WEB else "",
+              clean(hint(node)) if role in TYPED else ""))
     except Exception:
         continue
 '''
@@ -316,13 +324,13 @@ def parse_atspi_lines(text: str, scale: float = 1.0, limit: int = ATSPI_MAX_ELEM
             multiline = multiline or (len(parts) > 8 and parts[8].strip().lower() == "true")
             if role == "combobox" and name and len(parts) > 10 and parts[10].strip() == name:
                 chosen.add(bounds)      # 名字就是现在选着的那一项（GTK 这样报）：等于没名字
-            item = (role, name, bounds, enabled, multiline)
+            item = (role, name, bounds, enabled, multiline, parts[11].strip() if len(parts) > 11 else "")
             (secret if sensitive or is_sensitive_field(role, name) else normal).append(item)
     out: List[UIElement] = []
-    for role, name, bounds, enabled, ml in normal[:limit]:
-        out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled, multiline=ml, value=name if bounds in chosen else ""))
-    for role, name, bounds, enabled, ml in secret:
-        out.append(UIElement(len(out) + 1, role, name, bounds, sensitive=True, popup=popup, enabled=enabled, multiline=ml))
+    for role, name, bounds, enabled, ml, hint in normal[:limit]:
+        out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled, multiline=ml, value=name if bounds in chosen else "", hint=hint))
+    for role, name, bounds, enabled, ml, hint in secret:
+        out.append(UIElement(len(out) + 1, role, name, bounds, sensitive=True, popup=popup, enabled=enabled, multiline=ml, hint=hint))
     labels.named(out, texts, frames)
     return app, title, out
 
@@ -490,6 +498,28 @@ class _XFocus(ctypes.Structure):
     _fields_ = [("type", _I), ("serial", _L), ("sent", _I), ("display", _P), ("window", _L), ("mode", _I), ("detail", _I), ("pad", ctypes.c_long * 24)]
 
 
+class _XClient(ctypes.Structure):
+    _fields_ = [("type", _I), ("serial", _L), ("sent", _I), ("display", _P), ("window", _L), ("kind", _L), ("format", _I), ("data", ctypes.c_long * 5), ("pad", ctypes.c_long * 24)]
+
+
+class _XkbKey(ctypes.Structure):
+    _fields_ = [("kinds", ctypes.c_ubyte * 4), ("groups", ctypes.c_ubyte), ("width", ctypes.c_ubyte), ("offset", ctypes.c_ushort)]
+
+
+class _XkbMap(ctypes.Structure):
+    _fields_ = [("size_types", ctypes.c_ubyte), ("n_types", ctypes.c_ubyte), ("types", _P), ("size_syms", ctypes.c_ushort), ("n_syms", ctypes.c_ushort),
+                ("syms", ctypes.POINTER(_L)), ("keys", ctypes.POINTER(_XkbKey)), ("mods", _P)]
+
+
+class _XkbDesc(ctypes.Structure):      # 只写到用得着的那一格
+    _fields_ = [("display", _P), ("flags", ctypes.c_ushort), ("device", ctypes.c_ushort), ("low", ctypes.c_ubyte), ("high", ctypes.c_ubyte), ("controls", _P), ("server", _P),
+                ("map", ctypes.POINTER(_XkbMap))]
+
+
+class _XkbChanges(ctypes.Structure):
+    _fields_ = [("changed", ctypes.c_ushort), ("aside", ctypes.c_ubyte * 4), ("first", ctypes.c_ubyte), ("n", ctypes.c_ubyte), ("rest", ctypes.c_ubyte * 11), ("mods", ctypes.c_ushort), ("pad", _L * 4)]
+
+
 class _XError(ctypes.Structure):
     _fields_ = [("type", _I), ("display", _P), ("id", _L), ("serial", _L), ("code", ctypes.c_ubyte), ("request", ctypes.c_ubyte), ("minor", ctypes.c_ubyte)]
 
@@ -541,7 +571,8 @@ class OwnMouse:
     所以按下之前在这一路窗口上先挂上自己的，收到了再原样放行（XIReplayDevice），轮不到它们。"""
 
     NAME = "CangjieVoice"
-    LEARN_S, LEARN_AGAIN_S = 0.35, 0.12      # 改了键位表，等软件重新读一遍；读完之前打的汉字会丢。头一回最慢
+    LEARN_S, LEARN_AGAIN_S, DONE_S, PACE = 0.35, 0.12, 0.2, 0.001      # 改了键位表，等软件重新读一遍，读完之前打的汉字会丢，头一回最慢；改别的字之前等它认完。会答话的不用干等
+    ASK_S, AFTER_S = 1.5, 0.0      # 答话最多等多久；答了以后再等多久
 
     def __init__(self):
         if not IS_LINUX:
@@ -559,7 +590,9 @@ class OwnMouse:
             ("XGetWindowProperty", _I, [_P, _L, _L, ctypes.c_long, ctypes.c_long, _I, _L, ref(_L), ref(_I), ref(_L), ref(_L), ref(_P)]),
             ("XGetImage", ref(XImage), ints + [_N, _N, _L, _I]), ("XDestroyImage", _I, [ref(XImage)]),
             ("XStringToKeysym", _L, [ctypes.c_char_p]), ("XKeysymToKeycode", ctypes.c_ubyte, [_P, _L]), ("XkbKeycodeToKeysym", _L, [_P, ctypes.c_ubyte, _I, _I]),
-            ("XChangeKeyboardMapping", _I, [_P, _I, _I, ref(_L), _I])])
+            ("XChangeKeyboardMapping", _I, [_P, _I, _I, ref(_L), _I]), ("XSelectInput", _I, [_P, _L, ctypes.c_long]), ("XCheckTypedEvent", _I, [_P, _I, _P]),
+            ("XkbGetMap", _P, [_P, _N, _N]), ("XkbChangeTypesOfKey", _I, [_P, _I, _I, _N, ref(_I), _P]), ("XkbChangeMap", _I, [_P, _P, _P]), ("XkbFreeKeyboard", None, [_P, _N, _I]),
+            ("XkbGetState", _I, [_P, _N, _P]), ("XkbLockGroup", _I, [_P, _N, _N])])
         if self.xi:
             self._sign(self.xi, [
                 ("XIQueryVersion", _I, [_P, ref(_I), ref(_I)]), ("XIQueryDevice", ref(_XIDevice), [_P, _I, ref(_I)]), ("XIFreeDeviceInfo", None, [_P]),
@@ -585,6 +618,10 @@ class OwnMouse:
         self._atoms: Dict[str, int] = {}
         self._kinds: Dict[int, Tuple[int, str]] = {}
         self._learnt: set = set()     # 打过汉字的窗口
+        self._lent: Dict[int, int] = {}      # 借来写着字的键：键码 → 字，最久没用的在前
+        self._mine: Dict[int, int] = {}      # 自己那把键盘上写着的
+        self._last = 0
+        self._mute: set = set()
         self._apart: set = set()      # 已经请服务器单独存一份画面的窗口
         self._bye = self.close
         atexit.register(self._bye)
@@ -821,66 +858,142 @@ class OwnMouse:
         """按键名（xdotool 的叫法）→ 键码；键盘上没有是 0。"""
         return self.x.XKeysymToKeycode(self.k, self.x.XStringToKeysym(MOD_SYMS.get(name, name).encode()))
 
-    def key(self, code: int, down: bool, to: int = 0, state: int = 0) -> None:
+    def key(self, code: int, down: bool, to: int = 0, state: int = 0, d=None) -> None:
         if to:
             return self.send(to, KEY_DOWN if down else KEY_UP, 0, 0, code, state)
-        self.xt.XTestFakeKeyEvent(self.d, code, int(down), 0)
-        self.x.XSync(self.d, 1)
+        self.xt.XTestFakeKeyEvent(d or self.d, code, int(down), 0)
+        self.x.XSync(d or self.d, 1)
 
-    def tap(self, codes: List[int], to: int = 0) -> None:
+    def tap(self, codes: List[int], to: int = 0, d=None) -> None:
         """依次按下，再倒着抬起。"""
         bits = {self.code(n): MOD_BITS[m] for n, m in (("shift", "shift"), ("ctrl", "ctrl"), ("alt", "alt"), ("super", "win"))}
         state = 0
         for c in codes:
-            self.key(c, True, to, state)
+            self.key(c, True, to, state, d)
             state |= bits.get(c, 0)
         for c in reversed(codes):
-            self.key(c, False, to, state)
+            self.key(c, False, to, state, d)
             state &= ~bits.get(c, 0)
 
-    def write(self, text: str, to: int = 0) -> None:
-        """打字。键盘上没有的字（汉字）先借几个空着的键，打完还回去。"""
+    def write(self, text: str, to: int = 0, win: int = 0, real: bool = False) -> None:
+        """打字。键盘上没有的字（汉字）借空着的键：键位表上先写好，再按。
+        软件收到一下按键，是拿它当时看到的键位表去认的，忙起来会晚一截：字还没认完就把那个键改成别的字，“小明”就成了“小小”。
+        所以借来的键不急着还，同一个字下回接着用；不够了要改给别的字，先问过它前面的都认完没有（heard）。
+        win：字打给谁，问话用；real：用用户那把键盘（字进他眼前的窗口）。"""
         self.layout()
+        win, out = to or win, self.k if real else self.d
         shift, at = self.code("shift"), lambda c, up: self.x.XkbKeycodeToKeysym(self.k, c, 0, up)      # noqa: E731
-        spare = [c for c in range(9, 255) if not at(c, 0) and not at(c, 1)][:40]
+        left = {c: at(c, 0) for c in range(9, 255) if at(c, 0) == at(c, 1) and 0x1002E80 <= at(c, 0) <= 0x100FFFF and c not in self._lent}      # 上次没来得及还的（程序被强行关掉）：两层都是同一个汉字。再往上是音量、“新标签页”那些键，不能动
+        self._lent = {**left, **{c: s for c, s in self._lent.items() if at(c, 0) == s}}      # 他换过键盘布局，借的就都没了
+        spare = [c for c in range(9, 255) if not at(c, 0) and not at(c, 1)] + list(self._lent)      # 空着的先用，再是最久没用过的
+        have = {s: c for c, s in self._lent.items()}
 
         def find(ch):
             sym = {"\n": 0xFF0D, "\t": 0xFF09}.get(ch) or (ord(ch) if ord(ch) < 256 else 0x1000000 | ord(ch))
-            c = self.x.XKeysymToKeycode(self.k, sym)
+            c = 0 if sym in have else self.x.XKeysymToKeycode(self.k, sym)
             return (sym, c, 0) if c and at(c, 0) == sym else (sym, c, 1) if c and at(c, 1) == sym else (sym, 0, 0)
-        keys = [find(ch) for ch in text]
-        while keys:
-            lent, n = {}, 0
-            while n < len(keys):      # 一次能借几个就先打到哪
-                sym, c, _ = keys[n]
-                if not c and sym not in lent:
-                    if len(lent) >= len(spare):
-                        break
-                    lent[sym] = spare[len(lent)]
-                n += 1
-            if not n:
-                raise BackendUnavailable("键盘上没有空着的键，这些字打不出来")
-            self._lend({c: s for s, c in lent.items()}, self.LEARN_AGAIN_S if to in self._learnt else self.LEARN_S)
-            self._learnt.add(to)
-            try:
+        keys = [find(ch) for ch in text if ch >= " " or ch in "\n\t"]
+        was = self._group(0) if real else 0
+        try:
+            while keys:
+                need, n = {}, 0
+                while n < len(keys):      # 一次能借几个就先打到哪
+                    sym, c, _ = keys[n]
+                    if not c and sym not in need:
+                        if len(need) >= len(spare):
+                            break
+                        need[sym] = have.get(sym, 0)
+                    n += 1
+                if not n:
+                    raise BackendUnavailable("键盘上没有空着的键，这些字打不出来")
+                free = [c for c in spare if c not in need.values()]
+                lend = {free.pop(0): sym for sym, c in need.items() if not c}
+                if any(c in self._lent for c in lend):
+                    self.heard(win, self.DONE_S)
+                need.update((s, c) for c, s in lend.items())
+                self._lend(lend, win)
+                for c in need.values():      # 用过的挪到最后：下回最后才轮到改它
+                    self._lent[c] = self._lent.pop(c)
+                    spare.remove(c)
+                    spare.append(c)
+                have = {s: c for c, s in self._lent.items()}
                 for sym, c, up in keys[:n]:
-                    self.tap(([shift] if up else []) + [c or lent[sym]], to)
-                    time.sleep(0.004)
-            finally:
-                if lent:
-                    time.sleep(0.15)      # 等它把字认完再还
-                    self._lend(dict.fromkeys(lent.values(), 0))
-            keys = keys[n:]
+                    self.tap(([shift] if up else []) + [c or need[sym]], to, out)
+                    time.sleep(self.PACE)
+                keys = keys[n:]
+            if not to and not real:
+                self.heard(win, 0.15)      # 第二把键盘马上就不跟着它了：先让它收完
+        finally:
+            if was:
+                self._group(was)
 
-    def _lend(self, table: Dict[int, int], wait: float = 0.0) -> None:
+    def _lend(self, table: Dict[int, int], win: int = 0) -> None:
         """改键位表：用户那把和自己那把都改，软件两边都可能去看。"""
+        self._lent.update(table)
+        first = win not in self._learnt
+        self._learnt.add(win)
+        self._last = win
+        mine = {c: s for c, s in self._lent.items() if self._mine.get(c) != s} if self.master > 0 else {}      # 第二把键盘是后来才加的：前面借的它还不知道
+        self._mine.update(mine)
+        if table or mine:
+            self._map(self.k, table)
+            self._map(self.d, mine)
+            self.heard(win, self.LEARN_S if first else self.LEARN_AGAIN_S)
+
+    def _map(self, d, table: Dict[int, int]) -> None:
+        """改几个键，只惊动别人一次。一个一个改，每改一下窗口管理器就把快捷键全部重装一遍，连着打几句它要卡上几十秒（openbox、metacity 都是）。"""
         if not table:
             return
-        for d in (self.k, self.d):
+        full = self.x.XkbGetMap(d, 3, 0x100)      # 键的种类、键上的字；用户眼前那把
+        if full:
+            changes, two = _XkbChanges(changed=2, first=min(table), n=max(table) - min(table) + 1), (_I * 4)(1, 1, 1, 1)      # 2：只改键上的字，这一段里别的键照原样；1：普通的两层键
             for c, sym in table.items():
-                self.x.XChangeKeyboardMapping(d, c, 2, (_L * 2)(sym, sym), 1)
+                if self.x.XkbChangeTypesOfKey(full, c, 1, 1, two, None) == 0:
+                    m = ctypes.cast(full, ctypes.POINTER(_XkbDesc)).contents.map.contents      # 换过地方，每次重新找
+                    at = m.keys[c].offset
+                    m.syms[at] = m.syms[at + 1] = sym
+            done = self.x.XkbChangeMap(d, full, ctypes.byref(changes))
+            self.x.XkbFreeKeyboard(full, 0, 1)
             self.x.XSync(d, 0)
-        time.sleep(wait)
+            if done:
+                return
+        for c, sym in table.items():
+            self.x.XChangeKeyboardMapping(d, c, 2, (_L * 2)(sym, sym), 1)
+        self.x.XSync(d, 0)
+
+    def heard(self, win: int, most: float) -> bool:
+        """等那个窗口把前面寄给它的都收完：照窗口管理器查它死没死的办法问一声，它是排着队答的。不会答的就等够 most 秒。"""
+        ping, wm, end, no = self.atom("_NET_WM_PING"), self.atom("WM_PROTOCOLS"), time.monotonic() + most, int(time.monotonic() * 1000) & 0x7FFFFFFF
+        if win and self.k and win not in self._mute and ping in self.prop(win, "WM_PROTOCOLS"):
+            self.x.XSelectInput(self.k, self.root, 1 << 19)      # 它把话回到桌面底下
+            self.x.XSync(self.k, 1)
+            self.x.XSendEvent(self.k, win, 0, 0, ctypes.byref(_XClient(type=33, sent=1, display=self.k, window=win, kind=wm, format=32, data=(ctypes.c_long * 5)(ping, no, win))))
+            self.x.XFlush(self.k)
+            got, end = _XClient(), time.monotonic() + self.ASK_S
+            try:
+                while time.monotonic() < end:
+                    if self.x.XCheckTypedEvent(self.k, 33, ctypes.byref(got)):
+                        if got.data[0] == ping and got.data[1] == no:
+                            time.sleep(self.AFTER_S)
+                            return True
+                        continue
+                    time.sleep(0.002)
+            finally:
+                self.x.XSelectInput(self.k, self.root, 0)
+                self.x.XSync(self.k, 1)
+            self._mute.add(win)      # 说会答又不答的：下回不等它
+            return False
+        time.sleep(max(0.0, end - time.monotonic()))
+        return False
+
+    def _group(self, to: int) -> int:
+        """他开着几种键盘布局、眼下不在第一种上：打字这一会儿换到第一种（键码是照它查的）。返回原来是第几种。"""
+        state = (ctypes.c_ubyte * 32)()
+        self.x.XkbGetState(self.k, 0x100, state)
+        if state[0] != to:
+            self.x.XkbLockGroup(self.k, 0x100, to)
+            self.x.XSync(self.k, 0)
+        return state[0]
 
     # -- 被盖住的窗口自己的画面
     def apart(self, top: int) -> bool:
@@ -934,6 +1047,10 @@ class OwnMouse:
         if not self.d:
             return
         atexit.unregister(self._bye)
+        if self._lent and self.k:      # 借的键还回去：等最后打的那几个字认完
+            self.heard(self._last, self.DONE_S)
+            self._map(self.k, dict.fromkeys(self._lent, 0))
+            self._lent = {}
         if self.master > 0:
             self._remove(self.master)
         self.x.XSync(self.d, 0)
@@ -1622,15 +1739,26 @@ class LinuxBackend(DesktopBackend):
         if not text:
             return "没有要打的字"
         if own.active() == win:      # 用户眼前这个：真键盘最稳，不动鼠标
-            self._run(["xdotool", "type", "--delay", "8", "--", text])
-            return f"xdotool type {len(text)} 字"
+            return self._type(text)
         if how and not own.loose(win):
             self._light(own, win)
         if how:
             own.write(text, win)
         else:
-            self._listening(own, win, lambda: own.write(text))
+            self._listening(own, win, lambda: own.write(text, 0, win))
         return ("寄给窗口" if how else "第二把键盘") + f" type {len(text)} 字"
+
+    def _type(self, text: str) -> str:
+        """字打给用户眼前的窗口。xdotool 打汉字是一个键来回改着用，软件慢一步就认错（“小明”成了“小小”）：自己打，它留着垫底。"""
+        own = self._own()
+        if own is not None and own.xt:
+            try:
+                own.write(text, 0, own.active(), True)
+                return f"XTest type {len(text)} 字"
+            except BackendUnavailable:
+                pass
+        self._run(["xdotool", "type", "--delay", "8", "--", text])
+        return f"xdotool type {len(text)} 字"
 
     def _bring(self, cmd: ActionCommand) -> int:
         """要借用户的鼠标键盘了：认准的、刚点过的窗口得先到最前面，不然点的、打的、关掉的都是他正在用的那个窗口。
@@ -1703,9 +1831,7 @@ class LinuxBackend(DesktopBackend):
                 x(*args)
                 time.sleep(0.05)
             text = (cmd.text or "").replace("\r\n", "\n")
-            if text:
-                x("type", "--delay", "8", "--", text)
-            return f"xdotool type {len(cmd.text or '')} 字"
+            return self._type(text) if text else "没有要打的字"
         if v == "press":
             x("key", "--clearmodifiers", xdo_key(cmd.keys))
             return "xdotool key " + xdo_key(cmd.keys)
@@ -1766,7 +1892,11 @@ class LinuxBackend(DesktopBackend):
             return self._open(cmd.text or "")
         wid = self._run(["xdotool", "getactivewindow"]).decode().strip()
         if v == "type":
-            self._run(["xdotool", "type", "--window", wid, "--delay", "8", "--", (cmd.text or "").replace("\r\n", "\n")])
+            text, own = (cmd.text or "").replace("\r\n", "\n"), self._own()
+            if own is not None:
+                own.write(text, int(wid))
+                return f"XSendEvent type {len(text)} 字 window={wid}"
+            self._run(["xdotool", "type", "--window", wid, "--delay", "8", "--", text])
             return f"xdotool(XSendEvent) type {len(cmd.text or '')} 字 window={wid}"
         self._run(["xdotool", "key", "--window", wid, xdo_key(cmd.keys)])
         return f"xdotool(XSendEvent) key {xdo_key(cmd.keys)} window={wid}"

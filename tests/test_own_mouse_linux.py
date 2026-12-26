@@ -162,7 +162,7 @@ class Ghost(Base):
         self.assertEqual(x.did, [("push", 100, 200), ("press", 100, 200, 1), ("lift", 1)])
         x.did.clear()
         self.assertIn("第二把键盘", b._ghost(self.cmd("type", text="你好")))
-        self.assertEqual(x.did, [("push", 100, 200), ("focus", GTK, True), ("listen", True), ("write", "你好"), ("listen", False), ("focus", GTK, False)])      # 打完就不听了
+        self.assertEqual(x.did, [("push", 100, 200), ("focus", GTK, True), ("listen", True), ("write", "你好", 0, GTK), ("listen", False), ("focus", GTK, False)])      # 打完就不听了
 
     def test_nothing_is_sent_when_it_cannot(self):
         java = (JAVA, (0, 20, 1000, 800))
@@ -323,6 +323,96 @@ class Kinds(unittest.TestCase):
 
     def test_atspi_script_still_compiles(self):
         compile(linux.ATSPI_SCRIPT, "atspi", "exec")
+
+
+class SlowApp:
+    """假的 X 服务器加一个忙不过来的软件：按键先攒着，被问到或攒多了才认，认的时候看的是那一刻的键位表。"""
+    SHIFT, PING = 50, 7
+
+    def __init__(self, spare):
+        self.map = {38: (97, 65), 39: (98, 66), 10: (49, 33), 65: (32, 32), 36: (0xFF0D, 0xFF0D), self.SHIFT: (0xFFE1, 0xFFE1), 121: (0x1008FF12, 0x1008FF12), **{c: (0, 0) for c in range(200, 200 + spare)}}
+        self.queue, self.text, self.up, self.no, self.group = [], "", False, None, 1
+
+    def catch_up(self):
+        for code, down in self.queue:
+            if code == self.SHIFT:
+                self.up = bool(down)
+            elif down:
+                sym = self.map[code][self.up]
+                self.text += {0xFF0D: "\n", 0: "□"}.get(sym) or chr(sym & 0xFFFFFF)
+        self.queue = []
+
+    XOpenDisplay = staticmethod(lambda _: 1)
+    XCloseDisplay = XSync = XFlush = XSelectInput = XkbGetMap = staticmethod(lambda *_: 0)
+    XStringToKeysym = staticmethod(lambda n: 0xFFE1 if n == b"Shift_L" else 0)
+
+    def XkbKeycodeToKeysym(self, d, c, group, up):
+        return self.map.get(c, (1, 1))[up]
+
+    def XKeysymToKeycode(self, d, sym):
+        return next((c for c, both in self.map.items() if sym and sym in both), 0)
+
+    def XChangeKeyboardMapping(self, d, first, per, syms, n):
+        for i in range(n):
+            self.map[first + i] = tuple(syms[i * per:i * per + 2])
+
+    def XTestFakeKeyEvent(self, d, code, down, _):
+        self.queue.append((code, down))
+        if len(self.queue) > 150:
+            self.catch_up()
+
+    def XSendEvent(self, d, win, *rest):
+        self.catch_up()
+        self.no = rest[-1]._obj.data[1]
+
+    def XCheckTypedEvent(self, d, kind, got):
+        got._obj.data[0], got._obj.data[1] = self.PING, self.no
+        return 1
+
+    def XkbGetState(self, d, dev, state):
+        state[0] = self.group
+
+    def XkbLockGroup(self, d, dev, to):
+        self.group = to
+
+
+class Typing(unittest.TestCase):
+    def own(self, spare):
+        own, app = object.__new__(linux.OwnMouse), SlowApp(spare)
+        own.x = own.xt = app
+        own.d, own.k, own.root, own.master, own._last, own._lent, own._mine, own._learnt, own._mute = 2, None, 1, 0, 0, {}, {}, set(), set()
+        own.atom, own.prop = lambda n: app.PING, lambda w, n: [app.PING]
+        for p in (mock.patch.object(linux.time, "sleep"),):
+            p.start()
+            self.addCleanup(p.stop)
+        return own, app
+
+    def test_a_slow_app_still_gets_every_character(self):
+        for spare in (1, 3, 40):
+            with self.subTest(spare=spare):
+                own, app = self.own(spare)
+                want = ""
+                for s in ("小明 abAB1!", "小小明明", "一二三四五六七八九十\n一一二二", "哈哈哈哈"):
+                    own.write(s, 0, 9, True)
+                    want += s
+                own.heard(9, 0)
+                self.assertEqual((app.text, app.group), (want, 1))      # 打完换回他原来那种布局
+                self.assertEqual(app.map[121][0], 0x1008FF12)      # 音量键还是音量键
+
+    def test_keys_are_reused_and_given_back(self):
+        own, app = self.own(40)
+        own.write("小明", 0, 9, True)
+        with mock.patch.object(own, "_map") as change:
+            own.write("明小明", 0, 9, True)
+        self.assertEqual([c.args[1] for c in change.call_args_list if c.args[1]], [])      # 写过的字不用再改键位表
+        fresh, _ = self.own(0)
+        fresh.x = fresh.xt = app      # 上一个程序没还：接着用，最后一起还
+        fresh.write("大", 0, 9, True)
+        own.d = own.k = None
+        fresh._bye = None
+        with mock.patch.object(linux.atexit, "unregister"):
+            fresh.close()
+        self.assertEqual({both for c, both in app.map.items() if c >= 200}, {(0, 0)})
 
 
 if __name__ == "__main__":

@@ -296,6 +296,8 @@ def boxes_of(elements: ElementTable) -> List[Box]:
         if role in ("search", "searchbox") or _NOT_A_BOX.search(e.name or ""):
             continue
         name, kinds, qual = _read_name(e.name)
+        if not kinds and re.match(r"请|enter|your", e.hint, re.I):      # 名字是“联系方式”，框里写着“请输入手机号”
+            kinds = _read_name(e.hint)[1]
         kinds = kinds or (("note",) if e.multiline and e.name.strip() else ())      # 好几行的大框，问的是一段话
         hidden = id(e) in secret or is_sensitive_field(e.name) or bool(_SECRET_NAME.search(e.name or "")) or any(k in SECRET for k in kinds)
         pick = role == "combobox" and not (kinds and kinds[0] not in _CHOICE and kinds[0] in ("name", "user", "email", "phone", "address", "company", "school", "website", "title", "note", "to"))
@@ -1005,14 +1007,14 @@ def _write(box: Box, raw: str, word: str = "", append: bool = False, bare: bool 
         return (Step(box, "tick", o.name.strip(), word, o), "") if o is not None else (None, f"{word or box.say}选{'还是'.join(o.name.strip()[:8] for o in box.options[:4])}？")
     if box.type == "pick":
         v = _TAIL.sub("", raw).strip(" ，," + _QUOTES)
-        got = tidy(box.kind, v, box.el.name)[0] if box.kind in _DATES | {"gender", "count", "age", "time"} else v
+        got = tidy(box.kind, v, f"{box.el.name} {box.el.hint}")[0] if box.kind in _DATES | {"gender", "count", "age", "time"} else v
         v = got or v
         if v and box.name and not re.search(rf"[{_HAN}]", box.name):      # 英文页面，选项也是英文的
             v = next((w.title() for g in _SAME if _same_word(v) == g[0] for w in g if w.isascii()), v)
         return (Step(box, "pick", v, word), "") if v else (None, "")
     why = ""
     for k in box.kinds or ("",):
-        v, why2 = tidy(k, raw, f"{box.el.name} {box.el.value}")
+        v, why2 = tidy(k, raw, f"{box.el.name} {box.el.hint} {box.el.value}")
         if v:
             return Step(box, "add" if append else "write", v, word), ""
         why = why or why2

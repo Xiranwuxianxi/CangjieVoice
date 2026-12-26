@@ -277,6 +277,7 @@ class UIElement:
     multiline: bool = False
     value: str = ""
     group: str = ""           # 单选、勾选属于哪一问（“性别”）；输入框不用填
+    hint: str = ""           # 框里的灰字（“年-月-日”“请输入真实姓名”）：名字换成了旁边的字，它还在这儿
     where: str = ""           # 不在最前面的窗口里时写它在哪（“任务栏”或窗口标题）
 
     @property
