@@ -127,6 +127,43 @@ def answer(form: str, asked: str, said: str):
 class AnswerTests(unittest.TestCase):
     """问完一栏，他回的话未必就是这一栏的答案。"""
 
+    def test_every_answer(self):
+        """form_answers.txt：二十来种表，问着哪一栏、他说了什么、该写到哪儿。"""
+        wrong, boxes, n = [], [], 0
+        for ln in (HERE / "form_answers.txt").read_text("utf-8").splitlines():
+            if not ln or ln[0] == "#":
+                continue
+            if ln[0] == "=":
+                rows_ = []
+                for it in (x.strip() for x in ln[1:].split(";")):
+                    kind, name = (it[0], it[2:]) if it[1:2] == " " and it[0] in "oxvb" else ("", it)
+                    if kind == "o":
+                        name, opts = name.rsplit(":", 1)
+                        rows_ += [("radio", o, name) for o in opts.split("/")]
+                    else:
+                        rows_.append((dict(x="checkbox", v="combobox", b="button")[kind], name) if kind else name)
+                boxes = formtalk.boxes_of(ElementTable(table(*rows_)))
+                continue
+            ask, said, want = ln.split("|")
+            n += 1
+            box = next(b for b in boxes if ask in (b.el.name, b.el.group)) if ask != "-" else None
+            memo = formtalk.Memo(("", "", 0), 0.0, boxes, boxes[0], box, {}) if box is not None else None
+            talk = formtalk.understand(said, boxes, memo, 1.0, fast_chat.FastVoiceBrain._an_order)
+            if talk is None or not (talk.steps or talk.ask or talk.puzzle or talk.doubt or talk.skip):
+                got = "-"
+            elif talk.skip:
+                got = "跳"
+            elif talk.doubt or not talk.steps:
+                got = "问"
+            else:
+                got = ";".join(sorted(f"{st.box.el.group if st.box.type == 'radio' else st.box.el.name}={dict(tick='√', untick='×', hand='人', clear='空').get(st.how, st.value) if st.box.type != 'radio' else st.value}" for st in talk.steps))
+            if got != (want if "=" not in want else ";".join(sorted(want.split(";")))):
+                wrong.append(f"[{ask}] {said} → 该是 {want}，得到 {got} {talk.ask or talk.puzzle if talk else ''}")
+            elif box is None and not formtalk.sounds(said):
+                wrong.append(f"{said} → 光听字没认出来")
+        self.assertGreater(n, 180)
+        self.assertEqual(wrong, [], f"{len(wrong)}/{n}\n" + "\n".join(wrong))
+
     def test_wrong_shape_is_never_written(self):
         """邮箱、网址、日期、电话、邮编：样子不对就绝不往里写。整份闲聊和吩咐都拿来试。"""
         said = ["工作年限五年", "部门写市场部", "李雷", "杭州白泽科技有限公司", "我想想", "三楼的那个", "下面进入实操环节", "本科毕业"]

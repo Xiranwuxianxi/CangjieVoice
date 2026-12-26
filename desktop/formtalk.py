@@ -67,7 +67,7 @@ KINDS: Dict[str, Tuple[str, str, str]] = {
     "time": ("时间", "时间 预约时间 开始时间 结束时间 上门时间 取件时间 会议时间 活动时间", "time"),
     "age": ("年龄", "年龄 年纪 岁数", "age"),
     "gender": ("性别", "性别", "gender|sex"),
-    "count": ("人数", "人数 数量 件数 随行人数 份数 房间数 成人数 儿童数 天数 晚数", "adults|children|rooms|nights|number of nights|number of rooms|quantity|qty|number of guests|number of people|guests"),
+    "count": ("人数", "人数 数量 库存 库存数量 件数 随行人数 份数 房间数 成人数 儿童数 天数 晚数", "adults|children|rooms|nights|number of nights|number of rooms|quantity|qty|number of guests|number of people|guests"),
     "salary": ("薪资", "薪资 期望薪资 期望薪水 薪水 月薪 工资 月收入 年收入 收入 年薪", "salary|expected salary|monthly income|annual income|income|household income"),
     "idno": ("证件号", "身份证 身份证号 身份证号码 证件号 证件号码 护照号 护照号码 护照", "id number|passport number|passport no|passport|national id"),
     "years": ("工作年限", "工作年限 经验年限 从业年限 工作年数 工龄 司龄 教龄 驾龄 经验年数 从业时间", "years of experience|years experience|years of work experience|experience years|total experience|work experience years"),
@@ -86,7 +86,7 @@ KINDS: Dict[str, Tuple[str, str, str]] = {
     "flight": ("航班号", "航班号 航班 车次", "flight number|flight no|train number|flight"),
     "from": ("出发地", "出发地 始发地 出发城市 出发站", "departure city|origin|leaving from|from"),
     "dest": ("目的地", "目的地 到达城市 到达地 到达站", "destination|arrival city|going to"),
-    "room": ("房间号", "房间号 门牌号 宿舍号 房号", "room number|apartment|apt|suite|unit number"),
+    "room": ("房间号", "房间号 门牌号 宿舍号 房号 会议室 会议室号 教室 教室号 座位号 桌号", "room number|apartment|apt|suite|unit number"),
     "order": ("单号", "订单号 快递单号 运单号 单号 订单编号", "order number|tracking number|order id"),
     "invite": ("邀请码", "邀请码 推荐码 优惠码 兑换码", "invite code|invitation code|referral code|coupon code|promo code"),
     "relation": ("关系", "关系 与本人关系 与患者关系 与申请人关系", "relationship|relation"),
@@ -103,8 +103,8 @@ KINDS: Dict[str, Tuple[str, str, str]] = {
     "nation": ("民族", "民族", "ethnicity"),
     "native": ("籍贯", "籍贯 户籍", "hometown"),
     "hobby": ("爱好", "爱好 兴趣 兴趣爱好 特长", "hobby|hobbies|interests"),
-    "note": ("备注", "备注 留言 说明 简介 描述 内容 正文 自我介绍 个人简介 个人介绍 意见 建议 反馈 理由 原因 申请理由 工作经历 工作经验 项目经历 教育经历 补充说明 自我评价 签名 个性签名 事由 来访事由 出行目的 求职信 特殊要求",
-             "note|notes|comment|comments|message|description|bio|remark|remarks|details|feedback|suggestion|suggestions|about you|about me|cover letter|additional information|reason|summary|purpose|purpose of visit|special requests|special requirements|anything else"),
+    "note": ("备注", "备注 留言 说明 简介 描述 内容 正文 自我介绍 个人简介 个人介绍 意见 建议 反馈 理由 原因 申请理由 工作经历 工作经验 项目经历 教育经历 补充说明 自我评价 签名 个性签名 事由 来访事由 出行目的 求职信 特殊要求 议程 配送说明",
+             "note|notes|comment|comments|message|description|bio|remark|remarks|details|feedback|suggestion|suggestions|about you|about me|cover letter|additional information|reason|summary|purpose|purpose of visit|special requests|special requirements|anything else|instructions|delivery instructions|special instructions|agenda|notes for driver"),
     "password": ("密码", "密码 口令 登录密码 支付密码", "password|passcode|passwd|pass word|pin"),
     "code": ("验证码", "验证码 校验码 动态码 短信验证码 图形验证码", "verification code|captcha|otp|one time code"),
     "pay": ("卡号", "银行卡 银行卡号 银行账号 银行账户 收款账号 卡号 信用卡 信用卡号 有效期 安全码 持卡人", "bank account|bank account number|account number|iban|routing number|card number|credit card|cvv|cvc|security code|expiry|expiry date|expiration date|cardholder name|name on card"),
@@ -294,6 +294,7 @@ def boxes_of(elements: ElementTable) -> List[Box]:
         if role in ("search", "searchbox") or _NOT_A_BOX.search(e.name or ""):
             continue
         name, kinds, qual = _read_name(e.name)
+        kinds = kinds or (("note",) if e.multiline and e.name.strip() else ())      # 好几行的大框，问的是一段话
         hidden = id(e) in secret or is_sensitive_field(e.name) or bool(_SECRET_NAME.search(e.name or "")) or any(k in SECRET for k in kinds)
         pick = role == "combobox" and not (kinds and kinds[0] not in _CHOICE and kinds[0] in ("name", "user", "email", "phone", "address", "company", "school", "website", "title", "note", "to"))
         out.append(Box(e, "secret" if hidden else "pick" if pick else "text", name, kinds, qual, optional=bool(_OPTIONAL.search(e.name or ""))))
@@ -380,6 +381,8 @@ def _amount(kind: str, s: str) -> str:
     if kind == "height" and (m := re.fullmatch(rf"([一二两12])\s*[米.]\s*([{_DH}\d]{{1,2}})", t)):
         rest = _digits(m[2])
         return f"{_digits(m[1])}{rest if len(rest) == 2 else rest + '0'}"
+    if kind in ("amount", "salary") and (m := re.fullmatch(rf"(.+?)[块元]([{_DH}\d]{{1,2}})(?:毛|角|分)?", t)) and (n := number(m[1].replace("两", "二") if m[1] == "两" else m[1])) is not None:
+        return f"{n}.{_digits(m[2])}"      # “九块九”
     more = re.search(r"(?:以上|以下|以内|多)$", t)
     t = re.sub(rf"(?:{_UNIT_OF.get(kind, '')})?(?:以上|以下|以内)?$", "", t) if kind in _UNIT_OF else t
     t = re.sub(r"^两(?![百千万])", "二", t)
@@ -528,6 +531,7 @@ def tidy(kind: str, raw: str, hint: str = "") -> Tuple[str, str]:
         h, late = number(m["h"].replace("两", "二")), re.match(r"下午|傍晚|晚上?", m["part"] or "")
         n = 30 if m["m"] == "半" else {"一": 15, "三": 45}.get(m["m"][0], 0) if m["m"] and m["m"].endswith("刻") else number(m["m"].strip("分零")) if m["m"] else 0
         if h is not None and h < 24 and n is not None and n < 60 and (day or not m["day"]):
+            late = late or not m["part"] and 1 <= h <= 6      # 光说“四点”，约的多半是下午；念回去他听得见
             return f"{day} {h + 12 if late and h < 12 else h:02d}:{n:02d}".strip(), ""
     if kind == "gender":
         g = _same_word(s)
@@ -583,10 +587,10 @@ def tidy(kind: str, raw: str, hint: str = "") -> Tuple[str, str]:
 _SAME = (("男", "男性", "男生", "男的", "男士", "先生", "男孩", "male", "man", "m", "mr", "mr."), ("女", "女性", "女生", "女的", "女士", "小姐", "女孩", "female", "woman", "f", "ms", "ms.", "mrs"),
          ("是", "有", "需要", "要", "可以", "能", "yes", "y"), ("否", "不是", "没有", "无", "不需要", "不要", "不可以", "不能", "no", "n"), ("本科", "学士", "大学本科", "大学", "bachelor", "bachelor's", "bachelors", "bachelor's degree"),
          ("硕士", "研究生", "硕士研究生", "master", "master's", "masters", "master's degree"), ("博士", "博士研究生", "phd", "doctor", "doctorate"), ("大专", "专科", "associate"), ("高中", "high school"),
-         ("中国", "中国大陆", "中华人民共和国", "china", "mainland china"), ("美国", "united states", "usa", "united states of america"), ("英国", "united kingdom", "uk"), ("已婚", "married"), ("未婚", "单身", "single"),
+         ("中国", "中国大陆", "中华人民共和国", "china", "mainland china"), ("美国", "united states", "usa", "united states of america"), ("英国", "united kingdom", "uk"), ("全职", "full-time", "full time"), ("兼职", "part-time", "part time"), ("实习", "internship", "intern"), ("合同工", "合同制", "contract", "contractor"), ("已婚", "married"), ("未婚", "单身", "single"),
          ("离异", "离婚", "divorced"), ("保密", "不方便透露", "不愿透露", "prefer not to say", "other", "其他"))
 _SAME_OF = {w: g[0] for g in _SAME for w in g}
-_TICK_SAME = ((r"同意|协议|条款|隐私|agree|accept|terms|privacy|policy|consent",), (r"记住|保持登录|remember|keep me|stay signed",), (r"订阅|推广|邮件通知|newsletter|subscribe|updates|offers|marketing",))
+_TICK_SAME = ((r"同意|协议|条款|隐私|agree|accept|terms|privacy|policy|consent",), (r"记住|保持登录|remember|keep me|stay signed",), (r"订阅|推广|邮件通知|newsletter|subscribe|updates|offers|marketing",), (r"在职|至今|currently work|present",))
 
 
 def _same_word(s: str) -> str:
@@ -723,7 +727,7 @@ _FILLER = r"(?:我的|他的|她的|它的|你的|本人的?|对方的?|把|将|
 _LEFT = re.compile(rf"(?:^|[\s，,。；;、:：！!])(?:{_FILLER}[\s，,]*)*$")
 _COMMA = re.compile(r"[，,；;。！!\n]+")
 _NTH = re.compile(r"第([一二两三四五六七八九十\d]{1,3})(?:个|栏|项|格)?(?:输入)?(?:框|空|栏|项|格)?(?=\s*(?:里面?|就|要)*(?:填|写|输|选(?!项)|改|是|叫))")
-_POINT = re.compile(r"(?P<next>(?:再)?下一?(?:个|栏|项|格)(?:输入)?(?:框|空|栏|项|格)?)|(?P<back>上一?(?:个|栏|项|格)(?:框|空)?|刚才那一?(?:个|栏|项)(?:框)?|刚刚那一?(?:个|栏))|(?P<here>这里面?|这儿|这一?(?:栏|格|项|个(?:输入)?[框空])|此处|光标(?:这里|处|那里))")
+_POINT = re.compile(r"(?P<next>(?:再)?下一?(?:个(?!月|星期|礼拜|周)|栏|项|格)(?:输入)?(?:框|空|栏|项|格)?)|(?P<back>上一?(?:个|栏|项|格)(?:框|空)?|刚才那一?(?:个|栏|项)(?:框)?|刚刚那一?(?:个|栏))|(?P<here>这里面?|这儿|这一?(?:栏|格|项|个(?:输入)?[框空])|此处|光标(?:这里|处|那里))")
 
 _QUESTION = re.compile(r"[?？]\s*$|(?:吗|呢|么)[。.\s]*$|什么|怎么|为什么|为啥|多少|哪[个里儿些位天]|是不是|能不能|有没有|谁的?$|几[点号个岁]|干嘛|好不好|行不行")
 _ORDER = re.compile(
@@ -756,7 +760,7 @@ _UNTICK = re.compile(rf"{_PLEASE}(?:把|将)?(?P<a>[^，,。；;]{{0,24}}?)的?(
 _SUBMIT = re.compile(r"[\s，,。]*(?:然后|再|最后|并且?|填(?:好|完)了?|写(?:好|完)了?|之后|以后|就|直接|帮我|给我|点)*(?:提交上?去?|交上去|and submit|提交表单)(?:一下|吧|了|按钮|表单|掉)*[\s。.!！]*$", re.I)
 _CLOSER = re.compile(r"(?:好了?|谢谢你?|就这样|就这些|就行|没了|可以了|别的不用|其他(?:的)?(?:先)?(?:不用|不填|不管|空着).*|填好(?:了)?告诉我|辛苦了?|吧|啊|嗯|哦)+")
 _SELF = tuple((re.compile(p), k) for p, k in (
-    (r"我叫(?![你他她它谁别])做?", "name"), (r"(?:我)?今年(?=\s*[\d零一二两三四五六七八九十]+\s*周?岁)", "age"), (r"我?(?:现在|目前)?(?:家)?住在?", "address"), (r"我(?:现在|目前)?(?:就职于|任职于|在)(?=[^，,。]{2,20}(?:上班|工作))", "company"),
+    (r"我叫(?![你他她它谁别])做?", "name"), (r"(?:我)?(?:家)?(?:孩子|宝宝|女儿|儿子|小孩)(?:的?名字)?叫(?!什么|谁|你|他|她|人|车|外卖|一[下声])", "name"), (r"(?:我)?今年(?=\s*[\d零一二两三四五六七八九十]+\s*周?岁)", "age"), (r"我?(?:现在|目前)?(?:家)?住在?", "address"), (r"我(?:现在|目前)?(?:就职于|任职于|在)(?=[^，,。]{2,20}(?:上班|工作))", "company"),
     (r"我(?:现在|目前)?(?:就读于|在)(?=[^，,。]{2,20}(?:上学|读书|念书))", "school"), (r"我(?:是(?:个|一个)?)(?=[男女](?:的|生|性|士|孩)?(?:[，,。\s]|$))", "gender")))
 
 
@@ -936,6 +940,8 @@ def _match_any(h: _Hit, boxes: Sequence[Box], used: Sequence[Box], memo: Optiona
             some = [b for b in some if h.word.lower() == b.name.lower()] or [b for b in some if not b.qual] or [b for b in some if not _CONFIRM.search(b.name)] or some
         if len(some) > 1:
             some = [b for b in some if norm(h.word) in norm(b.name)] or some
+        if len(some) > 1 and h.kind in ("name", "phone") and not _OTHER.search(f"{h.qual} {h.word}"):      # 没说是谁的，就是他（孩子）自己的
+            some = [b for b in some if not _OTHER.search(b.name)] or some
         if len(some) > 1 and len({norm(b.name) for b in some}) == 1:
             some = [next((b for b in some if b not in used), some[0])]      # 几个框名字一模一样：按顺序来
         if len(some) == 1:
@@ -1075,6 +1081,8 @@ def _says(s: str, boxes: Sequence[Box], asked: Optional[Box]) -> Optional[Step]:
             return _choice(asked, False)
         if re.fullmatch(rf"{_YES}(?:的|过)?|对的?|嗯+|好的?|当然|需要的", t):
             return _choice(asked, True)
+        if len(t) <= 8 and not _QUESTION.search(t) and (m := re.fullmatch(r"(?P<no>不是|没|不).{1,6}|是.{1,6}|(?:做|有|去|参加|打|来).{0,2}过", t)):      # “是第一次”“没做过”“做过了”
+            return _choice(asked, not m["no"])
     n = norm(t)
     for b in boxes:      # 勾选框的名字原样念出来
         if b.type == "check" and len(norm(b.name)) >= 2:
@@ -1087,6 +1095,7 @@ def _says(s: str, boxes: Sequence[Box], asked: Optional[Box]) -> Optional[Step]:
     if re.fullmatch(r"(?:已阅读并?)?同意.{0,8}(?:条款|协议|政策|隐私|规则|声明).{0,4}", t) and len(got := _tick_box([b for b in boxes if b.type == "check"], "同意")) == 1:
         return Step(got[0], "tick", got[0].name, opt=got[0].el)
     hits = [(b, o) for b in boxes if b.type == "radio" for o in b.options if len(norm(o.name)) >= 2 and _same_word(o.name) not in ("是", "否") and (norm(o.name) == n or _same_word(o.name) == _same_word(t))]
+    hits = hits or [(b, o) for b in boxes if b.type == "radio" for o in b.options if len(o.name.strip()) == 1 and re.fullmatch(rf"(?:是|选)?{re.escape(o.name.strip())}的", t)]      # “是母的”
     if len(hits) == 1:
         return Step(hits[0][0], "tick", hits[0][1].name.strip(), opt=hits[0][1])
     if len(t) > 14:
@@ -1098,7 +1107,7 @@ def _says(s: str, boxes: Sequence[Box], asked: Optional[Box]) -> Optional[Step]:
             return _choice(b, not m["no"])
         m = re.fullmatch(rf"(?P<no>{_NO})?(?:{_YES})?(?P<x>.+)", t)
         x = m["x"] if m else t
-        if len(x) <= len(topic) + 4 and (topic in x or x in topic and len(x) >= 2 or _shares(x, topic)) and not _QUESTION.search(t):
+        if len(x) <= len(topic) + 4 and (topic in x or x in topic and (len(x) >= 2 or b is asked) or _shares(x, topic)) and not _QUESTION.search(t):
             return _choice(b, not (m and m["no"] or re.search(r"[没不未无]", t.replace(topic, ""))))
     return None
 
@@ -1324,7 +1333,7 @@ def understand(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now
         talk.steps += two
         return talk
     head, hits = _cut(body, boxes, filling)
-    if not filling and re.match(r"我叫", body):      # “我叫赵敏，手机是……”
+    if not filling and re.match(r"我叫|(?:我)?(?:家)?(?:孩子|宝宝|女儿|儿子|小孩)(?:的?名字)?叫", body):      # “我叫赵敏，手机是……”
         head, hits = more if len((more := _cut(body, boxes, True))[1]) > 1 else (head, hits)
     filling = filling or bool(hits) and hits[0].told and not re.match(r"[的得了过着完好错]", hits[0].value)
     head = re.sub(r"^(?:在?(?:这里|这儿|这边|这一?页))?(?:填写?|登记)?(?:一下)?[\s，,。：:]*$", "", head) if hits else head
@@ -1501,6 +1510,8 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
         return Talk([got], sure=True)
     if asked is not None and _SKIP.fullmatch(s):
         return Talk(skip=asked, sure=True)
+    if asked is not None and (m := re.fullmatch(r"(?:我)?(?:们)?(?:暂时|目前|还)?(?:没有|没|无|不填|不写)(.{1,8}?)(?:的|了|呢)?", s)) and (norm(m[1]) in norm(asked.name + asked.say) or asked.kind and _kind_of(m[1]) == asked.kind) and asked.type == "text":
+        return Talk(skip=asked, sure=True)      # “没有网站”
     here = last if last is not None else asked
     if fresh and len(memo.choose) == 2 and len(memo.choose[0]) == 1:      # 问了“「……」填在公司这一栏吗？”
         box = find_again(memo.choose[0][0], boxes)
@@ -1555,7 +1566,8 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
         if box is not None and (box.key in memo.filled or box is asked or box is last):
             again = "，一个字母一个字母念也行，或者打字" if memo.misses >= 1 else ""
             return Talk(ask=f"那{word}写什么？再说一遍{again}。" if again else f"那{word}写什么？", asked=box, sure=True, redo=True)
-    if not re.match(r"(?:不对|错了|不是)", s) and any(h.linked or h.value and (h.box is not None or h.kind.startswith("#") or _match(h, boxes, [], memo) != (None, []) or _shaped(h.kind, h.value)) for h in _cut(s, boxes, True)[1]) and not (asked is not None and asked.kind == "email" and tidy("email", s)[0]):
+    if not re.match(r"(?:不对|错了|不是)", s) and any(h.linked or h.value and (h.box is not None or h.kind.startswith("#") or _match(h, boxes, [], memo) != (None, []) or _shaped(h.kind, h.value)) and not (asked is not None and asked.kind == "address" and h.kind != "address" and not h.linked and _ADDRESSY.search(s) and not _shaped(h.kind, h.value))
+                                                         for h in _cut(s, boxes, True)[1]) and not (asked is not None and asked.kind == "email" and tidy("email", s)[0]):
         return None      # 说了栏名：照“哪栏写什么”来听
     if (m := _SWAP.fullmatch(s)) and not elsewhere(m["x"]):
         box, word = which(re.sub(r"^(?:不对|错了|不是)[，,\s]*", "", m["x"]).strip())
@@ -1582,6 +1594,13 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
             if why:
                 return Talk(ask=why, asked=box, sure=True)
     v = re.sub(r"^(?:(?:嗯|呃|那个(?=[\s，,])|那(?!个)|就|就是|是|叫做?|填上?|写上?|输入|用|那就|就叫|就填|就写|我的是)[\s，,]*)+(?=.)", "", s)
+    if asked is not None and asked.kind == "finish" and re.fullmatch(r"(?:到|至)?(?:今|现在|目前|如今)", v):      # 结束日期“到现在”：有“目前在职”就勾它
+        got = _tick_box([b for b in boxes if b.type == "check"], "在职")
+        return Talk([Step(got[0], "tick", got[0].name, opt=got[0].el)], sure=True) if len(got) == 1 else Talk(ask="这一栏要写日期，哪年哪月？", asked=asked, sure=True)
+    if asked is not None and asked.kind in _NAMES_ONLY:      # “他爸爸叫林大海”
+        v = re.sub(r"^(?:他|她|我|孩子)?的?(?:爸爸?|妈妈?|父亲|母亲|老公|老婆|丈夫|妻子|爱人|爷爷|奶奶|外公|外婆|哥哥|姐姐|朋友)(?:的?名字)?(?:叫做?|是)(?=.{2})", "", v)
+    if asked is not None and asked.kind == "address":
+        v = re.sub(r"^(?:我)?(?:家)?(?:就|住)*在(?=.{2})", "", v)
     letters = spelled(v)
     if letters and last is not None and fresh and last.type == "text" and last.kind not in _PROSE | _SHAPED and (last.kind not in _NAMES_ONLY or not re.search(r"\d", letters)) and not (asked is not None and _fits(asked, v) == 2 and asked.kind in _STRICT) and (asked is None or asked is not last and asked.kind in _SHAPED | {"address"}):
         return Talk([Step(last, "write", letters, memo.say(last))], sure=True)      # 刚写完名字，他一个字母一个字母地念：是在改它，不是在答邮箱
@@ -1590,15 +1609,17 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
     if re.match(r"(?:选|勾)", v):
         return None
     coded = asked.type == "text" and re.search(r"[A-Za-z]", v) is not None and asked.kind != "" and re.fullmatch(r"[\x21-\x7e]+", tidy(asked.kind, v)[0]) is not None or asked.kind == "time" and _CLOCK.fullmatch(v) is not None      # “lilei 下划线 2026”
-    story = asked.kind in _PROSE and not (known is not None and known(s)) and not _QUESTION.search(s)      # 问的是简介、备注：什么话都可能是内容
-    if story and len(v) >= 8 and _SMALL_TALK.search(v) and not _DOING.match(v):      # “我们是一个喜欢读书的社团……”
-        return Talk([Step(asked, "write", tidy(asked.kind, v)[0] or v, memo.say(asked))], sure=True)
-    if story and _ORDER.search(v) and len(v) <= 12:      # “放门口就行”：像吩咐也像备注，问一句
-        return Talk([Step(asked, "write", v, memo.say(asked))], sure=True, doubt=True, asked=asked)
-    if not coded and asked.type in ("text", "pick") and asked.kind not in _SHAPED and (elsewhere(s, known) or elsewhere(v, known)):
+    if not coded and asked.type in ("text", "pick") and asked.kind not in _SHAPED | _PROSE and (elsewhere(s, known) or elsewhere(v, known)):
         return None
     if (asked.kind not in _PROSE or len(s) <= 8) and (got := _says(s, boxes, asked)) is not None:      # 正等着紧急联系人，他说“已婚”：那是另一道题的答案
         return Talk([got], sure=True)
+    story = asked.kind in _PROSE and not (known is not None and known(s)) and not _QUESTION.search(s)      # 问的是简介、备注：什么话都可能是内容
+    if story and len(v) >= 8 and _SMALL_TALK.search(v) and not _DOING.match(v):      # “我们是一个喜欢读书的社团……”
+        return Talk([Step(asked, "write", tidy(asked.kind, v)[0] or v, memo.say(asked))], sure=True)
+    if asked.kind in _PROSE and (elsewhere(s, known) or elsewhere(v, known)) and not (story and _ORDER.search(v) and len(v) <= 12):
+        return None
+    if story and _ORDER.search(v) and len(v) <= 12:      # “放门口就行”：像吩咐也像备注，问一句
+        return Talk([Step(asked, "write", v, memo.say(asked))], sure=True, doubt=True, asked=asked)
     if asked.kind in _STRICT and elsewhere(s):
         return None
     fit = 2 if asked.type == "radio" or coded or letters and asked.kind not in _STRICT else _fits(asked, v)
