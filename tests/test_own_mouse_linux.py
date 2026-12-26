@@ -325,6 +325,18 @@ class Kinds(unittest.TestCase):
         compile(linux.ATSPI_SCRIPT, "atspi", "exec")
 
 
+class Threads(unittest.TestCase):
+    def test_told_that_several_threads_will_use_it_before_anything_else(self):
+        """真出过：Ubuntu 22.04 上一个线程截屏、另一个看急停键，libX11 直接让整个程序退出。"""
+        did, lib = [], mock.MagicMock()
+        for n in ("XInitThreads", "XOpenDisplay", "XDefaultScreen"):
+            setattr(lib, n, mock.Mock(side_effect=lambda *_, n=n: did.append(n) or 1))
+        with mock.patch.object(linux, "IS_LINUX", True), mock.patch.object(linux.ctypes.util, "find_library", return_value="x"), \
+                mock.patch.object(linux.ctypes.cdll, "LoadLibrary", return_value=lib):
+            linux._Xlib()
+        self.assertEqual(["XInitThreads", "XOpenDisplay"], did[:2])
+
+
 class SlowApp:
     """假的 X 服务器加一个忙不过来的软件：按键先攒着，被问到或攒多了才认，认的时候看的是那一刻的键位表。"""
     SHIFT, PING = 50, 7

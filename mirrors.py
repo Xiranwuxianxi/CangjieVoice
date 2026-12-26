@@ -62,8 +62,9 @@ def _size(r: Any, have: int, size: int) -> int:
 class Route:
     """现在走哪个地址。几个文件同时下时共用一个，一个发现不行，大家一起换。"""
 
-    def __init__(self, pick: Callable[[], str] = lambda: "auto", opener: Callable = fetch, only: bool = False):
-        self.pick, self.opener, self.only = pick, opener, only
+    def __init__(self, pick: Callable[[], str] = lambda: "auto", opener: Callable = fetch, only: bool = False, places: Optional[Dict[str, Callable[[str], str]]] = None):
+        """places：不放在 GitHub 上的文件，每个地址各自怎么写。"""
+        self.pick, self.opener, self.only, self.places = pick, opener, only, places
         self._turn, self._lock = threading.Lock(), threading.Lock()
         self._bad: set = set()       # 这一圈先不找它
         self._liars: set = set()     # 整个下完核对不上的镜像：再也不用，免得一遍遍白下几百 MB
@@ -76,6 +77,8 @@ class Route:
         """设置里改了就照新的来。"""
         want = "github" if self.only else self.pick() or "auto"
         want = want if want in PICKS else "auto"
+        if self.places and want != "auto" and want not in self.places:      # 他选了国内的镜像，这里国内的只有一个
+            want = "mirror1"
         if want != self._picked:
             self._picked = want
             self._go("github" if want == "auto" else want)
@@ -87,10 +90,10 @@ class Route:
             self._log.clear()
 
     def all(self) -> List[str]:
-        return [n for n in MIRRORS if n not in self._liars] if self._picked == "auto" else [self._picked]
+        return [n for n in self.places or MIRRORS if n not in self._liars] if self._picked == "auto" else [self._picked]
 
     def url(self, at: str, url: str) -> str:
-        return url if self.only else MIRRORS[at] + url
+        return url if self.only else self.places[at](url) if self.places else MIRRORS[at] + url
 
     # ---- 比快慢
 

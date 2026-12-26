@@ -292,3 +292,4 @@ Copyright 2026 Xiranya
 | matcha-icefall-zh-en | 语音合成（默认） | 模型包内未写明，商用前请到[模型页面](https://modelscope.cn/models/dengcunqin/matcha_tts_zh_en_20251010)确认 |
 | matcha-icefall-zh-baker | 语音合成后备 | 训练数据集**仅限非商业使用** |
 | CAM++ zh-cn（3D-Speaker） | 分清是谁在说话；有人登记声音时才下载 | [Apache 2.0](https://github.com/modelscope/3D-Speaker/blob/main/LICENSE) |
+| PP-OCRv6 tiny（PaddlePaddle） | 认屏幕上的字；只有 Linux 下载，6.3 MB | [Apache 2.0](https://github.com/PaddlePaddle/PaddleOCR/blob/main/LICENSE) |

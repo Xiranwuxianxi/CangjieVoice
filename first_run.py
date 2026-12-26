@@ -75,6 +75,8 @@ def trouble(e: BaseException) -> str:
 class Models:
     """缺哪个下哪个。先下到临时文件，下完、解开了才放到位；断了接着下，没下成过一分钟自己再试。"""
 
+    WAITS: tuple = ()      # 隔多久再试，空着就照 RETRY_S
+
     def __init__(self, folder: Optional[Path] = None, pick: Callable[[], str] = lambda: "auto"):
         self.folder = Path(folder or where.MODELS)
         self.got = self.total = 0
@@ -142,7 +144,8 @@ class Models:
                 self._waiting = False
                 return
             n = 0 if self.got > had else n + 1
-            self._poke.wait(RETRY_S[min(n, len(RETRY_S) - 1)])
+            waits = self.WAITS or RETRY_S
+            self._poke.wait(waits[min(n, len(waits) - 1)])
             self._poke.clear()
             self.busy = True      # 上次为什么没成先留着，真下起来了再收掉
 
@@ -196,6 +199,54 @@ class Models:
             part.unlink()
         else:
             part.replace(self.folder / name)
+
+
+# Linux 没有自带的文字识别，认屏幕上的字要用这几个（百度 PaddlePaddle 官方放的，Apache 2.0）。(仓库/放到哪, 名字, 名字, 字节数, SHA-256)
+SCREEN = (
+    ("PP-OCRv6_tiny_det_onnx/ppocrv6-tiny-det.onnx", "ppocrv6-tiny-det.onnx", "ppocrv6-tiny-det.onnx", 1780590, "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8"),
+    ("PP-OCRv6_tiny_rec_onnx/ppocrv6-tiny-rec.yml", "ppocrv6-tiny-rec.yml", "ppocrv6-tiny-rec.yml", 55571, "66170210bad538e83fff3c4a3867e547d6bf20b50d64b20347c4b913f3034ea1"),
+    ("PP-OCRv6_tiny_rec_onnx/ppocrv6-tiny-rec.onnx", "ppocrv6-tiny-rec.onnx", "ppocrv6-tiny-rec.onnx", 4462639, "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6"),
+)
+_FIXED = {"PP-OCRv6_tiny_det_onnx": "2ba1506c0380b8f0b03dd142459aac66d4421f6c", "PP-OCRv6_tiny_rec_onnx": "2612ab37152ae0a677521bae4e1e3d4fb4cf7c30"}      # 钉死在这一次提交
+
+
+def _in_repo(url: str) -> tuple:
+    repo, name = url.split("/")[-2:]
+    return repo, "inference" + Path(name).suffix
+
+
+# 两处都是 PaddlePaddle 官方的，文件一模一样：先找 Hugging Face，国内连不上就换魔搭
+SCREEN_AT = {
+    "github": lambda url: "https://huggingface.co/PaddlePaddle/{0}/resolve/{2}/{1}".format(*_in_repo(url), _FIXED[_in_repo(url)[0]]),
+    "mirror1": lambda url: "https://www.modelscope.cn/models/PaddlePaddle/{0}/resolve/master/{1}".format(*_in_repo(url)),
+}
+
+
+class ScreenWords(Models):
+    """认屏幕上的字的模型：只有 Linux 要。没有它也能用，所以等语音好了再悄悄下，下不下来都不说。"""
+
+    WAIT_S = 45.0      # 刚打开那一阵留给语音
+    WAITS = (60.0, 300.0, 1800.0)      # 不急，别老去连
+
+    def __init__(self, folder: Optional[Path] = None, pick: Callable[[], str] = lambda: "auto"):
+        super().__init__(folder, pick)
+        self.route = mirrors.Route(pick, only=BASE != OFFICIAL, places=SCREEN_AT)
+
+    def missing(self) -> List[tuple]:
+        return [n for n in SCREEN if not (self.folder / n[2]).is_file()]
+
+    def ready(self) -> bool:
+        return not self.missing()
+
+    @classmethod
+    def quietly(cls, pick: Callable[[], str]) -> Optional["ScreenWords"]:
+        me = cls(pick=pick) if sys.platform.startswith("linux") else None
+        if me is None or me.ready():
+            return None
+        later = threading.Timer(cls.WAIT_S, me.start)
+        later.daemon = True
+        later.start()
+        return me
 
 
 # ---------------------------------------------------------------- 系统权限（只有 macOS 要）

@@ -468,7 +468,20 @@ flowchart LR
 
 **点之后**，比较那一块变没变。没反应的位置记 3 分钟，这句话和下一句都不再点它，并告诉模型换哪种办法：先停一下或滚动、换入口（菜单、快捷键、同名的另一处）、看是不是缺了登录或勾选。换了几次还不行就照实说。
 
-代码：`desktop/aim.py`、`desktop/ocr.py`。
+**Linux 没有自带的文字识别**，用百度 PP-OCRv6 的 tiny 模型（找字、认字两个，共 6.3 MB），由语音识别包里已经带着的 ONNX Runtime 来跑（`desktop/ppocr.py` 用 ctypes 直接调它的 C 接口），不多装任何东西。缩放、连块、解码、定每个字的位置都用 numpy。整屏只重找变了的那一块，认过的行不再认。
+
+在 GitHub 的 Ubuntu 22.04 机器上，用真 Chrome 和几个 GTK 软件的 56 张截图比过（1920×1080 和 3840×2160，深色、浅色；答案从网页里取，两千多个名字）。small 和 Tesseract 是第一轮量的，那一轮 tiny 字对 98.9%、点中 97.3%；两轮的机器和题目略有不同，都用两个线程：
+
+| 办法 | 找到 | 字对 | 照名字点中 | 整屏 1080p 中位 | 600×300 一小块 |
+|---|---|---|---|---|---|
+| PP-OCRv6 tiny（用的这个） | 99.6% | 99.2% | 97.4% | 0.37–0.45 秒 | 35–45 毫秒 |
+| PP-OCRv6 small | 99.6% | 99.2% | 98.7% | 1.14 秒 | 147 毫秒 |
+| PP-OCRv5 mobile（只比了 1080p） | 99.3% | 99.0% | 96.7% | 0.92 秒 | 没测 |
+| Tesseract chi_sim | 83.3% | 72.8% | 65.8% | 1.40 秒 | 365 毫秒 |
+
+画面没变时再读一遍约 20 毫秒，变了一小块约 50 毫秒。这个小进程占 160–200 MB，最高约 250 MB（4K 屏）。同样的机器上走完整一遍（真 Chrome、真的点）：故意把坐标给偏，没有认字时 24 次点中 0–4 次，有认字时 24 次全中，16 次按钮变字都看出来了。只在 X11 的虚拟屏幕上试过，真的 Linux 电脑和 Wayland 没试。
+
+代码：`desktop/aim.py`、`desktop/ocr.py`、`desktop/ppocr.py`。
 
 ### 动手的时候一直看着
 
@@ -793,7 +806,8 @@ python bench/words.py 型号一 型号二
 | `desktop/aim.py` | 点之前找准位置，点完看有没有反应，记住点不动的地方 |
 | `desktop/watch.py` | 办事时一直看着屏幕：点之前核对、留住闪过的提示 |
 | `desktop/guard.py` | 收不回来的操作：本机规则、模型核对 |
-| `desktop/ocr.py` | 用 Windows 自带的文字识别读屏幕上一小块 |
+| `desktop/ocr.py` | 读屏幕上的字：Windows、Mac 用系统自带的文字识别，Linux 用 `desktop/ppocr.py` |
+| `desktop/ppocr.py` | Linux 上认字：跑 PP-OCRv6 小模型，前后处理都用 numpy；单独一个小进程 |
 | `desktop/everyday.py` | 日常动作表、上网搜 |
 | `desktop/editing.py` | 删几个字、挪光标、标点、右键、滚几下 |
 | `desktop/window_words.py` | 听懂要怎么摆窗口，算出摆在哪 |

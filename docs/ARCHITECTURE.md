@@ -468,7 +468,20 @@ Twelve targets were tested on a real web page screenshot, twice each. The raw co
 
 **After clicking**, it compares whether that area changed. A position that did not respond is remembered for 3 minutes, and neither this sentence nor the next clicks it again. The model is told to try another way: pause or scroll first, use another entry point (a menu, a shortcut, another place with the same name), or check whether a login or a checkbox is missing. If several attempts still fail, it says so honestly.
 
-Code: `desktop/aim.py`, `desktop/ocr.py`.
+**Linux has no text recognition of its own**, so it uses Baidu's PP-OCRv6 tiny models (one finds text, one reads it, 6.3 MB together). They run on the ONNX Runtime that already ships inside the speech recognition package (`desktop/ppocr.py` calls its C interface through ctypes), so nothing else is installed. Scaling, joining blobs, decoding and placing each character are done in numpy. On a full screen only the part that changed is searched again, and lines already read are not read again.
+
+Compared on GitHub's Ubuntu 22.04 machines with 56 screenshots of real Chrome pages and a few GTK apps (1920×1080 and 3840×2160, light and dark; answers taken from the page itself, over two thousand names). small and Tesseract were measured in the first round, where tiny got 98.9% of characters right and 97.3% clicked by name; the machine and the questions differed slightly between rounds, and both used two threads:
+
+| Method | Found | Characters right | Clicked by name | Full 1080p screen, median | One 600×300 area |
+|---|---|---|---|---|---|
+| PP-OCRv6 tiny (used) | 99.6% | 99.2% | 97.4% | 0.37–0.45 s | 35–45 ms |
+| PP-OCRv6 small | 99.6% | 99.2% | 98.7% | 1.14 s | 147 ms |
+| PP-OCRv5 mobile (1080p only) | 99.3% | 99.0% | 96.7% | 0.92 s | not measured |
+| Tesseract chi_sim | 83.3% | 72.8% | 65.8% | 1.40 s | 365 ms |
+
+Reading an unchanged screen again takes about 20 ms, and about 50 ms when a small part changed. The process takes 160–200 MB, at most about 250 MB (4K screen). A full pass on the same kind of machine (real Chrome, real clicks) with coordinates deliberately off: 0–4 hits out of 24 without text recognition, 24 out of 24 with it, and all 16 changes of a button's words were noticed. It has only been tried on virtual X11 screens, not on a real Linux computer and not on Wayland.
+
+Code: `desktop/aim.py`, `desktop/ocr.py`, `desktop/ppocr.py`.
 
 ### It keeps watching while it works
 
@@ -793,7 +806,8 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `desktop/aim.py` | Finding the exact position before a click, checking for a response afterwards, remembering places that do not respond |
 | `desktop/watch.py` | Watching the screen during a task: checking before a click, keeping messages that flash by |
 | `desktop/guard.py` | Actions that cannot be undone: local rules and the model check |
-| `desktop/ocr.py` | Reading a small area of the screen with the text recognition built into Windows |
+| `desktop/ocr.py` | Reading the text on the screen: the text recognition built into Windows and macOS, `desktop/ppocr.py` on Linux |
+| `desktop/ppocr.py` | Text recognition on Linux: runs the small PP-OCRv6 models, with numpy before and after; a small process of its own |
 | `desktop/everyday.py` | Table of everyday actions, web search |
 | `desktop/editing.py` | Delete a few characters, move the cursor, punctuation, right click, scroll |
 | `desktop/window_words.py` | Understands how a window should be placed and works out where |

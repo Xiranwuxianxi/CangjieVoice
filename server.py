@@ -2822,6 +2822,7 @@ def main():
     svc.exam_model()
     threading.Thread(target=svc._rest_loop, name="rest", daemon=True).start()
     warmcopy.start(svc.quiet_for)
+    first_run.ScreenWords.quietly(first_run._from(svc.settings))
     srv.RequestHandlerClass = make_handler(svc)
     srv.daemon_threads = True
     print(f"CangjieVoice 就绪 http://127.0.0.1:{a.port}（模型加载 {svc.load_s:.1f}s）", flush=True)

@@ -951,10 +951,15 @@ class FastVoiceBrain:
         self._desktop_runner.gives_way = self._desktop_runner.keeps_watching = True
         try:  # 认字找按钮：本机的文字识别，提前启动好
             from desktop.ocr import ScreenReader
-            reader = ScreenReader()
+            aimer, reader = self._desktop_runner.aimer, ScreenReader()
+
+            def use(r):
+                r.warm()
+                aimer.reader = r
             if not reader.disabled:
-                reader.warm()
-                self._desktop_runner.aimer.reader = reader
+                use(reader)
+            else:
+                reader.later(use)      # Linux 上认字的模型还在后面下：下好了自己接上
         except Exception:
             pass
         try:  # 系统媒体会话：播放/暂停幂等、点开视频后按真实播放状态立即完成（非 Windows 自动停用）

@@ -1,15 +1,17 @@
-"""认屏幕上的字在哪（Windows 自带的文字识别，本机运行、不联网）。
+"""认屏幕上的字在哪（本机运行、不联网）：Windows 和 Mac 用系统自带的文字识别，Linux 没有自带的，用 ppocr.py。
 
 看图模型给的坐标会偏几个到几十个像素。网页自己画的按钮不在系统的控件清单里，偏一点就点在按钮外面，再点一次还是那儿。
 点之前把目标附近的字认出来，按字的真实位置点；点完再认一遍，就知道“关注”有没有变成“已关注”。
 
-实现：常驻一个隐藏的 PowerShell（和 media.py 一样），灰度图从管道送进去，一行 JSON 回来，不落盘。
-非 Windows、没装中文识别、任何失败都返回 None（= 不知道，按原坐标点）。
+实现：Windows 上常驻一个隐藏的 PowerShell（和 media.py 一样），Linux 上常驻一个低优先级的 Python；灰度图从管道送进去，一行 JSON 回来，不落盘。
+没装中文识别、模型还没下好、电脑太弱、任何失败都返回 None（= 不知道，按原坐标点）。
 """
 from __future__ import annotations
 
 import base64
+import importlib
 import json
+import os
 import queue
 import re
 import subprocess
@@ -17,9 +19,12 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from pathlib import Path
+from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
+
+from . import ppocr
 
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 Box = Tuple[int, int, int, int]     # 左 上 右 下，屏幕像素
@@ -84,6 +89,20 @@ def _mac_reader():
         return None
 
 
+def _linux_models() -> Optional[Path]:
+    """Linux 上认字的模型放在哪；不是 Linux、电脑太弱（不到两个真核、内存不到 3 GB）时返回 None。"""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import psutil
+        where = importlib.import_module("where")      # 在仓库根目录；单独用这个包时没有它，就不认字
+        if (psutil.cpu_count(logical=False) or 2) < 2 or psutil.virtual_memory().total < 3e9:
+            return None
+        return where.MODELS
+    except ImportError:
+        return None
+
+
 class ScreenReader:
     REST = 600.0      # 这么久没人要认字就关掉：它一个就占一百多 MB。现开要约 0.4 秒，所以他一派话就先开（wake）
     _used = 0.0
@@ -91,7 +110,9 @@ class ScreenReader:
     def __init__(self, timeout: float = 2.5, start_timeout: float = 6.0):
         self.timeout, self.start_timeout = timeout, start_timeout
         self._native = _mac_reader()
-        self.disabled = sys.platform != "win32" and self._native is None
+        self._models = _linux_models()
+        self.coming = self._models is not None and not ppocr.ready(self._models)      # 模型还在后面下
+        self.disabled = sys.platform != "win32" and self._native is None and (self._models is None or self.coming)
         self._proc, self._fails = None, 0
         self._lines: "queue.Queue[Optional[bytes]]" = queue.Queue()
         self._lock = threading.Lock()
@@ -105,12 +126,27 @@ class ScreenReader:
         if self._native is None and (self._proc is None or self._proc.poll() is not None):
             self.warm()
 
+    def later(self, use: Callable[["ScreenReader"], None], every: float = 20.0) -> None:
+        """模型还在下：下好了再交给 use。在后面隔一会儿看一眼，谁都不用等它。"""
+        def wait():
+            while not ppocr.ready(self._models):
+                time.sleep(every)
+            self.coming = self.disabled = False
+            use(self)
+        if self.coming:
+            threading.Thread(target=wait, name="ocr-later", daemon=True).start()
+
+    def _open(self) -> subprocess.Popen:
+        pipes = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if self._models is not None:
+            return subprocess.Popen([sys.executable, "-P", ppocr.__file__, str(self._models)], env={**os.environ, "OPENBLAS_NUM_THREADS": "1"}, **pipes)
+        return subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _LOOP], creationflags=_HIDDEN, **pipes)
+
     def _start(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
         self._lines = q = queue.Queue()
-        self._proc = p = subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _LOOP],
-                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=_HIDDEN)
+        self._proc = p = self._open()
 
         def pump():
             for raw in iter(p.stdout.readline, b""):

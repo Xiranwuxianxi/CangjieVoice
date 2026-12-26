@@ -37,6 +37,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 import numpy as np
 
 from .. import apps, labels, sites, window_words
+from ..cursor import out_of_shot
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_WINDOWS, Scene, WindowInfo
 from .base import (stroke, thin, BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb,  # noqa: F401
@@ -443,7 +444,7 @@ class _Xlib:
         x = self.x = ctypes.cdll.LoadLibrary(path)
         vp, c_int, c_ulong = ctypes.c_void_p, ctypes.c_int, ctypes.c_ulong
         for name, res, args in [
-            ("XOpenDisplay", vp, [ctypes.c_char_p]), ("XCloseDisplay", c_int, [vp]),
+            ("XInitThreads", c_int, []), ("XOpenDisplay", vp, [ctypes.c_char_p]), ("XCloseDisplay", c_int, [vp]),
             ("XDefaultScreen", c_int, [vp]), ("XRootWindow", c_ulong, [vp, c_int]),
             ("XDisplayWidth", c_int, [vp, c_int]), ("XDisplayHeight", c_int, [vp, c_int]),
             ("XGetImage", ctypes.POINTER(XImage), [vp, c_ulong, c_int, c_int, ctypes.c_uint, ctypes.c_uint, c_ulong, c_int]),
@@ -452,6 +453,7 @@ class _Xlib:
         ]:
             f = getattr(x, name)
             f.restype, f.argtypes = res, args
+        x.XInitThreads()      # 截画面、看急停键在不同线程里。Ubuntu 22.04 的 libX11 不先说一声，撞上了整个程序就没了
         self.display = x.XOpenDisplay(None)
         if not self.display:
             raise BackendUnavailable("无法连接 X 服务器（DISPLAY 未设置或无权限）")
@@ -1180,6 +1182,7 @@ class LinuxBackend(DesktopBackend):
         errors = []
         if self.session == "x11":
             xl = self.xlib()
+            out_of_shot()
             if xl is not None:
                 try:
                     return xl.grab(paste=self._paste) if self._held else xl.grab()

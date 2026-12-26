@@ -24,6 +24,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -1089,6 +1090,15 @@ class _XSetWindowAttributes(ctypes.Structure):
     ]
 
 
+_IN_SHOT: "weakref.WeakSet" = weakref.WeakSet()      # 会被截进画面里的光标：Windows、Mac 能让系统别截它，X11 不能
+
+
+def out_of_shot(wait: float = 0.03) -> None:
+    """截屏之前叫一声：光标正好盖着刚点的那几个字，先让开，等底下的窗口露出来。"""
+    if any([o.aside() for o in list(_IN_SHOT)]):
+        time.sleep(wait)
+
+
 class LinuxX11CursorOverlay(_OverlayBase):
     """Linux X11 原生透明穿透浮层（纯 ctypes libX11 + libXext XShape）：
     - override_redirect=True + 32-bit ARGB TrueColor 视觉（平滑抗锯齿透明叠加）
@@ -1104,9 +1114,11 @@ class LinuxX11CursorOverlay(_OverlayBase):
         self._ready = threading.Event()
         self._closed = False
         self._ok = False
+        self._shown, self._gone = False, threading.Event()
         if not (IS_LINUX and os.environ.get("DISPLAY")):
             self._ready.set()
             return
+        _IN_SHOT.add(self)
         self._thread = threading.Thread(target=self._run, name="av-virtual-cursor-x11", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=1.5)
@@ -1127,6 +1139,14 @@ class LinuxX11CursorOverlay(_OverlayBase):
     def hide(self) -> None:
         if not self._closed and self._ok:
             self._q.put(("hide",))
+
+    def aside(self) -> bool:
+        """马上藏起来，真的不在屏幕上了才返回；本来就没显示返回 False。"""
+        if self._closed or not self._ok or not self._shown and self._q.empty():
+            return False
+        self._gone.clear()
+        self._q.put(("aside",))
+        return self._gone.wait(0.3)
 
     def close(self) -> None:
         if self._closed:
@@ -1177,6 +1197,7 @@ class LinuxX11CursorOverlay(_OverlayBase):
         x11.XFreeColormap.argtypes = [vp, ul]
         x11.XFree.argtypes = [vp]
         x11.XFlush.argtypes = [vp]
+        x11.XSync.argtypes = [vp, ctypes.c_int]
 
         dpy = x11.XOpenDisplay(None)
         if not dpy:
@@ -1234,7 +1255,7 @@ class LinuxX11CursorOverlay(_OverlayBase):
             x11.XMoveWindow(dpy, win, int(px - HOTSPOT_X), int(py - HOTSPOT_Y))
             if not visible:
                 x11.XMapRaised(dpy, win)
-                visible = True
+                visible = self._shown = True
             ximg = x11.XCreateImage(dpy, vinfo.visual, vinfo.depth, 2, 0, raw, CANVAS_W, CANVAS_H, 32, 0)
             if ximg:
                 x11.XPutImage(dpy, win, gc, ximg, 0, 0, 0, 0, CANVAS_W, CANVAS_H)
@@ -1245,8 +1266,8 @@ class LinuxX11CursorOverlay(_OverlayBase):
             nonlocal visible
             if visible:
                 x11.XUnmapWindow(dpy, win)
-                x11.XFlush(dpy)
-                visible = False
+                x11.XSync(dpy, 0)
+                visible = self._shown = False
 
         try:
             while True:
@@ -1287,9 +1308,11 @@ class LinuxX11CursorOverlay(_OverlayBase):
                         theme = ev[1]
                         if visible:
                             paint(cx, cy, r_prog=0.0, alpha=1.0)
-                    elif kind == "hide":
+                    elif kind in ("hide", "aside"):
                         ripple_dur = 0.0
                         do_hide()
+                        if kind == "aside":
+                            self._gone.set()
                     continue
                 now = time.monotonic()
                 if ripple_dur > 0.0:

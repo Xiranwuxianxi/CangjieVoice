@@ -294,3 +294,4 @@ The speech models and third-party dependencies are **not covered** by this licen
 | matcha-icefall-zh-en | Speech synthesis (default) | Not stated in the model package; check the [model page](https://modelscope.cn/models/dengcunqin/matcha_tts_zh_en_20251010) before commercial use |
 | matcha-icefall-zh-baker | Speech synthesis (fallback) | Training data is **for non-commercial use only** |
 | CAM++ zh-cn (3D-Speaker) | Telling voices apart; downloaded only once somebody enrols | [Apache 2.0](https://github.com/modelscope/3D-Speaker/blob/main/LICENSE) |
+| PP-OCRv6 tiny (PaddlePaddle) | Reading the text on the screen; downloaded on Linux only, 6.3 MB | [Apache 2.0](https://github.com/PaddlePaddle/PaddleOCR/blob/main/LICENSE) |
