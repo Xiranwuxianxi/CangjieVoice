@@ -268,3 +268,7 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 ### 64. 说的是眼前这个窗口，就只在这个窗口里办
 他说“把这张表填完”“玩当前网页这个游戏”，要的都在眼前。不切去别的窗口，不打开别的软件，也不点浏览器顶上那排标签页和窗口按钮。跑到别处了，先切回来再接着做。那个窗口或那一页没了，就停下来告诉他，不去别的软件里乱点。他说了要记到哪里、去网上查、要下载安装的，照常去。
 测试：`test_stay_here.StayHere.test_the_page_is_gone_so_it_stops` `test_stay_here.StayHere.test_it_comes_back_when_it_wandered_off` `test_stay_here.StayHere.test_it_does_not_leave_or_touch_the_tabs` `test_stay_here.StayHere.test_a_page_that_renames_itself_is_still_here` `test_stay_here.StayHere.test_jobs_across_windows_go_where_they_need_to`
+
+### 65. 他用他的鼠标，它用它的
+在一个窗口里做长活时，点击、拖动、滚动、打字直接交给那个窗口。他的光标不动，他正在用的窗口不换，剪贴板也不碰。他把别的窗口盖上来，它照样看得见、接着做；他动的正好是它那个窗口，它就停下来让。有的地方只认真鼠标，比如网页里拖文件，那就等他手停下来再借用一下，做完把他的窗口放回前面；他一直在用就不做，照实说。悬浮窗上写着正在做什么的那行字，至少停一会儿才换。
+测试：`test_stay_here.StayHere.test_he_works_elsewhere_and_it_carries_on` `test_own_mouse_mac.OwnMouseMac.test_he_keeps_his_mouse` `test_own_mouse_mac.OwnMouseMac.test_two_people_two_windows` `test_own_mouse_mac.OwnMouseMac.test_a_drag_the_page_ignored_borrows_his_mouse_politely` `test_floating_ui.FloatingUiHooksTest.test_words_hold_still_while_it_works`
