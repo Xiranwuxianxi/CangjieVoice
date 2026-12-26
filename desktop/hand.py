@@ -428,7 +428,7 @@ class Steer:
             end = began + SETTLE_S
             while not self.stopped and self.eye.clock() < end and not (out.missing >= 2 and out.blown):      # 到了：到了以后再看一眼，还在挪就跟着
                 since = self.eye.clock()
-                if not out.after(since, 0.15):
+                if not out.after(since, 0.4):      # 电脑正忙，一眼要看好久：等它看完，别当成没动
                     break
                 if out.missing and out.blown:
                     out.after(out.at + 1e-6, 0.15)

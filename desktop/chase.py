@@ -87,6 +87,8 @@ class Quarry:
         self.glimpse, self.clock, self.reel = glimpse, clock, None
         self.track: "deque[Tuple[float, float, float]]" = deque(maxlen=7)      # (什么时候, 中心 x, 中心 y)
         self.miss: "deque[float]" = deque(maxlen=4)      # 最近几回估的差多少
+        self.turns: "deque[float]" = deque(maxlen=2)      # 最近两回忽然拐弯、忽然跳走是什么时候
+        self.met = float("inf")      # 头一回看见它
         self.others: List[Tuple[float, float]] = []      # 跟它长得一样的（躲开时用）
         self.crowd, self.looks, self.cpu, self.found_at = crowd, 0, 0.0, clock()
         green = seen[..., 1]
@@ -125,6 +127,8 @@ class Quarry:
             self.others = [self._mid(*g[:2]) for g in got]
             if got and (self.crowd or len(got) == 1 or got[0][2] > got[1][2] + 0.08):
                 hit = got[0][:2]
+                if self.track:      # 跳到远处去了
+                    self.turns.append(at)
                 self.track.clear()
         elif self.crowd:
             self.others = [self._mid(*g[:2]) for g in places(gray.astype(np.float32), [(self.patch, 0.75, 14)])[0]]
@@ -218,10 +222,11 @@ class Quarry:
             self.miss.append(off)
             if off > max(6.0, 0.3 * self.size):      # 忽然拐弯、忽然停住：以前的走法不算数了
                 last = self.track[-1]
+                self.turns.append(at)
                 self.track.clear()
                 self.track.append(last)
         self.track.append((at, x, y))
-        self.found_at = at
+        self.met, self.found_at = min(self.met, at), at
 
     @property
     def pace(self) -> Tuple[float, float]:
@@ -247,19 +252,14 @@ class Quarry:
 
     @property
     def steady(self) -> bool:
-        """估得准不准：最近几眼都落在估的地方附近。"""
+        """估得准不准：最近几眼都落在估的地方附近；老是忽然跳走的，两跳之间站得再稳也不算。"""
+        if self.track and (self.track[-1][0] - (self.turns or [self.met])[-1] < 0.1 or len(self.turns) == 2 and self.track[-1][0] - self.turns[0] < 0.4):
+            return False
         return len(self.track) >= 4 and len(self.miss) >= 3 and max(list(self.miss)[-3:]) <= max(4.0, 0.2 * self.size)
 
     @property
     def lost(self) -> bool:
         return self.clock() - self.found_at > LOST_S
-
-    def jump(self, x: float, y: float) -> None:
-        """看丢了，模型重新指了一下大概在哪。"""
-        self.track.clear()
-        self.miss.clear()
-        self.track.append((self.clock(), x, y))
-        self.found_at = self.clock()
 
     def rest(self, since: float, used: float) -> None:
         """歇到下一眼。"""
