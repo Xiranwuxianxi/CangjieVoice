@@ -300,6 +300,29 @@ const inside = async () => at, expand = () => { expanded = true; opened.push(clo
         self.assertEqual(len(self.hover([[1800, True, ""], [900, True, "close()"], [600, False, ""], [1800, True, ""]])), 2)
         self.assertEqual(self.hover([[3000, True, "document.hidden = true"]]), [])
 
+    def test_the_folded_ring_never_stays_stretched(self):
+        """真实反馈：圆环下面多出一个白圆，鼠标移到两个中间也展开。收着的窗口被拉大了，旁边一大块看不见的地方也算在圆环上。"""
+        html = (ROOT / "app" / "ui" / "index.html").read_text("utf-8")
+        part = html[html.index("let saveTimer = 0;"):html.index("applyOpenClasses();\n$(\"composer\")")]
+        code = """
+let on, moving = false, expanded = false, innerWidth = 64, innerHeight = 64, histOpen = false; const did = [], BALL = 64, MIN_W = 390, H_SMALL = 220, H_HIST = 360;
+const window = { addEventListener: (_, f) => { on = f; } }, tauriWin = () => ({}), inTurn = (f) => f(), place = (open) => { did.push(open); innerWidth = 64; }, resize = () => did.push("resize"), saveSizes = () => did.push("save");
+""" + part + """
+const wait = (ms) => new Promise((r) => setTimeout(r, ms)), size = async (w, h, ms = 260) => { innerWidth = w; innerHeight = h; on(); await wait(ms); };
+(async () => { const out = []; const take = () => out.push(did.splice(0));
+  await size(200, 200, 50); await size(354, 374); take();          // 收着被拉大：停手后缩回去一次
+  await size(64, 64); take();                                       // 本来就这么大：不动
+  moving = true; await size(400, 220); take(); moving = false;       // 自己正在改大小：不管
+  innerWidth = 354; on(); expanded = true; await wait(260); take();  // 正要缩，他点开了：不缩
+  await size(500, 220, 300); take();                                // 展开着拉大小：照旧记住
+  console.log(JSON.stringify(out)); })();"""
+        out = subprocess.run(["node", "-"], input=code, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [[False], [], [], [], ["save", "resize"]])
+        mac = (ROOT / "app" / "src-tauri" / "src" / "mac.rs").read_text("utf-8")
+        for s in ("setContentMinSize", "setContentMaxSize", "inLiveResize"):      # Mac 上收着时根本拉不动；正拉着边时不收
+            self.assertIn(s, mac)
+
     def test_no_way_to_turn_hovering_off_by_accident(self):
         html = (ROOT / "app" / "ui" / "index.html").read_text("utf-8")
         ways = html[html.index("const OPEN_BY"):html.index("let openBy")]

@@ -122,8 +122,8 @@
 测试：`test_manners.Window.test_typed_words_survive_a_failure` `test_manners.Window.test_a_button_that_failed_says_so` `test_manners.Window.test_mode_changes_only_when_the_service_says_so`
 
 ### 28. 不挡路，不乱弹
-鼠标在圆环上满 1 秒就展开，不用点，手在动、它正在忙都一样；只是路过、正拖着它，不展开。刚按 × 收起来，鼠标挪开过再放上来才展开。可以固定成一直展开。
-测试：`test_manners.Window.test_opens_after_a_second_on_it_whatever_else_goes_on` `test_manners.Window.test_no_way_to_turn_hovering_off_by_accident`
+鼠标在圆环上满 1 秒就展开，不用点，手在动、它正在忙都一样；只是路过、正拖着它，不展开。刚按 × 收起来，鼠标挪开过再放上来才展开。可以固定成一直展开。收着的时候只有圆环那么大，拉不大，旁边空的地方不算。
+测试：`test_manners.Window.test_opens_after_a_second_on_it_whatever_else_goes_on` `test_manners.Window.test_no_way_to_turn_hovering_off_by_accident` `test_manners.Window.test_the_folded_ring_never_stays_stretched`
 
 ### 29. 第一次用，先做成一件
 不先摆一堆设置：一次只显示一步。要他去别处点的，点完引导自己回到最前面、接着下一步，不让他找窗口；该重开就自己重开。准备好了带着他说几句，真听到、真做成了才打勾。一打开就有窗口，不让人对着空桌面等。语音模型自己下好，不让他选、不让他点：一个地址不行自己换下一个，核对不上的文件绝不用；都不行了才说一句，接着试。新的没下好、没核对过，旧的照用。没麦克风、放错地方，也直说。卸载时先问，不说要删，设置就留着。来路不明的网站证书一律不认。
