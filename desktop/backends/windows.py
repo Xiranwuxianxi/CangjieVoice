@@ -31,7 +31,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .. import apps, codebox, sites, window_words
+from .. import apps, codebox, labels, sites, window_words
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from . import winapps
@@ -729,7 +729,7 @@ class WindowsBackend(DesktopBackend):
             return ElementTable()
         popup = self._class_name(root) == "#32770"
         found: List[UIElement] = []
-        state = {"label": ""}
+        texts, frames, state = [], [], {"label": ""}
 
         def visit(hwnd, _lparam):
             if not u.IsWindowVisible(hwnd):
@@ -742,6 +742,7 @@ class WindowsBackend(DesktopBackend):
                 return 1
             if cls == "static":
                 state["label"] = self._window_text(hwnd).strip().rstrip(":：")
+                texts.append((state["label"], bounds))
                 return 1
             style = u.GetWindowLongW(hwnd, GWL_STYLE)
             if cls == "edit" or cls.startswith("richedit"):
@@ -750,13 +751,20 @@ class WindowsBackend(DesktopBackend):
                                        enabled=bool(u.IsWindowEnabled(hwnd)), multiline=bool(style & ES_MULTILINE)))
                 state["label"] = ""
             elif cls in ("button", "combobox", "syslistview32", "systreeview32", "systabcontrol32"):
-                role = {"button": "button", "combobox": "combobox"}.get(cls, "list")
-                found.append(UIElement(len(found) + 1, role, self._window_text(hwnd), bounds, popup=popup,
-                                       enabled=bool(u.IsWindowEnabled(hwnd))))
+                kind = style & 0xF if cls == "button" else 0
+                role = {"combobox": "combobox", "button": "checkbox" if kind in (2, 3, 5, 6) else "radio" if kind in (4, 9) else "button"}.get(cls, "list")
+                name = self._window_text(hwnd)
+                if kind == 7:      # 分组框：只是画的一圈线，点它没用；上面的字是圈里那些选项问的事
+                    frames.append((name, bounds))
+                    return 1
+                if cls == "combobox":
+                    name, state["label"] = name or state["label"], ""
+                found.append(UIElement(len(found) + 1, role, name, bounds, popup=popup, enabled=bool(u.IsWindowEnabled(hwnd))))
             return 1
 
         u.EnumChildWindows(root, self.w.EnumProc(visit), 0)
         if found:
+            labels.named(found, texts, frames)
             self.last_elements_source = "win32"
             self._uia_pending = None
         else:
@@ -1138,6 +1146,14 @@ class WindowsBackend(DesktopBackend):
                     self._uia_pending = box
         except Exception:
             self._uia_pending = None
+
+    def box_text(self, el: UIElement) -> Optional[str]:
+        finder = self._uia
+        if el.sensitive or finder is None or finder.disabled or not hasattr(finder, "box_text"):
+            return None
+        root = self._target_foreground_hwnd()
+        roots = [self._root_at(*el.center)] if el.where else [root] + ([h for h, _ in self._over()["popups"][-2:]] if self._held_now() else [])
+        return finder.box_text([h for h in roots if h], el.bounds, el.role, self.screen_size())
 
     def _uia_elements(self, root, popup: bool) -> List[UIElement]:
         """Win32 子控件为空时用 UIA 补齐：优先用截屏时预取的结果，调用方最多再等 uia.timeout。任何失败返回 []。"""

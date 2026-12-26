@@ -29,7 +29,7 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .. import apps, window_words
+from .. import apps, labels, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_TABS, MAX_WINDOWS, Scene, TabInfo, WindowInfo, tab_title
 from .base import BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb, is_sensitive_field, which, stroke, thin  # noqa: F401  PNG 改为按需编码（ScreenFrame.ensure_png）
@@ -636,13 +636,32 @@ class MacOSBackend(DesktopBackend):
         if win is None:
             return app, "", []
         w, h = self.logical_size()
-        s, out = self._scale or 1.0, []
-        for k in n.walk(win, (w, h)):
-            x, y, bw, bh = k.box
-            out.append(UIElement(len(out) + 1, k.role, k.name, (round(x * s), round(y * s), round(bw * s), round(bh * s)),
+        s, out, texts, frames, boxes = self._scale or 1.0, [], [], [], {}
+        px = lambda b: tuple(round(v * s) for v in b)      # noqa: E731
+        for k in n.walk(win, (w, h), texts=texts, frames=frames):
+            out.append(UIElement(len(out) + 1, k.role, k.name, px(k.box),
                                  sensitive=k.secure or is_sensitive_field(k.role, k.name), popup=k.popup, enabled=k.enabled,
                                  multiline=k.multiline, value=k.value))
+            if k.el is not None:
+                boxes[k.role, out[-1].bounds] = k.el
+        self._boxes = boxes
+        labels.named(out, [(t, px(b)) for t, b in texts], [(t, px(b)) for t, b in frames])
         return app, n.window_title(win), out
+
+    _boxes: Dict[tuple, object] = {}      # 上一张元素表里能填能勾的：(角色, 位置) → 它本身
+
+    def box_text(self, el: UIElement) -> Optional[str]:
+        n = native()
+        if n is None or el.sensitive or not n.trusted():
+            return None
+        for again in (False, True):      # 网页重画过，原来那个就不在了：重看一遍，位置一样的才算
+            if again:
+                self._ax(0.0)
+            it = self._boxes.get((el.role, tuple(el.bounds)))
+            here, text = n.box_text(it, el.role) if it is not None else (False, None)
+            if here:
+                return text
+        return None
 
     def foreground(self) -> Tuple[str, str]:
         if native() is not None:

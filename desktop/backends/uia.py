@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
+from .. import labels
 from ..protocol import UIElement
 from .wincom import GUID, HRESULT_T, VARIANT, VP, VT_BOOL, check, failed, release, variant_bool, variant_i4, vcall
 
@@ -41,13 +42,14 @@ MAX_SENSITIVE = 20
 CONTROL_ROLES = {
     50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit",
     50005: "link", 50007: "listitem", 50011: "menuitem", 50019: "tab",
-    50013: "radio",
+    50013: "radio", 50016: "edit",   # Spinner：网页里填数字的框；窄窄的上下小箭头也叫这个，按宽窄分开
     50006: "button",   # Image：只保留有名称、面积合理的（图标按钮），无名装饰图丢弃
     50020: "label",    # Text：只把短名称的作为补充候选（不用 "text"：全局 INPUT_ROLES 里 text 代表输入框）
 }
 UIA_IMAGE_TYPE = 50006
 PICKED_TYPES = frozenset({50007, 50019, 50024, 50029})      # 列表项、标签、树上的一项、表格里的一项
-UIA_TEXT_TYPE = 50020
+UIA_TEXT_TYPE, UIA_SPIN_TYPE, UIA_GROUP_TYPE = 50020, 50016, 50026
+FIELD_TYPES = frozenset({50002, 50003, 50004, 50013, 50016})      # 能填、能勾的：留着它本身，写完直接问它里面是什么
 SUPPLEMENT_TYPES = frozenset({UIA_IMAGE_TYPE, UIA_TEXT_TYPE})
 INTERACTIVE_ROLES = frozenset({"button", "checkbox", "combobox", "edit", "link", "listitem", "menuitem", "tab",
                                "radio"})
@@ -62,6 +64,7 @@ UIA_IsEnabledPropertyId = 30010
 UIA_HelpTextPropertyId = 30013
 UIA_ClassNamePropertyId = 30012
 UIA_IsPasswordPropertyId = 30019
+UIA_ValueValuePropertyId, UIA_ToggleStatePropertyId = 30045, 30086
 UIA_SelectionItemIsSelectedPropertyId = 30079
 UIA_IsOffscreenPropertyId = 30022
 TreeScope_Descendants = 4
@@ -79,6 +82,7 @@ UIA_TogglePatternId = 10015
 IID_IUIAutomationInvokePattern = "FB377FBE-8EA6-46D5-9C73-6499642D3059"
 IID_IUIAutomationValuePattern = "A94CD8B1-0844-4CD6-9D2D-640537AB39E9"
 IID_IUIAutomationSelectionItemPattern = "A8EFA66A-0FDA-421A-9194-38021F3578EA"
+UIA_SelectionPatternId, IID_IUIAutomationSelectionPattern = 10001, "5ED5202E-B2AC-47A6-B638-4B0BF140D78E"
 IID_IUIAutomationTogglePattern = "94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70"
 
 # 浏览器自己的标签页（Chrome/Edge: Tab、EdgeTab，Tabbit: TabView，Firefox: tabbrowser-tab）；网页里的页签类名五花八门，不匹配
@@ -95,6 +99,7 @@ class UIARecord:
     password: bool = False
     offscreen: bool = False
     help_text: str = ""
+    label: str = ""                   # 软件自己连好的名字（LabeledBy），名字空着才问
 
 
 def _clean_name(text) -> str:
@@ -163,10 +168,11 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
     extra: List[Tuple[str, str, Tuple[int, int, int, int], bool]] = []
     sensitive: List[Tuple[str, str, Tuple[int, int, int, int], bool]] = []
     seen = set()
+    texts, frames = [], []
     for r in records:
         ctype = int(r.control_type)
         role = CONTROL_ROLES.get(ctype)
-        if role is None or r.offscreen:
+        if role is None and ctype != UIA_GROUP_TYPE or r.offscreen:
             continue
         left, top, right, bottom = (int(v) for v in r.rect)
         if screen is not None:
@@ -177,12 +183,16 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
         w, h = right - left, bottom - top
         if w <= 0 or h <= 0:
             continue
+        if ctype in (UIA_GROUP_TYPE, UIA_TEXT_TYPE) and r.name:      # 页面上的字、有名字的一圈（“性别”）：给没名字的框找名字用
+            (frames if role is None else texts).append((r.name, (left, top, w, h)))
+        if role is None or ctype == UIA_SPIN_TYPE and (w < 40 or w < 1.5 * h):
+            continue
         if screen is not None and role != "edit" and \
                 w > screen[0] * BIG_CONTAINER_W and h > screen[1] * BIG_CONTAINER_H:
             continue  # 整个网页 / 面板这样的超大容器：点它的中心等于点空地
         name = _clean_name(r.name)
         if not name:
-            name = _clean_name(getattr(r, "help_text", ""))
+            name = labels.clean(getattr(r, "label", "")) or _clean_name(getattr(r, "help_text", ""))
         name = name[:80]
         if ctype in SUPPLEMENT_TYPES:
             if not name or not r.enabled or min(w, h) < SUPPLEMENT_MIN_SIDE:
@@ -243,6 +253,7 @@ def records_to_elements(records: Iterable[UIARecord], limit: int = MAX_ELEMENTS,
         out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled))
     for role, name, bounds, enabled in sensitive:
         out.append(UIElement(len(out) + 1, role, name, bounds, sensitive=True, popup=popup, enabled=enabled))
+    labels.named(out, texts, frames)
     return out
 
 
@@ -353,7 +364,12 @@ class UIAClient:
               "CoCreateInstance(CUIAutomation)")
         self._keep: List[VP] = []
         self._tab_query: Optional[Tuple[VP, VP]] = None
+        self._boxes: dict = {}      # 窗口 → [(类型, 位置, 框本身)]：上次看它时能填能勾的
         self.condition = self._build_condition()
+        try:
+            self.wide = self._with_groups()
+        except OSError:      # 拼不出来就不看那一圈，别的照常
+            self.wide = self.condition
         self.cache = self._build_cache()
         try:
             self.subtree_cache: Optional[VP] = self._build_cache(subtree=True)
@@ -382,6 +398,22 @@ class UIAClient:
         self._keep.append(both)
         return both
 
+    def _with_groups(self) -> VP:
+        """看整个窗口时，连有名字的一圈（fieldset、分组框）也要；没名字的网页里成百上千，不要。"""
+        def join(slot: int, *two) -> VP:
+            out = VP()
+            check(vcall(self.uia, slot, HRESULT_T, [VP] * len(two) + [ctypes.POINTER(VP)], *two, ctypes.byref(out)), "CreateCondition")
+            self._keep.append(out)
+            return out
+        empty = VARIANT()
+        empty.vt, empty.u.ptr = 8, self.oleaut.SysAllocString("")
+        try:
+            blank = self._prop_condition(UIA_NamePropertyId, empty)
+        finally:
+            self.oleaut.SysFreeString(VP(empty.u.ptr))
+        group = join(25, self._prop_condition(UIA_ControlTypePropertyId, variant_i4(UIA_GROUP_TYPE)), join(31, blank))      # 25 且 31 非 28 或
+        return join(28, self.condition, join(25, group, self._prop_condition(UIA_IsOffscreenPropertyId, variant_bool(False))))
+
     def _build_cache(self, subtree: bool = False, live: bool = False) -> VP:
         req = VP()
         check(vcall(self.uia, 20, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(req)), "CreateCacheRequest")
@@ -393,22 +425,34 @@ class UIAClient:
         if subtree:
             # 整棵子树一次性缓存，TreeFilter 只保留目标控件：比 FindAll 少很多跨进程往返（实测快 30–50%）
             check(vcall(req, 7, HRESULT_T, [ctypes.c_int], TreeScope_Subtree), "put_TreeScope")
-            check(vcall(req, 9, HRESULT_T, [VP], self.condition), "put_TreeFilter")
-        if not live:      # live：找到以后还要去按它的
+            check(vcall(req, 9, HRESULT_T, [VP], self.wide), "put_TreeFilter")
+        if not (live or subtree and self.LIVE):      # live：找到以后还要去按它的
             check(vcall(req, 11, HRESULT_T, [ctypes.c_int], AutomationElementMode_None), "put_AutomationElementMode")
         return req
 
-    def _record(self, el) -> UIARecord:
+    def _record(self, el, live: bool = False) -> UIARecord:
         r = _RECT()
         vcall(el, 75, HRESULT_T, [ctypes.POINTER(_RECT)], ctypes.byref(r))
         name = self._cached_name(el)
         # CachedHelpText（vtable 63）：只在 Name 为空时才多读一次，网页输入框的 placeholder 常在这里
         help_text = "" if name.strip() else self._cached_bstr(el, 63)
-        return UIARecord(self._cached_int(el, 53), name, (r.left, r.top, r.right, r.bottom),
-                         enabled=bool(self._cached_int(el, 60)), password=bool(self._cached_int(el, 67)),
-                         offscreen=bool(self._cached_int(el, 70)), help_text=help_text)
+        kind = self._cached_int(el, 53)      # 看不看得见不用问：要的时候就只要看得见的（_build_condition）；是不是密码框只有能填的才问
+        return UIARecord(kind, name, (r.left, r.top, r.right, r.bottom), label="" if name.strip() or kind not in FIELD_TYPES or not live else self._labeled(el),
+                         enabled=bool(self._cached_int(el, 60)), password=kind in FIELD_TYPES and bool(self._cached_int(el, 67)), help_text=help_text)
 
-    def _walk_cached(self, el, out: List[UIARecord], max_scan: int, depth: int = 0) -> None:
+    LIVE = True      # 看窗口时留着控件本身，不只留抄下来的属性
+
+    def _labeled(self, el) -> str:
+        """软件自己连好的标题。只有没名字的才问，一个框问一次。"""
+        by = VP()
+        if failed(vcall(el, 44, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(by))) or not by.value:
+            return ""
+        try:
+            return self._current_name(by)
+        finally:
+            release(by)
+
+    def _walk_cached(self, el, out: List[UIARecord], max_scan: int, depth: int = 0, boxes: Optional[list] = None) -> None:
         if depth > 64 or len(out) >= max_scan:
             return
         arr = VP()
@@ -423,11 +467,16 @@ class UIAClient:
                 ch = VP()
                 if failed(vcall(arr, 4, HRESULT_T, [ctypes.c_int, ctypes.POINTER(VP)], i, ctypes.byref(ch))):
                     continue
+                kept = False
                 try:
-                    out.append(self._record(ch))
-                    self._walk_cached(ch, out, max_scan, depth + 1)
+                    out.append(self._record(ch, boxes is not None))
+                    if boxes is not None and out[-1].control_type in FIELD_TYPES:
+                        boxes.append((out[-1].control_type, out[-1].rect, ch))
+                        kept = True
+                    self._walk_cached(ch, out, max_scan, depth + 1, boxes)
                 finally:
-                    release(ch)
+                    if not kept:
+                        release(ch)
         finally:
             release(arr)
 
@@ -457,7 +506,9 @@ class UIAClient:
                            ctypes.byref(root))
                 if not failed(hr) and root.value:
                     out: List[UIARecord] = []
-                    self._walk_cached(root, out, max_scan)
+                    boxes: list = []
+                    self._walk_cached(root, out, max_scan, boxes=boxes if self.LIVE else None)
+                    self._keep_boxes(hwnd, boxes)
                     return out
             finally:
                 release(root)
@@ -486,6 +537,61 @@ class UIAClient:
             release(arr)
             release(root)
         return out
+
+    def _keep_boxes(self, hwnd: int, boxes: list) -> None:
+        old = self._boxes.pop(hwnd, [])
+        while len(self._boxes) > 5:
+            old = old + self._boxes.pop(next(iter(self._boxes)))
+        for _, _, el in old:
+            release(el)
+        self._boxes[hwnd] = boxes
+
+    def _prop(self, el, prop: int):
+        """现在的一个属性（字、数、是不是）；控件不在了抛 OSError。"""
+        var = VARIANT()
+        check(vcall(el, 10, HRESULT_T, [ctypes.c_int, ctypes.POINTER(VARIANT)], prop, ctypes.byref(var)), "GetCurrentPropertyValue")
+        if var.vt == 8:
+            try:
+                return ctypes.wstring_at(var.u.ptr) if var.u.ptr else ""
+            finally:
+                self.oleaut.SysFreeString(VP(var.u.ptr))
+        return bool(var.u.boolVal) if var.vt == VT_BOOL else var.u.lVal if var.vt == 3 else None
+
+    def _picked(self, el) -> str:
+        """下拉框里选着的那一项：有的软件（WPF）不把它当内容报。"""
+        pat, arr, one = self._get_pattern(el, UIA_SelectionPatternId, IID_IUIAutomationSelectionPattern), VP(), VP()
+        if not pat.value:
+            return ""
+        try:
+            if failed(vcall(pat, 3, HRESULT_T, [ctypes.POINTER(VP)], ctypes.byref(arr))) or not arr.value or \
+                    failed(vcall(arr, 4, HRESULT_T, [ctypes.c_int, ctypes.POINTER(VP)], 0, ctypes.byref(one))) or not one.value:
+                return ""
+            return self._current_name(one)
+        finally:
+            for p in (one, arr, pat):
+                release(p)
+
+    def box_text(self, hwnds: Sequence[int], bounds: Tuple[int, int, int, int], role: str, screen: Optional[Tuple[int, int]] = None) -> Optional[str]:
+        """这几个窗口里、正好在这个位置的框，现在是什么。看窗口时留着它本身，直接问；它不在了（网页重画过）就重看一遍窗口。"""
+        x, y, w, h = bounds
+        want, (sw, sh) = (x, y, x + w, y + h), screen or (1 << 30, 1 << 30)
+        for again in (False, True):
+            for hwnd in hwnds:
+                if again:
+                    self.fetch(hwnd)
+                for kind, r, el in self._boxes.get(hwnd, ()):
+                    if CONTROL_ROLES[kind] != role or max(abs(a - b) for a, b in zip((max(0, r[0]), max(0, r[1]), min(sw, r[2]), min(sh, r[3])), want)) > 2:
+                        continue
+                    try:
+                        if self._prop(el, UIA_IsPasswordPropertyId):
+                            return None
+                        if role in labels.TICKS:
+                            on = self._prop(el, UIA_SelectionItemIsSelectedPropertyId if role == "radio" else UIA_ToggleStatePropertyId)
+                            return {0: "0", 1: "1"}.get(on)
+                        return self._prop(el, UIA_ValueValuePropertyId) or (self._picked(el) if role == "combobox" else "")
+                    except OSError:
+                        continue
+        return None
 
     def _element_from_point(self, x: int, y: int) -> VP:
         el = VP()
@@ -961,6 +1067,9 @@ class UIAFinder:
 
     def occluded_ids(self, items, timeout: float = 0.2) -> Optional[List[int]]:
         return self._run_pattern("occluded_ids", ([(int(i), tuple(int(v) for v in b)) for i, b in items],), timeout=timeout)
+
+    def box_text(self, hwnds, bounds, role: str, screen=None, timeout: float = 0.6) -> Optional[str]:
+        return self._run_pattern("box_text", ([int(h) for h in hwnds], tuple(int(v) for v in bounds), role, screen), timeout=timeout)
 
     def set_value_at(self, x: int, y: int, text: str, timeout: float = 0.4) -> Optional[str]:
         return self._run_pattern("set_value_at", (int(x), int(y), str(text)), timeout=timeout)

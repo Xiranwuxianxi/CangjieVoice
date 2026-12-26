@@ -653,7 +653,8 @@ class DesktopBackend(abc.ABC):
         return None
 
     def box_text(self, el: "UIElement") -> Optional[str]:
-        """这个输入框（下拉、勾选也行）里现在是什么：写完读回来核对用，要快。勾着的回 "1"，没勾的回 "0"；问不出来、是密码框回 None。"""
+        """这个输入框（下拉、勾选也行）里现在是什么：写完读回来核对用，要快。勾着的回 "1"，没勾的回 "0"；问不出来、是密码框回 None。
+        el 要是最近一次 elements() 里的：框按它的位置找，页面滚过、挪过就得重新要一张表。"""
         return None
 
     def focus_kind(self) -> str:

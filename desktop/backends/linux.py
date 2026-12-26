@@ -19,11 +19,13 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import ctypes
 import ctypes.util
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -34,7 +36,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from .. import apps, sites, window_words
+from .. import apps, labels, sites, window_words
 from ..protocol import ActionCommand, ElementTable, Platform, ScreenFrame, UIElement
 from ..scene import MAX_WINDOWS, Scene, WindowInfo
 from .base import (stroke, thin, BackendUnavailable, DesktopBackend, DoubleTapDetector, EscWatch, decode_image, encode_png_rgb,  # noqa: F401
@@ -85,8 +87,14 @@ POPUP_ROLES = frozenset({"dialog", "alert", "file chooser", "color chooser", "fo
 ATSPI_MAX_SCAN = 800
 ATSPI_MAX_ELEMENTS = 60
 
-# 在系统 python3 里运行（只读）：找到 ACTIVE 状态的顶层窗口，遍历可见控件
-ATSPI_SCRIPT = r'''
+# 页面上的字；有名字的一圈（“性别”那几个圆圈的外框）
+ATSPI_TEXT_ROLES = frozenset({"static", "label", "caption", "text leaf"})
+ATSPI_FRAME_ROLES = frozenset({"grouping", "panel", "radio group", "form section"})
+# 能填、能勾的，按它们自己的叫法
+ATSPI_FIELDS = "|".join(k for k, (role, _, _) in ATSPI_ROLES.items() if role in labels.FIELDS)
+
+# 在系统 python3 里运行（只读）：找到 ACTIVE 状态的顶层窗口
+_ATSPI_FIND = r'''
 import importlib, sys
 try:
     gi = importlib.import_module("gi")  # 系统 python3 的 PyGObject；本包自身不导入任何第三方模块
@@ -95,30 +103,76 @@ try:
 except Exception as e:
     print("ERR\t" + type(e).__name__)
     sys.exit(0)
-LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 800
-PID, TITLE = (int(sys.argv[2]), sys.argv[3]) if len(sys.argv) > 3 else (0, "")
 S = Atspi.StateType
-desk = Atspi.get_desktop(0)
-app = win = None
-best = 0
-for i in range(desk.get_child_count()):
-    a = desk.get_child_at_index(i)
-    if a is None:
-        continue
-    for j in range(a.get_child_count()):
-        w = a.get_child_at_index(j)
-        if PID or TITLE:  # 点名要这一个：进程、标题都对得上的最好，只对上一样的也行
-            fit = 0 if w is None else 2 * bool(TITLE and w.get_name() == TITLE) + (a.get_process_id() == PID)
-            if fit > best:
-                app, win, best = a, w, fit
+def find(PID, TITLE):
+    desk = Atspi.get_desktop(0)
+    app = win = None
+    best = 0
+    for i in range(desk.get_child_count()):
+        a = desk.get_child_at_index(i)
+        if a is None:
             continue
-        if w is not None and w.get_state_set().contains(S.ACTIVE):
-            app, win = a, w
+        for j in range(a.get_child_count()):
+            w = a.get_child_at_index(j)
+            if PID or TITLE:  # 点名要这一个：进程、标题都对得上的最好，只对上一样的也行
+                fit = 0 if w is None else 2 * bool(TITLE and w.get_name() == TITLE) + (a.get_process_id() == PID)
+                if fit > best:
+                    app, win, best = a, w, fit
+                continue
+            if w is not None and w.get_state_set().contains(S.ACTIVE):
+                app, win = a, w
+                break
+        if win is not None and not best:
             break
-    if win is not None and not best:
-        break
+    return app, win
+def picked(node):  # 下拉框里选着的那一项
+    try:
+        one = Atspi.Selection.get_selected_child(node, 0)
+        if one is not None and one.get_name():
+            return one.get_name()
+    except Exception:
+        pass
+    try:  # 谷歌浏览器收起来的下拉不说选了哪项，只在下拉框自己身上写着“第几个、共几个”
+        at = node.get_attributes() or {}
+        nth, all_ = (int(at["posinset"]), int(at["setsize"])) if at.get("tag") == "select" else (0, 0)
+    except Exception:
+        nth = all_ = 0
+    stack, seen, items = [node], 0, []
+    while stack and seen < 400:
+        n = stack.pop()
+        seen += 1
+        if n is not node and n.get_state_set().contains(S.SELECTED) and n.get_name():
+            return n.get_name()
+        if n.get_role_name() in ("menu item", "list item"):
+            items.append(n)
+            continue
+        stack.extend(c for c in (n.get_child_at_index(k) for k in range(min(n.get_child_count(), 300) - 1, -1, -1)) if c is not None)
+    return items[nth - 1].get_name() if 0 < nth <= len(items) == all_ else ""
+'''
+
+# 遍历可见控件
+ATSPI_SCRIPT = _ATSPI_FIND + r'''
+FIELDS = set("''' + ATSPI_FIELDS + r'''".split("|"))
+def label(node):  # 没名字的才问：软件自己连好的标题，再是框里的灰字、说明。浏览器早把这些算进名字里了，不白问
+    if WEB:
+        return ""
+    try:
+        for r in node.get_relation_set() or []:
+            if r.get_relation_type() == Atspi.RelationType.LABELLED_BY:
+                got = " ".join(filter(None, (r.get_target(i).get_name() for i in range(r.get_n_targets()))))
+                if got:
+                    return got
+        return (node.get_attributes() or {}).get("placeholder-text") or node.get_description() or ""
+    except Exception:
+        return ""
+LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 800
+app, win = find(*((int(sys.argv[2]), sys.argv[3]) if len(sys.argv) > 3 else (0, "")))
 if win is None:
     sys.exit(0)
+try:
+    WEB = app.get_toolkit_name() in ("Chromium", "Gecko")
+except Exception:
+    WEB = False
 clean = lambda s: (s or "").replace("\t", " ").replace("\n", " ")
 print("APP\t" + clean(app.get_name()))
 print("WIN\t" + clean(win.get_name()) + "\t" + clean(win.get_role_name()))
@@ -143,18 +197,92 @@ while stack and seen < LIMIT:
         e = node.get_extents(Atspi.CoordType.SCREEN)
         en = st.contains(S.ENABLED) or st.contains(S.SENSITIVE)
         ml = st.contains(S.MULTI_LINE)
-        print("EL\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s" % (clean(node.get_role_name()), clean(node.get_name()),
-              e.x, e.y, e.width, e.height, "true" if en else "false", "true" if ml else "false"))
+        role, name = clean(node.get_role_name()), clean(node.get_name())
+        print("EL\t%s\t%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s" % (role, name,
+              e.x, e.y, e.width, e.height, "true" if en else "false", "true" if ml else "false",
+              clean(label(node)) if role in FIELDS and not name.strip() else "",
+              clean(picked(node)) if role == "combo box" and name.strip() and not WEB else ""))
     except Exception:
         continue
+'''
+
+# 一直开着等人问“这个位置的框里是什么”：现起一个 python 要一两百毫秒，写完一格核对一格等不起。没人问就自己退出
+ATSPI_READER = _ATSPI_FIND + r'''
+import json, select
+FIELDS = set("''' + ATSPI_FIELDS + r'''".split("|"))
+def fits(node, box, slack=2):
+    e = node.get_extents(Atspi.CoordType.SCREEN)
+    return max(abs(a - b) for a, b in zip((e.x, e.y, e.width, e.height), box)) <= slack
+def holds(node, x, y):
+    e = node.get_extents(Atspi.CoordType.SCREEN)
+    return e.width <= 0 or e.height <= 0 or e.x <= x < e.x + e.width and e.y <= y < e.y + e.height
+def at(win, box):
+    x, y = box[0] + box[2] // 2, box[1] + box[3] // 2
+    node = win
+    for _ in range(40):  # 先直接问这个点上是谁
+        try:
+            node = Atspi.Component.get_accessible_at_point(node, x, y, Atspi.CoordType.SCREEN)
+        except Exception:
+            node = None
+        up = node
+        for _ in range(4):
+            if up is None:
+                break
+            if up.get_role_name() in FIELDS and fits(up, box):
+                return up
+            up = up.get_parent()
+        if node is None or node.get_child_count() == 0:
+            break
+    stack, seen = [win], 0
+    while stack and seen < 800:  # 问不出来的，只往罩着这个点的那几层里找
+        node = stack.pop()
+        seen += 1
+        try:
+            if node is not win and not holds(node, x, y):
+                continue
+            if node.get_role_name() in FIELDS and fits(node, box):
+                return node
+            stack.extend(c for c in (node.get_child_at_index(k) for k in range(min(node.get_child_count(), 300))) if c is not None)
+        except Exception:
+            continue
+def text(node):
+    return Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node)).replace(chr(0xFFFC), "")
+def value(node):
+    role, st = node.get_role_name(), node.get_state_set()
+    if role == "password text":
+        return None
+    if role in ("check box", "radio button"):
+        return None if st.contains(S.INDETERMINATE) else "1" if st.contains(S.CHECKED) else "0"
+    if role == "combo box":
+        for get in (lambda: picked(node), lambda: text(node), node.get_name):
+            try:
+                got = get()
+            except Exception:
+                continue
+            if got:
+                return got
+        return None
+    return text(node)
+while select.select([sys.stdin], [], [], 180)[0]:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    try:
+        pid, title, box = json.loads(line)
+        win = find(pid, title)[1]
+        node = win and at(win, box)
+        got = value(node) if node else None
+    except Exception:
+        got = None
+    print(json.dumps(got), flush=True)
 '''
 
 
 def parse_atspi_lines(text: str, scale: float = 1.0, limit: int = ATSPI_MAX_ELEMENTS) -> Tuple[str, str, List[UIElement]]:
     """解析 ATSPI_SCRIPT 输出 → (应用名, 窗口标题, 元素列表)。与 macOS parse_ax_lines 同格式、同契约：
     角色统一到 COMMON_ROLES，密码框 / 验证码框标 sensitive，零尺寸与未知角色丢弃，弹窗内元素标 popup。纯函数。"""
-    app, title, popup, normal, secret = "", "", False, [], []
-    seen = set()
+    app, title, popup, normal, secret, texts, frames = "", "", False, [], [], [], []
+    seen, chosen = set(), set()
     for line in (text or "").splitlines():
         parts = line.split("\t")
         if parts[0] == "APP" and len(parts) >= 2:
@@ -163,10 +291,11 @@ def parse_atspi_lines(text: str, scale: float = 1.0, limit: int = ATSPI_MAX_ELEM
             title = parts[1].strip()
             popup = (parts[2].strip().lower() if len(parts) > 2 else "") in POPUP_ROLES
         elif parts[0] == "EL" and len(parts) >= 7:
-            info = ATSPI_ROLES.get(parts[1].strip().lower())
-            if info is None:
+            native = parts[1].strip().lower()
+            info = ATSPI_ROLES.get(native)
+            aside = texts if native in ATSPI_TEXT_ROLES else frames if native in ATSPI_FRAME_ROLES else None
+            if info is None and (aside is None or not parts[2].strip()):
                 continue
-            role, sensitive, multiline = info
             try:
                 x, y, w, h = (float(v) for v in parts[3:7])
             except ValueError:
@@ -175,18 +304,26 @@ def parse_atspi_lines(text: str, scale: float = 1.0, limit: int = ATSPI_MAX_ELEM
                 continue
             name = parts[2].strip()
             bounds = (int(round(x * scale)), int(round(y * scale)), int(round(w * scale)), int(round(h * scale)))
+            if info is None:
+                aside.append((name, bounds))
+                continue
+            role, sensitive, multiline = info
+            name = name or labels.clean(parts[9] if len(parts) > 9 else "")
             if (role, bounds) in seen:
                 continue
             seen.add((role, bounds))
             enabled = parts[7].strip().lower() != "false" if len(parts) > 7 else True
             multiline = multiline or (len(parts) > 8 and parts[8].strip().lower() == "true")
+            if role == "combobox" and name and len(parts) > 10 and parts[10].strip() == name:
+                chosen.add(bounds)      # 名字就是现在选着的那一项（GTK 这样报）：等于没名字
             item = (role, name, bounds, enabled, multiline)
             (secret if sensitive or is_sensitive_field(role, name) else normal).append(item)
     out: List[UIElement] = []
     for role, name, bounds, enabled, ml in normal[:limit]:
-        out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled, multiline=ml))
+        out.append(UIElement(len(out) + 1, role, name, bounds, popup=popup, enabled=enabled, multiline=ml, value=name if bounds in chosen else ""))
     for role, name, bounds, enabled, ml in secret:
         out.append(UIElement(len(out) + 1, role, name, bounds, sensitive=True, popup=popup, enabled=enabled, multiline=ml))
+    labels.named(out, texts, frames)
     return app, title, out
 
 
@@ -1004,7 +1141,46 @@ class LinuxBackend(DesktopBackend):
         if out.startswith("ERR\t"):
             self._atspi_error = "系统 python3 没有 gi.repository.Atspi（" + out[4:].strip() + "）"
             return ElementTable()
-        return ElementTable(parse_atspi_lines(out)[2])
+        table = ElementTable(parse_atspi_lines(out)[2])
+        if any(e.role in labels.FIELDS for e in table):
+            with contextlib.suppress(OSError):      # 有框就多半要写、要核对：先把问话的那个开着
+                self._reader()
+        return table
+
+    _ask: Optional[subprocess.Popen] = None
+    _ask_lock = threading.Lock()
+
+    def _reader(self) -> Optional[subprocess.Popen]:
+        if not sys.platform.startswith("linux"):
+            return None
+        if self._ask is None or self._ask.poll() is not None:
+            self._ask = subprocess.Popen([which("python3") or "/usr/bin/python3", "-c", ATSPI_READER], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        return self._ask
+
+    def box_text(self, el: UIElement) -> Optional[str]:
+        if el.sensitive or not self.atspi_enabled():
+            return None
+        title, pid = self._title_pid() if self._held or self._lit else ("", 0)
+        with self._ask_lock:
+            try:
+                p = self._reader()
+                if p is None:
+                    return None
+                p.stdin.write((json.dumps([pid, title, list(el.bounds)]) + "\n").encode())
+                p.stdin.flush()
+                if select.select([p.stdout], [], [], 1.5)[0]:
+                    return json.loads(p.stdout.readline())
+            except (OSError, ValueError):
+                pass
+            self._hush_reader()      # 卡住了、断了：下回换个新的，免得答非所问
+        return None
+
+    def _hush_reader(self) -> None:
+        p, self._ask = self._ask, None
+        if p is not None:
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                p.kill()
+                p.communicate(timeout=1)
 
     # -- 前台窗口
     @staticmethod
@@ -1173,6 +1349,7 @@ class LinuxBackend(DesktopBackend):
 
     def close(self):
         self._watch.off()
+        self._hush_reader()
         if self._hand is not None:
             self.hold(0)
             self._dim(self._hand)
