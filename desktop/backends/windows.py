@@ -372,7 +372,6 @@ def win32() -> _Win32:
 class WindowsBackend(DesktopBackend):
     accessibility = "uia"
     name = "windows"
-    lead_s = 0.06      # 从看到到手落下去要多久（量过：画面刷出来、消息送到都比另外两个系统慢一点）
     platform = Platform.WINDOWS
 
     def __init__(self, esc_window: float = 0.6, cursor_glide_ms: Optional[float] = None, uia: Optional[bool] = None,

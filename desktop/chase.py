@@ -114,7 +114,8 @@ class Quarry:
             raise ValueError("那儿是空的")
         same = [] if crowd else places(fine.astype(np.float32), [(self.patch, TWIN, 14)])[0]
         if len(same) > 1:      # 有一样的：得从模型看的那一刻起一帧一帧跟过来
-            if reel is None or reel.wide != self.wide or not reel.covers(at):
+            near = sum(hypot(x - l, y - t) < max(self.w, self.h) for x, y, _ in same)      # 那一刻正好两个挨着、叠着：指的是哪个本来就说不清
+            if reel is None or reel.wide != self.wide or not reel.covers(at) or near > 1:
                 raise Twins(self.wide)
             self.reel, self.done = reel, at
             self.flock = _Crowd([(x + self.w / 2, y + self.h / 2, 1.0) for x, y, _ in same], ((l + R) / 2, (t + b) / 2), (self.w, self.h), at)
@@ -200,17 +201,16 @@ class Quarry:
 
     def _catch_up(self) -> bool:
         """把留着的画面一张张补看完，几个一样的一起算：谁走到哪儿都说得通才算数（follow._Crowd）。"""
-        cpu, ok = time.thread_time(), False
+        cpu = time.thread_time()
         for at, gray, _ in self.reel.after(self.done):
             found = self._each(gray, at)
             self.flock.step(found, at)
             self.done = at
             x, y, *_, miss, _, _ = self.flock.home
-            ok = miss == 0 and self._sure()
-            if ok:
+            if miss == 0 and self._sure():
                 self._note(at, x * self.k, y * self.k)
         self.cpu += time.thread_time() - cpu
-        return ok or bool(self.track) and self.clock() - self.track[-1][0] < 0.06
+        return bool(self.track) and self.clock() - self.track[-1][0] < 0.09
 
     def _each(self, gray: np.ndarray, at: float) -> List[Tuple[float, float, float]]:
         """每一个都只在它该在的附近找；有一个没找着，才满屏找一遍。"""
@@ -232,10 +232,12 @@ class Quarry:
         return out
 
     def _sure(self) -> bool:
-        """“它其实是旁边那个”说得通不：也说得通就先不动手。"""
+        """“它其实是旁边那个”说得通不：也说得通，或者这会儿正有一个挨着它，就先不动手。"""
         x, y = self.flock.home[:2]
+        if any(hypot(o[0] - x, o[1] - y) < 1.1 * max(self.w, self.h) for o in self.flock.ways[0][1][1:]):
+            return False
         other = [c for c, things in self.flock.ways if hypot(things[0][0] - x, things[0][1] - y) > 0.5 * self.w]
-        return not other or min(other) > 1.5
+        return not other or min(other) > 2.5
 
     def _note(self, at: float, x: float, y: float) -> None:
         if len(self.track) >= 2:
@@ -246,7 +248,7 @@ class Quarry:
             px, py = self.predict(at)
             off = hypot(px - x, py - y)
             self.miss.append(off)
-            if off > max(6.0, 0.3 * self.size):      # 忽然拐弯、忽然停住：以前的走法不算数了
+            if off > max(6.0, 0.3 * self.size, 0.05 * hypot(*self.pace)):      # 忽然拐弯、忽然停住：以前的走法不算数了
                 last = self.track[-1]
                 self.turns.append(at)
                 self.track.clear()
@@ -286,7 +288,7 @@ class Quarry:
         """估得准不准：最近几眼都落在估的地方附近；老是忽然跳走的，两跳之间站得再稳也不算。"""
         if self.track and (self.track[-1][0] - (self.turns or [self.met])[-1] < 0.1 or len(self.turns) == 2 and self.track[-1][0] - self.turns[0] < 0.4):
             return False
-        return len(self.track) >= 4 and len(self.miss) >= 3 and max(list(self.miss)[-3:]) <= max(4.0, 0.2 * self.size, min(0.3 * self.size, 0.03 * hypot(*self.pace)))
+        return len(self.track) >= 4 and len(self.miss) >= 3 and max(list(self.miss)[-3:]) <= max(4.0, 0.2 * self.size, min(0.3 * self.size, 0.045 * hypot(*self.pace)))
 
     @property
     def lost(self) -> bool:
@@ -341,7 +343,7 @@ def strike(q: Quarry, press: Callable[[float, float], object], stop: Callable[[]
         if t > until:
             return "late"
         seen = q.see()
-        if seen and q.steady:
+        if seen and q.steady and q.clock() - q.track[-1][0] < 0.12:      # 电脑卡了一下、看完已经过了好一会儿的，不照旧的估
             press(*q.short(q.clock() + lead))
             return ""
         if q.lost:
