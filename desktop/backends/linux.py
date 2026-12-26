@@ -104,7 +104,7 @@ except Exception as e:
     print("ERR\t" + type(e).__name__)
     sys.exit(0)
 S = Atspi.StateType
-def find(PID, TITLE):
+def find(PID, TITLE, FRONT=False):
     desk = Atspi.get_desktop(0)
     app = win = None
     best = 0
@@ -116,8 +116,12 @@ def find(PID, TITLE):
             w = a.get_child_at_index(j)
             if PID or TITLE:  # 点名要这一个：进程、标题都对得上的最好，只对上一样的也行
                 fit = 0 if w is None else 2 * bool(TITLE and w.get_name() == TITLE) + (a.get_process_id() == PID)
+                if FRONT and w is not None:  # 只是说最前面大概是它：一样像的挑自称在最前面的，都对不上就还照自称的
+                    fit = 2 * fit + w.get_state_set().contains(S.ACTIVE)
                 if fit > best:
                     app, win, best = a, w, fit
+                if FRONT and best == 7:
+                    return app, win
                 continue
             if w is not None and w.get_state_set().contains(S.ACTIVE):
                 app, win = a, w
@@ -173,7 +177,7 @@ def hint(node):  # 框里的灰字
     except Exception:
         return ""
 LIMIT = int(sys.argv[1]) if len(sys.argv) > 1 else 800
-app, win = find(*((int(sys.argv[2]), sys.argv[3]) if len(sys.argv) > 3 else (0, "")))
+app, win = find(*((int(sys.argv[2]), sys.argv[3], len(sys.argv) > 4) if len(sys.argv) > 3 else (0, "")))
 if win is None:
     sys.exit(0)
 try:
@@ -276,8 +280,8 @@ while select.select([sys.stdin], [], [], 180)[0]:
     if not line:
         break
     try:
-        pid, title, box = json.loads(line)
-        win = find(pid, title)[1]
+        pid, title, box, front = json.loads(line)
+        win = find(pid, title, front)[1]
         node = win and at(win, box)
         got = value(node) if node else None
     except Exception:
@@ -1244,10 +1248,13 @@ class LinuxBackend(DesktopBackend):
         if not self.atspi_enabled():
             return ElementTable()
         py = which("python3") or "/usr/bin/python3"
-        which_one = []
+        which_one, self._front = [], ("", 0)
         if self._held or self._lit:      # 寄过焦点的窗口也说自己在最前面，得点名
             title, pid = self._title_pid()
             which_one = [str(pid), title]
+        elif self.session == "x11":      # Xfce 的窗口管理器自己有个藏在屏幕外的小窗口，一直说自己在最前面，还排头一个：得告诉它最前面的是谁
+            title, pid = self._front = self._front_now()
+            which_one = [str(pid), title, "front"]
         try:
             r = subprocess.run([py, "-c", ATSPI_SCRIPT, str(ATSPI_MAX_SCAN), *which_one], capture_output=True,
                                timeout=min(self.tool_timeout, 3.0))
@@ -1264,6 +1271,20 @@ class LinuxBackend(DesktopBackend):
                 self._reader()
         return table
 
+    _front: Tuple[str, int] = ("", 0)      # 上回看控件时最前面的窗口：核对框里的字还找它
+
+    @staticmethod
+    def _front_now() -> Tuple[str, int]:
+        """最前面那个窗口的标题、进程号，只起一个 xdotool 问完（每看一眼控件都要问）。"""
+        if which("xdotool") is None:
+            return "", 0
+        try:      # 有的窗口不写进程号，后一问会报错：标题照样能用
+            out = subprocess.run(["xdotool", "getactivewindow", "getwindowname", "getwindowpid"], capture_output=True, timeout=1.0).stdout.decode("utf-8", "replace").strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return "", 0
+        title, _, pid = out.rpartition("\n")
+        return (title.strip(), int(pid)) if title and pid.isascii() and pid.isdigit() else (out, 0)
+
     _ask: Optional[subprocess.Popen] = None
     _ask_lock = threading.Lock()
 
@@ -1277,13 +1298,14 @@ class LinuxBackend(DesktopBackend):
     def box_text(self, el: UIElement) -> Optional[str]:
         if el.sensitive or not self.atspi_enabled():
             return None
-        title, pid = self._title_pid() if self._held or self._lit else ("", 0)
+        named = bool(self._held or self._lit)
+        title, pid = self._title_pid() if named else self._front
         with self._ask_lock:
             try:
                 p = self._reader()
                 if p is None:
                     return None
-                p.stdin.write((json.dumps([pid, title, list(el.bounds)]) + "\n").encode())
+                p.stdin.write((json.dumps([pid, title, list(el.bounds), not named]) + "\n").encode())
                 p.stdin.flush()
                 if select.select([p.stdout], [], [], 1.5)[0]:
                     return json.loads(p.stdout.readline())

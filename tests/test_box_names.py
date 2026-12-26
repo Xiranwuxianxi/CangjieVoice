@@ -499,14 +499,14 @@ class Node:
     get_child_count = lambda s: len(s.kids)
     get_child_at_index = lambda s, i: s.kids[i]
     get_parent = lambda s: s.up
-    get_process_id = lambda s: 42
+    get_process_id = lambda s: s.d.get("pid", 42)
     get_toolkit_name = lambda s: "gtk"
     get_description = lambda s: ""
     get_attributes = lambda s: {"placeholder-text": s.d.get("hint", ""), **s.d.get("attrs", {})}
     get_extents = lambda s, _: NS(**dict(zip(("x", "y", "width", "height"), s.d.get("box", (0, 0, 0, 0)))))
     get_relation_set = lambda s: [NS(get_relation_type=lambda: 1, get_n_targets=lambda: 1, get_target=lambda i: NS(get_name=lambda: s.d["by"]))] if "by" in s.d else []
     def get_state_set(s):
-        on = {0, 1, 2, 3} | ({6} if s.d.get("on") else set())
+        on = ({0} if s.d.get("active", True) else set()) | {1, 2, 3} | ({6} if s.d.get("on") else set())
         return NS(contains=on.__contains__)
 class Text:
     get_character_count = staticmethod(lambda n: len(n.d["text"]))
@@ -518,7 +518,8 @@ class Component:
     def get_accessible_at_point(n, x, y, _):
         return None      # 有的软件不答，得自己找
 def get_desktop(_):
-    return Node({"role": "desktop", "kids": [{"role": "application", "name": "chrome", "kids": [json.load(open(os.environ["FAKE_TREE"]))]}]})
+    apps = os.environ.get("FAKE_APPS")
+    return Node({"role": "desktop", "kids": json.loads(apps) if apps else [{"role": "application", "name": "chrome", "kids": [json.load(open(os.environ["FAKE_TREE"]))]}]})
 '''
 
 
@@ -557,6 +558,37 @@ class LinuxTree(unittest.TestCase):
                 first.kill()
                 first.wait()
                 self.assertEqual(b.box_text(next(iter(t))), "小明")      # 它自己退了：再起一个接着问
+
+    @staticmethod
+    def app(pid, title, box="", active=True):
+        kids = [{"role": "entry", "name": box, "box": (100, 100, 200, 30), "text": box + "里的字"}] if box else []
+        return {"role": "application", "pid": pid, "kids": [{"role": "frame", "name": title, "active": active, "box": (0, 0, 900, 700), "kids": kids}]}
+
+    @unittest.skipIf(sys.platform == "win32", "问话的那个只在 Linux 上用，Windows 的管道等不了")
+    def test_front_window_among_several_that_say_they_are_active(self):
+        """Xfce 的窗口管理器有个藏在屏幕外的小窗口，一直说自己在最前面，还排头一个。"""
+        wm, web, other = self.app(7, ""), self.app(42, "注册", "姓名"), self.app(43, "便签", "便签", False)
+        twin = self.app(42, "注册", "后面那个", False)
+        cases = [([wm, web], "注册\n42\n", "姓名"), ([web], "注册\n42\n", "姓名"), ([wm, other, web], "便签\n43\n", "便签"),
+                 ([wm, twin, web], "注册\n42\n", "姓名"),      # 同一个软件两个同名窗口：挑自称在最前面的
+                 ([wm, web], "注册 (2)\n42\n", "姓名"), ([wm, web], "注册\n", "姓名"), ([wm, web], "注册\n2\n", "姓名"),      # 标题刚变了、窗口不写进程号、装在沙盒里进程号不一样
+                 ([web, other], "别的\n99\n", "姓名"), ([web, other], "", "姓名")]      # 对不上、问不出来：照自称的
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "gi/repository").mkdir(parents=True)
+            (Path(d) / "gi/__init__.py").write_text("require_version = lambda *_: None\n")
+            (Path(d) / "gi/repository/__init__.py").write_text("")
+            (Path(d) / "gi/repository/Atspi.py").write_text(FAKE_ATSPI, encoding="utf-8")
+            run = linux.subprocess.run
+            for apps, front, want in cases:
+                b = linux.LinuxBackend(session="x11")
+                fake = lambda args, **k: mock.Mock(stdout=front.encode()) if args[0] == "xdotool" else run(args, **k)      # noqa: E731
+                with self.subTest(front=front, want=want), mock.patch.dict("os.environ", {"PYTHONPATH": d, "FAKE_APPS": json.dumps(apps), "PYTHONIOENCODING": "utf-8"}), \
+                        mock.patch.object(linux, "IS_LINUX", True), mock.patch.object(linux.sys, "platform", "linux"), mock.patch.object(linux.subprocess, "run", fake), \
+                        mock.patch.object(linux, "which", lambda c: {"python3": sys.executable, "xdotool": "/usr/bin/xdotool"}.get(c)):
+                    t = b.elements()
+                    self.assertEqual([(e.name, b.box_text(e)) for e in t], [(want, want + "里的字")])
+                b._hush_reader()
+                b.close()
 
 
 class Cost(unittest.TestCase):
