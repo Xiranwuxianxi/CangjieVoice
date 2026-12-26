@@ -31,7 +31,7 @@ from typing import Callable, List, Optional, Tuple
 import numpy as np
 
 from . import chat, office, forms, formtalk, steps
-from . import guard
+from . import guard, hand
 from . import ponder as pondering
 from . import model_adapter
 from . import phonetic
@@ -663,6 +663,8 @@ def _scene_hint(frame: ScreenFrame) -> str:
 
 # “退出预览”“退出编辑”“退出会议”：多半是眼前这个软件里的一种状态，不是要退掉叫“预览”“文本编辑”“腾讯会议”的软件
 _A_MODE = re.compile(r"(?:打印)?预览|编辑|会议|设置|查找|搜索|通话|电话|游戏|直播|翻译|阅读|放映|朗读|录音|录屏|截图")
+LAST_LOOK_S = 0.06      # 核对花了这么久以上，点之前再看一眼
+_TURNS = re.compile(r"下一|上一|继续|next|continue", re.I)      # 每一页都有的按钮
 YIELD_MS, YIELD_BACK_MS, YIELD_MOST_S = 400, 1200, 30.0      # 刚动过键鼠算“他在用”；停手多久接着做；最多等多久
 YIELD_FIRST_S = 8.0      # 一步都还没做成时最多等这么久：没有做到一半的东西，不值得让他干等半分钟
 
@@ -4501,6 +4503,8 @@ class _Ctx:
         self.strayed = 0                     # 离开它、又切回来几次
         self.just_opened: Optional[tuple] = None  # 这一轮刚 open 的：(目标, 打开前的前台窗口)
         self.notes: List[str] = []     # 本轮查到的事实 / 没看懂的行，下一轮告诉规划器
+        self.mark: Optional[hand.Mark] = None      # 这一下要点的东西长什么样、现在在哪
+        self.marked = (0.0, None)      # 上次看它是什么时候、那张画面
         self.held = 0                  # 前一步没成，跟着没做的步数
         self.waited = 0.0              # 让给用户用键鼠，一共等了多久
         self.told = None               # 把一步写给规划器看的函数，每轮换
@@ -4655,20 +4659,59 @@ class _Ctx:
         return False
 
     def _moved_on(self, cmd: ActionCommand) -> bool:
-        """想的这一两秒里，要点的地方已经不是模型看到的样子（页面刚加载完、弹了窗）：不点，重新看。只看这一轮的第一下。"""
-        eye = self.r.watch
-        if eye is None or cmd.verb not in ("click", "double") or not cmd.has_point or self.frame.pixels is None or self.moved_on >= 2 and not self.lasting \
+        """想的这一两秒里，要点的地方已经不是模型看到的样子。滚了一截、被横幅挤下去、窗口挪了：本机当场把同一个东西找回来接着点；
+        找不到、有两个一样的、换了页：不点，重新看。只看这一轮的第一下。"""
+        eye, self.mark = self.r.watch, None
+        if eye is None or cmd.verb not in ("click", "double") or not cmd.has_point or self.frame.pixels is None \
                 or any(r.command.is_write and r.status == "executed" for r in self.rep.results[self.round_start:]):
             return False
         now = eye.now()
-        if now is None or watching.same_place(self.frame.pixels, now[1], int(cmd.x), int(cmd.y)):
+        if now is None or now[1].shape != self.frame.pixels.shape:
             return False
+        mark, turns = hand.Mark(self.frame.pixels, int(cmd.x), int(cmd.y)), bool(_TURNS.search(cmd.label or ""))
+        spot = mark.look(now[1], turns=turns)
+        if spot.how == "page" and (again := self._glance_again(eye)) is not None:      # 周围大半都变了：隔一会儿再看一张，一直在动的（放着的视频）不算换页
+            spot = mark.look(again, before=now[1], turns=turns)
+        if spot.ok and not (spot.how == "moved" and self._other_page()):
+            self.mark, self.marked = mark, now
+            return False
+        return (self.moved_on < 2 or self.lasting) and self._not_there(cmd, spot.how)
+
+    def _not_there(self, cmd: ActionCommand, how: str) -> bool:
         self.moved_on += 1
         self.round_failed = True
         self.held += 1
         self.r.invalidate_frame()
-        self.notes.append("[没有点：你看图的工夫画面变了，那个位置已经不是原来的东西。看新截图重新找]")
+        why = {"twins": "，现在有几个一样的，分不清是哪个"}.get(how, "，那个位置已经不是原来的东西")
+        self.notes.append(f"[没有点：你看图的工夫画面变了{why}。看新截图重新找]")
         self._add(ActionResult(cmd, "skipped", "画面变了，重新看一眼再点", "L0"))
+        return True
+
+    @staticmethod
+    def _glance_again(eye) -> Optional[np.ndarray]:
+        time.sleep(0.06)
+        got = eye.now()
+        return None if got is None else got[1]
+
+    def _other_page(self) -> bool:
+        """最前面的窗口标题换了：长得一样的东西也不是同一个。"""
+        fg, was = None if self.r.apart else self.r._foreground_fast(), self.frame.window_title
+        return fg is not None and bool(was) and bool(fg[0]) and fg[0] != was
+
+    def _last_look(self, cmd: ActionCommand) -> bool:
+        """前面的核对全按模型看的那张画面做完了，手要动了：换成它现在的位置。核对花了工夫（倒数、等模型点头）就再看一眼。返回能不能点。"""
+        mark, eye = self.mark, self.r.watch
+        if mark is None or eye is None:
+            return True
+        if eye.clock() - self.marked[0] > LAST_LOOK_S and (now := eye.now()) is not None:
+            spot, self.marked = mark.look(now[1]), now
+            if not spot.ok:
+                self._not_there(cmd, spot.how)
+                return False
+        if mark.dx or mark.dy:
+            self.rep.extra.setdefault("chased", []).append([cmd.x, cmd.y, mark.dx, mark.dy])
+            cmd.x, cmd.y, cmd.element_id = mark.x + mark.dx, mark.y + mark.dy, None
+            self.frame = replace(self.frame, pixels=self.marked[1], png=None)
         return True
 
     def _just_scrolled(self) -> bool:
@@ -6321,6 +6364,8 @@ class _Ctx:
                     ))
                     return
             if self.r.hold_s is not None and not self._cleared(cmd, target, d.level):
+                return
+            if not self._last_look(cmd):
                 return
             self._cursor_before(cmd)
             if cmd.is_write:
