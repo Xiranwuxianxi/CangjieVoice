@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -163,9 +164,87 @@ class DragTests(unittest.TestCase):
                 self.assertLess(max(abs(f.x - 360), abs(f.y - 600)), 12)
                 self.assertIn("半路上要放的地方没了，退回原处松手", [x.detail for x in rep.results])
 
+    def test_puts_it_back_when_he_says_stop(self):
+        w, f, home, change = hw.drag_scene(2, "没变")
+        press = w._press
+
+        def grabbed(x, y):
+            threading.Timer(0.2, lambda: setattr(w, "stop", True)).start()
+            return press(x, y)
+        w._press = grabbed
+        rep = runner(w, lambda req: f"drag {hw.norm(w.middle(f))} {hw.norm(w.middle(home))}\n").run("把这个文件放进那个文件夹")
+        self.assertEqual([d.onto for d in w.log], [""])
+        self.assertLess(max(abs(f.x - 360), abs(f.y - 600)), 12)
+        self.assertTrue(rep.stopped)
+
     def test_a_row_making_room_is_not_chased(self):
         w, _, _, at, _ = self.drag(2, "自己让开")
         self.assertLess(max(abs(w.log[0].x - at[0]), abs(w.log[0].y - at[1])), 4)
+
+
+class StaleTests(unittest.TestCase):
+    """一轮里写了好几条，都是照模型看的那张画面写的：前一条做完画面变了，后面的对得上才做。"""
+
+    def two(self, after_first, seed=4):
+        w = hw.World(seed)
+        btn = hw.listing(w)
+        drive, asked = w._drive, []
+
+        def driven(cmd):
+            out = drive(cmd)
+            if len(w.log) == 1:
+                after_first(w)
+            return out
+        w._drive = driven
+
+        def answer(req):
+            asked.append(1)
+            return f"click {hw.norm(w.middle(btn[2]))}\nclick {hw.norm(w.middle(btn[6]))}\n" if len(asked) == 1 else 'done "好了。"\n'
+        return w, runner(w, answer).run("把这两行都勾上")
+
+    def test_the_next_one_moved_because_of_the_first(self):
+        def unfold(w):      # 点开第三行，下面的全被挤下去
+            for s in w.items:
+                if s.pane == "page" and s.y > 140 + 3 * 64 - 10:
+                    s.y += 90
+        self.assertEqual([x.hit for x in self.two(unfold)[0].log], ["按钮2", "按钮6"])
+
+    def test_the_next_one_is_dropped_on_a_new_page(self):
+        def page(w):
+            w.items.clear()
+            hw.listing(w)
+            for s in w.items:
+                s.name = "新" + s.name
+        w, rep = self.two(page)
+        self.assertEqual([x.hit for x in w.log], ["按钮2"])
+        self.assertIn("画面变了，重新看一眼再点", [x.detail for x in rep.results])
+
+    def test_a_row_lit_up_by_choosing_it_is_still_that_row(self):
+        w = hw.World(4)
+        btn = hw.listing(w)
+        old, (x, y) = w.paint(0), map(round, w.middle(btn[3]))
+        at = btn[3].y
+        w.items.insert(0, hw.Sprite("选中", hw.box(1280, 60, (190, 215, 250)), 320, at - 14))
+        for s in w.items[1:]:      # 字印在蓝底上
+            if s.name in ("行3", "日期3"):
+                s.pic = np.where(s.pic > 200, np.uint8((190, 215, 250)), s.pic)
+        self.assertEqual(hand.Mark(old, x, y).look(w.paint(0)).how, "same")
+
+    def test_does_not_type_into_whatever_jumped_in_front(self):
+        w = hw.World(4)
+        hw.listing(w)
+        asked, typed, drive = [], [], w._drive
+        w._drive = lambda cmd: typed.append(cmd.text) if cmd.verb == "type" else drive(cmd)
+
+        def answer(req):
+            asked.append(1)
+            if len(asked) == 1:
+                since = w.now() + 0.02
+                w.foreground_info = lambda: ("来电话了", "chat.exe") if w.now() > since else ("列表 - 浏览器", "edge.exe")
+            return 'type "今天开会"\n' if len(asked) == 1 else 'done "好了。"\n'
+        r = runner(w, answer)
+        r.run("在这儿写上今天开会")
+        self.assertEqual(typed, [])
 
 
 if __name__ == "__main__":

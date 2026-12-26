@@ -4016,7 +4016,7 @@ class DesktopRunner:
             ctx.just_opened = None
             ctx.held = 0
             ctx.can_look = rnd < budget
-            ctx.round_start = len(rep.results)
+            ctx.round_start, ctx.saw = len(rep.results), None
             ctx.scene = self._scene()
             if ctx.had is None:
                 ctx.had = ctx.scene or Scene()
@@ -4075,7 +4075,7 @@ class DesktopRunner:
                 early = self._take_guess(req, page)
                 if early is not None:
                     rep.timing["foreseen_ms"] = round((time.monotonic() - early.at) * 1000, 1)
-                    ctx.elements, ctx.scene = early.req.elements, early.req.scene      # 编号要对得上它看到的那份
+                    ctx.frame, ctx.elements, ctx.scene = early.req.frame, early.req.elements, early.req.scene      # 编号、位置都要对得上它看到的那份
                 self.step(steps.LOOK, True)
                 if alarm is not None:
                     alarm.daemon = True
@@ -4540,6 +4540,7 @@ class _Ctx:
         self.just_opened: Optional[tuple] = None  # 这一轮刚 open 的：(目标, 打开前的前台窗口)
         self.notes: List[str] = []     # 本轮查到的事实 / 没看懂的行，下一轮告诉规划器
         self.mark: Optional[hand.Mark] = None      # 这一下要点的东西长什么样、现在在哪
+        self.here = self.saw = None      # 要点的东西挪了以后的那张画面 / 翻页前模型看的那张
         self.drop: Optional[hand.Mark] = None      # 拖动要放的那个地方
         self.marked = (0.0, None)      # 上次看它是什么时候、那张画面
         self.held = 0                  # 前一步没成，跟着没做的步数
@@ -4697,12 +4698,16 @@ class _Ctx:
 
     def _moved_on(self, cmd: ActionCommand) -> bool:
         """想的这一两秒里，要点的地方已经不是模型看到的样子。滚了一截、被横幅挤下去、窗口挪了：本机当场把同一个东西找回来接着点；
-        找不到、有两个一样的、换了页：不点，重新看。只看这一轮的第一下。"""
-        eye, self.mark, self.drop = self.r.watch, None, None
+        找不到、有两个一样的、换了页：不点，重新看。一轮里后面几下也一样：前一下点完页面换了，照旧画面定的位置就作废。"""
+        eye, self.mark, self.drop, self.here = self.r.watch, None, None, None
         if cmd.moving:      # 本来就是会动的，自己追
             return False
-        if eye is None or cmd.verb not in ("click", "double", "drag") or not cmd.has_point or self.frame.pixels is None \
-                or any(r.command.is_write and r.status == "executed" for r in self.rep.results[self.round_start:]):
+        did = [r.command for r in self.rep.results[self.round_start:] if r.command.is_write and r.status == "executed"]
+        if eye is not None and not did and cmd.verb in ("type", "press") and not cmd.has_point and "win" not in cmd.keys and self._front_changed():
+            return self.moved_on < 2 and self._not_there(cmd, "front")      # 别的软件跳到前面来了：字会打到那儿去
+        if eye is None or cmd.verb not in ("click", "double", "drag", "type", "focus", "pick") or not cmd.has_point or self.frame.pixels is None:
+            return False
+        if any(c.has_point and abs(c.x - cmd.x) < 60 and abs(c.y - cmd.y) < 40 for c in did):      # 刚在这儿动过手，变了样是自己弄的
             return False
         now = eye.now()
         if now is None or now[1].shape != self.frame.pixels.shape:
@@ -4727,8 +4732,8 @@ class _Ctx:
         self.round_failed = True
         self.held += 1
         self.r.invalidate_frame()
-        why = {"twins": "，现在有几个一样的，分不清是哪个", "moving": "，它一直在动，停不下来：写 chase X Y \"是什么\"，程序追着点"}.get(how, "，那个位置已经不是原来的东西")
-        self.notes.append(f"[没有点：你看图的工夫画面变了{why}。看新截图重新找]")
+        why = {"front": "，最前面换成了别的软件", "twins": "，现在有几个一样的，分不清是哪个", "moving": "，它一直在动，停不下来：写 chase X Y \"是什么\"，程序追着点"}.get(how, "，那个位置已经不是原来的东西")
+        self.notes.append(f"[没有{'点' if cmd.verb in ('click', 'double') else '做'}：你看图的工夫画面变了{why}。看新截图重新找]")
         self._add(ActionResult(cmd, "skipped", "画面变了，重新看一眼再点", "L0"))
         return True
 
@@ -4737,6 +4742,10 @@ class _Ctx:
         time.sleep(0.06)
         got = eye.now()
         return None if got is None else got[1]
+
+    def _front_changed(self) -> bool:
+        fg, was = None if self.r.apart else self.r._foreground_fast(), self.frame.process_name
+        return fg is not None and bool(was) and bool(fg[1]) and fg[1].lower() != was.lower()
 
     def _other_page(self) -> bool:
         """最前面的窗口标题换了：长得一样的东西也不是同一个。"""
@@ -4761,7 +4770,7 @@ class _Ctx:
         self._now_at(cmd, (mark.x + mark.dx, mark.y + mark.dy), self.marked[1])
         if self.drop is not None:
             cmd.x2, cmd.y2 = self.drop.x + self.drop.dx, self.drop.y + self.drop.dy
-            cmd.steer = hand.Steer(eye, self.drop, (cmd.x, cmd.y))
+            cmd.steer = hand.Steer(eye, self.drop, (cmd.x, cmd.y), self._shouted)
         return True
 
     def _now_at(self, cmd: ActionCommand, at: Tuple[int, int], pixels) -> None:
@@ -4774,7 +4783,7 @@ class _Ctx:
         if cmd.path:
             cmd.path = tuple((x + dx, y + dy) for x, y in cmd.path)
             cmd.x2, cmd.y2 = cmd.path[-1]
-        self.frame = replace(self.frame, pixels=pixels, png=None)
+        self.here = replace(self.frame, pixels=pixels, png=None)      # self.frame 还是模型看的那张：这一轮后面几条的位置都是照它写的
 
     def _chase(self, cmd: ActionCommand) -> ActionResult:
         """跟着会动的东西做（desktop/chase.py）。追着点做完才往下走；罩住、躲开、对齐在后台做，这边隔一会儿让模型看一眼对不对。"""
@@ -4869,8 +4878,14 @@ class _Ctx:
         """拖到半路，要放的地方没了：已经退回原处松的手，这一步不算做成。"""
         self.round_failed = True
         self.held += 1
+        if cmd.steer.stopped == "stop":
+            self.rep.stopped = True
+            return replace(res, status="skipped", detail="他喊停了，退回原处松手")
         self.notes.append("[拖到半路画面变了，要放的地方不见了（多半弹出了窗口，或者换了页）：没有放下去，退回原来的地方松的手。看新截图，先处理挡着的，再重新拖]")
         return replace(res, status="skipped", detail="半路上要放的地方没了，退回原处松手")
+
+    def _shouted(self) -> bool:
+        return self.r.cancel.is_set() or self.r.backend.emergency_stop()
 
     def _glide(self, cmd: ActionCommand, start) -> bool:
         """手往那边走，路上一直看着它：挪了就改道，没了、被盖住就停手。返回能不能点。"""
@@ -4882,6 +4897,10 @@ class _Ctx:
                 cur.move_to(spot.x, spot.y, start=cur.position, duration_ms=40)
                 spot = out.settle()
         self.rep.extra["glide_looks"] = self.rep.extra.get("glide_looks", 0) + out.looks
+        if self._shouted():      # 手在路上他喊停了：不点
+            self.rep.stopped = True
+            self._add(ActionResult(cmd, "skipped", "急停已触发"))
+            raise _Stop()
         if spot is None:
             self._not_there(cmd, out.why)
             return False
@@ -4917,7 +4936,7 @@ class _Ctx:
         if len(spots) == 1:
             l, t, r, b = spots.pop()
             cmd.x, cmd.y = (l + r) // 2, (t + b) // 2
-            self.frame = replace(self.frame, pixels=now, png=None)
+            self.saw, self.frame = self.frame, replace(self.frame, pixels=now, png=None)
             return False
         self.round_failed = True
         self.held += 1
@@ -6258,6 +6277,8 @@ class _Ctx:
     def handle(self, cmd: ActionCommand) -> None:
         if self.finished:
             return
+        if self.saw is not None:      # 上一条是翻完页重新找的位置；这一条又是照模型看的那张写的
+            self.frame, self.saw = self.saw, None
         if self.r.cancel.is_set() or self.r.backend.emergency_stop():
             self.rep.stopped = True
             self._add(ActionResult(cmd, "skipped", "急停已触发"))
@@ -6550,11 +6571,14 @@ class _Ctx:
                 return
             if not cmd.moving and (not self._last_look(cmd) or not self._cursor_before(cmd)):
                 return
+            if self.mark is not None and target is not None and (self.mark.dx or self.mark.dy):
+                l, t, w, h = target.bounds
+                target = replace(target, bounds=(l + self.mark.dx, t + self.mark.dy, w, h))
             if cmd.is_write:
                 self.r.aimer.forget()
             box_like = target is not None and target.is_input or (cmd.label or "").rstrip().endswith("框")
             if cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and not box_like and not cmd.moving:     # 点输入框只多一条光标，看不出变化
-                self.r.aimer.clicked(self.frame, cmd.x, cmd.y, cmd.label or (target.name if target is not None else ""))
+                self.r.aimer.clicked(self.here or self.frame, cmd.x, cmd.y, cmd.label or (target.name if target is not None else ""))
             self.r.about_to(cmd, self.mode)
             if cmd.moving:
                 res = self._chase(cmd)
@@ -6568,7 +6592,7 @@ class _Ctx:
                 self.r._shut = self.r._keys_off() if res.status == "error" and cmd.verb != "open" else ""
             if cmd.verb == "click" and cmd.source == "model" and res.status == "executed" and target is not None \
                     and (target.role.lower() == "combobox" or "下拉" in target.name) and not _SEARCHY.search(target.name):
-                self.combo = (target, self.frame.pixels)
+                self.combo = (target, (self.here or self.frame).pixels)
             if cmd.is_write:
                 self.r.invalidate_frame()  # 界面可能已变：标脏，后续 observe 必拿新帧
                 self.wrote, self.did_at = True, time.monotonic()
@@ -6594,7 +6618,7 @@ class _Ctx:
             self.just_opened = (cmd.text or "", before)
         self._add(res)
         if res.status == "executed" and cmd.verb in ("scroll", "click", "double"):
-            self.r._touched(cmd, self.frame, (self.roll.side + self.roll.where if self.roll is not None else "") or cmd.label if cmd.verb == "scroll" else "")
+            self.r._touched(cmd, self.here or self.frame, (self.roll.side + self.roll.where if self.roll is not None else "") or cmd.label if cmd.verb == "scroll" else "")
             if self.roll is not None and cmd.verb == "scroll" and cmd.source == "model":
                 self._rolled_once(cmd)
 

@@ -59,6 +59,13 @@ def _real(box: Box, rows: int, cols: int) -> np.ndarray:
     return ((y >= box[1]) & (y + TH <= box[3]))[:, None] & ((x >= box[0]) & (x + TW <= box[2]))[None]
 
 
+def _flat(a: np.ndarray) -> np.ndarray:
+    """每格的底色（隔点取，快）。"""
+    h, w = a.shape
+    some = a[2::4, 2::5].reshape(h // TH, TH // 4, w // TW, TW // 5)
+    return np.median(some.transpose(0, 2, 1, 3).reshape(h // TH, w // TW, -1), axis=2).astype(np.int16)
+
+
 def _telling(a: np.ndarray) -> np.ndarray:
     """哪些格里有认得出来的东西（字、图标）。一条横线、一道边框到处都一样，不算。"""
     side = np.zeros(a.shape, bool)
@@ -120,8 +127,10 @@ class _Area:
         x, y = np.arange(cols) * TW + l, np.arange(rows) * TH + t
         own = ((y + TH > core[1]) & (y < core[3]))[:, None] & ((x + TW > core[0]) & (x < core[2]))[None]
         self.tells = _telling(self.pic) & _real(real, rows, cols) & ~own
-        flat = np.median(self.pic.reshape(rows, TH, cols, TW), axis=(1, 3)).repeat(TH, 0).repeat(TW, 1)
-        self.ink = np.maximum(_tiles(np.abs(self.pic - flat) > SAME), 1)
+        self.flat = _flat(self.pic)
+        self.text = self.pic - self.flat.repeat(TH, 0).repeat(TW, 1)
+        self.ink = np.maximum(_tiles(np.abs(self.text) > SAME), 1)
+        self.give = np.maximum(SAME, np.abs(self.text) * 3 // 8)      # 底色深了，字和底的反差会小一点
         self.weight = np.broadcast_to(1 / (1 + np.abs(x + TW / 2 - mid) / NEAR), (rows, cols))
 
     def fits(self, green: np.ndarray, dx: int, dy: int, skip: Sequence[Box] = ()) -> Tuple[np.ndarray, np.ndarray]:
@@ -132,8 +141,14 @@ class _Area:
         x, y = np.arange(self.cols) * TW + l, np.arange(self.rows) * TH + t
         for s in skip:
             clear &= ~(((y + TH > s[1]) & (y < s[3]))[:, None] & ((x + TW > s[0]) & (x < s[2]))[None])
-        fit = _tiles(np.abs(self.pic - b) > SAME) <= 0.3 * self.ink + 2
+        flat = _flat(b)
+        fit = _tiles(np.abs(self.text - (b - flat.repeat(TH, 0).repeat(TW, 1))) > self.give) <= 0.3 * self.ink + 2      # 各自减掉底色：选中了一行、底色变蓝，字没变就还是那一行
         return fit & clear, clear & ~fit
+
+    def dimmed(self, green: np.ndarray) -> bool:
+        """一大片一起暗了下去：弹窗把后面的整页压住了，看得见也点不到。"""
+        now = _flat(_cut(green, self.l, self.t, self.cols * TW, self.rows * TH)[0])
+        return float(np.mean(self.flat - now > 18)) > 0.7
 
 
 class Mark:
@@ -209,14 +224,16 @@ class Mark:
         if hid and not self.blown(green, skip):
             return Seen(self.x + self.dx, self.y + self.dy, "busy")
         for dx, dy in dict.fromkeys(((self.dx, self.dy), (0, 0))) if not hid else ():      # 多半还在上次看见的地方
-            if same_place(self.seen, now, self.x, self.y) if (dx, dy) == (0, 0) else self._own(green, dx, dy):
+            if (dx, dy) == (0, 0) and same_place(self.seen, now, self.x, self.y) or self._own(green, dx, dy):
                 fit, off = self.near.fits(green, dx, dy, skip)
                 w = self.near.weight
                 if off.sum() < 2 or w[off].sum() < 0.35 * (w[off].sum() + w[fit].sum()):
+                    if self.far.dimmed(green):
+                        return Seen(self.x, self.y, "gone")
                     if (dx, dy) == (0, 0) and self._new_page(green, before, skip, 0.5 if turns else 0.75):
                         return Seen(self.x, self.y, "page")
                     return self._at(dx, dy)
-        got = self._search(now, skip)
+        got = "gone" if not hid and self.far.dimmed(green) else self._search(now, skip)
         if isinstance(got, str):
             return Seen(self.x, self.y, got)
         came, stayed = self.far.fits(green, *got, skip)[0], self.far.fits(green, 0, 0, skip)[0]
@@ -250,7 +267,7 @@ class Mark:
         wide = (max(0, self.x - 480), max(0, n.t), min(W, self.x + 480), min(H, n.t + n.rows * TH))
         boxes = [(self.core, 0.6, PEAKS), (wide, 0.6, 4)]      # 满屏都是一样的小图标，光靠它自己排不上号：连同一排的字一起再找一遍
         got = places(tiny, [(was[y0 // k:y1 // k, x0 // k:x1 // k], floor, most) for (x0, y0, x1, y1), floor, most in boxes])
-        spots = {(0, 0)} if same_place(self.seen, now, self.x, self.y) else set()
+        spots = {(0, 0)} if same_place(self.seen, now, self.x, self.y) or self._own(green, 0, 0) else set()
         for ((x0, y0, *_), *_), found in zip(boxes, got):
             for x, y, _ in found:
                 d = self._fine(green, (x - x0 // k) * k, (y - y0 // k) * k, k)
@@ -377,8 +394,8 @@ class Lookout:
 class Steer:
     """拖着东西往那边走，路上一直看着要放的那个地方：它跟着整页挪了就改道；被弹窗盖住、换了页就退回起点放下，不松在别的东西上。"""
 
-    def __init__(self, eye, mark: Mark, start: Tuple[int, int]):
-        self.eye, self.mark, self.start = eye, mark, start
+    def __init__(self, eye, mark: Mark, start: Tuple[int, int], shout: Callable[[], bool] = lambda: False):
+        self.eye, self.mark, self.start, self.shout = eye, mark, start, shout      # shout：他是不是喊停了
         self.hand = start
         self.stopped = ""      # 为什么停手
         self.rested = 0.0      # 到了以后已经停了多久
@@ -401,12 +418,15 @@ class Steer:
             for i, (x, y) in enumerate(pts, 1):
                 if out.missing >= 2 and out.blown:
                     break
+                if self.shout():
+                    self.stopped = "stop"
+                    break
                 last = self._off(out)
                 self.hand = (round(x + last[0] * i / len(pts)), round(y + last[1] * i / len(pts)))
                 yield self.hand
             began = self.eye.clock()
             end = began + SETTLE_S
-            while self.eye.clock() < end and not (out.missing >= 2 and out.blown):      # 到了：到了以后再看一眼，还在挪就跟着
+            while not self.stopped and self.eye.clock() < end and not (out.missing >= 2 and out.blown):      # 到了：到了以后再看一眼，还在挪就跟着
                 since = self.eye.clock()
                 if not out.after(since, 0.15):
                     break
@@ -420,7 +440,7 @@ class Steer:
                 last, x, y = now, *pts[-1]
                 self.hand = (round(x + now[0]), round(y + now[1]))
                 yield self.hand
-            if out.missing >= 2 and out.blown:
+            if not self.stopped and out.missing >= 2 and out.blown:
                 self.stopped = out.why or "gone"
             self.rested = self.eye.clock() - began
         if self.stopped:
