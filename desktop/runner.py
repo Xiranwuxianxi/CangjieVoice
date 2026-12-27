@@ -329,6 +329,9 @@ _BUSY = re.compile(r"正在|请稍候|请稍等|安装中|剩余|installing|plea
 # 只让点一下、点完就没别的事的话：点中了、画面也动了就是办完，不用再问一遍模型（多等几秒，还可能又点一次）
 _ONE_CLICK = re.compile(r"(?:请|麻烦|你|帮我|给我|就|呃|嗯|，|,|\s)*(?P<how>点(?:一下|一点|开|进|击|选|中)?|按(?:一下|下)?|选中?|打开|进)"
                         r"(?!.*(?:然后|再|；|;|[，,].*(?:点|开|按|切|看|写|放|说|告诉|别|不)|里的|里面|菜单|下面的|搜|输入|填|写|发|关|删|买|加|直到|几[下次]|[两二三四五六七八九十\d]+[下次遍]))[^？?]{1,24}")
+# 指的是前面说过的、他自己知道的：光看这张图定不了，要连着最近的话一起问
+_FROM_BEFORE = re.compile(r"它|他|她|刚才|刚刚|上次|之前|另外|另一|别的|还是|不是|不对|我的|平时|常用|这个$|那个$|空格|回车|键|不[要用]")
+_NOT_A_CLICK = re.compile(r"点(?:一?下|一?个|一?点)?(?:完|评|外卖|餐|单|菜|歌|名|杯|份|[^，。]{0,2}(?:奶茶|咖啡|吃的|喝的))")      # 点外卖、点完了告诉我
 _GOING_IN = ("打开", "点开", "进", "点进")      # 要的是打开它，不只是点一下
 _BY_LOOKS = re.compile(r"第[一二两三四五六七八九十\d]+|最[左右上下前后]|[左右]数|图标|那个|这个|[圆方三]角?[形块圈]")     # 说的是样子和位置，不是名字
 _WHICH_ONE = re.compile(r"第[一二两三四五六七八九十\d]+|最[左右上下前后]|[左右]数|倒数|旁边|[左右上下]边")
@@ -631,6 +634,13 @@ def _just_names(said: str, label: str) -> bool:
 
 def _said_now(text: str) -> str:
     return text.rsplit("当前用户要求：", 1)[-1].strip()
+
+
+def _just_points(said: str) -> bool:
+    """“点右上角的齿轮”：只要点一样看得见的东西，别的都不用想。打开、选中、付款这些不算：要想清楚的照平常问。"""
+    said = said.rstrip("。.!！吧啊呀 ")
+    m = _ONE_CLICK.fullmatch(said)
+    return m is not None and m["how"].startswith(("点", "按")) and m["how"] not in _GOING_IN and not (_FROM_BEFORE.search(said) or _ONLY_HE_CAN.search(said) or _TAP.search(said) or _NOT_A_CLICK.search(said) or longjob.chases(said))
 
 
 # 没有按键权限也能办的：问个事、打开个东西
@@ -3815,7 +3825,7 @@ class DesktopRunner:
         grab = getattr(self.backend, "grab", None)
         if not (self.keeps_watching and ctx.mode.executes and grab is not None):
             return self._plan_rounds(ctx, text, initial_history, use_instant)
-        self.watch = eye = watching.ScreenWatch(grab).start()
+        self.watch = eye = watching.ScreenWatch(grab, peek=getattr(self.backend, "peek", None)).start()
         try:
             return self._plan_rounds(ctx, text, initial_history, use_instant)
         finally:
@@ -4061,6 +4071,7 @@ class DesktopRunner:
             req.think = ctx.lasting and ctx.ponder.advice is not None and ctx.ponder.advice.careful and longjob.pace(text) != "fast"      # 他说了要盯着、抢时间的，一步多想几秒就错过了
             req.heard = self.ears.told()
             req.tracking = ctx.lasting and self.gaze is not None and not self.gaze.dead and not self.gaze.on and longjob.tracks(rep.text)
+            req.brief = rnd == 1 and not (round_text_only or ctx.lasting or req.history or self.retry or code is not None or ctx.roll or ctx.claims) and mode.executes and _just_points(_said_now(text))
             flow = StreamGuard()
             late = threading.Event()
             alarm = threading.Timer(min(left, 3600), lambda late=late: (late.set(), self.hang_up and self.hang_up())) if left < 3600 else None

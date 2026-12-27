@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import first_run  # noqa: E402
 import mirrors  # noqa: E402
-from desktop import cursor, ocr, ppocr  # noqa: E402
+from desktop import cursor, ocr, ppocr, watch  # noqa: E402
 from desktop.backends import linux  # noqa: E402
 from tests.test_install import Place  # noqa: E402
 
@@ -313,6 +313,25 @@ class ShotTests(unittest.TestCase):
             self.assertEqual("图", b.grab())
             self.assertEqual("图", b.grab())      # 没显示着就不用等
         self.assertEqual(["aside", "grab", "grab"], did)
+
+    def test_watching_does_not_make_the_cursor_blink(self):
+        """手在路上、长活里盯着时一秒看很多张：不能每张都让光标藏一下。要核对时才截干净的。"""
+        b, blinks = linux.LinuxBackend.__new__(linux.LinuxBackend), []
+        b.session, b._held, b._xlib_error, b._xlib = "x11", 0, None, mock.Mock(grab=lambda: np.zeros((90, 160, 3), np.uint8))
+        with mock.patch.object(linux, "IS_LINUX", True), mock.patch.object(linux, "out_of_shot", lambda: blinks.append(1)):
+            eye = watch.ScreenWatch(b.grab, every_s=0.01, peek=b.peek).start()
+            try:
+                for _ in range(20):
+                    eye.raw()
+                end = time.monotonic() + 5
+                while eye.looks < 5 and time.monotonic() < end:
+                    time.sleep(0.01)
+                self.assertGreaterEqual(eye.looks, 5)
+                self.assertEqual([], blinks)
+                self.assertIsNotNone(eye.now())
+                self.assertEqual([1], blinks)
+            finally:
+                eye.stop()
 
 
 class DownloadTests(unittest.TestCase):

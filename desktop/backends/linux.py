@@ -1176,13 +1176,18 @@ class LinuxBackend(DesktopBackend):
         xl = self.xlib() if IS_LINUX and self.session == "x11" else None
         return super().glimpse(wide) if xl is None else xl.grab(lambda bgrx: thin(bgrx[..., 1], wide), self._paste if self._held else None)
 
-    def grab(self) -> np.ndarray:
+    def peek(self) -> np.ndarray:
+        """盯着看用的：一秒好多张，我们画的光标照样截进去。每张都先让它藏起来，它就一闪一闪的，还每张多等一会儿。"""
+        return self.grab(aside=False)
+
+    def grab(self, aside: bool = True) -> np.ndarray:
         if not IS_LINUX:
             raise BackendUnavailable("Linux 后端只能在 Linux 上运行")
         errors = []
         if self.session == "x11":
             xl = self.xlib()
-            out_of_shot()
+            if aside:
+                out_of_shot()
             if xl is not None:
                 try:
                     return xl.grab(paste=self._paste) if self._held else xl.grab()

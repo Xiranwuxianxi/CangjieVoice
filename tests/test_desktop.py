@@ -412,6 +412,59 @@ def make_req(task="search 天气", history=None, backend=None):
     return PlanRequest(task=task, frame=f, elements=b.elements(f), history=history or [])
 
 
+class BriefTests(unittest.TestCase):
+    """只要点一样看得见的东西：用短问法问，省字也快；它说没有、答得不清楚，就照平常的完整问一遍。"""
+
+    def ask(self, *answers, brief=True, task="点右上角的齿轮"):
+        sent, answers = [], list(answers)
+
+        def urlopen(req, timeout=None):
+            sent.append(json.loads(req.data))
+            return FakeResp(sse(delta(answers.pop(0)), delta(finish="stop")))
+        req = make_req(task)
+        req.frame.pixels, req.brief = np.zeros((1800, 2880, 3), np.uint8), brief
+        s = DeepSeekFlashPlanner(DeepSeekConfig(api_key=FAKE_KEY), urlopen=urlopen).stream(req)
+        return "".join(t for _, t in s), sent, s
+
+    def test_one_short_question_is_enough(self):
+        out, sent, s = self.ask('click 943 28 "设置"')
+        self.assertEqual('click 943 28 "设置"\n', out)
+        self.assertEqual(1, len(sent))
+        words = "".join(p.get("text", "") for p in sent[0]["messages"][0]["content"])
+        self.assertIn("点右上角的齿轮", words)
+        self.assertLess(len(words), 400)
+        self.assertFalse(s.timing.incomplete or s.timing.truncated)
+
+    def test_not_sure_then_the_full_question(self):
+        for unsure in ("无", "无。", "943 28", 'click 943 1300 "设置"', 'click 943 28', 'click 10 10 "甲"\nclick 20 20 "乙"', "没看到齿轮，可能在菜单里"):
+            out, sent, _ = self.ask(unsure, 'click 500 500 "设置"\n')
+            self.assertEqual('click 500 500 "设置"\n', out, unsure)
+            self.assertEqual(2, len(sent), unsure)
+            self.assertGreater(len(json.dumps(sent[1]["messages"], ensure_ascii=False)), 4000)
+
+    def test_only_for_pointing_at_one_thing(self):
+        from desktop.runner import _just_points
+        for said in "点右上角的齿轮|点第三个视频|点红色的圆|点「导出」左边的那个按钮|帮我点一下下载|按一下播放按钮|点日历上的18号".split("|"):
+            self.assertTrue(_just_points(said), said)
+        for said in ("点它|点刚才那个|点确认付款|点删除|点登录|点个赞|打开设置|点开第一个|点右上角然后往下滚|按空格|按一下回车|点一下这个|点两下|点不要|点一下另外那个|"
+                     "点完了告诉我|点外卖|帮我点杯咖啡|点那个会动的球|选第二个|往下滚|右上角的齿轮是干嘛的").split("|"):
+            self.assertFalse(_just_points(said), said)
+
+    def test_which_requests_ask_shortly(self):
+        def run(said, **kw):
+            b = FakeBackend(platform="windows")
+            p = FakePlanner(['done "好了"\n'] * 4)
+            r = DesktopRunner(b, planner=p, mode="drive", input_guard_ms=0, max_rounds=2, confirm=lambda *_: True)
+            for k, v in kw.items():
+                setattr(r, k, v)
+            r.run(said, use_instant=False)
+            return [x.brief for x in p.requests]
+        self.assertTrue(run("点右上角的齿轮")[0])
+        self.assertFalse(any(run("点右上角的齿轮")[1:]))      # 第一下没成，后面看仔细
+        self.assertFalse(run("点右上角的齿轮", retry="上次点错了")[0])
+        self.assertFalse(run("打开右上角的设置")[0])
+
+
 class TestDeepSeek(unittest.TestCase):
     def planner(self, lines=None, captured=None, **cfg):
         def urlopen(req, timeout=None):

@@ -59,7 +59,9 @@ def shrink(px: np.ndarray, side: int) -> np.ndarray:
 
 class ScreenWatch:
     def __init__(self, grab: Callable[[], np.ndarray], every_s: float = EVERY_S, side: int = 720,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, peek: Optional[Callable[[], np.ndarray]] = None):
+        """peek：盯着看时用的截法，我们画的光标会一起截进去（Linux）；grab 是干净的，核对时才用。没有 peek 就是两样一样。"""
+        self._peek, self._clean = peek or grab, peek is None
         self._grab, self.every_s, self.side, self.clock = grab, every_s, side, clock
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -87,7 +89,7 @@ class ScreenWatch:
         while not self._stop.is_set():
             t0, cpu = time.perf_counter(), time.thread_time()
             try:
-                self.look(self._grab(), self.clock())
+                self.look(self._peek(), self.clock())
                 bad = 0
             except Exception:  # noqa: BLE001 —— 截不到就算了：正式那张截图照常截，不能因为它耽误办事
                 bad += 1
@@ -132,7 +134,7 @@ class ScreenWatch:
 
     def now(self, max_age_s: float = 0.03) -> Optional[Tuple[float, np.ndarray]]:
         """这一刻的画面：刚看过就用那张，不然当场再截一张。"""
-        got = self.fresh(max_age_s)
+        got = self.fresh(max_age_s) if self._clean else None
         if got is None:
             try:
                 at = self.clock()
@@ -145,7 +147,7 @@ class ScreenWatch:
     def raw(self) -> Tuple[float, np.ndarray]:
         """只截一张，不记账：手在路上时一秒要看很多张。"""
         at = self.clock()
-        return at, self._grab()
+        return at, self._peek()
 
     def since(self, at: float) -> List[Shot]:
         with self._lock:
