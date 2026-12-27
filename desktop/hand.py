@@ -229,17 +229,20 @@ class Mark:
             if (dx, dy) == (0, 0) and same_place(self.seen, now, self.x, self.y) or self._own(green, dx, dy):
                 fit, off = self.near.fits(green, dx, dy, skip)
                 w = self.near.weight
-                if off.sum() < 2 or w[off].sum() < 0.35 * (w[off].sum() + w[fit].sum()):
-                    if self.far.dimmed(green):
+                near = off.sum() < 2 or w[off].sum() < 0.35 * (w[off].sum() + w[fit].sum())
+                if near and self.far.dimmed(green):
+                    return Seen(self.x, self.y, "gone")
+                if near and (dx, dy) == (0, 0) and self._new_page(green, before, skip, 0.5 if turns else 0.75):
+                    return Seen(self.x, self.y, "page")
+                if off.sum() >= 2 and not self.alone:      # 每一行都有的按钮，同一排的字又变了：说不定这儿已经是另一行。先认行，再按远近算分：小窗挨着按钮、名字在老远，光算分会听小窗的
+                    self.unsure = True
+                    went = self._row_went(green, off, dx, dy, skip)
+                    if went is not None:
+                        self.whole = True
+                        return self._at(*went) if self._own(green, *went) else Seen(self.x, self.y, "gone")
+                    if off.sum() >= 4 and off.sum() > 0.7 * fit.sum() and self._rolled(green, off, skip):
                         return Seen(self.x, self.y, "gone")
-                    if (dx, dy) == (0, 0) and self._new_page(green, before, skip, 0.5 if turns else 0.75):
-                        return Seen(self.x, self.y, "page")
-                    if off.sum() >= 2 and not self.alone:      # 每一行都有的按钮，同一排的字又变了：说不定这儿已经是另一行
-                        self.unsure = True
-                        went = self._row_went(green, off, dx, dy, skip)
-                        if went is not None:
-                            self.whole = True
-                            return self._at(*went) if self._own(green, *went) else Seen(self.x, self.y, "gone")
+                if near:
                     return self._at(dx, dy)
         got = "gone" if not hid and self.far.dimmed(green) else self._search(now, skip)
         if isinstance(got, str):
@@ -271,6 +274,17 @@ class Mark:
                 if came >= max(2, 0.7 * int(off.sum())) and (best is None or came > best[0]):
                     best = came, d
         return None if best is None else (dx, best[1])
+
+    def _rolled(self, green: np.ndarray, off: np.ndarray, skip: Sequence[Box] = ()) -> bool:
+        """它那一排的字换了，上下别的行同一栏的字也大半换了：整张单子滚走了，它那一行已经不在屏幕上。只有它这一行变（状态、倒计时）不算。"""
+        n, H = self.near, self.green.shape[0]
+        cols = np.flatnonzero(off.any(axis=0))
+        l, up = n.l + int(cols[0]) * TW, -(-n.t // TH)
+        tall = _Area(self.green, self.core, l, n.t - up * TH, int(cols[-1] - cols[0]) + 1, up + -(-(H - n.t) // TH), self.x)
+        fit, bad = tall.fits(green, 0, 0, skip)
+        mine = slice(up, up + n.rows)
+        fit[mine], bad[mine] = False, False
+        return bool(bad.sum() >= 4 and bad.sum() > 2 * fit.sum())
 
     @property
     def rows(self) -> Tuple[int, int]:

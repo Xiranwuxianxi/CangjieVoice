@@ -71,6 +71,32 @@ class MarkTests(unittest.TestCase):
                     self.assertEqual("moved", got.how)
                     self.assertLessEqual(max(abs(got.x - at[0]), abs(got.y - at[1])), 2)
 
+    def test_a_window_right_beside_the_button_never_outvotes_the_names(self):
+        """云端 Mac 上真出过的错：名字在老远、小窗紧挨着按钮，按远近算分听了小窗的。滚多远都不许点到别行，滚出屏幕也一样。"""
+        for seed in range(3):
+            for step in (-520, -460, -395, -330, -262, -133, -70, -66, -61, 61, 66, 70, 133):
+                w = hw.World(seed)
+                goal = hw.listing(w)[5]
+                hw.popup(w, 1160, 260, 260, 620)
+                for i in range(20):
+                    w.add(f"小窗字{i}", hw.words(w.rng, 10, paper=252), 1180, 330 + i * 24, "top", solid=False)
+                old, (x, y) = w.paint(0), map(round, w.middle(goal))
+                w.slide("page", 0, step)
+                later = w.now() + 9
+                at, got = w.middle(goal, later), hand.Mark(old, x, y).look(w.paint(later))
+                with self.subTest(seed=seed, step=step):
+                    self.assertTrue(not got.ok or max(abs(got.x - at[0]), abs(got.y - at[1])) <= 2, got)
+
+    def test_a_clock_ticking_on_every_row_is_not_a_scroll(self):
+        """每一行都有个一直在跳的倒计时：名字没动，就还是那一行。"""
+        w = hw.World(3)
+        goal = hw.listing(w)[5]
+        clocks = [w.add(f"倒计时{i}", hw.words(w.rng, 3), 900, 150 + i * 64, solid=False) for i in range(13)]
+        old, (x, y) = w.paint(0), map(round, w.middle(goal))
+        for c in clocks:
+            c.pic = hw.words(w.rng, 3)
+        self.assertEqual("same", hand.Mark(old, x, y).look(w.paint(1)).how)
+
     def test_its_row_is_gone_but_another_button_is_right_there(self):
         """名字那几个字挪走了，跟它一排的按钮却看不见了（被小窗盖住）：这儿剩下的是别行的，不点。"""
         w = hw.World(2)
