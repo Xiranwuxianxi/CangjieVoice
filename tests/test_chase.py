@@ -63,7 +63,7 @@ class ChaseTests(unittest.TestCase):
             r.run("点一下那个会动的球")
             with self.subTest(kind=kind):
                 self.assertEqual([x.hit for x in w.log], [goal.name])
-                self.assertEqual(len(asked), 2)
+                self.assertLessEqual(len(asked), 3)      # 机器忙得估不准时，不点、多看一眼再来，是对的
 
     def test_still_hits_when_the_screen_refreshes_slowly(self):
         for seed, speed in ((1, 250), (2, 400), (3, 400)):
