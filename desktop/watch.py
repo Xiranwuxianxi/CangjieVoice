@@ -59,8 +59,11 @@ def shrink(px: np.ndarray, side: int) -> np.ndarray:
 
 class ScreenWatch:
     def __init__(self, grab: Callable[[], np.ndarray], every_s: float = EVERY_S, side: int = 720,
-                 clock: Callable[[], float] = time.monotonic, peek: Optional[Callable[[], np.ndarray]] = None):
-        """peek：盯着看时用的截法，我们画的光标会一起截进去（Linux）；grab 是干净的，核对时才用。没有 peek 就是两样一样。"""
+                 clock: Callable[[], float] = time.monotonic, peek: Optional[Callable[[], np.ndarray]] = None,
+                 strip: Optional[Callable[[int, int], Optional[np.ndarray]]] = None):
+        """peek：盯着看时用的截法，我们画的光标会一起截进去（Linux）；grab 是干净的，核对时才用。没有 peek 就是两样一样。
+        strip(上, 下)：只截这几行，比截整屏快一半多（Mac）；这会儿截不了回 None。"""
+        self._strip = strip
         self._peek, self._clean = peek or grab, peek is None
         self._grab, self.every_s, self.side, self.clock = grab, every_s, side, clock
         self._lock = threading.Lock()
@@ -132,22 +135,48 @@ class ScreenWatch:
             last = self._last
         return last if last is not None and self.clock() - last[0] <= max_age_s else None
 
-    def now(self, max_age_s: float = 0.03) -> Optional[Tuple[float, np.ndarray]]:
-        """这一刻的画面：刚看过就用那张，不然当场再截一张。"""
+    def now(self, max_age_s: float = 0.03, since: float = float("-inf")) -> Optional[Tuple[float, np.ndarray]]:
+        """这一刻的画面：刚看过就用那张，不然当场再截一张。since：得是这以后截的（自己刚点过一下，之前的不算）。"""
         got = self.fresh(max_age_s) if self._clean else None
+        if got is not None and got[0] < since:
+            got = None
         if got is None:
             try:
-                at = self.clock()
-                self.look(self._grab(), at)
+                at, px = self.clock(), self._grab()
+                self.look(px, at)
             except Exception:  # noqa: BLE001
                 return self.fresh()
-            got = self.fresh()
+            got = None if self._stop.is_set() else (at, px)      # 电脑忙，截一张花了好久也是刚截的，不能当成没有
         return got
 
-    def raw(self) -> Tuple[float, np.ndarray]:
-        """只截一张，不记账：手在路上时一秒要看很多张。"""
+    def near(self, rows: Tuple[int, int], since: float = float("-inf")) -> Optional[Tuple[float, np.ndarray, bool]]:
+        """这一刻的画面，只要 rows 这几行是新的：(什么时候, 画面, 是不是只有这几行新)。"""
+        got = self.fresh(0.03) if self._clean else None
+        if got is not None and got[0] < since:
+            got = None
+        if got is None and (part := self._part(rows)) is not None:
+            return part
+        got = got or self.now(since=since)
+        return None if got is None else (*got, False)
+
+    def _part(self, rows: Tuple[int, int]) -> Optional[Tuple[float, np.ndarray, bool]]:
+        with self._lock:
+            last = self._last
+        if self._strip is None or last is None or rows[1] - rows[0] > 0.6 * last[1].shape[0]:
+            return None
+        at, got = self.clock(), self._strip(*rows)
+        if got is None or got.shape != (rows[1] - rows[0], *last[1].shape[1:]):
+            return None
+        px = last[1].copy()
+        px[rows[0]:rows[1]] = got
+        return at, px, True
+
+    def raw(self, rows: Optional[Tuple[int, int]] = None) -> Tuple[float, np.ndarray, bool]:
+        """只截一张，不记账：手在路上时一秒要看很多张。(什么时候, 画面, 是不是只有 rows 这几行新)"""
+        if rows is not None and (part := self._part(rows)) is not None:
+            return part
         at = self.clock()
-        return at, self._peek()
+        return at, self._peek(), False
 
     def since(self, at: float) -> List[Shot]:
         with self._lock:

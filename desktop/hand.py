@@ -162,6 +162,7 @@ class Mark:
         self._near: Optional[_Area] = None
         self._far: Optional[_Area] = None
         self._alone: Optional[bool] = None
+        self.unsure = False      # 它还在，可同一排别处的字变了
         for hw, hh in SIZES:      # 认它自己用的那一块：里头要有横的也有竖的边，不然顺着一条线挪了也看不出来
             l, t, r, b = max(0, self.x - hw), max(0, self.y - hh), min(W, self.x + hw), min(H, self.y + hh)
             a = self.green[t:b, l:r].astype(np.int16)
@@ -216,6 +217,7 @@ class Mark:
     def look(self, now: np.ndarray, skip: Sequence[Box] = (), before: Optional[np.ndarray] = None, turns: bool = False) -> Seen:
         """now：现在的画面。before：再早一点点的一张，一直在动的地方（放着的视频）靠它剔出去。
         turns：这是“下一步”那种每一页都有的按钮，页面换过了就不能再按。"""
+        self.unsure = False
         if now.shape[:2] != self.seen.shape[:2]:
             return Seen(self.x, self.y, "page")
         green = now[..., 1]
@@ -232,6 +234,12 @@ class Mark:
                         return Seen(self.x, self.y, "gone")
                     if (dx, dy) == (0, 0) and self._new_page(green, before, skip, 0.5 if turns else 0.75):
                         return Seen(self.x, self.y, "page")
+                    if off.sum() >= 2 and not self.alone:      # 每一行都有的按钮，同一排的字又变了：说不定这儿已经是另一行
+                        self.unsure = True
+                        went = self._row_went(green, off, dx, dy, skip)
+                        if went is not None:
+                            self.whole = True
+                            return self._at(*went) if self._own(green, *went) else Seen(self.x, self.y, "gone")
                     return self._at(dx, dy)
         got = "gone" if not hid and self.far.dimmed(green) else self._search(now, skip)
         if isinstance(got, str):
@@ -239,6 +247,36 @@ class Mark:
         came, stayed = self.far.fits(green, *got, skip)[0], self.far.fits(green, 0, 0, skip)[0]
         self.whole = int((came & ~stayed).sum()) >= int((stayed & ~came).sum())
         return self._at(*got)
+
+    def _row_went(self, green: np.ndarray, off: np.ndarray, dx: int, dy: int, skip: Sequence[Box] = ()) -> Optional[Tuple[int, int]]:
+        """同一排那几个变了的字，是不是整个上下挪到别处去了：旁边压着不动的东西（小窗、固定的侧栏）时，光看近处会以为没动。没找着返回 None。"""
+        n, heights = self.near, {}
+        off = off & ~n.fits(green, 0, 0, skip)[0]      # 一直没动过的（固定的侧栏）说明不了这一行去了哪
+        if off.sum() < 2:
+            return None
+        cells = sorted(zip(*np.nonzero(off)), key=lambda c: -int(n.ink[c]))[:4]
+        for i, j in cells:
+            x, was = n.l + j * TW + dx, n.pic[i * TH:(i + 1) * TH, j * TW:(j + 1) * TW:2]
+            if x < 0 or x + TW > green.shape[1]:
+                continue
+            col = np.lib.stride_tricks.sliding_window_view(green[:, x:x + TW:2], TH, axis=0).astype(np.int16)      # (从哪一行起, 横, 竖)
+            bad = (np.abs(col - was.T[None]) > 40).sum(axis=(1, 2))
+            for y in np.flatnonzero(bad <= max(2, 0.15 * int(n.ink[i, j]))):
+                d = int(y) - (n.t + i * TH)
+                heights[d] = heights.get(d, 0) + 1
+        best = None
+        for d in sorted(heights, key=lambda d: (-heights[d], abs(d)))[:24]:
+            if d and abs(d - dy) >= 2:
+                came = int((n.fits(green, dx, d, skip)[0] & off).sum())
+                if came >= max(2, 0.7 * int(off.sum())) and (best is None or came > best[0]):
+                    best = came, d
+        return None if best is None else (dx, best[1])
+
+    @property
+    def rows(self) -> Tuple[int, int]:
+        """认它要看到的那一条：从哪一行到哪一行。"""
+        a, b, H = self.near, self.far, self.green.shape[0]
+        return max(0, min(a.t, b.t) + self.dy), min(H, max(a.t + a.rows * TH, b.t + b.rows * TH) + self.dy)
 
     def blown(self, green: np.ndarray, skip: Sequence[Box] = ()) -> bool:
         """它没了，周围也大半不是原来的样子：弹窗盖住了、换了页。只是它自己变了样（亮起来等着接）不算。"""
@@ -341,8 +379,12 @@ class Lookout:
         while not self._off.is_set():
             used = time.thread_time()
             try:
-                at, px = self.eye.raw()
+                last = self.mark.dx, self.mark.dy
+                at, px, part = self.eye.raw(self.mark.rows)
                 got = self.mark.look(px, self.skip())
+                if part and got.how != "busy" and (not got.ok or self.mark.unsure or (self.mark.dx, self.mark.dy) != last):      # 只截了它那一条，看着不对劲：整屏再看
+                    at, px, _ = self.eye.raw()
+                    got = self.mark.look(px, self.skip())
                 blown = not got.ok and got.how != "busy" and self.mark.blown(px[..., 1], self.skip())
             except Exception:  # noqa: BLE001 —— 一张没截到再截；老截不到就算了，照原来的路走
                 bad += 1

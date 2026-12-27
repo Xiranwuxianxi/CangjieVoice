@@ -3825,7 +3825,7 @@ class DesktopRunner:
         grab = getattr(self.backend, "grab", None)
         if not (self.keeps_watching and ctx.mode.executes and grab is not None):
             return self._plan_rounds(ctx, text, initial_history, use_instant)
-        self.watch = eye = watching.ScreenWatch(grab, peek=getattr(self.backend, "peek", None)).start()
+        self.watch = eye = watching.ScreenWatch(grab, peek=getattr(self.backend, "peek", None), strip=getattr(self.backend, "strip", None)).start()
         try:
             return self._plan_rounds(ctx, text, initial_history, use_instant)
         finally:
@@ -4720,11 +4720,15 @@ class _Ctx:
             return False
         if any(c.has_point and abs(c.x - cmd.x) < 60 and abs(c.y - cmd.y) < 40 for c in did):      # 刚在这儿动过手，变了样是自己弄的
             return False
-        now = eye.now()
-        if now is None or now[1].shape != self.frame.pixels.shape:
-            return False
         mark, turns = hand.Mark(self.frame.pixels, int(cmd.x), int(cmd.y)), bool(_TURNS.search(cmd.label or ""))
-        spot = mark.look(now[1], turns=turns)
+        since = self.did_at if did else float("-inf")
+        got = eye.near(mark.rows, since)
+        if got is None or got[1].shape != self.frame.pixels.shape:
+            return False
+        now, spot = got[:2], mark.look(got[1], turns=turns)
+        if got[2] and (spot.how != "same" or mark.unsure or cmd.verb == "drag"):      # 只截了它那一条，看着不对劲：整屏再看
+            now = eye.now(since=since) or now
+            spot = mark.look(now[1], turns=turns)
         if spot.how == "page" and (again := self._glance_again(eye)) is not None:      # 周围大半都变了：隔一会儿再看一张，一直在动的（放着的视频）不算换页
             spot = mark.look(again, before=now[1], turns=turns)
         if spot.ok and not (spot.how == "moved" and self._other_page()):
@@ -4771,8 +4775,12 @@ class _Ctx:
         if (int(cmd.x), int(cmd.y)) != (mark.x, mark.y):      # 后面的核对改点了别处：照改过的来
             self.mark = self.drop = None
             return True
-        if eye.clock() - self.marked[0] > LAST_LOOK_S and (now := eye.now()) is not None:
-            spot, self.marked = mark.look(now[1]), now
+        if eye.clock() - self.marked[0] > LAST_LOOK_S and (got := eye.near(mark.rows)) is not None:
+            was, spot, now = (mark.dx, mark.dy), mark.look(got[1]), got[:2]
+            if got[2] and (not spot.ok or mark.unsure or (mark.dx, mark.dy) != was or self.drop is not None):
+                now = eye.now() or now
+                spot = mark.look(now[1])
+            self.marked = now
             if self.drop is not None:
                 self.drop.look(now[1])
             if not spot.ok and not cmd.path:

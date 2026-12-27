@@ -273,7 +273,7 @@ class _Quartz:
             ("CGAssociateMouseAndMouseCursorPosition", i32, [ctypes.c_bool]),
             ("CGEventSourceKeyState", ctypes.c_bool, [u32, u16]),
             ("CGEventSourceSecondsSinceLastEventType", ctypes.c_double, [i32, u32]),
-            ("CGDisplayCreateImage", vp, [u32]), ("CGWindowListCreateImage", vp, [CGRect, u32, u32, u32]), ("CGImageGetWidth", ctypes.c_size_t, [vp]),
+            ("CGDisplayCreateImage", vp, [u32]), ("CGDisplayCreateImageForRect", vp, [u32, CGRect]), ("CGWindowListCreateImage", vp, [CGRect, u32, u32, u32]), ("CGImageGetWidth", ctypes.c_size_t, [vp]),
             ("CGImageGetHeight", ctypes.c_size_t, [vp]), ("CGImageGetBytesPerRow", ctypes.c_size_t, [vp]),
             ("CGImageGetBitsPerPixel", ctypes.c_size_t, [vp]), ("CGImageGetDataProvider", vp, [vp]),
             ("CGDataProviderCopyData", vp, [vp]), ("CGImageRelease", None, [vp]),
@@ -487,6 +487,32 @@ class MacOSBackend(DesktopBackend):
         except (OSError, AttributeError, BackendUnavailable):
             self._scale = 1.0
         return self._own_view(px, self._scale)
+
+    def strip(self, top: int, bottom: int) -> Optional[np.ndarray]:
+        """只截从第 top 行到第 bottom 行这一条（整屏宽）：手在路上时一直盯着看，截整屏要六七十毫秒，这样二三十。截不了、它被别的窗口挡着就返回 None。"""
+        q, k = self.q, self._scale or 1.0
+        if self._kept is not None and self._above()[1]:
+            return None
+        lw, lh = self.logical_size()
+        y0, y1 = int(top // k), min(int(lh), int(-(-bottom // k)))
+        img = q.cg.CGDisplayCreateImageForRect(q.cg.CGMainDisplayID(), CGRect(CGPoint(0, y0), CGSize(lw, y1 - y0)))
+        if not img:
+            return None
+        try:
+            w, h, row = q.cg.CGImageGetWidth(img), q.cg.CGImageGetHeight(img), q.cg.CGImageGetBytesPerRow(img)
+            if q.cg.CGImageGetBitsPerPixel(img) != 32 or h != round((y1 - y0) * k):
+                return None
+            data = q.cg.CGDataProviderCopyData(q.cg.CGImageGetDataProvider(img))
+            if not data:
+                return None
+            try:
+                px = bgra_to_rgb(ctypes.string_at(q.cf.CFDataGetBytePtr(data), q.cf.CFDataGetLength(data)), w, h, row)
+            finally:
+                q.cf.CFRelease(data)
+        finally:
+            q.cg.CGImageRelease(img)
+        a = top - round(y0 * k)
+        return px[a:a + bottom - top]
 
     # -- 认准一个窗口：他把别的窗口盖上来，这边照样看得见它、点得着它
     _kept: Optional[tuple] = None      # (进程, 软件名, 窗口, 窗口编号)

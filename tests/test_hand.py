@@ -55,6 +55,40 @@ class MarkTests(unittest.TestCase):
                 with self.subTest(kind=kind, seed=seed):
                     self.assertFalse(self.where(seed, kind)[0].ok)
 
+    def test_something_still_beside_it_does_not_hide_that_the_rows_moved(self):
+        """真出过的错：一个小窗压在名字和按钮中间，页面滚了差不多一行，每行的按钮都一样，只看近处就点到了隔壁那一行。"""
+        for seed in range(6):
+            for step in (-69, -64, -59, 59, 64, 69, 131):
+                w = hw.World(seed)
+                goal = hw.listing(w)[5]
+                hw.popup(w, 1160, 260, 260, 420)
+                old, (x, y) = w.paint(0), map(round, w.middle(goal))
+                w.slide("page", 0, step)
+                later = w.now() + 9
+                at, m = w.middle(goal, later), hand.Mark(old, x, y)
+                with self.subTest(seed=seed, step=step):
+                    got = m.look(w.paint(later))
+                    self.assertEqual("moved", got.how)
+                    self.assertLessEqual(max(abs(got.x - at[0]), abs(got.y - at[1])), 2)
+
+    def test_its_row_is_gone_but_another_button_is_right_there(self):
+        """名字那几个字挪走了，跟它一排的按钮却看不见了（被小窗盖住）：这儿剩下的是别行的，不点。"""
+        w = hw.World(2)
+        goal = hw.listing(w)[5]
+        old, (x, y) = w.paint(0), map(round, w.middle(goal))
+        w.slide("page", 0, 128)
+        w.add("小窗", hw.box(260, 90, (252, 252, 252), edge=(120, 120, 120)), 1380, y + 90, "top")
+        self.assertFalse(hand.Mark(old, x, y).look(w.paint(w.now() + 9)).ok)
+
+    def test_comments_rolling_beside_an_only_button_do_not_matter(self):
+        w = hw.World(4)
+        said = [w.add(f"评论{i}", hw.words(w.rng, 9), 300, 200 + i * 44) for i in range(14)]
+        like = w.add("点赞", hw.box(84, 34, (50, 110, 220), hw.words(w.rng, 2)), 1300, 460)
+        old, (x, y) = w.paint(0), map(round, w.middle(like))
+        for t in said:
+            t.y -= 88
+        self.assertEqual("same", hand.Mark(old, x, y).look(w.paint(0)).how)
+
     def test_a_playing_video_beside_it_is_not_a_new_page(self):
         w = hw.World(3)
         film = lambda n: w.rng.integers(0, 255, (18, 48, 3), np.uint8).repeat(20, 0).repeat(20, 1)      # noqa: E731
@@ -180,6 +214,47 @@ class DragTests(unittest.TestCase):
     def test_a_row_making_room_is_not_chased(self):
         w, _, _, at, _ = self.drag(2, "自己让开")
         self.assertLess(max(abs(w.log[0].x - at[0]), abs(w.log[0].y - at[1])), 4)
+
+
+class NarrowTests(unittest.TestCase):
+    """只截它那一条（Mac 上快一半）：看着没动才算数，不对劲就整屏再看。"""
+
+    def go(self, move, strip=True):
+        w = hw.World(1)
+        goal = hw.listing(w)[4]
+        cuts = []
+        if strip:
+            w.strip = lambda a, b: cuts.append((a, b)) or w.grab()[a:b]
+        x, y = w.middle(goal)
+
+        def answer(req):
+            if move:
+                w.later(0.05, lambda: w.slide("page", 0, move))
+            return f"click {hw.norm((x, y))}\n" if len(asked) == 0 and not asked.append(1) else 'done "好了。"\n'
+        asked = []
+        runner(w, answer).run("点一下那一行的处理")
+        return w, goal, cuts
+
+    def test_still_there(self):
+        w, goal, cuts = self.go(0)
+        self.assertEqual([goal.name], [e.hit for e in w.log])
+        self.assertTrue(cuts)
+        self.assertTrue(all(0 <= a < b and b - a < 0.6 * hw.H for a, b in cuts))
+
+    def test_moved_far_out_of_it(self):
+        for move in (59, -128, 320):
+            w, goal, cuts = self.go(move)
+            self.assertEqual([goal.name], [e.hit for e in w.log], move)
+            self.assertTrue(cuts)
+
+    def test_a_slow_screenshot_is_still_a_look(self):
+        from desktop.watch import ScreenWatch
+        t = [0.0]
+
+        def slow():
+            t[0] += 1.5
+            return np.zeros((90, 160, 3), np.uint8)
+        self.assertIsNotNone(ScreenWatch(slow, clock=lambda: t[0]).now())
 
 
 class StaleTests(unittest.TestCase):
