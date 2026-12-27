@@ -14,7 +14,7 @@ The data are on the separate branch [`paper-data`](https://github.com/Xiranwuxia
 | `实验/第二轮/r2_跑.py` | Check the voices, synthesise, recognise, measure time |
 | `实验/第二轮/r2_真人.py` | Human recordings from AISHELL-1 |
 | `实验/第二轮/r2_重放.py` | Apply earlier and later correction rules to the same records |
-| `实验/第二轮/r2_算分.py`, `r2_事后.py`, `r2_补充.py` | Registered scoring, then two sets of exploratory analyses |
+| `实验/第二轮/r2_算分.py`, `r2_事后.py`, `r2_补充.py`, `r2_补充二.py` | Registered scoring, then exploratory analyses |
 | `实验/第二轮/r2_常见吗*.py` | Count how often similar names occur in public lists |
 | `实验/改字规则/` | Trials of the correction rules |
 | `独立核对/` | A second, separately written scoring |
