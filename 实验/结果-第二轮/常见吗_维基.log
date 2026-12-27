@@ -1,0 +1,7 @@
+重试 https://query.wikidata.org/sparql?query=SELECT+%3Fg+%28COUNT%28DISTINCT+%3Fp%29+AS+%3Fn%29 HTTP Error 429: Aggressively rate-limiting to 1 req / min - this rule was created during active wdqs outage (797a132)
+重试 https://query.wikidata.org/sparql?query=SELECT+%3Fg+%28COUNT%28DISTINCT+%3Fp%29+AS+%3Fn%29 HTTP Error 429: Aggressively rate-limiting to 1 req / min - this rule was created during active wdqs outage (797a132)
+重试 https://query.wikidata.org/sparql?query=SELECT+%3Fg+%28COUNT%28DISTINCT+%3Fp%29+AS+%3Fn%29 HTTP Error 429: Aggressively rate-limiting to 1 req / min - this rule was created during active wdqs outage (797a132)
+重试 https://query.wikidata.org/sparql?query=SELECT+%3Fg+%28COUNT%28DISTINCT+%3Fp%29+AS+%3Fn%29 HTTP Error 429: Aggressively rate-limiting to 1 req / min - this rule was created during active wdqs outage (797a132)
+行 0
+Wikidata 运动队 0
+重试 https://query.wikidata.org/sparql?query=SELECT+%3Fg+%28COUNT%28DISTINCT+%3Fp%29+AS+%3Fn%29 HTTP Error 429: Aggressively rate-limiting to 1 req / min - this rule was created during active wdqs outage (797a132)

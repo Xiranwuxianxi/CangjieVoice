@@ -1,0 +1,21 @@
+FULL clips 5148 items 572 pairs 143 test pairs 93 test non-homophone pairs 75
+紧 newly misled 770 | recogniser itself wrote decoy 389 | recogniser wrote the TRUE name, rule overwrote 339 | other 42 || confident ones 281 of which recogniser wrote TRUE name 251 wrote decoy 6
+松 newly misled 1025 | recogniser itself wrote decoy 389 | recogniser wrote the TRUE name, rule overwrote 516 | other 120 || confident ones 487 of which recogniser wrote TRUE name 395 wrote decoy 6
+热词1 drop when misled -2.10 drop when nothing changed but name is a hotword -0.33 93 1486
+热词2 drop when misled -4.44 drop when nothing changed but name is a hotword -1.26 288 1487
+热词3 drop when misled -5.89 drop when nothing changed but name is a hotword -3.24 420 1480
+热词4 drop when misled -7.11 drop when nothing changed but name is a hotword -5.31 503 1460
+['matcha', 'Tingting', 'Meijia'] 紧 test n 2515 err {'合并': '10.0', '分开': '2.8', '合并+agree': '3.3', '分开-agree-sim': '10.8'} {'分开': '-7.2 -9.4 -5.1', '合并+agree': '-6.7 -8.7 -4.8', '分开-agree-sim': '0.8 -1.3 2.8'}
+['Tingting', 'Meijia'] 紧 test n 2069 err {'合并': '10.1', '分开': '2.8', '合并+agree': '3.3', '分开-agree-sim': '10.5'} {'分开': '-7.4 -9.8 -5.2', '合并+agree': '-6.8 -9.0 -4.9', '分开-agree-sim': '0.3 -1.8 2.4'}
+['matcha'] 紧 test n 446 err {'合并': '11.0', '分开': '2.9', '合并+agree': '3.8', '分开-agree-sim': '11.2'} {'分开': '-8.1 -11.2 -5.3', '合并+agree': '-7.2 -10.2 -4.6', '分开-agree-sim': '0.2 -2.7 3.2'}
+['matcha', 'Tingting', 'Meijia'] 松 test n 2533 err {'合并': '13.4', '分开': '5.6', '合并+agree': '5.8', '分开-agree-sim': '14.1'} {'分开': '-7.8 -10.4 -5.6', '合并+agree': '-7.6 -9.7 -5.7', '分开-agree-sim': '0.7 -1.7 3.3'}
+['matcha', 'Tingting', 'Meijia'] 热词4 test n 2501 err {'合并': '7.2', '分开': '2.2', '合并+agree': '2.5', '分开-agree-sim': '9.1'} {'分开': '-5.0 -6.9 -3.2', '合并+agree': '-4.7 -6.4 -3.1', '分开-agree-sim': '1.9 0.2 3.8'}
+['matcha', 'Tingting', 'Meijia'] 热词2 test n 2476 err {'合并': '2.3', '分开': '1.5', '合并+agree': '1.8', '分开-agree-sim': '5.5'} {'分开': '-0.9 -1.5 -0.4', '合并+agree': '-0.6 -1.1 -0.1', '分开-agree-sim': '3.1 1.8 4.5'}
+H1a ['Tingting', 'Meijia'] 热词2 1.8 19.1
+H1a ['Tingting', 'Meijia'] 紧 1.8 36.3
+H1a ['matcha'] 热词2 0.6 9.2
+H1a ['matcha'] 紧 0.6 17.1
+irreversible test: must ask anyway 37.9 → asking 20% of the rest = total ask 50.3
+correct, no hotwords, test non-homophone matcha {'静': '49.0', '5分贝': '36.3', '0分贝': '8.0'}
+correct, no hotwords, test non-homophone Tingting {'静': '86.3', '5分贝': '74.7', '0分贝': '43.0'}
+correct, no hotwords, test non-homophone Meijia {'静': '82.3', '5分贝': '72.7', '0分贝': '44.0'}
