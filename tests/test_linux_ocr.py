@@ -5,7 +5,9 @@ import base64
 import hashlib
 import io
 import json
+import os
 import queue
+import subprocess
 import sys
 import tempfile
 import threading
@@ -258,6 +260,15 @@ class ServeTests(unittest.TestCase):
             self.assertIsNone(r.read(np.zeros((40, 80, 3), np.uint8)))
             self.assertTrue(r.disabled)
             r.close()
+
+
+class LowestTests(unittest.TestCase):
+    @unittest.skipUnless(hasattr(os, "nice"), "只有 Mac、Linux 有")
+    def test_already_at_the_lowest_priority(self):
+        """电脑已经给它排在最后了，再往后排会报错（Mac）：不能因为这个就退出。"""
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run([sys.executable, "-P", ppocr.__file__, d], preexec_fn=lambda: os.setpriority(os.PRIO_PROCESS, 0, 20), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        self.assertEqual({"ready": False}, json.loads(p.stdout))
 
 
 class LaterTests(unittest.TestCase):

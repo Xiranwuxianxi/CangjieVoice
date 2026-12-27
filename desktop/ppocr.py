@@ -375,6 +375,9 @@ def serve(folder: Path) -> None:
 
 if __name__ == "__main__":
     if os.name == "posix":
-        os.nice(5)
+        try:
+            os.nice(5)
+        except OSError:      # 已经是最低的了
+            pass
     sys.stdout.reconfigure(encoding="utf-8")
     serve(Path(sys.argv[1]))

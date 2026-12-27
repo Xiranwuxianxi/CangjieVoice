@@ -236,6 +236,9 @@ def start(quiet_for: Callable[[], float]) -> None:
 
 if __name__ == "__main__":
     if os.name == "posix":
-        os.nice(15)
+        try:
+            os.nice(15)
+        except OSError:      # 已经是最低的了
+            pass
     for one in sys.argv[1:]:
         build(one)
