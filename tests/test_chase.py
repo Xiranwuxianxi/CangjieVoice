@@ -139,6 +139,15 @@ class BesideTests(unittest.TestCase):
         rep = r.run("把鼠标罩在那个会动的球上")
         return w, goal, rep, time.monotonic() - t, asked
 
+    def test_says_so_when_its_own_mouse_cannot_hover(self):
+        """Mac 上自己的鼠标只移动不按，网页收不到：老实说做不了，不能闷着跟四秒再说好了。"""
+        def apart(w, r):
+            w.own_hover, w.covered = False, lambda x, y: False
+            r.apart = True
+        w, goal, rep, took, _ = self.cover(meanwhile=apart, secs=3)
+        self.assertFalse(rep.extra.get("errands"))
+        self.assertIn("只能点和拖", "".join(x.detail for x in rep.results))
+
     def test_stays_on_top_of_it(self):
         w, goal, rep, _, _ = self.cover()
         off = [max(abs(x - w.middle(goal, t)[0]), abs(y - w.middle(goal, t)[1])) for t, x, y in w.paths[8:]]

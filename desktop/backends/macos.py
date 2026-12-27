@@ -1040,6 +1040,7 @@ class MacOSBackend(DesktopBackend):
     # -- 自己的鼠标：事件直接交给目标窗口，不进系统的鼠标队列，所以他的光标不动、最前面的窗口也不换
     _to: Optional[dict] = None      # 正往哪个窗口里送（macnative.under 给的）；None 是走真鼠标
     _spot: Optional[Tuple[float, float]] = None      # 自己的鼠标现在停在哪
+    own_hover = False      # 只移动不按的，寄过去浏览器不理（云端真机上试过，一下都没收到）；点和拖收得到
 
     def _ghost(self, cmd: ActionCommand) -> Optional[str]:
         n, v = native(), cmd.verb

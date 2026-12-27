@@ -4812,6 +4812,8 @@ class _Ctx:
             return self._no_chase(cmd, "这台电脑上跟不了会动的，看图点")
         since, name = time.monotonic() - (time.time() - self.frame.timestamp), (cmd.label or "那个")[:16]      # 模型看的那张是什么时候截的
         crowd = cmd.moving == "avoid"
+        if cmd.moving in ("cover", "avoid") and r.apart and not getattr(back, "own_hover", True):
+            return self._no_chase(cmd, "这个窗口里用的是自己的鼠标，它在这台电脑上只能点和拖，停在上面、躲开都没用；要追着点就写 chase")
         try:
             at = (cmd.x2, cmd.y2) if cmd.verb == "drag" else (cmd.x, cmd.y)
             q = chase.Quarry(glimpse, was, *at, crowd=crowd, reel=r.reel, at=since)
