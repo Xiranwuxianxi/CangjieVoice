@@ -30,6 +30,8 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
+import quota
+
 from . import model_adapter
 from . import prefs as _prefs
 from .deepseek import (CODE_RULE, CODE_TOKENS, HEARD, KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
@@ -1343,7 +1345,7 @@ class ProviderPlanner:
             if spec.keep_alive and not self._custom_urlopen and not KeepAliveTransport.proxied(prep.url):
                 return self.transport.post(prep.url, body, prep.headers, spec.timeout)
             request = urllib.request.Request(prep.url, data=body, method="POST", headers=prep.headers)
-            return self._urlopen(request, timeout=spec.timeout)
+            return quota.through(self._urlopen, request, spec.timeout)
         except urllib.error.HTTPError as e:
             try:
                 detail = e.read(2000).decode("utf-8", "replace")
@@ -1351,7 +1353,9 @@ class ProviderPlanner:
                 detail = ""
             msg = redact(f"{spec.name} HTTP {e.code} {e.reason}: {detail}".strip(), [key])
             self.log("模型请求失败：" + msg)
-            raise PlannerError(msg) from None
+            err = PlannerError(msg)
+            err.unsent = getattr(e, "unsent", False)
+            raise err from None
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             msg = redact(f"{spec.name} 连接 {prep.url} 失败：{getattr(e, 'reason', e)}", [key])
             self.log(msg)
@@ -1450,6 +1454,8 @@ class ProviderPlanner:
                         break
             else:
                 raw = resp.read()
+                if getattr(resp, "ask", None) is not None:
+                    resp.ask.heard(raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else raw)
                 try:
                     obj = json.loads(raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else raw)
                 except ValueError:

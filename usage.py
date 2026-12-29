@@ -259,6 +259,8 @@ def record(kind: str, payload: Any, usage: Any = None, got_chars: int = 0, again
 
 def watch(kind: str, payload: Any, usage: Any = None, got_chars: int = 0, again: Iterable[str] = (), error: Optional[BaseException] = None, model: str = "") -> None:
     """给规划器用的（planner.meter = usage.watch）：没成的那次带着错误来，由这里判断花没花 token。"""
+    if getattr(error, "unsent", False):      # 知道没额度，根本没问
+        return
     record(kind, payload, usage, got_chars, again, error is not None and failed(error), model)
 
 

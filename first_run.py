@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import mirrors
+import quota
 import settings_store
 import where
 
@@ -684,6 +685,8 @@ def spare_for(cfg: Dict[str, Any], transport: Any = None, keep_s: float = 7 * 86
     if key in old and time.time() - float(old[key].get("at") or 0) < keep_s:
         return str(old[key].get("model") or "")
     name = find_spare(cfg, transport)
+    if not name and quota.now_out() is not None:      # 是没额度才没找着，不能当成“这家没有”记上一星期
+        return ""
     try:
         path.write_text(json.dumps({**old, key: {"model": name, "at": time.time()}}, ensure_ascii=False), "utf-8")
     except OSError:
@@ -705,7 +708,7 @@ def exam(cfg: Dict[str, Any], transport: Any = None) -> Dict[str, Any]:
         if why != BLIND:
             break
     unfit = why == BLIND
-    if not unfit and re.match(r"HTTP (?:400|415|422)\b", why) and not re.search(r"key|密钥|auth|thinking|balance|quota|余额|欠费", why, re.I):
+    if not unfit and quota.read(why) is None and re.match(r"HTTP (?:400|415|422)\b", why) and not re.search(r"key|密钥|auth|thinking|balance|quota|余额|欠费", why, re.I):
         unfit = True      # 收到图就报错：多半是不收图片的，或者只收声音的
     return {"ok": False, "unfit": unfit, "ms": 0, "error": f"{UNFIT}（{'给它看图，它答不上来' if why == BLIND else '它不收图片'}；语音模型、只会文字的模型都不行）" if unfit else why}
 
@@ -750,7 +753,8 @@ def connect(store, preset: str, key: str, base_url: str = "", model: str = "", t
             best = (name, ms, aims)
         if ok and (model or aims and (ms < 1500 or sum(t["points"] for t in tried) >= 2)):
             break
-        if not ok and re.search(r"401|403|密钥|无效|unauthor", err, re.I):
+        lack = None if ok else quota.read(err)
+        if not ok and (not lack.one_model if lack else re.search(r"401|403|密钥|无效|unauthor", err, re.I)):      # 整个账号没额度了，换型号也是白问
             why = err
             break
     if best is None:
@@ -835,7 +839,8 @@ def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[st
         me = object()
         _linking.add(me)
         try:
-            return connect(store, str(body.get("preset") or ""), str(body.get("api_key") or ""), str(body.get("base_url") or ""), str(body.get("model") or ""))
+            with quota.anyway():
+                return connect(store, str(body.get("preset") or ""), str(body.get("api_key") or ""), str(body.get("base_url") or ""), str(body.get("model") or ""))
         except settings_store.SettingsError as e:
             return {"ok": False, "error": str(e)}
         finally:

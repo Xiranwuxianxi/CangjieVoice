@@ -55,6 +55,7 @@ import interject  # noqa: E402
 import manners  # noqa: E402
 import pc  # noqa: E402
 import power  # noqa: E402
+import quota  # noqa: E402
 import reminders  # noqa: E402
 import reword  # noqa: E402
 import steward  # noqa: E402
@@ -165,29 +166,32 @@ def _warm(text: str, recent: Sequence[str] = ()) -> str:
 NO_MODEL = "这个要用模型，还没接。" + {"darwin": "点菜单栏的图标，选“权限和模型”。", "win32": "点任务栏右下角的图标，选“接模型”。"}.get(sys.platform, "去设置里填一下密钥。")
 
 
-_CAUSES = (      # 模型那边出的错 → 他能照着办的一句话
-    (r"insufficient.?(?:balance|quota)|arrearage|good standing|free.?tier|欠费|余额不足|HTTP (?:Error )?402", "模型那边没额度了，充了值就能接着用。"),
-    (r"HTTP (?:Error )?401|unauthorized|invalid.?api|incorrect api", "模型的密钥不对，或者过期了，去设置里重新填一下。"),
-    (r"HTTP (?:Error )?403", "模型那边不让用，去设置里看看密钥和型号。"),
-    (r"HTTP (?:Error )?404|model.?not.?(?:exist|found)", "模型名不存在，请在设置页检查模型名称。"),
-    (r"HTTP (?:Error )?429|rate.?limit", "模型那边太忙了，等一分钟再说。"),
-    (r"HTTP (?:Error )?5\d\d", "模型那边出故障了，过一会儿再试。"),
-    (r"HTTP (?:Error )?30\d|回来的是网页", "这个网络要先登录：打开浏览器登录一下，再跟我说。"),
-    (r"网断在一半", "网断了，这件还没办，你再说一遍。"),
-    (r"断在半路", "话没说完，网断了。要听就说“继续”。"),
-    (r"getaddrinfo|nodename nor|name resolution|Name or service|unreachable|No route to host", "电脑好像没连上网，连上了再跟我说。"),
+_CAUSES = (      # 模型那边出的错 → 他能照着办的一句话；他说英文就用后面那句
+    (r"HTTP (?:Error )?401|unauthorized|invalid.?api|incorrect api", "模型的密钥不对，或者过期了，去设置里重新填一下。", "The model key is wrong or expired. Please enter it again in settings."),
+    (r"HTTP (?:Error )?403", "模型那边不让用，去设置里看看密钥和型号。", "The model service refused. Please check the key and the model in settings."),
+    (r"HTTP (?:Error )?404|model.?not.?(?:exist|found)", "模型名不存在，请在设置页检查模型名称。", "There is no model by that name. Please check it in settings."),
+    (r"HTTP (?:Error )?429|rate.?limit|limit_requests|quota limit", "模型那边太忙了，等一分钟再说。", "The model is too busy. Try again in a minute."),
+    (r"HTTP (?:Error )?5\d\d", "模型那边出故障了，过一会儿再试。", "The model service is having trouble. Try again in a while."),
+    (r"HTTP (?:Error )?30\d|回来的是网页", "这个网络要先登录：打开浏览器登录一下，再跟我说。", "This network needs a sign-in. Sign in with a browser, then tell me again."),
+    (r"网断在一半", "网断了，这件还没办，你再说一遍。", "The network dropped before I did it. Please say it again."),
+    (r"断在半路", "话没说完，网断了。要听就说“继续”。", "The network dropped halfway. Say “continue” to hear the rest."),
+    (r"getaddrinfo|nodename nor|name resolution|Name or service|unreachable|No route to host", "电脑好像没连上网，连上了再跟我说。", "The computer seems to be offline. Tell me again once it is connected."),
 )
 
 
-def _cause(detail: str) -> str:
-    return next((say for pat, say in _CAUSES if re.search(pat, detail, re.I)), "")
+def _speaks_english(text: str) -> bool:
+    return re.search(r"[A-Za-z]{2}", text or "") is not None and re.search(r"[\u4e00-\u9fff]", text or "") is None
 
 
-def _trouble(detail: str) -> str:
+def _cause(detail: str, en: bool = False) -> str:
+    return quota.tell(detail, en) or next((english if en else say for pat, say, english in _CAUSES if re.search(pat, detail, re.I)), "")
+
+
+def _trouble(detail: str, en: bool = False) -> str:
     """没做成时怎么说：说人话，不念内部报错（完整原因在执行轨迹里）。"""
     d = str(detail or "")
-    if _cause(d):
-        return _cause(d)
+    if known := _cause(d, en):
+        return known
     need = re.search(r"找不到命令 (\S+?)(?:[；，。]|$)", d)
     if need and "截屏" not in d:
         return f"这台电脑还差一个小工具，装上 {need[1]} 我就能动手了。"
@@ -284,6 +288,7 @@ def _steps_said(acts) -> str:
     return "、".join(out[:5])
 
 
+STARVED_S = 6 * 3600.0  # 没额度时撂下的事，多久之内说“再试试”还接着办
 GIVE_UP = 3             # 同一件事做到第几次还不对就停手
 FIX_TTL_S = 120         # 多久之内的“不是王伟，是王威”算在改刚才那件事
 _TRY_AGAIN = re.compile(r"(?:那|你|就|请|麻烦)*(?:再|重新|接着|继续)(?:试|来|弄|做|搞)(?:试|一?[次下遍回])*(?:看看|吧|呗)?[。.!！\s]*")
@@ -430,7 +435,7 @@ def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
         pass
 
 
-def _report_text(report, fallback: str) -> str:
+def _report_text(report, fallback: str, en: bool = False) -> str:
     if report is None:
         return fallback
     extra = getattr(report, "extra", None)
@@ -448,7 +453,7 @@ def _report_text(report, fallback: str) -> str:
         return _trouble(getattr(failed[0], "detail", ""))
     errors = getattr(report, "errors", None)
     if not getattr(report, "ok", True) and errors:
-        return _trouble(errors[0])
+        return _halfway(report, errors[0], en) + _trouble(errors[0], en)
     text = str(getattr(report, "done", "") or "")
     if text and (getattr(report, "route", "") in ("scene", "office", "message", "desk")
                  or any(getattr(getattr(r, "command", None), "verb", "") == "office" and getattr(r, "status", "") == "executed" for r in results)):
@@ -469,6 +474,17 @@ def _report_text(report, fallback: str) -> str:
     return _did(report) or said if _GENERIC.fullmatch(said.strip("。.!！ ")) else said
 
 
+def _halfway(report, why: str, en: bool = False) -> str:
+    """办到一半额度没了：先说清做到哪了。一步都没做、不是额度的事，就是空串。"""
+    did = manners.did(report) if quota.read(why) is not None else []
+    if not did:
+        return ""
+    if en:
+        return f"I stopped partway: {len(did)} step{'s' if len(did) > 1 else ''} done, the rest is not. "
+    acts = _steps_said([(r.command.verb, str(r.command.label or r.command.text or "+".join(r.command.keys or ()))) for r in did[-3:]])
+    return f"做到一半停了：{'最后' if len(did) > 3 else ''}{acts}，后面的没做。" if acts else "做到一半停了，后面的没做。"
+
+
 def _whole(text: str, limit: int = ANSWER_MAX) -> str:
     """完整的回答；太长时在句子边界收住。"""
     t = re.sub(r"\s+", " ", text).strip()
@@ -478,19 +494,15 @@ def _whole(text: str, limit: int = ANSWER_MAX) -> str:
     return t[:cut + 1] if cut > 20 else t[:limit] + "。"
 
 
-def _friendly_error(exc: BaseException) -> str:
+def _friendly_error(exc: BaseException, en: bool = False) -> str:
     """按异常类型给出真实口语提示，避免把模型/鉴权错误一律说成网络卡顿。"""
-    raw = f"{type(exc).__name__}: {exc}"
-    if isinstance(exc, urllib.error.HTTPError):      # 没钱了、免费额度用完了，都只写在正文里
-        with contextlib.suppress(Exception):
-            raw += exc.read(2000).decode("utf-8", "replace")
-    if _cause(raw):
-        return _cause(raw)
+    if known := _cause(quota.text_of(exc), en):      # 没钱了、免费额度用完了，都只写在正文里
+        return known
     if isinstance(exc, OSError) and (exc.filename or exc.errno == 28) and not isinstance(exc, urllib.error.URLError):
         return "没存上，看看磁盘是不是满了。"
     if isinstance(exc, (TimeoutError, urllib.error.URLError, OSError, http.client.HTTPException)):
-        return "刚才网络卡了一下，你再说一遍。"
-    return "刚才处理出了点小问题，详情已记在日志里。"
+        return "The network hiccuped. Please say it again." if en else "刚才网络卡了一下，你再说一遍。"
+    return "Something went wrong just now. The details are in the log." if en else "刚才处理出了点小问题，详情已记在日志里。"
 
 
 def _fast_courtesy(text: str) -> str:
@@ -754,6 +766,7 @@ class FastVoiceBrain:
     _teaching: Optional[tuple] = None              # (时刻, 哪类事, 时段)：猜错了，等着看他真正要的是哪个
     _long: Optional[Tuple[str, float]] = None      # 最近一件长活（原话, 时刻）：说“继续”就接着办它
     _resuming = False
+    _starved: Optional[Tuple[float, str, bool]] = None      # 因为没额度没办成的那件：(时刻, 原话, 是不是做到一半)
     hear_app: Optional[Callable[[int], dict]] = None      # 办长活时听一个软件在说什么（服务那边的 ear.py）；没接上就是听不了
 
     def __init__(
@@ -901,6 +914,44 @@ class FastVoiceBrain:
         """提前连好模型服务（不发内容）。"""
         c = self.config
         return bool(c.api_key and self.transport.warm(c.endpoint))
+
+    def _dry(self) -> Optional[Exception]:
+        """云端这会儿没额度：返回要抛的那个错，好省下看屏幕、念“我想想”的工夫。有额度、该再试一次了，返回 None。"""
+        if quota.now_out() is None:
+            return None
+        c = self.config
+        out = quota.Ask(c.endpoint, {"Authorization": f"Bearer {c.api_key}"}, c.model).shut() if c.base_url and c.api_key else None
+        return quota.Empty(c.endpoint, out) if out is not None and not out.lack.one_model else None
+
+    def _tried(self, text: str, say_fn, record_fn, *rest) -> dict:
+        t0 = self.clock()
+        try:
+            return self._turn(text, say_fn, record_fn, *rest)
+        except Exception as e:  # noqa: BLE001 —— 只接额度没了的，别的照旧交给外面
+            if quota.read(quota.text_of(e)) is None:
+                raise
+            return self._starve(text, e, say_fn, t0)
+
+    def _starve(self, text: str, e: Exception, say_fn, t0: float) -> dict:
+        """要用云端，可额度没了：说一句，记着是哪件事，他说“再试试”就接着办。"""
+        self._starved = (self.clock(), self._own(text), False)
+        reply = _friendly_error(e, _speaks_english(self._own(text)))
+        say_fn(reply, False, True)      # 不记进聊天：不然额度回来了，它还当自己没额度
+        ms = round((self.clock() - t0) * 1000.0, 1)
+        return {"reply": reply, "instant": False, "first_token_ms": ms, "first_clause_ms": ms, "total_ms": ms, "clauses": [reply]}
+
+    def _try_again(self, say, en: bool = False) -> object:
+        """他说“再试试”“充好了”：放行。有等着的事就去办，没有就问一小句看通不通。"""
+        quota.retry()
+        was, self._starved = self._starved, None
+        if was is not None and self.clock() - was[0] < STARVED_S:
+            self._resuming = was[2]      # 做到一半的：看清走到哪了接着做，不从头来
+            return self._again_with(was[1])
+        try:
+            "".join(self._model({"model": self.config.model, "stream": True, "max_tokens": 4, "messages": [{"role": "user", "content": "1"}], **self._thinking(False)}, kind="test"))
+        except Exception as e:  # noqa: BLE001 —— 还不通：照实说是哪样
+            return say(_friendly_error(e, en))
+        return say("The model works again." if en else "好了，模型又能用了。")
 
     def rehearse(self) -> None:
         """启动时空走一遍判断用的函数：模块和正则先载好，第一句话不用等它们。只判断，不动手，不联网。"""
@@ -1117,7 +1168,7 @@ class FastVoiceBrain:
         try:
             if KeepAliveTransport.proxied(c.endpoint):
                 req = urllib.request.Request(c.endpoint, data=body, headers=headers)
-                stream = urllib.request.urlopen(req, timeout=c.timeout)
+                stream = quota.through(urllib.request.urlopen, req, c.timeout)
                 pooled = False
             else:
                 stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
@@ -1136,6 +1187,8 @@ class FastVoiceBrain:
                     ev = json.loads(data)
                 except ValueError:
                     continue
+                if (bad := quota.fault(ev)) is not None:      # 以前不看这个，报了错也一声不吭
+                    raise RuntimeError(f"模型报错：{json.dumps(bad, ensure_ascii=False)[:300]}")
                 told = ev.get("usage") or told
                 choices = ev.get("choices") or []
                 if not choices:
@@ -1612,7 +1665,7 @@ class FastVoiceBrain:
                    **{str(k): str(v) for k, v in (c.extra_headers or {}).items()}}
         try:
             if KeepAliveTransport.proxied(c.endpoint):
-                stream = urllib.request.urlopen(urllib.request.Request(c.endpoint, data=body, headers=headers), timeout=c.timeout)
+                stream = quota.through(urllib.request.urlopen, urllib.request.Request(c.endpoint, data=body, headers=headers), c.timeout)
             else:
                 stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
         except Exception as e:
@@ -1632,8 +1685,8 @@ class FastVoiceBrain:
                     choices = ev.get("choices") or []
                 except (ValueError, AttributeError):
                     continue
-                if ev.get("error"):
-                    raise RuntimeError(f"模型报错：{json.dumps(ev['error'], ensure_ascii=False)[:300]}")
+                if (bad := quota.fault(ev)) is not None:
+                    raise RuntimeError(f"模型报错：{json.dumps(bad, ensure_ascii=False)[:300]}")
                 told = ev.get("usage") or told
                 seen = True
                 ended = ended or bool(choices and choices[0].get("finish_reason"))
@@ -1692,7 +1745,7 @@ class FastVoiceBrain:
 
     def _reword(self, said: str):
         """本机规则都没接住：马上请模型把这句翻成明白口令，跟看屏幕同时进行。不值得问的返回 None。"""
-        if self._as_told or self.clock() < self._reword_rest or not reword.worth(said) or not (self.config.base_url and self.config.api_key):
+        if self._as_told or self.clock() < self._reword_rest or not reword.worth(said) or not (self.config.base_url and self.config.api_key) or self._dry():
             return None
         try:
             fg = self._get_desktop_runner()._foreground_fast() or ("", "")
@@ -1847,7 +1900,7 @@ class FastVoiceBrain:
         wiped, self._wiped = self._wiped, self.memory.sync().wiped
         if wiped is not None and wiped != self._wiped:      # 刚在设置页清空过：清空之前说的不再记回来
             self._to_learn, self._acted = [], []
-        if self.busy or self.clock() - max(self._talked[0], self._last_turn) < idle_s:
+        if self.busy or self.clock() - max(self._talked[0], self._last_turn) < idle_s or self._dry():      # 没额度就先留着，有了再整理
             return
         if not self._to_learn and len(self._acted) < HABIT_TURNS and not any(t[2] or _HABIT.search(t[0]) for t in self._acted):
             return
@@ -1892,6 +1945,8 @@ class FastVoiceBrain:
             full.append(direct)
             speak(direct)
         else:
+            if (dry := self._dry()) is not None:
+                raise dry
             if think:
                 timer.start()
             try:
@@ -1935,7 +1990,7 @@ class FastVoiceBrain:
                 self._acted.pop()
             if record_fn is not None:
                 record_fn(reply)
-        self._attempts = []
+        self._attempts, self._starved = [], None
         self._last_desktop_task = None
         self._talked = (self.clock(), reply)
         ms = round((self.clock() - t0) * 1000.0, 1)
@@ -2017,7 +2072,7 @@ class FastVoiceBrain:
     def foresee(self, text: str) -> bool:
         """话音刚停，按听到的先算着（简单的事常常他刚说完就有结果）。要先问一句、在纠错、在聊天的不预测。"""
         c = self.config
-        if self.busy or self.notes.on or not (c.desktop_enabled and c.desktop_always and c.base_url and c.api_key) or len(text.strip()) < 3 \
+        if self.busy or self.notes.on or not (c.desktop_enabled and c.desktop_always and c.base_url and c.api_key) or len(text.strip()) < 3 or self._dry() \
                 or self._ask is not None or self._sure is not None or self._sure_pc is not None or self._asked is not None:
             return False
         now = self.clock()
@@ -2523,6 +2578,8 @@ class FastVoiceBrain:
                 + (f"\n已经连续 {n} 次没让用户满意，必须走完全不同的路。" if n >= 2 else ""))
 
     def _log_attempt(self, text: str, reply: str, report, retry: bool) -> None:
+        if quota.now_out() is None:
+            self._starved = None      # 额度回来了，他也说起别的了：以后的“再试试”不是说撂下的那件
         steps, acts = [], []
         for r in (getattr(report, "results", None) or []) if report is not None else []:
             cmd = getattr(r, "command", None)
@@ -2552,6 +2609,8 @@ class FastVoiceBrain:
         s, now = text.strip(), t0
         say = lambda line: self._answered(text, line, say_fn, record_fn, t0)
         live = lambda x, ttl=60.0: x is not None and now - x[0] <= ttl
+        if quota.AGAIN.fullmatch(s) and (quota.now_out() is not None or live(self._starved, STARVED_S)):
+            return self._try_again(say, _speaks_english(s))
         pick, self._pick = self._pick, None
         opened, self._open = self._open, None
         gave, self._gave_up = self._gave_up, None
@@ -2650,6 +2709,9 @@ class FastVoiceBrain:
             self._sent = (self.clock(), who.who if who is not None else "", bool(msg.get("ok")) and not msg.get("draft"))
         yours, self._yours = self._yours, False
         kind = manners.YOURS if yours else manners.judge(reply, bool(did) or self._did_now, stopped)
+        starved = self._starved is not None and self._starved[0] >= self._began and not stopped
+        if starved:
+            kind = manners.PART if did else manners.FAILED
         if res.get("noted") or not kind:
             return
         if kind != manners.STOPPED and len(text) >= 4 and not res.get("silent"):
@@ -2657,6 +2719,8 @@ class FastVoiceBrain:
         choices = self._choices(reply) if kind == manners.ASK else \
             [{"label": "我来点", "do": "mine"}, {"label": "打字写", "do": "type"}, {"label": "再试一次", "say": "再试一次"}] if yours else \
             [{"label": "打字写", "do": "type"}, {"label": "再试一次", "say": text}] if kind == manners.FAILED else []
+        if starved:
+            choices = [{"label": "再试试", "say": "再试试"}]      # 原话再说一遍不会去问云端，这句才会
         self.on_outcome(kind, note, choices)
 
     def handle_turn(
@@ -2685,10 +2749,10 @@ class FastVoiceBrain:
         if isinstance(text, dict):
             res = text
         elif by is None:
-            res = self._turn(text, say_fn, record_fn, is_interrupted, on_clause)
+            res = self._tried(text, say_fn, record_fn, is_interrupted, on_clause)
         else:
             say, record, told = self._aloud(by, say_fn, record_fn)
-            res = self._turn(text, say, record, is_interrupted, on_clause)
+            res = self._tried(text, say, record, is_interrupted, on_clause)
             if not told() and not getattr(self._last_report, "stopped", False):      # 一声没吭就办完了：也得说是照习惯办的
                 say_fn(f"照你平时的习惯，{text}。", False, False)
         try:
@@ -2995,17 +3059,25 @@ class FastVoiceBrain:
                         return self._as_meant(user_text, got, say_fn, record_fn, is_interrupted, on_clause, t0)
                     finally:
                         self._acting = False
-                reply = "" if _silent_report(report) else _report_text(report, "弄好了。")
+                reply = "" if _silent_report(report) else _report_text(report, "弄好了。", _speaks_english(self._own(user_text)))
+                why = next(iter(getattr(report, "errors", None) or []), "")
                 if getattr(report, "stopped", False) and self.clock() - self._halted < 60:
                     reply = ""     # 用户叫停或改口了，他那句话马上就轮到：不抢着说
-                elif teller.said and (reply.strip("。.!！ ") in ("", teller.said[-1].strip("。.!！ ")) or not getattr(report, "done", "")):
+                elif teller.said and not quota.read(why) and (reply.strip("。.!！ ") in ("", teller.said[-1].strip("。.!！ ")) or not getattr(report, "done", "")):
                     reply = ""     # 已经边做边说过了，不重复
             except Exception:
-                report = None
+                report, why = None, ""
                 reply = "这个没弄成，我这边出了点问题。"
             if not (self.config.base_url and self.config.api_key) and self.desktop_planner is None and self._runner is None \
                     and not getattr(report, "ok", False):
                 reply = NO_MODEL       # 不是没弄成，是还没法弄：直说该去哪接
+            if reply and quota.read(why):      # 没额度了：不算一次失败的尝试，也不记进聊天
+                if self.trace:
+                    _trace_desktop(user_text, target, report, reply)
+                self._starved = (self.clock(), self._own(user_text), bool(manners.did(report)))
+                say_fn(reply, False, True)
+                total_ms = round((self.clock() - t0) * 1000.0, 1)
+                return {"reply": reply, "instant": False, "desktop": True, "aborted": False, "first_token_ms": first_ms, "first_clause_ms": first_ms, "total_ms": total_ms, "clauses": [reply]}
             handed = getattr(report, "extra", None)
             handed = isinstance(handed, dict) and handed.get("talk") is True
             if not handed and chat_ok and report is not None and getattr(report, "ok", False) is True and converse.tell_after(user_text) \
@@ -3229,6 +3301,8 @@ class HeadStart:
                             self.on(ev.get("stage", ""), str(ev.get("text") or ""))
                         elif line.startswith(b'data: {"type": "halt"'):
                             self.brain.halt()
+                        elif line.startswith(b'data: {"type": "cloud_ok"'):      # 设置页上测通了：不用等到下回放行
+                            quota.clear()
                         elif line.startswith(b'data: {"type": "crew_stop"'):
                             self.brain.call_off(str(json.loads(line[6:]).get("id") or ""))
                         elif line.startswith(b'data: {"type": "interrupted"'):
@@ -3406,6 +3480,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                 own.close()
 
         brain.on_hold = holding
+        quota.listeners.append(lambda: todo.put(("cloud", {"why": quota.status(), "until": getattr(getattr(quota.now_out(), "lack", None), "until", 0.0)})))      # 圆环、设置页上写着
         brain.on_plan = lambda text, effect="": todo.put(("plan", {"text": text, "effect": effect}))
         brain.on_outcome = lambda kind, note="", choices=(): todo.put(("outcome", {"kind": kind, "note": note, "choices": list(choices)}))
     words = ScreenWords(brain, lambda w: client.call("/control", {"action": "words", "value": w}, timeout=5.0)) if cfg.desktop_enabled else None
@@ -3467,7 +3542,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                     print(f"我（{tag}）：{res['reply']}", flush=True)
             except Exception as e:
                 print(f"回复失败：{e!r}", flush=True)
-                say_fn(_friendly_error(e), False, True)
+                say_fn(_friendly_error(e, _speaks_english(text)), False, True)
             finally:
                 brain.busy = False
     except KeyboardInterrupt:

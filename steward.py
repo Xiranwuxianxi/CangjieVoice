@@ -607,6 +607,8 @@ class Steward:
         name = agents.BY_ID[t.who].name
         if t.error == "越界":
             return f"{name} 要运行命令，我没让，停掉了。"
+        if re.search(r"rate.?limit|overloaded|too many requests|\b529\b", t.error, re.I) and not re.search(r"usage limit|quota|credit|额度", t.error, re.I):
+            return f"{name} 那边太忙了，过一会儿再试。"
         if re.search(r"limit|quota|credit|额度|\b429\b", t.error, re.I):
             return f"{name} 的额度用完了，晚点再试。"
         if re.search(r"log ?in|auth|api.?key|401|403|credential", t.error, re.I):

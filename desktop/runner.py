@@ -39,6 +39,7 @@ from . import upload as _upload
 from . import apps, codebox, desks, ears, heavy, longjob, notepads, sites, tab_words, window_words
 from . import follow as following
 from .ocr import _norm as ocr_key, matches as ocr_matches
+import quota
 from heard import plain
 from .apps import candidate_names, norm_key
 from .backends.base import DesktopBackend
@@ -4152,7 +4153,7 @@ class DesktopRunner:
             except PlannerError as e:
                 if self.cancel.is_set():      # 等不到回应时用户又说了别的：连接是我们自己断的，不算出错
                     rep.stopped = True
-                elif ctx.lasting and not stale.is_set() and ctx.blips < longjob.BLIPS and not re.search(r"HTTP 4(?!29|08)", str(e)):
+                elif ctx.lasting and not stale.is_set() and ctx.blips < longjob.BLIPS and not re.search(r"HTTP 4(?!29|08)", str(e)) and quota.read(str(e)) is None:
                     ctx.blips, blip = ctx.blips + 1, True      # 网闪断一下，不能把办到一半的事扔了
                 elif not late.is_set() and not stale.is_set():      # 画面变了、或者时候到了我们自己挂断的，也不算出错
                     rep.errors.append(str(e))
@@ -5035,6 +5036,7 @@ class _Ctx:
         self.r.holding("")
         self.rep.extra.setdefault("held", []).append({"what": step.what, "kind": step.kind, "ok": ok, "why": why, "s": round(time.monotonic() - t, 2)})
         if ok is False or ok is None and step.final:
+            why = why or ("模型没额度了，核对不了" if ok is None and quota.now_out() is not None else "")
             self.rep.done = f"{guard.names(step)}这一步我先没做：{why}。要做的话你再说一声。" if why else f"{guard.names(step)}这一步没核对上，我先没做。要做的话你再说一声。"
             self.finished = True
             self._add(ActionResult(cmd, "blocked", why or "没核对上", level))

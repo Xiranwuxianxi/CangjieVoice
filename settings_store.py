@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 import callname
 import mirrors
+import quota
 from heard import MAX_KEEP
 from wordbook import PACKS
 
@@ -959,20 +960,22 @@ def _post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, t
     else:
         resp = None
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
-            raw = r.read()
+        with quota.through(urllib.request.urlopen, req, timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
+            raw, ask = r.read(), getattr(r, "ask", None)
     if isinstance(raw, str):
         raw = raw.encode("utf-8")
+    ask = getattr(resp, "ask", None) if resp is not None else ask
+    if isinstance(ask, quota.Ask):
+        ask.heard(raw.decode("utf-8", "replace"))
     return json.loads(raw.decode("utf-8") or "{}"), resp
 
 
 def describe_error(e: BaseException, secrets: Tuple[str, ...] = ()) -> str:
     if isinstance(e, urllib.error.HTTPError):
-        try:
-            detail = e.read().decode("utf-8", "replace")[:300]
-        except Exception:
-            detail = ""
+        detail = quota.body_of(e).decode("utf-8", "replace")[:300]
         msg = f"HTTP {e.code} {e.reason or ''}".strip() + (f"：{detail}" if detail else "")
+        if said := quota.explain(msg):      # 额度没了：先说人话，原文留在后面
+            msg = f"{said}（{msg}）"
     elif isinstance(e, urllib.error.URLError):
         msg = f"网络错误：{e.reason}"
     elif isinstance(e, TimeoutError) or "timed out" in str(e).lower():

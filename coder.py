@@ -403,6 +403,8 @@ class Coder:
 
     @staticmethod
     def _why(error: str) -> str:
+        if re.search(r"rate.?limit|overloaded|too many requests|\b529\b", error, re.I) and not re.search(r"usage limit|quota|额度", error, re.I):
+            return "Claude Code 那边太忙了，过一会儿再试。"
         if re.search(r"limit|quota|额度|429", error, re.I):
             return "Claude Code 的额度用完了，晚点再试。"
         if re.search(r"log ?in|auth|api key|401|403", error, re.I):
