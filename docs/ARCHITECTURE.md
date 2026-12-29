@@ -787,7 +787,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `power.py` | Lock, sleep, shut down, restart |
 | `pc.py` | Volume, brightness, Bluetooth, WiFi, dark mode, recycle bin, battery, time and disk; hands the rest to the files below |
 | `osjobs.py` | Mute, keep awake, scheduled shutdown, Do Not Disturb, speakers, headphones, settings pages, clipboard |
-| `filejobs.py` | Create, move, rename, recycle, zip, tidy, undo; never overwrites |
+| `filejobs.py` | Create, move, rename, recycle, zip, tidy, undo; never overwrites; on Windows `desktop/backends/winbin.py` tells whether it fits the Recycle Bin |
 | `calc.py` | Sums, units, holidays, lunar dates, stopwatch |
 | `quota.py` | Model quota used up: recognised from the error text, what to say, no pointless requests meanwhile, let through again after a while or when the user says “再试试” (try again); in memory only |
 | `usage.py` | Tokens used: a few numbers per question to the model, kept per day on this computer; read by the settings page and by “今天花了多少 token” (how many tokens today) |

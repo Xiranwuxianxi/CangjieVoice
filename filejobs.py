@@ -1,7 +1,7 @@
 """文件的日常活：建文件夹、最近下载的、刚才的截图、移动 / 复制 / 改名 / 删掉选中的、压缩解压、看看下载里有什么、整理桌面、哪些最占地方。
 
 三条规矩：
-- 删掉只是放进回收站，说“撤销删除”就回来；移动、改名、整理也都能撤回来。
+- 删掉只是放进回收站，说“撤销删除”就回来；移动、改名、整理也都能撤回来。放不进回收站的（U 盘、网络盘、太大的），先问过、答应了才删。
 - 从不覆盖：目标那儿有同名的，新来的自动加个数字。动一个记一个：做到一半出了错，动过的照样撤得回来；哪个没动、为什么，照实说。
 - 一次要删好几个、要整理一堆，先说清有多少，答应了才动（`question`）。
 """
@@ -25,6 +25,13 @@ MAC = sys.platform == "darwin"
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BIN = "废纸篓" if MAC else "回收站"
 UNDO_S = 1800.0
+
+
+GONE = Path("没进回收站")      # 删掉的“现在在哪”是它，就是找不回来了
+
+
+class NoBin(OSError):
+    """放不进回收站，一删就真没了：没问过他，不删。"""
 
 
 class NotMine(Exception):
@@ -246,6 +253,7 @@ def _at(raw: Optional[str]) -> str:
 
 # ---------------------------------------------------------------- 动手
 
+LOST = "删没了"
 _undo: List[Tuple[float, str, List[Tuple[Path, Path]]]] = []      # (什么时候, 做了什么, [(原来在哪, 现在在哪)])
 
 
@@ -261,8 +269,9 @@ def _noting(what: str):
     try:
         yield done
     finally:
-        if done:
-            _went(what, done)
+        for name, pairs in ((LOST, [x for x in done if x[1] == GONE]), (what, [x for x in done if x[1] != GONE])):
+            if pairs:
+                _went(name, pairs)
 
 
 Stuck = List[Tuple[Path, OSError]]      # 没动成的：(哪个, 为什么)
@@ -273,6 +282,8 @@ def _in_use(e: OSError) -> bool:
 
 
 def _why(e: OSError) -> str:
+    if isinstance(e, NoBin):
+        return f"{e}，删了找不回来"
     if _in_use(e):
         return "正被别的软件用着"
     if e.errno == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112):
@@ -391,16 +402,49 @@ def _send(ps: Iterable[Path], to: Path, copy: bool = False, done: Optional[List[
     return done
 
 
-def _bin(ps: List[Path], done: List[Tuple[Path, Path]], stuck: Stuck) -> None:
-    """放进回收站，规矩同 _send。Windows 一次交给系统一批快得多；没全成，再把剩下的一个个来。"""
-    if WIN and len(ps) > 1:
-        ps = [p for p in ps if os.path.lexists(p)]
+_agreed: Tuple[float, Dict[Path, str]] = (-1e9, {})      # 刚问过他的：(什么时候问的, {哪个: 为什么放不进回收站，放得进的是空的})
+
+
+def _forever(ps: List[Path]) -> Dict[Path, str]:
+    """哪个 → 为什么一删就真没了；放得进回收站的是空的，问不出来的不在里头。Mac 的废纸篓、Linux 的回收站放不进就原样不动，不会这样。"""
+    if not WIN:
+        return {}
+    from desktop.backends import winbin
+    out: Dict[Path, str] = {}
+    takes, room, end = {}, {}, time.monotonic() + 1.5
+    total: Dict[str, int] = {}
+    for p in ps:
         try:
-            done += trash(ps)
-            return
-        except OSError:
-            done += [(p, Path()) for p in ps if not os.path.lexists(p)]
-            ps = [p for p in ps if os.path.lexists(p)]
+            if p.parent not in takes:      # 同一个文件夹里的都一样，问一个就够
+                takes[p.parent], room[p.parent] = winbin.takes(p), winbin.room(p)
+            if not takes[p.parent]:
+                out[p] = "这里没有回收站"
+            elif room[p.parent] is None:
+                out[p] = ""
+            else:
+                n = _tree_size(p, end)
+                # 文件夹没数完，不敢说放得进
+                out[p] = "太大，放不进回收站" if n > room[p.parent] else "里面东西很多，可能放不进回收站" if p.is_dir() and time.monotonic() > end else ""
+                if not out[p]:
+                    total[p.anchor] = total.get(p.anchor, 0) + n
+        except OSError as e:      # 问不出来：删的时候还有一道拦着
+            print(f"没问出来进不进回收站：{type(e).__name__}: {str(e)[:80]}", flush=True)
+    for p in out:      # 单个放得下、加起来放不下：系统会丢掉其中几个，说不准是哪个
+        if not out[p] and room[p.parent] is not None and total[p.anchor] > room[p.parent]:
+            out[p] = "加起来太大，放不进回收站"
+    return out
+
+
+def _bin(ps: List[Path], done: List[Tuple[Path, Path]], stuck: Stuck) -> None:
+    """放进回收站，规矩同 _send。放不进的，问过、答应了的才删，记成 GONE。"""
+    global _agreed
+    asked, _agreed = _agreed[1] if time.monotonic() - _agreed[0] < 60 else {}, (-1e9, {})      # 答应一次只管这一次
+    if WIN:
+        gone = _forever([p for p in ps if p not in asked])      # 刚问的时候看过的不再数一遍
+        stuck += [(p, NoBin(gone[p])) for p in ps if gone.get(p)]
+        _bin_windows([p for p in ps if asked.get(p)], True, done, stuck)
+        _bin_windows([p for p in ps if not asked.get(p) and not gone.get(p)], False, done, stuck)
+        return
     for p in ps:
         try:
             done += trash([p])
@@ -408,8 +452,28 @@ def _bin(ps: List[Path], done: List[Tuple[Path, Path]], stuck: Stuck) -> None:
             stuck.append((p, e))
 
 
+def _bin_windows(ps: List[Path], sure: bool, done: List[Tuple[Path, Path]], stuck: Stuck) -> None:
+    """一次交给系统一批快得多；没全成，再把剩下的一个个来。sure：放不进回收站的他也答应删。"""
+    from desktop.backends import winbin
+    ps = [p for p in ps if os.path.lexists(p)]
+    try:
+        got = winbin.remove(ps, sure) if ps else []
+    except OSError as e:
+        stuck += [(p, e) for p in ps]
+        return
+    for p, x in zip(ps, got):
+        if x == winbin.LEFT and len(ps) > 1:
+            x = winbin.remove([p], sure)[0]
+        if x == winbin.KEPT:
+            stuck.append((p, NoBin("放不进回收站")))
+        elif x == winbin.LEFT:
+            stuck.append((p, OSError("没删掉，可能正被别的软件用着")))
+        else:
+            done.append((p, Path() if x == winbin.BIN else GONE))
+
+
 def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
-    """放进回收站 → [(原来在哪, 现在在哪)]。"""
+    """放进回收站 → [(原来在哪, 现在在哪)]。Windows 的在 _bin_windows。"""
     if MAC:
         from Foundation import NSURL, NSFileManager
         out = []
@@ -419,18 +483,6 @@ def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
                 raise OSError(str(err and err.localizedDescription() or "没删掉"))
             out.append((p, Path(str(at.path())) if at is not None else p))
         return out
-    if WIN:
-        import ctypes
-        from ctypes import wintypes
-
-        class Op(ctypes.Structure):
-            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p), ("pTo", ctypes.c_void_p), ("fFlags", ctypes.c_ushort),
-                        ("fAnyOperationsAborted", wintypes.BOOL), ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
-        names = ctypes.create_unicode_buffer("\0".join(str(p) for p in ps) + "\0\0")
-        op = Op(None, 3, ctypes.addressof(names), None, 0x0040 | 0x0010 | 0x0004 | 0x0400, False, None, None)      # 可以撤销、不弹窗
-        if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or op.fAnyOperationsAborted or any(os.path.lexists(p) for p in ps):
-            raise OSError("没删掉，可能正被别的软件用着")
-        return [(p, Path()) for p in ps]
     import linuxsys
     root = linuxsys.trash_dir()
     for x in ("files", "info"):
@@ -608,14 +660,28 @@ def _kinds(folder_: Path, kind: str) -> List[Path]:
     return [p for p in _files(folder_) if is_kind(p, kind)]
 
 
+def _warn(ps: List[Path], who: str) -> str:
+    """有放不进回收站的：先说清删了找不回来。只记下问过的这几个，他答应了 _bin 才真删。"""
+    global _agreed
+    asked = _forever(ps)
+    _agreed = (time.monotonic(), asked)
+    gone = {p: why for p, why in asked.items() if why}
+    if not gone:
+        return ""
+    if len(gone) < len(ps):
+        return f"{who}里有 {len(gone)} 个放不进回收站，删了找不回来，都删吗？"
+    why = next(iter(gone.values()))
+    return f"{why}，{who}删了找不回来，要删吗？" if why.startswith("这里") else f"{who}{why}，删了找不回来，要删吗？"
+
+
 def question(name: str, v: tuple) -> str:
     """要先问的那几样；返回空串表示不用问。"""
     if name == "trash":
         ps = picked(v[0])
-        return f"选中了 {len(ps)} 个，都放进{BIN}吗？" if len(ps) > 2 else ""
+        return _warn(ps, _call(ps)) or (f"选中了 {len(ps)} 个，都放进{BIN}吗？" if len(ps) > 2 else "")
     if name == "trash-kind":
-        n = len(_kinds(folder(v[0]), v[1]))
-        return f"{v[0]}里有 {n} 个{v[1]}，都放进{BIN}吗？" if n else ""
+        ps = _kinds(folder(v[0]), v[1])
+        return _warn(ps, f"{v[0]}里的 {len(ps)} 个{v[1]}") or f"{v[0]}里有 {len(ps)} 个{v[1]}，都放进{BIN}吗？" if ps else ""
     if name == "tidy":
         by = _sorted_out(place(v[0]))
         n = sum(map(len, by.values()))
@@ -632,6 +698,18 @@ def _sorted_out(at: Path) -> Dict[str, List[Path]]:
     for p in _files(at):
         by.setdefault(kind_of(p), []).append(p)
     return by
+
+
+def _deleted(done: List[Tuple[Path, Path]], stuck: Stuck, who: str) -> str:
+    if not done:
+        return _none(stuck)
+    lost = sum(now == GONE for _, now in done)
+    left = f"；{_left(stuck)}" if stuck else ""
+    if lost == len(done):
+        return f"{who}删掉了，没进{BIN}，找不回来了{left}。"
+    if lost:
+        return f"{len(done) - lost} 个放进{BIN}了，要找回来就说撤销删除；另外 {lost} 个没进{BIN}，找不回来了{left}。"
+    return f"{who}放进{BIN}了{left + '。' if stuck else '，'}要找回来就说撤销删除。"
 
 
 def run(name: str, v: tuple) -> str:
@@ -684,9 +762,7 @@ def _run(name: str, v: tuple) -> str:
         ps, stuck = picked(v[0]), []
         with _noting("删除") as done:
             _bin(ps, done, stuck)
-        if not done:
-            return _none(stuck)
-        return f"{f'{len(done)} 个' if stuck else _call(ps)}放进{BIN}了{f'；{_left(stuck)}。' if stuck else '，'}要找回来就说撤销删除。"
+        return _deleted(done, stuck, f"{len(done)} 个" if stuck else _call(ps))
     if name == "trash-kind":
         ps = _kinds(folder(v[0]), v[1])
         if not ps:
@@ -694,9 +770,7 @@ def _run(name: str, v: tuple) -> str:
         stuck: Stuck = []
         with _noting("删除") as done:
             _bin(ps, done, stuck)
-        if not done:
-            return _none(stuck)
-        return f"{len(done)} 个{v[1]}放进{BIN}了{f'；{_left(stuck)}。' if stuck else '，'}要找回来就说撤销删除。"
+        return _deleted(done, stuck, f"{len(done)} 个{v[1]}")
     if name in ("move-kind", "copy-kind"):
         ps = _kinds(folder(v[0]), v[1])
         stuck = []
