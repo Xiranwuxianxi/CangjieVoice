@@ -26,7 +26,7 @@ _INTO = re.compile(rf"(?P<x>.*?){_FILL}(?P<v>{_PUT})(?:进去|进来|到里面|�
 _NAMED = r"(?:名字)?(?:就)?(?:叫做?|改?为|改?成|改?到|命名为?|写)"
 _RENAME = re.compile(rf"(?P<x>.*?){_FILL}(?:的)?(?:(?:文件)?名字?|名儿)?(?:给我|帮我)?(?:重命名|改(?:一?个|一下|下)?(?:名字?|名儿)|换(?:一?个)?(?:名字?|名儿)|名字?改|改(?=[成叫为]))(?:一下)?[，,\s]*{_NAMED}(?P<n>.{{1,30}}?)")
 _AFFIX = re.compile(rf"(?P<x>.*?){_FILL}(?:的)?(?:文件)?(?:名字?|名儿)?(?P<at>前面|前边|前头|开头|后面|后边|后头|末尾|最后)(?:再|给我)?(?:加上?|添上?|补上?|写上?)(?:一?个|[一两俩二三四五六]个?字|上)*[，,\s]*(?P<n>.{{1,20}}?)(?:[两俩二三四五六]个字)?")
-_TRASH = re.compile(rf"(?P<x>.*?){_FILL}(?:给我)?(?:不要了|不用了|用不着了|没用了|(?:删|扔|丢|清)(?:掉|了|除)?|(?:扔|丢|放|移)(?:到|进)(?:回收站|废纸篓|垃圾桶)(?:里)?)(?:[，,\s]*(?:删|扔|丢)(?:掉|了|除)?)?{_END}")
+_TRASH = re.compile(rf"(?P<x>.*?){_FILL}(?:给我)?(?:不要了|不用了|用不着了|没用了|删(?:掉|了|除)?|(?:扔|丢|清)(?:掉|了|除)|(?:扔|丢|放|移)(?:到|进)(?:回收站|废纸篓|垃圾桶)(?:里)?)(?:[，,\s]*(?:删|扔|丢)(?:掉|了|除)?)?{_END}")
 _TRASH_FIRST = re.compile(rf"{_FILL}(?:删|扔|丢)(?:掉|了|除)(?P<x>.+?){_END}")
 _MAKE = r"(?:新建|创建|新增|建|弄|搞|整|开|加|来|做)(?:一?个|一下|一?个新的?|新的?)?"
 _CALLED = r"(?:，|,|\s)*(?:名字|就|名)?(?:叫做?|写成?|名为|起名叫?|取名叫?|命名为?|起个名字?叫?|取个名字?叫?)"
@@ -108,12 +108,14 @@ def pick(said: str, at: str = "") -> Optional[Pick]:
     return p if kinds or named or new or p.all and p.at else None
 
 
-def parse(text: str) -> Optional[Tuple[str, tuple]]:
-    """→ (filejobs 里的活, 参数)；不是在说文件返回 None。"""
+def parse(text: str, bare: bool = False) -> Optional[Tuple[str, tuple]]:
+    """→ (filejobs 里的活, 参数)；不是在说文件返回 None。
+    bare：只有个名字、没说是哪儿的哪一类（“把合同删了”）也算。门口判断是不是对我说的，不能凭这个：旁边人也会说“把书放桌面上”。"""
     s = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip())
     if not 3 <= len(s) <= 60:
         return None
-    return _parse(s) or (_parse(t) if (t := gist.mend(s, _WORDS)) != s else None)
+    got = _parse(s) or (_parse(t) if (t := gist.mend(s, _WORDS)) != s else None)
+    return None if got is not None and got[0] == "files" and not bare and any(p is not None and p.plain for _, p, _ in got[1]) else got
 
 
 def _parse(s: str) -> Optional[Tuple[str, tuple]]:

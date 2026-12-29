@@ -148,4 +148,20 @@ def split_note(text: str) -> Tuple[str, List[str]]:
         said = notes(" ".join(parts[i:]))
         if said:
             return "，".join(parts[:i]), said
+    for i in range(1, len(text) - 3):      # 识别器没给停顿：“电饭包煲汤的煲”
+        if text[-1:] in text[i:-1] and (said := notes(text[i:])) and respell(text[:i].rstrip("，, "), said) is not None:
+            return text[:i].rstrip("，, "), said
     return text, []
+
+
+def spoken(text: str) -> str:
+    """说出来的一个名字、一个词：去掉想词的那几下、改口留后一个、按他说的字改。“毛毯，不对，毛巾”→ 毛巾。"""
+    s = text.strip(" ，,。、“”\"'「」")
+    s = re.sub(r"^(?:(?:嗯+|呃+|额|哦|那个|那什么|就是|就)(?=[\s，,那嗯呃就叫])[\s，,]*)+|(?:那个)?(?:叫什么(?:来着)?|怎么说来着|是什么来着|叫啥来着)[\s，,]*(?=.)", "", s)
+    s = re.sub(r"^(?:嗯+|呃+|那个那个|那个(?=叫))+", "", s).strip(" ，,")
+    if m := re.fullmatch(r"(?P<a>.{2,16}?)[\s，,]*(?:对|就是|嗯)[\s，,]*(?P=a)", s):      # “二十四节气，对，二十四节气”
+        s = m["a"]
+    if m := re.fullmatch(r"(?P<a>.{1,20}?)(?:[\s，,]*(?:不对|哦不对?|不不+|错了|说错了|啊?不是)[\s，,]*(?:应该)?(?:是|叫)?|[\s，,]+不是?[\s，,]+)(?P<b>[^，,吗呢？?]{1,20})", s):
+        s = m["b"]
+    value, said = split_note(s)
+    return (respell(value, said) or value) if said else s

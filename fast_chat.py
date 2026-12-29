@@ -49,6 +49,7 @@ import coder  # noqa: E402
 import converse  # noqa: E402
 import dictation  # noqa: E402
 import filejobs  # noqa: E402
+import filetalk  # noqa: E402
 import finder  # noqa: E402
 import habits  # noqa: E402
 import interject  # noqa: E402
@@ -61,7 +62,7 @@ import reword  # noqa: E402
 import steward  # noqa: E402
 import usage  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
-from desktop import everyday, guard, longjob, roll as rolling  # noqa: E402
+from desktop import everyday, guard, longjob, roll as rolling, seek  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
@@ -1456,6 +1457,8 @@ class FastVoiceBrain:
                 self._sum = (got, self.clock())
                 return tell(got)
             do = self.pc.parse(text) or self._page_named(text)
+            if do is None and (named := filetalk.parse(text, bare=True)) is not None:      # “歌单拿到桌面”：硬盘上真有这个文件才算
+                do = pc.Do(*named)
             if do is None and self.clock() - self._tokens_at < 60 and (asked := usage.parse(text, True)) is not None:      # 刚问过 token，接着说“这个月呢”
                 do = pc.Do("tokens", asked)
             self._tokens_at = self.clock() if do is not None and do.name == "tokens" else self._tokens_at
@@ -2992,7 +2995,7 @@ class FastVoiceBrain:
         self._instant_report = None
         chat_ok = self.config.desktop_always and bool(self.config.base_url and self.config.api_key)
         kind = converse.route(user_text, t0 - self._talked[0], self._talked[1]) if chat_ok and not retry else ""
-        if agreed or messaging or kind == "talk" and rolling.loose(user_text):      # “后面还有哪些集，列表往下划划”：问的是话头，要的是滚动
+        if agreed or messaging or kind == "talk" and (rolling.loose(user_text) or seek.asks(user_text)):      # “后面还有哪些集，列表往下划划”“上网查查那家店靠不靠谱”：听着像在问，要的是动手
             kind, follow = "act", False
         if kind == "talk":
             instant = self._try_volume(user_text) or _fast_courtesy(user_text) or self._about_me(user_text) or self._what_i_did(user_text) or None

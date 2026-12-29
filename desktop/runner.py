@@ -36,7 +36,7 @@ from . import ponder as pondering
 from . import model_adapter
 from . import phonetic
 from . import upload as _upload
-from . import apps, codebox, desks, ears, heavy, longjob, notepads, sites, tab_words, window_words
+from . import apps, codebox, desks, ears, everyday, heavy, longjob, notepads, sites, tab_words, window_words
 from . import follow as following
 from .ocr import _norm as ocr_key, matches as ocr_matches
 import quota
@@ -48,7 +48,7 @@ from .deepseek import PlannerError, PlanRequest, _downscale
 from .dsl import LineParser, StreamGuard
 from .frame_cache import DEFAULT_PREFETCH_MS, FrameCache, env_ttl_ms
 from .instant import _VIDEO, InstantRouter, _is_browser, _is_file_manager
-from . import roll as rolling
+from . import roll as rolling, seek
 from .aim import Aimer
 from .dropdown import Dropdown
 from . import spot
@@ -287,6 +287,9 @@ _WRITING = re.compile(r"文档|表格|编辑|写文章|草稿|邮箱|邮件|mail
 STILL_ROUNDS = 4       # 连着这么多轮都没动静才放弃（中间每次都要换办法）
 PAGE_WAIT_S, LOOK_WAIT_S = 3.0, 1.2      # 等换页 / 等画面有动静，最多这么久
 REST_S = 0.6           # 要点的点下去以后，再听模型说这么久（多半是一句 done），还没说完就不等了
+SOUGHT_S = 120.0       # 刚搜完，这么久以内“那重庆呢”“换成雨衣”说的是接着搜
+_GO_BUTTON = re.compile(r"搜索?|搜一下|百度一下|查找|查询|检索|search|go", re.I)
+_OWN_BOX = re.compile(r"地址和搜索|地址栏|搜索或输入|网址|在此页面|address|search or (?:type|enter)|omnibox|find in page", re.I)      # 浏览器自己的框
 SPOT_S = 60.0          # 刚滚过的那一块，这么久以内接着说“往上”还是滚它
 NAME_WAIT_S = 0.8      # 只念了个名字、页面还没认完：最多等这么久
 _ONLY_OPEN = re.compile(r"(?:请|麻烦|帮我|给我)*(?:点开|打开|点一?下|点击|点)(?:一下)?(?:那个|这个|搜索)?(?:的)?第.{1,3}[个条篇](?:搜索)?(?:结果|链接|网页|文章|视频)?(?:吧|看看)?[。.!！]?")
@@ -781,6 +784,7 @@ class DesktopRunner:
         self._guess: Optional[_Guess] = None        # 提前问的那一份
         self._router = self.router      # 接着上一件事说时，外面会先把 router 拿掉；说的要是一个名字，还得用它去开
         self._desk = (-1e9, "", None)   # 刚切过桌面：什么时候、往哪边、从第几个来的（数不出来是 None）
+        self._sought: tuple = (-1e9, "", "", "")      # 刚搜的：(时刻, 搜了什么, web 网上 / box 站内 / typed 只打了字没按, 哪个软件)
         self._spot: Optional[tuple] = None      # 上次滚、点的地方：(时刻, 滚还是点, x, y, 哪个窗口, 那一块叫什么)
         self._shut = ""                 # 这一句里有按键、点击被系统拦下了：该跟他说的话
         self._meant, self._keys_shut = None, False      # 正请模型翻的那句；这一句里权限是不是没开
@@ -1002,6 +1006,8 @@ class DesktopRunner:
                 parser = LineParser(frame.width, frame.height, "norm1000", elements, source="instant")
                 cmds = parser.parse_all("\n".join(m.dsl) + "\n")
             old = self._look_now() if m.label in _TURN_PAGE and ctx.mode.executes else None
+            if m.label == "web-search" and (q := seek.said_in(cmds[0].text or "", rep.text)):
+                self._sought = (time.monotonic(), q, "web", frame.process_name or "")
             for cmd in cmds:
                 if cmd.verb == "scroll" and not cmd.has_point:
                     self._scroll_the_page(cmd, frame, m.where)
@@ -1231,6 +1237,8 @@ class DesktopRunner:
         quick, said = self.router if use_instant is not False else None, text
         if mode.executes and (self.router or self._router) is not None and (way := rolling.roll(_said_now(text)) or next(iter(rolling.loose(_said_now(text))), None)) is not None and not (self.retry and (way.where or way.side)):
             quick, said = self.router or self._router, _said_now(text)      # 接着上一件事说、又说了一遍：滚动就是再滚一下，不用想
+        elif quick is None and mode.executes and self._router is not None and not self.retry and seek.web(_said_now(text)):
+            quick, said = self._router, _said_now(text)      # “查查立秋是哪天，立正的立”：后半句说的是哪个字，不是第二件事
         if quick is not None:
             fg = self._foreground_fast()
             if fg is not None:
@@ -1260,7 +1268,8 @@ class DesktopRunner:
             self._keys_shut = True      # 只是问、只是要打开什么：接着走。真要按键点击时，handle 那里会拦下来说清楚
         else:
             self._keys_shut = False
-        meant = self.reword(_said_now(text)) if self.reword is not None and m is None and mode.executes and not self._keys_shut else None
+        seeks = m is None and self._seeks(text, *(self._foreground_fast() or ("", ""))[:2]) is not None      # 站内搜索本机就能办，不用去问模型是什么意思
+        meant = self.reword(_said_now(text)) if self.reword is not None and m is None and not seeks and mode.executes and not self._keys_shut else None
         self._drop_meant()
         self._meant = meant
         if mode.executes:
@@ -1286,6 +1295,8 @@ class DesktopRunner:
             if part and mode.executes and self._roll_part(ctx, m):
                 return ctx.finish()
 
+        if (m is None or m.label == "type-text") and mode.executes and self._seek_fast(ctx, text):
+            return ctx.finish()
         # 零大模型智能表单填写：口语“帮我填表：姓名张三，邮箱 a@b.com”或“用我的资料填表”
         if not self.retry and formtalk.fillable(frame.process_name, frame.window_title) and formtalk.sounds(_said_now(text), self.form_memo(), time.monotonic()) \
                 and (filled := self._form_go(ctx, _said_now(text))) is not None:
@@ -3523,6 +3534,71 @@ class DesktopRunner:
             return True
         ctx.notes.append(f"[已经替你点过「{item.title[:20]}」，网页还没变。先看新截图：弹窗挡着就关掉，没点上就点它的图片]")
         return False
+
+    def _seeks(self, text: str, title: str, proc: str) -> Optional[Tuple[Optional[seek.Want], str]]:
+        """他说的是在这个网站里搜、或者接着刚才那次搜 → (框里要搜的, 网上要搜的)；不是返回 None。只看字。"""
+        if not _is_browser(proc, title):
+            return None
+        said, (at, last, how, there) = _said_now(text), self._sought
+        if (want := seek.box(said, title)) is not None:
+            return (want, "") if not self.retry else None
+        if not last or time.monotonic() - at > SOUGHT_S or there != proc:
+            return None
+        if how == "typed" and seek.just_go(said):
+            return seek.Want(last), ""
+        q = seek.again(said, last)
+        return None if not q else (None, q) if how == "web" else (seek.Want(q, how != "typed"), "")
+
+    def _seek_fast(self, ctx: "_Ctx", text: str) -> bool:
+        """在眼前这个网站里搜、刚搜完换一样接着搜：找到那一个搜索框，写进去读回来对上了，再按搜索，页面动了才算搜了。"""
+        title, proc = ctx.frame.window_title or "", ctx.frame.process_name or ""
+        got = self._seeks(text, title, proc)
+        if got is None:
+            return False
+        want, web = got
+        t0, url = time.perf_counter(), ""
+        el = self._search_box(ctx.elements) if want is not None else None
+        if web:
+            url = (everyday.web_search("搜一下" + web, sites.of_title(title), True) or ("",))[0]
+        elif el is None and want.go and (site := sites.of_title(title)) is not None and site.search:      # 框认不出来，可这个网站怎么搜我知道
+            url = sites.search_url(want.q, site)
+        if url:
+            if self._form_act(ctx, "open", text=url):
+                ctx.round_failed = False
+                return False
+            self._sought = (time.monotonic(), web or want.q, "web", proc)
+            ctx.rep.done, ctx.rep.route, ctx.finished = f"搜了「{web or want.q}」。", "seek", True
+            return True
+        if el is None:
+            return False
+        box = formtalk.Box(el, "text", el.name, key=("text", el.name, 1))
+        if self._form_value(box) != want.q and (why := self._form_step(ctx, formtalk.Step(box, "write", want.q), formtalk.Memo())):
+            ctx.round_failed = False
+            ctx.notes.append(f"[刚才已经替你往搜索框里打「{want.q[:20]}」，{why[:40]}。先看新截图里框里是什么，别重复打]")
+            return False
+        self._sought = (time.monotonic(), want.q, "box" if want.go else "typed", proc)
+        ctx.rep.timing["seek_ms"] = round((time.perf_counter() - t0) * 1000, 1)
+        if want.go:
+            x, y, w, h = el.bounds
+            near = [e for e in ctx.elements if e.role in ("button", "link") and e.enabled and _GO_BUTTON.fullmatch(e.name.strip()) and abs(e.center[1] - el.center[1]) <= max(h, 30) and -10 <= e.bounds[0] - (x + w) <= 260 or e.role == "button" and _GO_BUTTON.fullmatch(e.name.strip()) and el.contains(*e.center)]
+            old = self._look_now()
+            if self._form_act(ctx, "click", near[0]) if len(near) == 1 else self._form_act(ctx, "press", keys=("enter",)):
+                ctx.round_failed = False
+                return False
+            if old is not None and not self._page_moved(old, 1.5):
+                ctx.notes.append(f"[刚才已经替你在搜索框里打了「{want.q[:20]}」、按了搜索，页面没动静。先看新截图：结果出来了就 done；没出来再点一次搜索，别重新打字]")
+                return False
+        ctx.rep.done, ctx.rep.route, ctx.finished = f"搜了「{want.q}」。" if want.go else f"「{want.q}」打上了。", "seek", True
+        return True
+
+    @staticmethod
+    def _search_box(elements) -> Optional[UIElement]:
+        """网页上的搜索框：写着“搜”的只有一个就是它；没写的，整页只有一个框、旁边有“搜索”按钮才算。"""
+        some = [e for e in elements if e.is_input and e.enabled and not e.sensitive and not e.where and not _OWN_BOX.search(f"{e.name} {e.hint}")]
+        named = [e for e in some if re.search(r"搜|查找|检索|search", f"{e.name} {e.hint}", re.I) or e.role.lower() in ("search", "searchbox")]
+        if len(named) == 1:
+            return named[0]
+        return some[0] if not named and len(some) == 1 and any(e.role == "button" and _GO_BUTTON.fullmatch(e.name.strip()) for e in elements) else None
 
     def _comments_fast(self, ctx: "_Ctx", text: str) -> bool:
         """“往下看看评论”：边滚边在本机认字，看到评论区的标题就停。让大模型一屏一屏地滚，要绕六七轮还会滚过头。"""

@@ -184,6 +184,8 @@ def loose(text: str, fresh: bool = False) -> List[Roll]:
                 see, asked, seen = True, asked or t == "ask", seen or t == "see"
                 continue
             if t in ("left", "right", "mid", "other", "both", "part", "page"):
+                if t == "part" and i and one[i - 1][0] == "see" and "way" in now and "edge" not in now:
+                    return []      # “往下看看评论”：要翻到有评论的地方，得边滚边找
                 if see and strong or see and t in ("part", "page") and "way" in now:
                     continue      # “往下翻，我找后面的章节”：后头说的是要看什么
                 if ("way" in now or "edge" in now) and ("side" in now or "part" in now):

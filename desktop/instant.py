@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
-from . import apps, editing, everyday, explorer, sites
+from . import apps, editing, everyday, explorer, seek, sites
 from .roll import HERE, PAGE, loose as rolls, roll
 from .protocol import Platform
 
@@ -200,12 +200,19 @@ class InstantRouter:
                 return InstantMatch("page-" + r.direction, [f"press page{r.direction}"] * r.pages)
             return InstantMatch("scroll-part" if part else "scroll-" + r.direction, [f"scroll {r.direction} {r.amount}"], where=r.where, side=r.side)
         s = _SUFFIX.sub("", _PREFIX.sub("", raw)).strip()
+        q = seek.web(s) if seek.box(s, title) is None else ""      # “高铁能带猫吗，帮我查查”“查一下那个叫什么，二十四节气”：先理出要搜的是哪几个字
+        if q:
+            rest = s.replace(q, "")
+            on = "百度一下" if "百度" in rest else "网上搜" if re.search("网上|上网", rest) else "搜一下"
+            hit = everyday.web_search(on + q, sites.of_title(title) if browser else None, browser or "cangjievoice" in (proc or "").lower())
+            if hit is not None:
+                return InstantMatch("web-search", [f"open {_q(hit[0])}"])
         if not s or _MULTI_STEP.search(s):
             return None
         low = s.lower()
 
         # 上网搜：直接开搜索结果页，不去页面上找搜索框
-        hit = everyday.web_search(s, sites.of_title(title) if browser else None, browser or "cangjievoice" in (proc or "").lower())      # 正往我的输入框里打字：前面那个窗口是我自己，照样上网搜
+        hit = None if q == "" else everyday.web_search(s, sites.of_title(title) if browser else None, browser or "cangjievoice" in (proc or "").lower())      # 正往我的输入框里打字：前面那个窗口是我自己，照样上网搜
         if hit is not None:
             return InstantMatch("web-search", [f"open {_q(hit[0])}"])
         if re.fullmatch(r"(?:最大化窗口|窗口最大化)", low):
