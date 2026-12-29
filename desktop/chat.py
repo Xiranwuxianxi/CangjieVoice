@@ -159,7 +159,7 @@ def writes_to_people(process: str, title: str = "") -> bool:
 def told_to_send(said: str, typed: str = "", ai: bool = False) -> bool:
     """他这句话是不是要把打好的字发出去。typed：打进去的字；正好是他念的一个名字，那是在搜索框里找它，不是发消息。"""
     s = str(said or "")
-    if _SENDING.search(_NOT_SENDING.sub(" ", s)) or ai and _ASKS_AI.search(s):
+    if re.search(r"(?:给|跟|向)[^，,。]{1,8}发(?=[，,：:\s])|吼一", s) or _SENDING.search(_NOT_SENDING.sub(" ", s)) or ai and _ASKS_AI.search(s):
         return True
     a, b = _bare(typed), _bare(s)
     return bool(a) and a in b and len(a) < len(b) and bool(_LOOKS.search(s.replace(typed, "", 1)))

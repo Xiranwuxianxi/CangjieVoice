@@ -2209,7 +2209,7 @@ class FastVoiceBrain:
     def _drafting(self, text: str) -> bool:
         """有一条写好没发的，这句说的就是它。"""
         r = getattr(self, "_desktop_runner", None) or getattr(self, "_runner", None)
-        return getattr(r, "_msg_draft", None) is not None and self._ask is None and self._sure is None and self._sure_pc is None and r.awaiting(text) is True
+        return isinstance(getattr(r, "_msg_draft", None), chatting.Drafted) and self._ask is None and self._sure is None and self._sure_pc is None and r.awaiting(text) is True
 
     def _messaging(self, text: str) -> bool:
         """这句是要发消息，或者在补全 / 追问刚才那条消息：直接去办，不聊、不猜。"""
