@@ -170,8 +170,9 @@ def parse(text: str) -> Optional[Tuple[str, tuple]]:
     if not s or len(s) > 48 or re.search(r"怎么|如何|为什么|什么意思", s) or re.match(r"(?:不要|别|先别|不用)", s):
         return None
     full = lambda pat: re.fullmatch(_LEAD + rf"(?:{pat})" + _TAIL, s, re.I)
-    if full(r"(?:撤销|撤回|取消)(?:一下)?(?:刚才的?|上一?次的?)?(?:删除|移动|整理|改名|重命名)|(?:把)?(?:刚刚?才?|上次)(?:删|移|挪|整理)(?:掉|走|动)?(?:了)?的?(?:那?[个些])?(?:文件|东西)?(?:给我|帮我)?(?:都)?(?:还原|恢复|找回来?|放回去?|放回来|弄回来|移回去|撤回来?|撤销)|恢复刚才删的?(?:文件|东西)?"):
-        return "undo", ()
+    m = full(r"(?:撤销|撤回|取消)(?:一下)?(?:刚才的?|上一?次的?)?(?P<a>删除|移动|整理|改名|重命名)|(?:把)?(?:刚刚?才?|上次)(?P<b>删|移|挪|整理)(?:掉|走|动)?(?:了)?的?(?:那?[个些])?(?:文件|东西)?(?:给我|帮我)?(?:都)?(?:还原|恢复|找回来?|放回去?|放回来|弄回来|移回去|撤回来?|撤销)|恢复刚才(?P<c>删)的?(?:文件|东西)?")
+    if m:      # 说了是哪一种，就撤那一种
+        return "undo", ({"删": "删除", "移": "移动", "挪": "移动", "整": "整理"}.get((m["a"] or m["b"] or m["c"])[0], "改名"),)
     if _undo and time.monotonic() - _undo[-1][0] < 120 and full(r"(?:放|移|挪)回去|(?:不对[，,]?)?恢复"):      # 刚动过文件才算；刚挪的是窗口就不归这儿
         return "undo", ()
     # 建文件夹、建文件
@@ -518,10 +519,28 @@ if($k -and !(Test-Path -LiteralPath $k)){Move-Item -LiteralPath $i.Path -Destina
 $n"""
 
 
-def undo() -> str:
-    if not _undo or time.monotonic() - _undo[-1][0] > UNDO_S:
-        raise NotMine("没有能撤的")
-    at, what, pairs = _undo.pop()
+def _which(kind: str) -> int:
+    """撤第几件。没说是哪一种，就是最近一件；说了就找那一种最近的一次。“撤销移动”没有移动过、刚整理过，说的就是整理。"""
+    live = [i for i, u in enumerate(_undo) if time.monotonic() - u[0] <= UNDO_S]
+    for kinds in {"": (), "删除": (("删除", LOST),), "移动": (("移动",), ("整理",))}.get(kind, ((kind,),)):
+        if hit := [i for i in live if _undo[i][1] in kinds]:
+            return hit[-1]
+    if kind or not live or live[-1] != len(_undo) - 1:
+        raise NotMine("没有能撤的" + kind)
+    return live[-1]
+
+
+def undo(kind: str = "") -> str:
+    i = _which(kind)
+    after = list(dict.fromkeys("删除" if u[1] == LOST else u[1] for u in _undo[i + 1:]))      # 撤的不是最近一件：说清撤了哪件、后来的没动
+    said = _undo_at(i)
+    return f"撤的是前面那次{kind}：{said.rstrip('。')}。后来的{'、'.join(after)}没动。" if after else said
+
+
+def _undo_at(i: int) -> str:
+    at, what, pairs = _undo.pop(i)
+    if what == LOST:
+        return f"{f'「{pairs[0][0].name}」' if len(pairs) == 1 else f'刚才那 {len(pairs)} 个'}没进{BIN}，找不回来了。"
     back, stuck, left = 0, [], []
     try:
         if what == "删除" and WIN:
@@ -545,14 +564,14 @@ def undo() -> str:
                     pass
     finally:
         if left:      # 没放回去的还记着，再说一次撤销接着放
-            _undo.append((at, what, left))
+            _undo.insert(i, (at, what, left))
     lost = len(pairs) - back - len(stuck)
     if not back:
         if stuck:
             return f"没放回去：{_left(stuck)}。"
         raise OSError("没找回来")
     said = f"{'找回来了' if what == '删除' else '还原了'}，{f'「{pairs[0][0].name}」' if len(pairs) == 1 else f'{back} 个' + ('' if stuck or lost else '都')}放回原来的地方了"
-    return said + (f"；{_left(stuck)}，再说一次撤销我接着放" if stuck else "") + (f"；还有 {lost} 个没找到" if lost else "") + "。"
+    return said + (f"；{_left(stuck)}，再说一次撤销{'' if i == len(_undo) - 1 else what}我接着放" if stuck else "") + (f"；还有 {lost} 个没找到" if lost else "") + "。"
 
 
 def _tree_size(p: Path, t_end: float) -> int:
@@ -729,7 +748,7 @@ def run(name: str, v: tuple) -> str:
 
 def _run(name: str, v: tuple) -> str:
     if name == "undo":
-        return undo()
+        return undo(*v)
     if name == "mkdir":
         at = free_name(folder(v[0]) / safe_name(v[1]))
         at.mkdir()

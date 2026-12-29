@@ -530,6 +530,64 @@ class NoBin(unittest.TestCase):
         self.assertEqual(self.calls, [("a.txt", False)])
 
 
+class WhichUndo(unittest.TestCase):
+    """说了撤哪一种，就撤那一种最近的一次。"""
+    setUp, put, do = Files.setUp, Files.put, Files.do
+
+    def where(self, name):
+        return [k for k, d in self.at.items() if (d / name).exists()]
+
+    def both(self):
+        """先移走甲，再删了乙，又改了丙的名。"""
+        for name, said in (("甲.txt", "把这个文件移到桌面"), ("乙.txt", "删除这个文件"), ("丙.txt", "把这个文件改名叫丁")):
+            self.chosen = [self.put("下载", name)]
+            self.do(said)
+
+    def test_the_kind_he_named(self):
+        self.both()
+        said = self.do("撤销移动")[1]
+        self.assertEqual((self.where("甲.txt"), self.where("乙.txt"), self.where("丁.txt")), (["下载"], [], ["下载"]))
+        for words in ("前面那次移动", "甲.txt", "后来的删除、改名没动"):
+            self.assertIn(words, said)
+        self.assertRegex(self.do("把刚才删的文件找回来")[1], "前面那次删除.*乙.txt.*后来的改名没动")
+        self.assertEqual(self.where("乙.txt"), ["下载"])
+        self.assertEqual(self.do("撤销改名")[1], "还原了，「丙.txt」放回原来的地方了。")      # 就是最近一件：照旧说
+
+    def test_without_a_kind_it_is_the_last_one(self):
+        self.both()
+        self.do("放回去")
+        self.assertEqual((self.where("丙.txt"), self.where("甲.txt"), self.where("乙.txt")), (["下载"], ["桌面"], []))
+
+    def test_none_of_that_kind(self):
+        self.chosen = [self.put("下载", "甲.txt")]
+        self.do("把这个文件移到桌面")
+        with self.assertRaises(filejobs.NotMine):
+            self.do("撤销删除")
+        self.assertEqual(self.where("甲.txt"), ["桌面"])
+        self.put("桌面", "乙.png")
+        filejobs._undo.clear()
+        self.do("把桌面整理一下")
+        self.assertNotIn("前面那次", self.do("撤销移动")[1])      # 没移动过，刚整理过：说的就是整理
+
+    def test_gone_for_good_is_said_and_nothing_else_comes_back(self):
+        self.chosen = [self.put("下载", "甲.txt")]
+        self.do("删除这个文件")
+        filejobs._went(filejobs.LOST, [(self.at["下载"] / "乙.txt", filejobs.GONE)])
+        self.assertIn("「乙.txt」没进", self.do("撤销删除")[1])
+        self.assertEqual(self.where("甲.txt"), [])
+        self.do("撤销删除")
+        self.assertEqual(self.where("甲.txt"), ["下载"])
+
+    def test_stuck_keeps_its_place(self):
+        self.both()
+        real = filejobs._shift
+        with mock.patch.object(filejobs, "_shift", side_effect=PermissionError(13, "正在使用")):
+            self.assertIn("没放回去", self.do("撤销移动")[1])
+        self.assertIs(filejobs._shift, real)
+        self.do("撤销移动")
+        self.assertEqual((self.where("甲.txt"), self.where("乙.txt")), (["下载"], []))
+
+
 @unittest.skipUnless(sys.platform.startswith("win"), "真的 Windows")
 class WindowsNoBin(unittest.TestCase):
     """真的没有回收站的盘（subst 出来的，跟 U 盘、网络盘一样一删就没）。"""

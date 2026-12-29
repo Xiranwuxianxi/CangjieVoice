@@ -115,8 +115,8 @@
 测试：`test_manners.Endings.test_each_ending_has_its_own_name`
 
 ### 26. 停下不等于撤销
-“停止当前”停的是正在说的和正在做的；停下后说清做到哪了、什么留着，能撤的提醒他说“撤销”。
-测试：`test_manners.Endings.test_stopping_says_what_is_kept` `test_manners.Endings.test_nothing_done_yet_is_said_so` `test_manners.Window.test_stop_says_what_it_stopped`
+“停止当前”停的是正在说的和正在做的；停下后说清做到哪了、什么留着，能撤的提醒他说“撤销”。“撤销删除”“撤销移动”“撤销整理”“撤销改名”说了是哪一种，就撤那一种最近的一次；那不是最近一件时，说清撤了什么、后来的没动。没说是哪一种，撤最近一件。没进回收站的，直说找不回来，不拿别的顶替。
+测试：`test_manners.Endings.test_stopping_says_what_is_kept` `test_manners.Endings.test_nothing_done_yet_is_said_so` `test_manners.Window.test_stop_says_what_it_stopped` `test_jobs.WhichUndo.test_the_kind_he_named` `test_jobs.WhichUndo.test_without_a_kind_it_is_the_last_one` `test_jobs.WhichUndo.test_none_of_that_kind` `test_jobs.WhichUndo.test_gone_for_good_is_said_and_nothing_else_comes_back`
 
 ### 27. 按钮和打字，失败了要出声
 打的字等服务接住了才清空，没接住就留着并说原因；按钮没生效要说；模式以服务确认的为准，没切成就还显示原来的。

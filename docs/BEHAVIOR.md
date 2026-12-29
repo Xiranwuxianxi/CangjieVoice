@@ -115,8 +115,8 @@ Done, partly done, stopped, needs you, or failed: exactly one of these, never a 
 Tests: `test_manners.Endings.test_each_ending_has_its_own_name`
 
 ### 26. Stopping is not undoing
-“Stop” ends what is being said and done now. It then says how far it got and what stays, and mentions “undo” only when that would work.
-Tests: `test_manners.Endings.test_stopping_says_what_is_kept` `test_manners.Endings.test_nothing_done_yet_is_said_so` `test_manners.Window.test_stop_says_what_it_stopped`
+“Stop” ends what is being said and done now. It then says how far it got and what stays, and mentions “undo” only when that would work. “Undo the delete”, “undo the move”, “undo the tidying” and “undo the rename” undo the latest one of that kind; if something else was done after it, it says what was undone and that the later things stay. With no kind named, the latest thing is undone. What never went to the Recycle Bin is said to be gone, and nothing else is brought back in its place.
+Tests: `test_manners.Endings.test_stopping_says_what_is_kept` `test_manners.Endings.test_nothing_done_yet_is_said_so` `test_manners.Window.test_stop_says_what_it_stopped` `test_jobs.WhichUndo.test_the_kind_he_named` `test_jobs.WhichUndo.test_without_a_kind_it_is_the_last_one` `test_jobs.WhichUndo.test_none_of_that_kind` `test_jobs.WhichUndo.test_gone_for_good_is_said_and_nothing_else_comes_back`
 
 ### 27. Buttons and typing never fail silently
 Typed text is cleared only once the service has it; otherwise it stays, with the reason. A button that had no effect says so. The mode shown is the one the service confirmed.
