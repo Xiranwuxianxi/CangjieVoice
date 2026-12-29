@@ -11,13 +11,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))
+import reword  # noqa: E402
 from desktop import chat, longjob  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.protocol import Platform  # noqa: E402
 from desktop.runner import DesktopRunner  # noqa: E402
 from desktop.scene import Scene, TabInfo, WindowInfo  # noqa: E402
-from tests.test_short import Brain  # noqa: E402
+from tests.test_short import Brain, Page, page_runner  # noqa: E402
 
 KINDS = (Platform.MACOS, Platform.WINDOWS, Platform.LINUX)
 NAMES = {Platform.MACOS: ("Safari", "WeChat", "TextEdit"), Platform.WINDOWS: ("chrome.exe", "Weixin.exe", "notepad.exe"), Platform.LINUX: ("google-chrome", "wechat", "gnome-text-editor")}
@@ -387,6 +388,39 @@ class ChatterIsNotALongJob(unittest.TestCase):
                 r.planner = FakePlanner(['done "好"\n'] * 3)
                 r.run("一直点下一步直到安装完成")
             self.assertEqual(kept.called, not unsure)
+
+
+class NamesHeSaid(unittest.TestCase):
+    """模型把一句话翻成口令时，“打开X”“点击X”“切到X窗口”的 X 得是他提到的。"""
+    MADE_UP = (("点四", "点击Sign Up"), ("用我这个呀", "点击Claude"), ("用我这个", "点击Claude"), ("就点这个嘛", "点击设置"), ("把这个打开", "打开微信"), ("看看我存的那些", "点击收藏夹"), ("嗯我知道啦", "点击确定"),
+               ("怎么又这样", "点击刷新"), ("你先等等", "打开微信"), ("这个颜色挺好看", "点击Sign Up"), ("孩子快放学了", "打开日历"), ("有点冷", "打开设置"), ("我去倒杯水", "切到微信窗口"), ("那边是谁呀", "点击Profile"), ("算了不管它", "点击取消"),
+               ("你试试看", "点击Start"), ("真好听", "打开浏览器"), ("哪有这种道理", "点击帮助"), ("我就说嘛", "点击Next"), ("别着急", "打开记事本"), ("点三", "点击下一步"), ("他们都走了", "切到Excel窗口"), ("进这个", "点击GitHub"), ("开那个", "打开Finder"))
+    HIS_OWN = (("我想用一下计算器", "打开计算器"), ("看看我以前看过的那些", "点击观看历史"), ("改特哈布", "点击GitHub"), ("我要用改特哈布", "点击GitHub"), ("看看我收藏的那些", "点击收藏夹"), ("去注册", "点击Sign Up"), ("登录呗", "点击Log in"),
+               ("设置在哪儿", "点击Settings"), ("我想听歌", "打开音乐"), ("去油管看看", "打开YouTube"), ("上谷歌瞧瞧", "打开Google"), ("点下在", "点击下载"), ("那个微信给我弄出来", "打开微信"), ("想上网", "打开浏览器"), ("excel走一个", "打开Excel"),
+               ("回表格那儿去", "切到表格窗口"), ("来个地图看看路", "打开地图"), ("讨论那块儿", "点击Discuss"), ("我要发邮件", "打开邮箱"), ("计事本那个窗口调过来", "切到记事本窗口"), ("下一步吧", "点击Next"), ("保存它呀", "点击Save"),
+               ("滑到旁边那个桌子上", "切到右边的桌面"), ("声音有点吵", "电脑声音小一点"))
+
+    def test_the_model_cannot_pick_a_name_for_him(self):
+        for said, made in self.MADE_UP:
+            with self.subTest(said=said, made=made):
+                self.assertIsNone(reword.read("做：" + made, said))
+
+    def test_what_he_did_mention_goes_through(self):
+        for said, made in self.HIS_OWN:
+            with self.subTest(said=said, made=made):
+                self.assertEqual(reword.read("做：" + made, said), ("do", made))
+
+    def test_a_made_up_name_is_never_clicked(self):
+        """整条路走一遍：翻出来的名字是编的，本机不点它，改去看着屏幕办。"""
+        for plat in KINDS:
+            for said, made, clicks in (("用我这个呀", "点击Claude", 0), ("用一下克劳德呀", "点击Claude", 1)):
+                with self.subTest(plat=plat.value, said=said):
+                    b = Page("首页", "Claude", "稍后再看")
+                    b.platform = plat
+                    r, p = page_runner(b, *['done "看过了"\n'] * 3)
+                    me = Brain(r, f"做：{made}\n")
+                    me.turn(said)
+                    self.assertEqual((len(me.sent), sum("click" in x for x in b.log), bool(p.requests)), (1, clicks, not clicks), b.log)
 
 
 if __name__ == "__main__":

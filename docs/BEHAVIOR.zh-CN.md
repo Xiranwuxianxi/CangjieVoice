@@ -166,8 +166,8 @@
 测试：`test_short.Names.test_just_the_name_is_enough` `test_short.Names.test_heavy_buttons_need_a_verb` `test_short.Names.test_an_app_beats_a_title_that_happens_to_sound_alike`
 
 ### 39. 没听懂，先问模型，再问他
-本机规则不认得的短句，先请模型翻成一句明白的口令，再由本机去办；模型也拿不准才问他。他没说关、删、发送、付款，模型不许替他加上；他说了做什么、对谁做，模型也不许换。试了十几秒一步都没做成，就停下来问他一句好接的；有进展的长活不掐。
-测试：`test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth` `test_short.NotGettingAnywhere.test_a_bare_question_reaches_him` `test_short.NotGettingAnywhere.test_stops_and_asks_when_nothing_works` `test_short.NotGettingAnywhere.test_a_long_job_that_moves_on_is_not_cut` `test_named_things.Rewording.test_the_verb_and_the_name_stay`
+本机规则不认得的短句，先请模型翻成一句明白的口令，再由本机去办；模型也拿不准才问他。他没说关、删、发送、付款，模型不许替他加上；他说了做什么、对谁做，模型也不许换。试了十几秒一步都没做成，就停下来问他一句好接的；有进展的长活不掐。翻成“打开、点击、切到”某样东西时，那个名字得是他话里提到的：字一样、读音像、中英文对得上都算；“用我这个”没说是哪个，就看着屏幕办，不替他挑一个点。
+测试：`test_short.Meaning.test_model_first_then_local` `test_short.Meaning.test_never_puts_a_risky_word_in_his_mouth` `test_short.NotGettingAnywhere.test_a_bare_question_reaches_him` `test_short.NotGettingAnywhere.test_stops_and_asks_when_nothing_works` `test_short.NotGettingAnywhere.test_a_long_job_that_moves_on_is_not_cut` `test_named_things.Rewording.test_the_verb_and_the_name_stay` `test_real_use.NamesHeSaid.test_the_model_cannot_pick_a_name_for_him` `test_real_use.NamesHeSaid.test_what_he_did_mention_goes_through` `test_real_use.NamesHeSaid.test_a_made_up_name_is_never_clicked`
 
 ### 40. 差权限就直说
 Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：说清差的是它、在哪里打开，不一遍遍试。
