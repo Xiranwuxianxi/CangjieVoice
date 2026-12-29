@@ -1459,6 +1459,8 @@ class FastVoiceBrain:
             do = self.pc.parse(text) or self._page_named(text)
             if do is None and (named := filetalk.parse(text, bare=True)) is not None:      # “歌单拿到桌面”：硬盘上真有这个文件才算
                 do = pc.Do(*named)
+            if do is not None and (do.name == "undo-last" or do.name == "files" and any(p is not None and p.plain and how in ("rename", "before", "after", "trash") for how, p, _ in do.value)) and self._front_writes():
+                do = None      # Word 在最前面：“撤销一下”“字号改成小四”说的是文档里的，不是文件
             if do is None and self.clock() - self._tokens_at < 60 and (asked := usage.parse(text, True)) is not None:      # 刚问过 token，接着说“这个月呢”
                 do = pc.Do("tokens", asked)
             self._tokens_at = self.clock() if do is not None and do.name == "tokens" else self._tokens_at
@@ -1500,6 +1502,16 @@ class FastVoiceBrain:
         except Exception:  # noqa: BLE001 看不到前台就当不是
             return False
         return bool(re.search(r"meeting|会议|zoom|teams|voov", f"{proc} {title}", re.I) or re.search(r"哔哩|bilibili|youtube|视频|直播", title or "", re.I))
+
+    def _front_writes(self) -> bool:
+        """最前面的是写字、做表的软件。"""
+        from desktop import everyday, instant
+        try:
+            title, proc = self._get_desktop_runner().backend.foreground_info()
+        except Exception:  # noqa: BLE001 看不到前台就当不是
+            return False
+        at = everyday.place(proc or "", False, False, title or "")
+        return bool(at and "files" not in at or instant._EDITOR.search(proc or ""))
 
     def _force_quit(self, name: str) -> str:
         runner = self._get_desktop_runner()

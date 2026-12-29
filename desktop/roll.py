@@ -126,7 +126,8 @@ _SAID = Words({
     "last": "最后一条 最后一段 最后一行 最后一章 最后一节 最后一项 最后一个 最后一集 最后一句 最末一条 最末一章",
     "go": "回 回到 回来 倒回来 退回去 退回来 翻回来 回去 到 去 去到 跳到 跳回 跳回到 翻到 滚到 滑到 拉到 划到 刷到 拖到 退回 退回到 返回到 返回 倒回 倒回到 翻回 翻回到 滚回 滚回到 拉回 拉回到 滑回 滑回到 划回 划回到 直达 直接到 跑到 回一下 一拉到 一翻到",
     "small": "点 点儿 一点 一点儿 一点点 一丢丢 一些 些 一小段 一小截 稍微 稍稍 小半页 半页 半屏 一下 下儿 一下下 两下 几下 三下 多一点 多点 来点 来点儿 来一点",
-    "large": "一直 好多 很多 多多 一大段 一大截 一大块 大段 一截 一段 几屏 几页 两页 三页 两屏 三屏 狠狠 使劲 猛",
+    "on": "一直",
+    "large": "好多 很多 多多 一大段 一大截 一大块 大段 一截 一段 几屏 几页 两页 三页 两屏 三屏 狠狠 使劲 猛",
     "left": "左边 左侧 左面 左手边 左栏 左边栏 左半边 靠左 左边那 左边的 左侧的", "right": "右边 右侧 右面 右手边 右栏 右边栏 右半边 靠右 右边的 右侧的", "mid": "中间 中间的 当中",
     "other": "另一边 另外一边 那一边 对面 另一侧 另一栏 另外一栏 另一块 旁边那 旁边 旁边的", "both": "两边 两侧 左右 左右两边 两栏 两块 两个",
     "page": "页面 网页 文章 正文 内容 文档 全文 整页 屏幕 这篇 这篇文章 帖子 原文 界面 画面 网站",
@@ -156,6 +157,8 @@ def loose(text: str, fresh: bool = False) -> List[Roll]:
                 return []
             why += 1
         got.append(one)
+    if re.search("一直", text) and not any(t in _EDGES for one in got for t, _ in one or ()):
+        return []      # “一直往下滚”：要滚到他喊停，不是滚一下
     if why > 1 or why == len(parts) or re.search(r"(?:^|[\s，,])我(?!想|要|看|瞅|瞧|还).{0,6}了$", text.rstrip("。.!！ ")):      # “我往下翻了”：在说，不是在吩咐
         return []
     acts, now, hint, begged, asked, seen = [], {}, "", False, False, False
@@ -249,6 +252,8 @@ def loose(text: str, fresh: bool = False) -> List[Roll]:
             return []      # “把这行往下拉”“上滑返回”
         if not verb and not edge and len(a.get("drag", "")) == 1 and not (here or a.get("small") or a.get("large") or a.get("more")):
             return []      # “往下拖”“往下走”：光这么说，多半是拖东西、走路
+        if "菜单" in (a.get("part") or "") and not edge and not a.get("side"):
+            return []      # “把菜单往下拉”：是要拉开它
         if re.search("下拉", text) and not re.search("往下拉", text) and (a.get("part") or where):
             return []      # “下拉列表”是个控件
         big = 50 if edge else 15 if a.get("large") or "多" in a.get("more", "") else 3 if re.search("点|些|稍|丢|小", a.get("small", "")) else 5

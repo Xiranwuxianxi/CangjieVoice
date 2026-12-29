@@ -101,7 +101,7 @@ class Rolling(unittest.TestCase):
             self.assertEqual(self.heard(said), want, said)
 
     def test_not_scrolling(self):
-        for said in ("正文开头写得不错", "我往下翻了", "这页我翻过了", "别往下滚了", "往下看看评论", "上面有人找你", "下面一位请准备", "把下拉列表打开"):
+        for said in ("正文开头写得不错", "我往下翻了", "这页我翻过了", "别往下滚了", "往下看看评论", "上面有人找你", "下面一位请准备", "把下拉列表打开", "一直往下滚"):
             self.assertEqual(self.heard(said, True), [], said)
 
     def test_going_back_to_a_place_is_not_opening_an_app(self):
@@ -197,6 +197,13 @@ class Tidying(unittest.TestCase):
             pass
         self.assertIn(ask, (None, ""))
         self.assertEqual(self.names("桌面"), ["会议纪要.docx", "截屏1.png", "截屏2.png"])
+
+    def test_in_a_document_it_is_the_document_he_means(self):
+        """Word 在最前面时说“撤销一下”“字号改成小四”，不许去动文件。"""
+        for proc, title, want in (("WINWORD.EXE", "论文.docx - Word", True), ("explorer.exe", "下载 - 文件资源管理器", False), ("chrome.exe", "活动报名", False)):
+            brain = mock.Mock(spec=fast_chat.FastVoiceBrain)
+            brain._get_desktop_runner.return_value.backend.foreground_info = lambda t=title, p=proc: (t, p)
+            self.assertEqual(fast_chat.FastVoiceBrain._front_writes(brain), want, proc)
 
     def test_a_yes_in_his_own_words(self):
         """它问“要整理吗”，他说“对，弄吧”就是答应；删东西的，得说了删才算。"""
