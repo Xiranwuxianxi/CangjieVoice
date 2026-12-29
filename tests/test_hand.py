@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -14,7 +15,7 @@ import hand_world as hw  # noqa: E402
 from desktop import hand  # noqa: E402
 from desktop.cursor import CursorConfig, VirtualCursor, _OverlayBase  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
-from desktop.runner import DesktopRunner  # noqa: E402
+from desktop.runner import DesktopRunner, _Ctx  # noqa: E402
 
 STAY, FIND, LEAVE = ("没变",), ("滚动", "滚整行", "横幅", "窗口挪了", "换了次序"), ("删了这行", "弹窗", "变暗弹窗", "换了页", "分不清")
 
@@ -197,24 +198,179 @@ class ClickTests(unittest.TestCase):
                 self.assertEqual([x.hit for x in w.log], [goal.name] if hit else [])
 
 
+class ArriveTests(unittest.TestCase):
+    """边看边走：手到的时候也看完了，不用站在那儿再等一眼；核对一样不少。"""
+
+    def click(self, seed, kind, after=0.05, strip=0.05, full=0.075, held=0.0):
+        if kind == "没变":
+            w, change = hw.World(seed), None
+            goal = hw.listing(w)[4 + seed % 3]
+        else:
+            w, goal, change = hw.scene(seed, kind)
+        w.grab_s = full
+
+        def cut(top, bottom):      # 截一条也要等的电脑
+            end = time.perf_counter() + strip
+            with w.lock:
+                w._due(w.now())
+                px = w.paint(w.now())[top:bottom]
+            time.sleep(max(0.0, end - time.perf_counter()))
+            return px
+        w.strip = cut
+        asked, came, hit = [], [], []
+
+        def answer(req):
+            asked.append(1)
+            at = w.middle(goal)
+            if w.log or at is None or w.under(*at) is not goal:
+                return 'done "好了。"\n'
+            if change:
+                w.later(after, lambda: (setattr(self, "changed", time.monotonic()), change()))
+            return f"click {hw.norm(at)}\n"
+        self.changed = self.looked = float("inf")
+        settle = hand.Lookout.settle
+
+        def seen(out, *a):
+            got, self.looked = settle(out, *a), out.at
+            return got
+        r = runner(w, answer)
+        r.cursor = VirtualCursor(CursorConfig(), overlay=_OverlayBase())
+        w.pointer = (300, 900)
+        move, press, target = r.cursor.move_to, w._press, _Ctx._target
+        r.cursor.move_to = lambda *a, **k: (move(*a, **k), came.append(time.perf_counter()))[0]
+        w._press = lambda *a, **k: (hit.append(time.perf_counter()), press(*a, **k))[1]
+        with mock.patch.object(_Ctx, "_target", lambda ctx, cmd: (time.sleep(held), target(ctx, cmd))[1]), mock.patch.object(hand.Lookout, "settle", seen):
+            r.run("点一下那个按钮")
+        return w, goal, hit[0] - came[0] if hit else None
+
+    def test_already_looked_when_the_hand_gets_there(self):
+        waits = sorted(self.click(s, "没变")[2] for s in range(7))
+        self.assertLess(waits[2], 0.03)      # 截一条要 50 毫秒：到了才去截的话少不了这么久
+
+    def test_the_watching_starts_before_the_cursor_ever_moved(self):
+        """手还一步没动就开始看了：问画出来的光标在哪，不能出错。"""
+        self.assertEqual((), VirtualCursor(CursorConfig(), overlay=_OverlayBase()).in_the_way())
+
+    def test_changes_at_any_moment_are_still_noticed(self):
+        for kind, hit in [(k, True) for k in ("滚动", "横幅")] + [(k, False) for k in LEAVE[:-1]]:
+            for after in (0.05, 0.17, 0.22):
+                w, goal, _ = self.click(4, kind, after)
+                with self.subTest(kind=kind, after=after):
+                    if self.looked >= self.changed or not w.log:      # 最后一眼截下来以后才变的，谁也看不见：不算
+                        self.assertEqual([x.hit for x in w.log], [goal.name] if hit else [])
+
+    def test_looks_again_after_a_long_check(self):
+        """中间核对别的花了好一会儿：之前看的不算数。"""
+        for kind, hit in (("滚动", True), ("弹窗", False)):
+            w, goal, _ = self.click(4, kind, 0.4, held=0.6)
+            with self.subTest(kind=kind):
+                self.assertEqual([x.hit for x in w.log], [goal.name] if hit else [])
+
+    def test_last_look_said_gone_and_the_next_is_slow(self):
+        """最后一眼说它没了，下一眼要看好久：等它看完，绝不照之前认准的位置点下去。"""
+        w = hw.World(3)
+        x, y = (int(v) for v in w.middle(hw.listing(w)[5]))
+        mark, seen = hand.Mark(w.paint(0), x, y), []
+
+        def look(px, *a, **k):
+            seen.append(1)
+            if len(seen) > 2:
+                time.sleep(1.3)
+            return hand.Seen(x, y, "same" if len(seen) == 1 else "gone")
+        mark.look = look
+
+        class Eye:
+            clock = staticmethod(time.monotonic)
+
+            def raw(self, rows=None):
+                return time.monotonic(), np.full((hw.H, hw.W, 3), len(seen), np.uint8), False
+        with hand.Lookout(Eye(), mark) as out:
+            while len(seen) < 3:
+                time.sleep(0.005)
+            self.assertIsNone(out.settle())
+
+    def test_the_same_picture_is_not_recognised_twice(self):
+        w = hw.World(3)
+        goal = hw.listing(w)[5]
+        x, y = (int(v) for v in w.middle(goal))
+        mark, seen = hand.Mark(w.paint(0), x, y), []
+        look = mark.look
+        mark.look = lambda *a, **k: (seen.append(1), look(*a, **k))[1]
+        px = [w.paint(0)]
+
+        class Eye:
+            clock = staticmethod(time.monotonic)
+
+            def raw(self, rows=None):
+                return time.monotonic(), px[0].copy(), False
+        with hand.Lookout(Eye(), mark) as out:
+            self.assertTrue(out.after(time.monotonic()))
+            self.assertTrue(out.after(time.monotonic()))
+            n = len(seen)
+            self.assertTrue(out.after(time.monotonic()))
+            self.assertEqual((n, len(seen)), (1, 1))
+            px[0] = np.full_like(px[0], 128)      # 整屏变了：马上认
+            self.assertTrue(out.after(time.monotonic()))
+            self.assertTrue(out.after(time.monotonic()))
+            self.assertGreater(len(seen), 1)
+            self.assertTrue(out.missing)
+
+
 class DragTests(unittest.TestCase):
-    def drag(self, seed, kind, after=0.18):
+    def drag(self, seed, kind, after=0.18, slow=0.0):
+        """slow：截一次图、认一次各多花这么久。"""
         w, f, home, change = hw.drag_scene(seed, kind)
-        press, at = w._press, w.middle(home)
+        press, at, look = w._press, w.middle(home), hand.Mark.look
+        w.grab_s += slow
 
         def grabbed(x, y):
             w.later(after, change)
             return press(x, y)
         w._press = grabbed
+        if slow:
+            crawl = mock.patch.object(hand.Mark, "look", lambda *a, **k: (look(*a, **k), time.sleep(slow))[0])
+            crawl.start()
+            self.addCleanup(crawl.stop)
         r = runner(w, lambda req: 'done "放好了。"\n' if w.log else f"drag {hw.norm(w.middle(f))} {hw.norm(at)}\n")
         return w, f, home, at, r.run("把这个文件放进那个文件夹")
 
     def test_changes_course_when_the_folder_moves(self):
         for kind in ("半路滚动", "半路横幅", "半路连着滚"):
             for seed in (1, 2):
-                w, f, home, _, _ = self.drag(seed, kind)
-                with self.subTest(kind=kind, seed=seed):
+                w, f, home, _, rep = self.drag(seed, kind)
+                with self.subTest(kind=kind, seed=seed, took=[r.detail for r in rep.results]):
                     self.assertEqual([(d.hit, d.onto) for d in w.log], [(f.name, home.name)])
+
+    def test_a_slow_computer_still_puts_it_in_the_right_place(self):
+        """看一眼要零点几秒的电脑：等它看完再松手，不当成没动、松在挪走以前的地方。"""
+        for slow in (0.1, 0.2):
+            for kind, home_too in (("半路滚动", True), ("半路横幅", True), ("半路弹窗", False)):
+                w, f, home, _, rep = self.drag(2, kind, slow=slow)
+                with self.subTest(slow=slow, kind=kind):
+                    self.assertEqual([d.onto for d in w.log], [home.name if home_too else ""])
+                    if not home_too:
+                        self.assertLess(max(abs(f.x - 360), abs(f.y - 600)), 12)
+
+    def test_blind_on_arrival_goes_back(self):
+        """到了以后一眼也看不成（截图坏了、卡死了）：退回去，不凭印象松手。"""
+        w, f, home, _ = hw.drag_scene(2, "没变")
+        mark, steer = hand.Mark(w.paint(0), *(int(v) for v in w.middle(home))), None
+        shots = []
+
+        class Eye:
+            took, clock = 0.02, staticmethod(time.monotonic)
+
+            def raw(self, rows=None):
+                shots.append(1)
+                if steer.hand == (900, 500):      # 到了以后就截不下来了
+                    raise OSError("截不到")
+                return time.monotonic(), w.paint(0), False
+        steer, cmd = hand.Steer(Eye(), mark, (300, 500)), mock.Mock()
+        gone = []
+        for p in steer.along(cmd, [(500, 500), (900, 500)]):
+            gone.append(p)
+            time.sleep(0.05)
+        self.assertEqual((steer.stopped, gone[-1], (cmd.x2, cmd.y2)), ("blind", (300, 500), (300, 500)))
 
     def test_puts_it_back_when_a_window_pops_up(self):
         for after in (0.1, 0.3):

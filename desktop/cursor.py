@@ -1416,6 +1416,12 @@ class VirtualCursor:
         if len(self.events) > 200:
             self.events = self.events[-100:]
 
+    def takes(self, x: int, y: int, start: Optional[Tuple[int, int]] = None) -> float:
+        """滑到 (x, y) 要多少毫秒。"""
+        if self.config.motion_ms <= 0:
+            return 0.0
+        return adaptive_motion_ms(start or self.position or (x, y), (x, y), self.config.motion_ms) if self.config.adaptive_speed else self.config.motion_ms
+
     def move_to(self, x: int, y: int, start: Optional[Tuple[int, int]] = None, duration_ms: Optional[float] = None,
                 aim: Optional[Callable[[], Optional[Tuple[int, int]]]] = None) -> List[Tuple[int, int]]:
         """aim：路上问一声要去的地方现在在哪，挪了就边走边改过去；None 是没了，停在半路。"""
@@ -1426,12 +1432,8 @@ class VirtualCursor:
             origin = start if start is not None else (self.position or target)
             if duration_ms is not None:
                 ms = max(0.0, float(duration_ms))
-            elif self.config.motion_ms <= 0:
-                ms = 0.0
-            elif self.config.adaptive_speed:
-                ms = adaptive_motion_ms(origin, target, self.config.motion_ms)
             else:
-                ms = self.config.motion_ms
+                ms = self.takes(*target, start=origin)
             pts = bezier_glide(origin, target, ms, fps=self.config.fps)
         step_s = (ms / 1000.0 / len(pts)) if (ms > 0 and len(pts) > 1) else 0.0
         if self._sleep is time.sleep and step_s > 0:
@@ -1468,6 +1470,8 @@ class VirtualCursor:
             self.position = self._at = target
             self._record("move", x=target[0], y=target[1], steps=len(pts))
         return pts
+
+    _at: Optional[Tuple[int, int]] = None      # 画出来的光标这会儿在哪；还没动过是 None
 
     def in_the_way(self) -> Tuple[Tuple[int, int, int, int], ...]:
         """画出来的光标在截图里挡着哪一块。Windows、Mac 上它截不进去，挡不着；Linux 上截得到。"""
