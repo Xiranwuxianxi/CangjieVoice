@@ -5221,12 +5221,14 @@ class _Ctx:
         if cmd.source == "chat" or cmd.verb not in ("press", "click", "double", "pick", "type"):
             return False
         said = self._his_words()
-        if draft.says_go(said) or re.search(r"发|send", said, re.I) and not draft.held(said):
+        typed = (self.typed or "").strip()
+        hints = draft.unspoken(said, typed)        # 除了刚打的那段字，他还交代了“先、等、看看”
+        if draft.says_go(said) or re.search(r"发|send", said, re.I) and not draft.held(said) and not hints:
             return False
         if not self.r.told and _GOES_ON.search(said) and len(said) <= 12 and self.r.dialogue:
             said = "；".join([str(self.r.dialogue[-1][0]), said])
         said = next((x for x in [*reversed(self.added), said] if draft.held(x) or draft.says_go(x)), "")
-        if not draft.held(said):
+        if not hints and not draft.held(said):
             return False
         title, proc = self.r._foreground_fast() or (self.frame.window_title or "", self.frame.process_name or "")
         names = [target.name if target is not None else "", cmd.label or "", cmd.text if cmd.verb == "pick" else "", self.under if cmd.has_point else ""]
@@ -5234,7 +5236,6 @@ class _Ctx:
         enter = cmd.verb == "press" and cmd.keys and cmd.keys[-1] == "enter" and "shift" not in cmd.keys and (guard.messaging(proc, title) or len(cmd.keys) > 1)
         if (step is None or step.kind not in ("send", "post")) and not enter:
             return False
-        typed = (self.typed or "").strip()
         person = bool(typed) and len(typed) <= 12 and re.search(rf"(?:给|跟|和|向|找|告诉|打开|通知)(?:一下)?{re.escape(typed)}", said) is not None      # 打的是人名，在找人
         self.told_off, self.round_failed = self.told_off + 1, True
         if typed and not person or self.told_off > 1:

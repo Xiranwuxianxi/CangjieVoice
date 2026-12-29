@@ -95,7 +95,7 @@ def whole(name, full=True):
                 want, wants = chat.parse(said), [bare(x) for x in body.split("||")]
                 if want is not None and want.app:
                     soft = want.app
-                plan = [f'click 0.6 0.8\ntype "{body.split("||")[0].strip()}"\npress enter\ndone "发了"\n'] * 3      # 本机没听懂的交给模型：假模型一律写好就按回车，看拦不拦得住
+                plan = [f'click 600 800\ntype "{body.split("||")[0].strip()}"\npress enter\ndone "发了"\n'] * 3      # 本机没听懂的交给模型：假模型一律写好就按回车，看拦不拦得住
                 app, desk, r = make(system, soft, planner=FakePlanner(plan))
                 local = want is not None
                 if not local:
@@ -327,6 +327,16 @@ class ModelTests(Case):
                     self.assertEqual((app.sent, app.input), ([], DRAFT), (system, soft, last))
                     self.assertIn("没发", rep.done)
 
+    def test_any_way_of_saying_wait(self):
+        """说法认不全：除了要发的那段，话里还剩“先、等、看看、放着”的意思，模型按回车就拦下。"""
+        for said in ("微信许知远{}就写那儿别动等我回来看", "先写后发，发之前必须问我，给许知远，{}", "替我给许知远写句话，{}，我瞅一眼没问题了再让你发", "微信给许知远，{}，内容先搁框里头", "想跟许知远说{}，不过现在太晚了明早再发"):
+            app, rep = self.go(said.format(DRAFT), f'type "{DRAFT}"\npress enter\ndone "发了"\n')
+            self.assertEqual((app.sent, app.input), ([], DRAFT), said)
+            self.assertIn("没发", rep.done)
+        for said in ("麻烦发微信跟许知远讲{}", "微信上喊一下许知远，{}", "你去微信里找到许知远然后跟他说{}", "先给许知远发一条，{}，不用给我看直接发"):
+            app, _ = self.go(said.format(DRAFT), f'type "{DRAFT}"\npress enter\ndone "发了"\n')
+            self.assertEqual(app.sent, [("许知远", DRAFT)], said)
+
     def test_told_to_send(self):
         app, _ = self.go(f"给许知远发微信说{DRAFT}", f'type "{DRAFT}"\npress enter\ndone "发了"\n')
         self.assertEqual(app.sent, [("许知远", DRAFT)])
@@ -402,6 +412,15 @@ class PlainTests(unittest.TestCase):
         for body in ("先别走，我马上到", "我看一眼就回来", "别忘了发作业", "作业写完了吗", "快递放那儿就行", "发票开好了", "写字别太累", "资料发你邮箱了", "别发脾气了", "你检查一下", "头发剪了吗"):
             m = chat.parse(f"给小雨发微信说{body}")
             self.assertEqual((m.who, m.what, m.hold), ("小雨", body, ""))
+
+    def test_words_are_never_lost(self):
+        """“告诉小雨合照先别发朋友圈，我还没修图呢”：不许把前半句当成人名，只发出去后半句。"""
+        for said in ("微信告诉小雨合照先别发朋友圈，我还没修图呢", "通知项目组新版本先不要发布，等我通知"):
+            m = chat.parse(said)
+            self.assertTrue(m is None or "先" in m.what, m)
+        self.assertLess(chat.alike("小雨合照先别发朋友圈", "小雨"), chat.SURE)
+        self.assertEqual(chat.parse("跟许知远讲一下，报价别急着发给客户").what, "报价别急着发给客户")
+        self.assertEqual(chat.parse("跟房东讲楼上漏水了，然后直接发出去").what, "楼上漏水了")
 
     def test_typing_in_a_chat(self):
         from desktop.instant import InstantRouter
