@@ -164,5 +164,83 @@ class PressTests(unittest.TestCase):
         self.assertEqual((len(log), held), (1, []))
 
 
+class FrontTests(unittest.TestCase):
+    """倒数的那几秒、打完字到按回车之间，别的软件、别的窗口跳到了前面：回车不能按进去。"""
+
+    def send(self, jump=None, when="倒数", hold=0.3):
+        w = hw.World(4)
+        hw.listing(w)
+        front, asked, did, drive, cap = ["跟王老师的聊天", "WeChat.exe"], [], [], w._drive, w.capture
+        w.title = front[0]
+        w.foreground_info = lambda: tuple(front)
+
+        def capture():
+            f = cap()
+            f.process_name, f.window_title = front[1], front[0]
+            return f
+
+        def driven(cmd):
+            if cmd.verb not in ("type", "press"):
+                return drive(cmd)
+            did.append((cmd.verb, front[1], front[0]))
+        w.capture, w._drive = capture, driven
+
+        def answer(req):
+            asked.append(req)
+            return 'type "明天请假"\npress enter\n' if len(asked) == 1 else 'done "发了。"\n'
+        r = runner(w, answer, think=0.02)
+        r.hold_s, r.planner.ask = hold, lambda *a, **k: "放行"
+
+        def holding(what, secs=0.0):
+            if secs and jump and when == "倒数":
+                threading.Timer(0.1, lambda: front.__setitem__(slice(None), jump)).start()
+        r.holding = holding
+        if jump and when == "刚打完":      # 打完字、还没按回车的那一小会儿
+            step = r.about_to
+            fg = [0]
+
+            def about(cmd, mode):
+                step(cmd, mode)
+                if cmd.verb == "type":
+                    fg[0] = 1
+            r.about_to = about
+            real = r._foreground_fast
+
+            def look():
+                got = real()
+                if fg[0]:
+                    fg[0] += 1
+                    if fg[0] == 2:      # 记下打字那会儿在哪之后，马上换掉
+                        front[:] = jump
+                return got
+            r._foreground_fast = look
+        t = time.monotonic()
+        rep = r.run("给王老师发消息说明天请假")
+        return did, rep, asked, time.monotonic() - t
+
+    def test_enter_stays_out_of_what_jumped_in_front(self):
+        for jump in (["确认删除这 12 张照片？", "Photos.exe"], ["跟李老师的聊天", "WeChat.exe"], ["", "WeChat.exe"]):
+            did, rep, asked, _ = self.send(jump)
+            with self.subTest(jump=jump):
+                self.assertEqual([d[0] for d in did], ["type"])
+                self.assertIn("画面变了，重新看一眼再点", [x.detail for x in rep.results])
+                self.assertIn("最前面换成了别的窗口", " ".join(asked[1].history))
+                self.assertIn("没做", rep.done)      # 模型硬说“发了”也不照着说
+
+    def test_also_between_the_words_and_the_enter(self):
+        did, _, _, _ = self.send(["确认删除这 12 张照片？", "Photos.exe"], when="刚打完")
+        self.assertEqual([d[0] for d in did], ["type"])
+
+    def test_a_count_in_the_title_is_not_another_window(self):
+        for jump in (["(3) 跟王老师的聊天", "WeChat.exe"], ["● 跟王老师的聊天", "wechat.exe"]):
+            did, _, asked, _ = self.send(jump)
+            self.assertEqual(([d[0] for d in did], len(asked)), (["type", "press"], 2), jump)
+
+    def test_nothing_changed_nothing_waits(self):
+        did, _, _, took = self.send(hold=0.3)
+        self.assertEqual([d[0] for d in did], ["type", "press"])
+        self.assertLess(took, 3.0)
+
+
 if __name__ == "__main__":
     unittest.main()

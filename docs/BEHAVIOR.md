@@ -38,8 +38,8 @@ Not altered by an input method, no stray reference numbers, not typed twice. Mis
 Tests: `test_behavior.OnlyLook.test_a_quoted_number_is_a_place_not_text` `test_finder.TypedTextArrives.test_pushed_until_complete` `test_finder.TypedTextArrives.test_missing_letters_are_reported`
 
 ### 8. Not sure of the target? Hands off
-Do not type until the target window is in front, do not click old positions on a changed screen, do not click the same dead spot twice.
-Tests: `test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once`
+Do not type until the target window is in front, do not click old positions on a changed screen, do not click the same dead spot twice. If another program or window comes to the front during the countdown, or between typing and pressing Enter, the key is not pressed and it looks again; what was not done is never reported as done. A changed unread count in the title is not another window.
+Tests: `test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once` `test_guard.FrontTests.test_enter_stays_out_of_what_jumped_in_front` `test_guard.FrontTests.test_also_between_the_words_and_the_enter` `test_guard.FrontTests.test_a_count_in_the_title_is_not_another_window`
 
 ### 9. Messages go once, to the right person
 If the recipient does not match, type nothing. What was sent is never sent again.
