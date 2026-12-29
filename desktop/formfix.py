@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import formtalk as ft
@@ -16,10 +17,10 @@ from .seek import CITIES
 _H = r"\u4e00-\u9fff"
 _D = rf"[\d{ft._DH}]"
 _END = r"(?=$|[，,。；;！!\s]|不是|而不是|不对|就行|就好|吧|啊|呀)"
-_SKIP = re.compile(r"(?:(?:上|下|左|右)(?:头|面|边)?(?:没有?|不带|带|有)[草雨木水日火土金竹心口女王石山](?:字头|字旁|字底)?|[，,。；;！!、\s]|哎呀|哎|诶|欸|呃|嗯|哦|噢|啊|呀|哈|啦|了|喽|吧|呢|嘛|都不对|不对|不是(?=[，,\s])|写错了?|打错了?|填错了?|点错了?|选错了?|听错了?|搞错了?|弄错了?|说错了?|输错了?|记错了?|错了|有错|有误|写倒了?|"
-                   r"我说的是|应该|就是|就行|就好|就可以|你|给我|帮我|给|麻烦|请|把|将|那个|这个|里头|里面|里边|上头|的|再改(?:一下|改)?|改一?下|改改|重新|再|又|还|也|是|我|才|刚才|刚刚|刚|刚填|填的|写的|那一?栏|这一?栏|那儿|那里|这里|里|地方|最开始|一开始|最前面(?=那)|之前|前面(?=那个)|"
+_SKIP = re.compile(r"(?:(?:上|下|左|右)(?:头|面|边)?(?:没有?|不带|带|有)[草雨木水日火土金竹心口女王石山](?:字头|字旁|字底)?|[，,。；;！!、\s]|哎呀|哎|诶|欸|呃|嗯|哦|噢|啊|呀|哈|啦|了|喽|吧|呢|嘛|都不对|不对|不是(?=[，,\s])|(?:删[了掉]?|清[了掉空]?|去掉|擦掉|不要了?)(?=[，,\s]*(?:重新|重写|重填|重输|改成|换成|写成))|重写|重填|重输|写错了?|打错了?|填错了?|点错了?|选错了?|听错了?|搞错了?|弄错了?|说错了?|输错了?|记错了?|错了|有错|有误|写倒了?|"
+                   r"我说的是|应该|就是|就行|就好|就可以|你|给我|帮我|给|麻烦|请|把|将|那个|这个|里头|里面|里边|上头|的|再改(?:一下|改)?|改一?下|改改|重新(?:写|填|输|来)?(?:一?下|一遍)?|再|又|还|也|是|我|才|刚才|刚刚|刚|刚填|填的|写的|那一?栏|这一?栏|那儿|那里|这里|里|地方|最开始|一开始|最前面(?=那)|之前|前面(?=那个)|"
                    r"年份|月份|日期|换过来|改过来|别的(?:都)?(?:不动|没错|不变|对的?)|其他(?:的)?(?:都)?(?:不动|没错|不变|对的?)|少了?[一两]?[位个](?:数字?)?(?=[，,\s])|号码|第.{1,2}[位个](?:数字?|字)?(?:没错|是对的|没问题|对的)|看一?下|行不行|好不好|谢谢)")
-_WRONG = re.compile(r"错|不对|不是|反了|倒了|漏|少|多|应该|重新|改")
+_WRONG = re.compile(r"错|不对|不是|反了|倒了|漏|少|多|应该|重|改")
 _COUNT = {"一": 1, "两": 2, "俩": 2, "二": 2, "三": 3, "四": 4, "1": 1, "2": 2, "3": 3, "4": 4}
 _UNIT = r"(?:位数字?|位数|位|个数字?|个数|个字母|个字|字母|数字?|个)"
 _IS = r"(?:[，,\s]*(?:反了|错了|不对|弄反了|写反了|倒了|说反了))?[，,\s]*(?:应该|要|才|得|就)*(?:是|为|改成|换成|改为|改|填|写成?)?[，,\s]*"
@@ -254,9 +255,10 @@ _OPS: Tuple[Op, ...] = tuple((re.compile(p), f) for p, f in (
     (rf"(?:(?:那个|这个)?[{_H}]?(?:字)?(?:应该)?(?:是|用|写成?|读)?)?(?P<note>(?:[{_H}]{{1,5}}的[{_H}](?:字)?[，,\s]*)+|[{_H}]{{2,3}}[{_H}])(?:[，,\s]*不是(?:[{_H}]{{1,5}}的)?[{_H}])?{_END}", _char),
 ))
 _SWAP_BOXES = re.compile(r"(?:[，,\s]|跟|和|与|还有|两个|两栏|这|那|填|写|弄|搞|放|位置|都|了|呃|嗯|哎呀?|你|给|我|帮|把|将|的|里|内容|一下|吧|过来|对调|调换|互换|换|调|反|颠倒|串|倒|个儿?)*")
+_REDO = re.compile(r"重新|重写|重填|重输")
 _FINE = re.compile(r"(?:[，,\s]|那一?栏|这一?栏|是|都|就)*(?:对的?|没错|没问题|不用[改动]|不[改动]|别[改动])(?:了|的|啊|[，,\s])*")
 _FLIP = re.compile(rf"不是(?P<x>[^，,。\s是]{{1,6}}?)[，,\s]*(?:而)?是(?P<y>[^，,。\s是]{{1,6}})(?=$|[，,。\s])")
-_CLEARS = re.compile(rf"(?:[，,\s]|那一?栏|这一?栏|里面?|的|先|都|全|给我|帮我|你|就)*(?:删掉|删了|清空|清掉|清了|清除|不要了|不填了|不写了|去掉|擦掉)(?:吧|了|啊|先|[，,\s])*")
+_CLEARS = re.compile(r"(?:[，,\s]|那一?栏|这一?栏|那个|里面?|的|先|都|全|给我|帮我|你|就|也)*(?:(?:删掉|删了|清空|清掉|清了|清除|不要了|不填了|不写了|去掉|擦掉)(?:吧|了|啊|先|就行|就好|就|给我|帮我|[，,\s])*)+")
 _SEX = re.compile(r"(?:我)?(?:是)?(?:个)?(?P<o>[男女])(?:的|生|士|孩|性)?" + _END)
 _CODES = frozenset({"email", "phone", "zip", "qq", "idno", "website", "wechat", "age", "salary"})
 _ADDS = re.compile(rf"{_SIDE}(?:再|还|也|给我|帮我|要|得)*(?:加|添|补|接|写)")
@@ -337,11 +339,13 @@ def _segments(s: str, boxes: Sequence[ft.Box], memo: ft.Memo) -> List[Tuple[List
     return out
 
 
-def fix(s: str, boxes: Sequence[ft.Box], memo: ft.Memo) -> Optional[ft.Talk]:
-    """改刚填的。认不全、对不上的回 None。"""
+def fix(s: str, boxes: Sequence[ft.Box], memo: Optional[ft.Memo]) -> Optional[ft.Talk]:
+    """改刚填的；说了是哪一栏的，页面上本来就填着的也改。认不全、对不上的回 None。"""
+    memo = memo or ft.Memo(where="", at=0.0)
     last = ft.find_again(memo.last, boxes)
     has = [b for b in boxes if b.key in memo.filled]
-    if not has or len(s) > 60 or re.search(r"[他她它咱]|谁|为什么|怎么|[吗?？]$", s):
+    memo = replace(memo, filled={**{b.key: b.el.value for b in boxes if b.type == "text" and not ft.is_empty(b, b.el.value)}, **memo.filled})
+    if not memo.filled or len(s) > 60 or re.search(r"[他她它咱]|谁|为什么|怎么|[吗?？]$", s):
         return None
     got = _fix(s, boxes, memo, last, has)
     if got is None and (t := gist.mend(s, "删掉 清空 去掉 最后一位 尾号 末尾 换成 改成 大写 小写 下划线 后面 前面")) != s:
@@ -403,6 +407,8 @@ def _pick(text: str, some: Sequence[ft.Box], memo: ft.Memo, last: Optional[ft.Bo
             continue
         if new is None and b.type == "text" and b.kind in _NAMES:
             new = _whole(text, old, b)
+        if new is None and b.type == "text" and named and _REDO.search(lead + text) and (v := re.sub(r"^(?:叫|填|写)(?=.{2})", "", _trim(text))) and (b.kind in ft._PROSE or ft._fits(b, v) == 2):      # “名字删掉重写，沈一诺”
+            new = getattr(ft._write(b, v, bare=True)[0], "value", None)
         if new is None and b.type == "text" and wrong and (named or b.kind in ("phone", "email", "idno")) and b.kind not in ft._PROSE:      # “电话错了，应该是……”：整个重说
             v = _trim(text)
             step = ft._write(b, v, bare=True)[0] if v and ft._fits(b, v) == 2 and b.kind in ft._STRICT else None
@@ -556,6 +562,7 @@ def _facts(s: str, boxes: Sequence[ft.Box], memo: ft.Memo) -> str:
 
 
 _SMELL = re.compile(r"[，,\s]*(?:那一?[栏个]|这一?[栏个]|里头|里面?|的话|上面?|嗯|呃|就|你|给我|帮我|呢|啊|跟.{2,4}|和.{2,4}|[，,\s])*(?:填|写|叫|是|选|:|：|\+?\d{6}).")
+_MENDS = re.compile(rf"(?:那一?[栏个]|这一?[栏个]|里面?|里头|的|都|也|给我|先|[，,\s])*(?:删|清空|清掉|不要了?[，,\s]*(?:清|删|重)|擦掉|重新|换成|{_SIDE}(?:再|还|也|给我|要|得)*(?:加|添|补|是|改)|最后[一两三四]?[位个]|尾号)|(?:里面?|里头|的|上)[^，,。]{{1,8}}(?:改成|换成)")
 _POINTS = re.compile(r".[，,\s]*(?:(?:这个?|那个?)(?:是|就是)?(?:我的?)?|填到?|写到?|填在|写在)$")
 
 
@@ -572,4 +579,6 @@ def smells(s: str) -> bool:
         return True
     if re.search(r"怎么|什么|多少|哪|是不是|密码|文件|打开|新建|^不是|^你让|对的", s) or ft._ORDER.search(s):
         return False
+    if any(_MENDS.match(s, m.end()) for m in ft._TERM.finditer(s)):
+        return True
     return any(_SMELL.match(s, m.end()) or re.fullmatch(r"(?:那|这)一?[个栏]|[，,\s]*", s[m.end():]) and (_POINTS.search(s[:m.start()]) or s[m.end():].strip(" ，,") and len(s[:m.start()]) > 2) for m in ft._TERM.finditer(s))

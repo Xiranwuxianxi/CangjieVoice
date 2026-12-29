@@ -1289,7 +1289,7 @@ def understand(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now
     s = _fold(text).strip(" ，,。.!！~～")
     if not s or not boxes or len(s) > MAX_SAID or formfix.NOT_NOW.search(s) and _LEAD.match(s) is None:
         return None
-    if memo is not None and not memo.choose and (got := formfix.fix(s, boxes, memo)) is not None:
+    if (memo is None or not memo.choose) and (got := formfix.fix(s, boxes, memo)) is not None:
         return got
     s = formfix.tidy_up(s)
     got = _hear(s, boxes, memo, now, known, sure)

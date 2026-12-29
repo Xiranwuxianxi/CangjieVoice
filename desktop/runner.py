@@ -1108,7 +1108,10 @@ class DesktopRunner:
         if grab is None or old is None:
             return None
         h, w = old.shape[:2]
-        cut = np.s_[max(0, cmd.y - int(0.2 * h)):cmd.y + int(0.2 * h):2, max(0, cmd.x - int(0.09 * w)):cmd.x + int(0.09 * w):2, :3] if cmd.has_point else np.s_[::4, ::4, :3]
+        for wide in (0.09, 0.2, 0.35):      # 指的地方正好是空白，滚没滚都一个样：往两边放宽到看得见字
+            cut = np.s_[max(0, cmd.y - int(0.2 * h)):cmd.y + int(0.2 * h):2, max(0, cmd.x - int(wide * w)):cmd.x + int(wide * w):2, :3] if cmd.has_point else np.s_[::4, ::4, :3]
+            if not cmd.has_point or np.ptp(old[cut], axis=(0, 1)).max(initial=0) > 24:
+                break
         end, was = time.perf_counter() + most_s, old[cut].astype(np.int16)
         while not self.cancel.is_set():
             time.sleep(min(0.08, most_s))
