@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 import fast_chat  # noqa: E402
 import history  # noqa: E402
+import housekeeper  # noqa: E402
 from desktop import hush  # noqa: E402
 from desktop.protocol import ActionCommand  # noqa: E402
 
@@ -109,6 +111,55 @@ class Files(unittest.TestCase):
         for secret in ("hunter2abc", "883215", "6222021234567890123"):
             self.assertNotIn(secret, got)
         self.assertIn("填好了", got)
+
+    def test_what_was_typed_is_only_counted(self):
+        rep = N(route="planner", rounds=1, done="写了「明天下午三点开会」", errors=[], parse_errors=[['type "明天下午三点开', "引号没完"]], dropped=['type "110101'], extra={}, timing={},
+                results=[N(command=ActionCommand("type", x=1, y=1, text="明天下午三点开会", label="正文"), status="executed", detail="已输入 明天下午三点开会"),
+                         N(command=ActionCommand("type", x=1, y=1, text="110101199003071234", label="身份证号"), status="executed", detail=""),
+                         N(command=ActionCommand("type", x=1, y=1, text="8832"), status="executed", detail="8832"),
+                         N(command=ActionCommand("click", x=5, y=6, label="发送"), status="executed", detail="")])
+        fast_chat._trace_desktop("填一下表", "填一下表", rep, "好了")
+        got = json.loads(self.written())
+        self.assertEqual([s[0] for s in got["steps"]], ['type "明天…（8 字）"', 'type "…（18 字）"', 'type "…（4 字）"', "click 5 6 〔发送〕"])
+        for secret in ("下午三点", "110101", "8832"):
+            self.assertNotIn(secret, self.written())
+        self.assertIn("引号没完", self.written())
+
+    @unittest.skipIf(os.name == "nt", "Windows 上靠用户目录自己的权限")
+    def test_other_users_of_this_computer_cannot_read_them(self):
+        history.HistoryStore(self.dir).add("user", "你好")
+        fast_chat._trace_desktop("看猫", "看猫", None, "好了")
+        self.assertEqual(self.dir.stat().st_mode & 0o777, 0o700)
+        self.assertEqual({p.stat().st_mode & 0o777 for p in self.dir.iterdir()}, {0o600})
+        with mock.patch.object(history, "DEFAULT_DIR", self.dir):      # 旧版建的：文件夹收紧，里面的旧文件不碰
+            self.dir.chmod(0o755)
+            history.HistoryStore(self.dir).add("user", "你好")
+        self.assertEqual(self.dir.stat().st_mode & 0o777, 0o700)
+        self.dir.chmod(0o755)      # 他自己指的文件夹：权限不动
+        history.HistoryStore(self.dir).add("user", "你好")
+        self.assertEqual(self.dir.stat().st_mode & 0o777, 0o755)
+
+    def test_the_operation_record_goes_when_he_set_the_days(self):
+        self.dir.mkdir()
+        names = ("2025-01-01.jsonl", "2025-01-01.md", "desktop-2025-01-01.jsonl", time.strftime("desktop-%Y-%m-%d.jsonl"), "prefs.json", "desktop-notes.jsonl", "my-2025-01-01.jsonl")
+        left = lambda: {p.name for p in self.dir.iterdir()}      # noqa: E731
+        fill = lambda: [(self.dir / n).write_text("{}", "utf-8") for n in names]      # noqa: E731
+        rest = set(names[3:])
+        fill()
+        housekeeper.Housekeeper(history_dir=self.dir, tmp_dir=self.dir, history_keep_days=30).run_once()
+        self.assertEqual(left(), rest)
+        fill()
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AV_HISTORY_KEEP_DAYS", None)
+            h = housekeeper.Housekeeper(history_dir=self.dir, tmp_dir=self.dir)
+        h.run_once()
+        self.assertEqual(left(), rest | {names[2]})      # 天数他没定过：对话记录照旧默认 30 天，操作记录不动
+        h.keep(0)
+        h.run_once()
+        self.assertEqual(left(), rest | {names[2]})      # 0 是一直留着
+        h.keep(7)
+        h.run_once()
+        self.assertEqual(left(), rest)
 
     def test_the_log(self):
         class Client:

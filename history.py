@@ -134,9 +134,9 @@ class HistoryStore:
         return str(self.dir / f"{day or day_of(time.time())}.{ext}")
 
     def _write(self, it: dict):
-        self.dir.mkdir(parents=True, exist_ok=True)
+        private_dir(self.dir)
         day = it["date"]
-        with open(self.dir / f"{day}.jsonl", "a", encoding="utf-8", newline="\n") as f:
+        with open(self.dir / f"{day}.jsonl", "a", encoding="utf-8", newline="\n", opener=only_mine) as f:
             f.write(json.dumps(it, ensure_ascii=False) + "\n")
         md = self.dir / f"{day}.md"
         parts = []
@@ -147,7 +147,7 @@ class HistoryStore:
             parts.append("\n" + _md_session_header(it["session_id"], it["ts"]) + "\n\n")
             self._md_sections.add(key)
         parts.append(_md_line(it) + "\n")
-        with open(md, "a", encoding="utf-8", newline="\n") as f:
+        with open(md, "a", encoding="utf-8", newline="\n", opener=only_mine) as f:
             f.write("".join(parts))
 
     # ---------- 对外接口 ----------
@@ -209,6 +209,19 @@ class HistoryStore:
                 self.on_change(kind, payload)
             except Exception as e:  # 推送给悬浮窗失败不影响记录
                 print(f"[history] 通知失败：{e!r}", flush=True)
+
+
+def private_dir(d: Path) -> None:
+    """记录文件夹只给他自己看（Windows 上它本来就在他自己的用户目录里）。别处现成的文件夹是他自己指的，权限不去动。"""
+    made = not d.is_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix" and (made or d == DEFAULT_DIR) and d.stat().st_mode & 0o077:
+        d.chmod(0o700)
+
+
+def only_mine(path, flags) -> int:
+    """open(…, opener=only_mine)：新建的记录文件别的用户读不到；已经有的不改。"""
+    return os.open(path, flags, 0o600)
 
 
 def env_dir() -> Path:

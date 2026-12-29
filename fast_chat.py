@@ -404,16 +404,27 @@ def _same_gist(a: str, b: str) -> bool:
 _LOG = hush.Notes()      # 打印进 server.log 的话，密码、验证码、卡号先抹掉
 
 
+def _hushed(dsl: str) -> str:
+    """一行动作里要打的那串字，只留头两个字和字数。"""
+    return re.sub(r'^(\s*(?:type|code|pick)\b[^"]*)"((?:[^"\\]|\\.)*)("?)', lambda m: f'{m[1]}"{hush.shorten(m[2])}{m[3]}', str(dsl))
+
+
 def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
-    """每次桌面操作写一行执行轨迹（history/desktop-YYYY-MM-DD.jsonl，随对话记录一起按天清理）：
-    出了“说做了其实没做 / 点错了”能复盘到每一步。密码、号码抹掉。失败静默。"""
+    """每次桌面操作写一行执行轨迹（history/desktop-YYYY-MM-DD.jsonl，设了留几天就随对话记录一起清理）：
+    出了“说做了其实没做 / 点错了”能复盘到每一步。打进去的字只记头两个字和字数，密码、号码抹掉。失败静默。"""
     try:
         import json as _json
-        from history import env_dir
+        from history import env_dir, only_mine, private_dir
         d = env_dir()
-        d.mkdir(parents=True, exist_ok=True)
+        private_dir(d)
+        typed = sorted({t for r in (getattr(report, "results", None) or []) if r.command.verb in ("type", "code", "pick") and len(t := str(r.command.text or "")) > 3}, key=len, reverse=True)
+
         def safe(x, most: int = 400) -> str:
-            return hush.redact(str(x if x is not None else ""))[:most]
+            """别处又提到打进去的那串，也只留头两个字和字数。"""
+            s = str(x if x is not None else "")
+            for t in typed:
+                s = s.replace(t, hush.shorten(t))
+            return hush.redact(s)[:most]
 
         rec = {"ts": round(time.time(), 3), "user": _LOG.same(user_text), "reply": hush.redact(reply)}
         if target != user_text:
@@ -422,16 +433,16 @@ def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
             rec.update({
                 "route": getattr(report, "route", ""), "rounds": getattr(report, "rounds", 0),
                 "done": None if getattr(report, "done", None) is None else safe(report.done), "errors": [safe(e) for e in list(getattr(report, "errors", []) or [])[:5]],
-                "steps": [[safe(r.command.to_dsl()) + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, safe(getattr(r, "detail", "") or "", 160)]
+                "steps": [[(_hushed if r.command.verb in ("type", "code", "pick") else safe)(r.command.to_dsl()) + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, safe(getattr(r, "detail", "") or "", 160)]
                           for r in (getattr(report, "results", None) or [])][:30],
-                "unread": [[safe(a, 200), safe(b, 80)] for a, b in (getattr(report, "parse_errors", None) or [])][:6]
-                + [[safe(x, 200), "没写完"] for x in (getattr(report, "dropped", None) or [])][:2],      # 模型写了、但没认出来的：没执行时全靠它查原因
+                "unread": [[safe(_hushed(a), 200), safe(b, 80)] for a, b in (getattr(report, "parse_errors", None) or [])][:6]
+                + [[safe(_hushed(x), 200), "没写完"] for x in (getattr(report, "dropped", None) or [])][:2],      # 模型写了、但没认出来的：没执行时全靠它查原因
                 "thought": next((safe(r.command.text) for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
                 "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint", "aimed")},
                 "timing": {k: v for k, v in (getattr(report, "timing", {}) or {}).items()
                            if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "button_ms", "media_verified", "media_fallback")},
             })
-        with open(d / time.strftime("desktop-%Y-%m-%d.jsonl"), "a", encoding="utf-8") as f:
+        with open(d / time.strftime("desktop-%Y-%m-%d.jsonl"), "a", encoding="utf-8", opener=only_mine) as f:
             f.write(_json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     except Exception:
         pass

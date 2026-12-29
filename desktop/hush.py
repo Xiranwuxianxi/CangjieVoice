@@ -78,6 +78,13 @@ def redact(text: str, after: bool = False) -> str:
     return "".join(out) + s[at:]
 
 
+def shorten(typed: str) -> str:
+    """打进去的字在操作记录里怎么写：头两个字和字数；像密码、号码的连头两个字也不写。"""
+    s = str(typed or "")
+    bare = bool(re.fullmatch(r"[\x21-\x7e\d\s-]+", s.translate(_FLAT)))
+    return f"{'' if bare or redact(s) != s or len(s) <= 2 else s[:2]}{GONE}（{len(s)} 字）" if s else s
+
+
 class Notes:
     """记着上一句停在哪儿：“验证码是”停一下，下一句才是那串数字。只在内存里，不记内容。"""
 

@@ -1565,7 +1565,7 @@ class VoiceService:
                 threading.Thread(target=self._ask_mac_sound, name="ask-mac-sound", daemon=True).start()
         if "history_keep_days" in prefs_patch and prefs.get("history_keep_days") is not None \
                 and self.housekeeper is not None:
-            self.housekeeper.history_keep_days = int(prefs["history_keep_days"])
+            self.housekeeper.keep(prefs["history_keep_days"])
         self.emit_state()
         self.emit("settings", **self.settings.public_dict())
         return self.settings_payload()
