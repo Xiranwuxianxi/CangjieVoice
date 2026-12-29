@@ -45,6 +45,7 @@ import heard  # noqa: E402
 import memory as mem  # noqa: E402
 import settings_store  # noqa: E402
 import calc  # noqa: E402
+import careful  # noqa: E402
 import coder  # noqa: E402
 import converse  # noqa: E402
 import dictation  # noqa: E402
@@ -842,6 +843,7 @@ class FastVoiceBrain:
         self._exact = ""                                # 他刚打字写明的名字
         self.notes = dictation.Notes(self)              # 开了记事本，接着说的直接写进去
         self.unsure = False                             # 门口没把握这句是不是对我说的
+        self._twice: Tuple[float, str] = (-1e9, "")     # 刚问了“要关掉微信吗？”“是要我搜……吗？”，等他点头：(时刻, 原来那句)
         self._in_chat = False                           # 告诉过语音服务“现在是在聊天”
         self.typed = False                              # 这句是打字来的：字是准的，拿来对照刚才听错的
         self._began, self._full, self._note_later, self._yours = -1e9, "", "", False
@@ -2676,7 +2678,9 @@ class FastVoiceBrain:
         self._began = t0
         self._count_last(user_text)
         self._chatting(False)
-        filled = self._fill_in(user_text, say_fn, record_fn, t0)      # 正填着表的时候，“重写”“X I N”都是在说那张表：得赶在别的猜法前面
+        user_text, filled = self._nodded(user_text, say_fn, record_fn, t0)
+        self._guarded(user_text)
+        filled = filled or self._fill_in(user_text, say_fn, record_fn, t0)      # 正填着表的时候，“重写”“X I N”都是在说那张表：得赶在别的猜法前面
         text = filled if filled is not None else self._meant(user_text, say_fn, record_fn, t0)
         by = None
         if filled is None and isinstance(text, str):
@@ -2711,6 +2715,34 @@ class FastVoiceBrain:
             w = window_words.parse(user_text)
             self._dial = ("窗口" if w and w[0] in ("bigger", "smaller", "maximize", "left", "right", "center") else "页面" if re.search(r"(?:网页|页面)(?:放大|缩小)", user_text) else "", self.clock())
         return res
+
+    # ------------------------------------------------ 没把握的话，先问再动手
+    def _guarded(self, text: str) -> None:
+        """没把握是不是对我说的、话里也听不出是什么吩咐：办事的那个（runner.unsure）就只做看得见、退得回的，别的停下来问。"""
+        runner = self._desktop_runner or self._runner
+        if runner is None and self.unsure and self.config.desktop_enabled and self.desktop_executor is None:
+            with contextlib.suppress(Exception):
+                runner = self._get_desktop_runner()
+        if runner is not None:
+            runner.unsure = self.unsure and not self._an_order(text)
+
+    def _nodded(self, text: str, say_fn, record_fn, t0: float) -> Tuple[str, Optional[dict]]:
+        """刚问了“要……吗？”，这句是不是答应：是就换回原来那句，这回直接办。返回 (该办的话, 已经答完了的结果)。"""
+        (at, before), self._twice = self._twice, (-1e9, "")
+        if not before or t0 - at > careful.WAIT_S:
+            return text, None
+        if careful.yes(text):
+            self.unsure = False
+            return before, None
+        return text, self._answered(text, "好，不动它。", say_fn, record_fn, t0) if careful.no(text) else None
+
+    def _held(self, text: str, report, say_fn, record_fn, t0: float) -> Optional[dict]:
+        """没把握的一句，手停在打字、点击之前了：问一句是不是要它做这个。"""
+        cmd = (getattr(report, "extra", None) or {}).get("held") if isinstance(getattr(report, "extra", None), dict) else None
+        if cmd is None:
+            return None
+        self._twice = (self.clock(), text)
+        return self._answered(text, f"刚才那句，是要我{_would(cmd)}吗？", say_fn, record_fn, t0)
 
     def _form_runner(self, text: str):
         """这句像在填眼前的表就给出办事的那个；不像回 None。只看字，不截屏，平常的话不到 0.1 毫秒。"""
@@ -2881,6 +2913,8 @@ class FastVoiceBrain:
             instant = self._try_volume(user_text) or _fast_courtesy(user_text) or self._about_me(user_text) or self._what_i_did(user_text) or None
         else:
             instant = None if messaging or exact else self.try_instant(user_text, desktop_follow=(follow and kind != "follow") or bool(retry))
+        if (asks := self._held(user_text, self._instant_report, say_fn, record_fn, t0)) is not None:
+            return asks
         if instant is None and kind in ("talk", "follow"):
             res = self._talk(user_text, say_fn, record_fn, t0)
             if "act" not in res:
@@ -2995,6 +3029,8 @@ class FastVoiceBrain:
                         return self._as_meant(user_text, got, say_fn, record_fn, is_interrupted, on_clause, t0)
                     finally:
                         self._acting = False
+                if (asks := self._held(user_text, report, say_fn, record_fn, t0)) is not None:
+                    return asks
                 reply = "" if _silent_report(report) else _report_text(report, "弄好了。")
                 if getattr(report, "stopped", False) and self.clock() - self._halted < 60:
                     reply = ""     # 用户叫停或改口了，他那句话马上就轮到：不抢着说
@@ -3097,6 +3133,19 @@ class FastVoiceBrain:
 
 
 # 当没听见：不出声，也不记成一件事
+def _would(cmd) -> str:
+    """还没做的那一步，说给他听：“搜「红烧肉」”“点「登录」”。"""
+    what = str(cmd.label or cmd.text or "").strip()[:16]
+    if cmd.verb == "open":
+        got = re.search(r"[?&](?:q|wd|word|query|keyword|search\w*|k)=([^&]+)", cmd.text or "")
+        return f"搜「{urllib.parse.unquote_plus(got[1])[:16]}」" if got else "上网搜"
+    if cmd.verb == "type":
+        return f"打上「{str(cmd.text or '')[:16]}」"
+    if cmd.verb in ("click", "double", "pick", "focus"):
+        return f"点「{what}」" if what else "点一下那里"
+    return {"press": f"按 {'+'.join(cmd.keys or ())}", "close": f"关掉「{what}」", "quit": f"退出「{what}」", "drag": "拖一下那个"}.get(cmd.verb, "动手")
+
+
 _HUSH = {"reply": "", "instant": True, "silent": True, "first_token_ms": 0.0, "first_clause_ms": 0.0, "total_ms": 0.0, "clauses": []}
 
 

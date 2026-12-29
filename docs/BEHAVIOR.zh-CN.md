@@ -16,8 +16,8 @@
 测试：`test_behavior.OwnVoice.test_its_own_words_are_cut_off` `test_behavior.OwnVoice.test_his_words_stay`
 
 ### 3. 不是对它说的，就不出声
-旁边人聊天、视频里的声音、半句没头没尾的话，不回应，也不反问“没听清”。放错进来一句，不能靠自己反问把后面的也放进来：闲聊时的反问，只有真像在答那句的才收。没把握的话里点了个谁都不认识的名字，不拿去动屏幕。
-测试：`test_converse.TalkTests.test_background_speech_stays_silent` `test_heard.LearnTests.test_noise_never_opens_the_box` `test_background.Door.test_the_five_that_got_in` `test_background.Door.test_background_stays_out` `test_background.Door.test_real_words_still_get_in` `test_background.Quiet.test_a_doubtful_remark_gets_no_reply` `test_background.Quiet.test_a_name_nobody_knows_moves_nothing`
+旁边人聊天、视频里的声音、半句没头没尾的话，不回应，也不反问“没听清”。放错进来一句，不能靠自己反问把后面的也放进来：闲聊时的反问，只有真像在答那句的才收。没把握的话里点了个谁都不认识的名字，不拿去动屏幕。没把握的话只做看得见、退得回的（翻页、切窗口）；要打字、点击、搜索，先问一句，他点了头才做。
+测试：`test_converse.TalkTests.test_background_speech_stays_silent` `test_heard.LearnTests.test_noise_never_opens_the_box` `test_background.Door.test_the_five_that_got_in` `test_background.Door.test_background_stays_out` `test_background.Door.test_real_words_still_get_in` `test_background.Quiet.test_a_doubtful_remark_gets_no_reply` `test_background.Quiet.test_a_name_nobody_knows_moves_nothing` `test_careful.Unsure.test_unsure_words_never_type_or_click` `test_careful.Unsure.test_a_nod_does_it_once` `test_careful.Unsure.test_no_or_something_else_leaves_it_alone` `test_careful.Unsure.test_what_can_be_seen_and_undone_is_still_done` `test_careful.Unsure.test_a_clear_order_is_not_held_back`
 
 ### 4. 接着上一步想
 打开或新建了记事本，接着说的就是要记的内容；“放到前面来”说的就是刚打开的那个。不用他每次交代要干什么。

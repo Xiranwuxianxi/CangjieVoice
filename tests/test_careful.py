@@ -1,0 +1,59 @@
+"""没把握是不是对它说的，只做看得见、退得回的；会丢东西的先问一句。都是离线的，不碰真电脑。"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from tests.test_converse import Brain, planner_runner  # noqa: E402
+
+
+def brain(*plans, unsure=True, reword=None):
+    b = Brain("嗯。", runner=planner_runner(*plans))
+    b.unsure, b._reword = unsure, lambda *a: reword
+    b.did = lambda: [x.split(":", 1)[-1] for x in b._desktop_runner.backend.log]
+    return b
+
+
+class Unsure(unittest.TestCase):
+    """真实出过的错：旁边的杂话引出了搜索、点击，还往正在写的地方打了字。"""
+
+    def test_unsure_words_never_type_or_click(self):
+        for plan, asks in (('type "面"\n', "打上「面」"), ('click 100 200 "登录"\n', "点「登录」"), ('press cmd+p\n', "按 cmd+p"), ('open "https://www.baidu.com/s?wd=马马虎虎"\n', "搜「马马虎虎」")):
+            b = brain(plan)
+            b.turn("还是马马虎虎那样子")
+            self.assertEqual(b.did(), [], plan)
+            self.assertIn(asks, b.said[-1])
+            self.assertTrue(b.said[-1].endswith("吗？"), b.said)
+
+    def test_a_nod_does_it_once(self):
+        b = brain('click 100 200 "登录"\n', 'click 100 200 "登录"\n', 'done "点了。"\n')
+        b.turn("还是马马虎虎那样子")
+        b.unsure = False
+        b.turn("对")
+        self.assertEqual(len([x for x in b.did() if x.startswith("click")]), 1, b.did())
+
+    def test_no_or_something_else_leaves_it_alone(self):
+        for said in ("不要", "算了"):
+            b = brain('click 100 200 "登录"\n')
+            b.turn("还是马马虎虎那样子")
+            b.turn(said)
+            self.assertEqual((b.did(), b.said[-1]), ([], "好，不动它。"))
+
+    def test_what_can_be_seen_and_undone_is_still_done(self):
+        b = brain('scroll down 5\n', 'done "好了。"\n')
+        b.turn("还差那么一点点下面")
+        self.assertTrue([x for x in b.did() if x.startswith("scroll")], b.said)
+
+    def test_a_clear_order_is_not_held_back(self):
+        for unsure, said in ((True, "点一下登录"), (False, "还是马马虎虎那样子")):
+            b = brain('click 100 200 "登录"\n', 'done "点了。"\n', unsure=unsure)
+            b.turn(said)
+            self.assertTrue([x for x in b.did() if x.startswith("click")], (said, b.said))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -647,6 +647,18 @@ def _just_points(said: str) -> bool:
 _NO_HANDS = re.compile(r"[吗呢么？?]\s*$|什么|怎么|为什么|为啥|哪|谁|多少|几[点个号]|是不是|有没有|看看|讲讲|说说|介绍|总结|解释|意思|告诉我|打开|启动|运行")
 _FREE = SCENE_VERBS | PLACE_VERBS | {"open", "office"}      # 不靠按键、鼠标的：打开东西、摆窗口；没给权限也许照样能成，成不成看结果
 
+_LOOK_KEYS = frozenset({"pageup", "pagedown", "up", "down", "home", "end", "ctrl+home", "ctrl+end", "cmd+up", "cmd+down", "ctrl+tab", "ctrl+shift+tab", "win+d", "f11", "ctrl+left", "ctrl+right", "ctrl+up", "ctrl+down", "win+tab",
+                        "ctrl+=", "ctrl+-", "ctrl+0", "cmd+=", "cmd+-", "cmd+0"})
+_A_SEARCH = re.compile(r"[?&](?:q|wd|word|query|keyword|search\w*|k)=|/search|search\?", re.I)
+
+
+def _gentle(cmd: ActionCommand) -> bool:
+    """看得见、退得回的一步：翻页、切窗口、切标签、打开个东西。没把握是不是对它说的时候，只许做这些；打字、点击、搜索、关掉都不算。"""
+    if cmd.verb == "press":
+        return "+".join(cmd.keys or ()).lower() in _LOOK_KEYS
+    return cmd.verb in ("scroll", "move") or cmd.verb in _FREE - {"close", "quit", "office"} and not (cmd.verb == "open" and _A_SEARCH.search(cmd.text or ""))
+
+
 STOP_HOLD_S = 10.0     # 别的 agent 连着发指令时，急停要管住紧跟着的几步；用户自己又开口说话，立刻就不算了
 
 
@@ -712,6 +724,7 @@ class DesktopRunner:
         self.last_opened: Tuple[float, str] = (-1e9, "")      # 刚打开的是什么：接着说“放到前面来”指的就是它
         self._stowed: List[int] = []      # 一起收起来的那些窗口：说“都放回来”时全放回来
         self._minimized = 0  # 刚按用户的话收起来的窗口：接着说“恢复窗口”时指的是它
+        self.unsure = False      # 这句没把握是不是对它说的，话里也听不出是什么吩咐（语音大脑每次 run 前设）：只做看得见、退得回的，见 _gentle
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.can_talk = False  # 语音大脑有对话通道时设为真：规划器遇到该聊的话输出 talk 交回去
         self.memory = ""       # 用户以前告诉它的事，供规划器参考
@@ -1142,7 +1155,7 @@ class DesktopRunner:
     # ------------------------------------------------------------ 入口
     def run(self, text: str, mode=None, initial_history: Optional[List[str]] = None,
             use_instant: Optional[bool] = None) -> RunReport:
-        self._shut = ""
+        self._shut, self._held = "", None
         try:
             rep = self._run(text, mode, initial_history, use_instant)
         except _ShutOut:
@@ -1150,6 +1163,8 @@ class DesktopRunner:
         finally:
             self._drop_meant()
             self.ears.forget()
+        if self._held is not None:      # 没把握是对我说的，要打字、点击：一步都没做，交给语音大脑去问
+            rep.route, rep.done, rep.stopped, rep.errors, rep.extra["held"] = "held", "", False, [], self._held
         if self._shut:      # 按不出去还说办好了，就是骗他；说“没弄成”他也不知道怎么办
             rep.route, rep.done, rep.stopped, rep.errors = "shut-out", self._shut, False, []
             rep.results = [r for r in rep.results if r.ok]
@@ -6316,6 +6331,10 @@ class _Ctx:
             self.r._shut = self.rep.extra["shut_out"] = why
             self._add(ActionResult(cmd, "error", why, "L0"))
             raise _ShutOut()
+        if self.r.unsure and self.mode.executes and cmd.is_write and not _gentle(cmd):
+            self._add(ActionResult(cmd, "skipped", "没把握是不是对我说的，先问一句", "L0"))
+            self.r._held = cmd
+            raise _Stop()
         if cmd.verb == "say":
             self.rep.spoken.append(cmd.text or "")
             if self.r.voice is not None and cmd.text:
