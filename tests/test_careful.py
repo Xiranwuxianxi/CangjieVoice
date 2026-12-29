@@ -8,7 +8,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import attention  # noqa: E402
+import careful  # noqa: E402
+import fast_chat  # noqa: E402
+from tests import test_callname  # noqa: E402
 from tests.test_converse import Brain, planner_runner  # noqa: E402
+
+CHAT = ("你昨天那个方案老板怎么说", "他说还行，就是预算超了一点", "那咱们周末再对一遍吧")
 
 
 def brain(*plans, unsure=True, reword=None):
@@ -53,6 +59,15 @@ class Unsure(unittest.TestCase):
             b = brain('click 100 200 "登录"\n', 'done "点了。"\n', unsure=unsure)
             b.turn(said)
             self.assertTrue([x for x in b.did() if x.startswith("click")], (said, b.said))
+
+
+class Hush(unittest.TestCase):
+    def test_not_catching_it_is_kept_to_itself(self):
+        """本来就没把握是对它说的，又没弄明白：别出声反问。"""
+        for said in ("「甲乙」这句我没听准，是要我做什么？", "这个没弄成，我没找准是哪一个。", "你说的是哪个？", "这个没弄成。"):
+            self.assertTrue(attention.only_confused(said), said)
+        for said in ("打开了。", "刚才那句，是要我搜「红烧肉」吗？", "要关掉微信吗？"):
+            self.assertFalse(attention.only_confused(said), said)
 
 
 if __name__ == "__main__":
