@@ -176,6 +176,17 @@ class Elsewhere(unittest.TestCase):
         self.assertTrue(self.got)
         self.assertEqual([x for x in self.got if x[0] == self.evil.server_address[1]], [])
 
+    def test_cloud_speech_does_not_follow_either(self):
+        import engine
+        import numpy as np
+        self.home.to = self.url(self.evil, "/take")
+        asr = engine.HttpAsr(self.url(self.home, "/go"), FAKE_KEY)
+        with self.assertRaises(RuntimeError):
+            asr.transcribe_raw(np.zeros(800, np.float32))
+        self.home.to = self.url(self.home, "/ok")
+        asr.transcribe_raw(np.zeros(800, np.float32))      # 自己家里转，照旧
+        self.assertEqual([x[0] for x in self.got], [self.home.server_address[1]] * 3)
+
     def test_a_redirect_inside_the_same_house_is_fine(self):
         self.home.to = self.url(self.home, "/ok/models")
         ss.list_models(self.cfg())

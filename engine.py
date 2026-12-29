@@ -362,8 +362,8 @@ class HttpAsr(AsrBackend):
         u = url.rstrip("/")
         self.url = u if u.endswith("/audio/transcriptions") else u + "/audio/transcriptions"
         self.key, self.model, self.lang, self.timeout = key, model or "whisper-1", lang, timeout
-        import urllib.request
-        self._urlopen = urlopen or urllib.request.urlopen
+        from desktop.samehost import open_url      # 用到云端识别才导入
+        self._urlopen = urlopen or open_url
 
     def _redact(self, s: str) -> str:
         s = str(s)
