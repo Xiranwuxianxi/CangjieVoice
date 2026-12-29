@@ -327,6 +327,14 @@ def free_name(at: Path) -> Path:
     return next(p for i in range(2, 10000) if not os.path.lexists(p := at.with_name(f"{stem} {i}{ext}")))
 
 
+def _same(a: Path, b: Path) -> bool:
+    """两个写法指的是同一个（只改大小写时，不分大小写的盘上就是）。分大小写的盘上是两个文件，改过去会盖掉一个。"""
+    try:
+        return a.parent == b.parent and a.name.lower() == b.name.lower() and os.path.samestat(a.lstat(), b.lstat())
+    except OSError:
+        return False
+
+
 def safe_name(name: str) -> str:
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", name).strip(" .")[:80]
     if not name or name.upper() in {"CON", "PRN", "AUX", "NUL", "COM1", "LPT1"}:
@@ -525,7 +533,7 @@ def undo() -> str:
                     continue
                 try:
                     was.parent.mkdir(parents=True, exist_ok=True)
-                    _shift(now, free_name(was))
+                    _shift(now, was if _same(now, was) else free_name(was))
                     back += 1
                 except OSError as e:
                     stuck.append((now, e))
@@ -750,7 +758,7 @@ def _run(name: str, v: tuple) -> str:
             return f"选中了 {len(ps)} 个，一次只能给一个改名。"
         p, n = ps[0], safe_name(v[1])
         at = p.with_name(n if p.is_dir() or n.lower().endswith(p.suffix.lower()) else n + p.suffix)
-        if os.path.lexists(at) and at.name.lower() != p.name.lower():
+        if os.path.lexists(at) and not _same(p, at):
             return f"这里已经有一个「{at.name}」了，换个名字。"
         try:
             p.rename(at)

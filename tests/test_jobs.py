@@ -232,6 +232,21 @@ class Files(unittest.TestCase):
         self.chosen = [self.at["下载"] / "2.docx"]
         self.assertIn("已经有", self.do("把这个文件改名叫总结")[1])
 
+    def test_only_the_case_changes(self):
+        """分大小写的盘上，a.txt 和 A.txt 是两个文件：不许盖。不分的，改得过去，也撤得回来、不多个 2。"""
+        self.chosen = [self.put("下载", "ab.txt", "小写的")]
+        (self.at["下载"] / "AB.txt").write_text("大写的", "utf-8")
+        apart = len(list(self.at["下载"].iterdir())) == 2
+        said = self.do("把这个文件改名叫AB")[1]
+        if apart:
+            self.assertIn("已经有", said)
+            self.assertEqual({p.name: p.read_text("utf-8") for p in self.at["下载"].iterdir()}, {"ab.txt": "小写的", "AB.txt": "大写的"})
+            (self.at["下载"] / "AB.txt").unlink()
+            self.do("把这个文件改名叫AB")
+        self.assertEqual([p.name for p in self.at["下载"].iterdir()], ["AB.txt"])
+        self.do("撤销改名")
+        self.assertEqual([p.name for p in self.at["下载"].iterdir()], ["ab.txt"])
+
     def test_zip_there_and_back(self):
         self.chosen = [self.put("下载", "报告.txt", "内容")]
         self.do("压缩这个文件")
