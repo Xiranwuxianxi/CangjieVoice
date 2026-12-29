@@ -3003,7 +3003,7 @@ class FastVoiceBrain:
             except Exception:
                 report = None
                 reply = "这个没弄成，我这边出了点问题。"
-            if not (self.config.base_url and self.config.api_key) and self.desktop_planner is None and self._runner is None \
+            if not (self.config.base_url and self.config.api_key) and self.desktop_planner is None and self.desktop_runner is None \
                     and not getattr(report, "ok", False):
                 reply = NO_MODEL       # 不是没弄成，是还没法弄：直说该去哪接
             handed = getattr(report, "extra", None)

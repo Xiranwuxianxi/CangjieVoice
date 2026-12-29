@@ -54,7 +54,7 @@ class PageTests(unittest.TestCase):
             self.assertIn(how, SCRIPT.split('$("whereKey").textContent')[1].split("\n")[0])
 
     @unittest.skipUnless(shutil.which("node"), "没有 node")
-    def test_the_small_window_says_the_same_thing_twice(self):
+    def test_the_line_on_the_ring_agrees_with_the_reason(self):
         """真实看到的：麦克风没声音，上面一行却写着“听得到，还不能动手”。"""
         ring = (ROOT / "app/ui/index.html").read_text("utf-8")
         line = next(x for x in ring.splitlines() if 's === "listening" && st.limit) t =' in x)
