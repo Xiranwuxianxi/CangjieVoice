@@ -400,8 +400,9 @@ class Lookout:
                 continue
             used, t0 = time.thread_time(), self.eye.clock()
             try:
-                last, rows, skip = (self.mark.dx, self.mark.dy), self.mark.rows, self.skip()
+                last, rows = (self.mark.dx, self.mark.dy), self.mark.rows
                 at, px, part = self.eye.raw(rows)
+                skip = self.skip()      # 截完才问：手还在动，截之前问的，画出来的光标已经不在那儿了
                 still = self._calm == (rows, skip) and np.array_equal(px[rows[0]:rows[1]], self.frame[rows[0]:rows[1]])      # 跟刚认准的那张一个点都不差：不用再认一遍
                 got = self.spot if still else self.mark.look(px, skip, turns=self.turns)
                 if part and not still and got.how != "busy" and (not got.ok or self.mark.unsure or (self.mark.dx, self.mark.dy) != last):      # 只截了它那一条，看着不对劲：整屏再看

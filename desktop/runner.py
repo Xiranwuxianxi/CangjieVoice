@@ -5036,12 +5036,12 @@ class _Ctx:
         cur, mark, out = self.r.cursor, self.mark, self.out
         if out is not None:
             out.due = self.r.watch.clock() + cur.takes(cmd.x, cmd.y, start) / 1000
-            cur.move_to(cmd.x, cmd.y, start=start, aim=lambda: None if out.missing else out.spot[:2])
-            spot = None if out.missing else out.settle()
-            while spot is not None and spot[:2] != cur.position and not out.missing:
+            cur.move_to(cmd.x, cmd.y, start=start, aim=out.target)
+            spot = out.settle()
+            while spot is not None and spot[:2] != cur.position:
                 cur.move_to(spot.x, spot.y, start=cur.position, duration_ms=40)
                 spot = out.settle()
-            good = spot is not None and out.sure and not (out.missing or out.dead)
+            good = spot is not None and out.sure and not out.dead
             self.rep.extra["glide_looks"] = self.rep.extra.get("glide_looks", 0) + out.looks
             self._look_away()
             self._halt_here(cmd)
