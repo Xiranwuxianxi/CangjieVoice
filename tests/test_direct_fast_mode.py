@@ -75,6 +75,17 @@ class TestRequestedFastFixes(unittest.TestCase):
                 result = index.resolve(name)
                 self.assertEqual((result.kind, result.target), ("url", url))
 
+    def test_no_key_is_said_even_after_something_was_done(self):
+        """真实走到的：没接模型，先让它开了计算器，再问要用模型的，它只说“这个没弄成”，不说该去接模型。"""
+        from types import SimpleNamespace as NS
+        for before in (False, True):
+            brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(base_url="", api_key="", desktop_always=True))
+            self.addCleanup(brain.close)
+            hand = mock.Mock(page=None, awaiting=None, _msg_ask=None)
+            hand.run.return_value = NS(ok=False, results=[], errors=[], done="", route="planner", extra=None, stopped=False)
+            brain._desktop_runner, brain._runner = hand, hand if before else None      # 本机办成过一件以后，_runner 就有了
+            self.assertEqual(fast_chat.NO_MODEL, brain.handle_turn("看看屏幕上有什么", lambda *a: {})["reply"])
+
     def test_failed_instant_falls_back(self):
         brain = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig())
         brain._instant_router = mock.Mock()

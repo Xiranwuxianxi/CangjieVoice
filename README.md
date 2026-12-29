@@ -104,7 +104,7 @@ Each published version has three installers on the [releases page](https://githu
 | System | File | How to install |
 |---|---|---|
 | Mac (Apple silicon) | `CangjieVoice-macOS-arm64.dmg` | Open it, drag the icon to Applications, then open it from there. macOS stops the first launch; follow the steps below |
-| Windows (64-bit) | `CangjieVoice-Windows-x64-setup.exe` | Double-click it; no administrator rights needed. If you see "Windows protected your PC", choose More info › Run anyway |
+| Windows (64-bit) | `CangjieVoice-Windows-x64-setup.exe` | Double-click it; no administrator rights needed. If Edge says it "isn't commonly downloaded", choose … › Keep on that line, then the small arrow next to Delete › Keep anyway. If you see "Windows protected your PC", choose More info › Run anyway |
 | Debian / Ubuntu (x86_64) | `CangjieVoice-Linux-x64.deb` | Double-click it and choose Install in the software centre, or run `sudo apt install ./CangjieVoice-Linux-x64.deb`. Ubuntu 22.04 or later |
 
 The warnings appear because the installers are not signed with a paid developer certificate. Each appears only once.
@@ -118,7 +118,9 @@ The warnings appear because the installers are not signed with a paid developer 
 
 ![The four steps of the first launch on a Mac](docs/img/mac-first-open.png)
 
-**Once it opens**, a guide window appears at once and takes you through the rest. The speech models (270 MB) download in the background while you connect a model. There is nothing to choose or press: if the official address cannot be reached or is too slow, it moves on to a mirror by itself. Losing the network or shutting down does no harm: what was downloaded is kept. The mirrors are run by others, so every file is checked after download, and one that does not match is never used.
+**Once it opens**, a guide window appears at once and takes you through the rest. The speech models (270 MB) download in the background while you connect a model. There is nothing to choose or press: if the official address cannot be reached or is too slow, it moves on to a mirror by itself. Losing the network or shutting down does no harm: what was downloaded is kept. The mirrors are run by others, so every file is checked after download, and one that does not match is never used. If none of the addresses works, that page lets you pick one and try again.
+
+**No key yet?** Click 「先不接，先用起来」 (start without one). Opening apps, volume, windows, reminders and the time all work; understanding the screen and chatting need a model.
 
 **Uninstalling.** On Windows, use Settings › Apps; it asks whether to delete your settings and the speech models too. On a Mac, drag the app from Applications to the Trash; on Linux, use the software centre or `sudo apt remove cangjievoice`. Both of these keep your settings and speech models, in `~/Library/Application Support/AgentVoice` on a Mac and in `~/.local/share/agentvoice` and `~/.config/agentvoice` on Linux. Delete those folders if you no longer need them.
 

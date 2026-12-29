@@ -302,7 +302,7 @@ function render() {
   $("who").hidden = who === "CangjieVoice";   // 自己说话不用报名字，外部 agent 才显示
   let t = label[s] || s;
   if (st.listening.length > 1) t += `（${st.listening.length} 个在等）`;
-  if (s === "listening" && st.limit) t = /额度/.test(st.limit) ? "没额度了，简单的事照办" : "听得到，还不能动手";
+  if (s === "listening" && st.limit) t = /额度/.test(st.limit) ? "没额度了，简单的事照办" : /^麦克风/.test(st.limit) ? "听不见" : /只会做简单/.test(st.limit) ? "在听，还没接模型" : "听得到，还不能动手";
   if (s === "idle" && st.limit) t = st.limit;
   const say = s === "muted" ? "收音关着。点圆环打开，或者打字" : s === "offline" ? "还没连上，正在重试…" : (s === "listening" || s === "idle") && st.limit || IDLE_CAP;
   if (!$("cap").dataset.kind && $("cap").textContent !== say) {
@@ -717,7 +717,7 @@ function connect() {
       case "hold": holding(e.text, Number(e.s) || 0); break;      // 收不回来的操作：倒数，能停
       case "ignored": if (e.why === "unsure") { thinkingAgent = ""; working = false; } break;
       case "update": if (TRAY) shell("open_page", { name: "update" }); break;      // 新版本下好了：开个小窗口问一声
-      case "mic_error": caption("agent", e.text); peek(12000); expand(); break;
+      case "mic_error": caption("agent", e.text); if (!e.guide) { peek(12000); expand(); } break;      // 引导页开着时，那边自己会写，别展开来挡着
       case "ptt": if (e.down) peek(LINGER); break;
       case "delivered": thinkingAgent = e.agent; lastAgent = e.agent; break;
       case "agent": thinkingAgent = ""; if (steps.length && steps[steps.length - 1].live) steps.pop(); lastAgent = e.agent; caption("agent", e.text, e.agent); working = false; peek(LINGER); break;

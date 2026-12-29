@@ -56,6 +56,7 @@ import json
 import os
 import queue
 import re
+import socket
 import socketserver
 import sys
 import threading
@@ -110,6 +111,7 @@ UNFINISHED_WAIT_S = 1.6  # 话明显没说完（“帮我把这个”“然后�
 COALESCE_GAP = 12.0  # 队列里连续多条短停顿切碎的用户话合并为一句完整指令（秒）
 MAX_ASYNC_SAY = 20  # wait=false 的后台播报最多排多少句
 ASYNC_DRAIN_TIMEOUT = 600  # 同步 say/reply 最多等后台播报队列多少秒
+SILENT_S = 30  # 出过声的麦克风全是 0 这么久，才说它没声音
 SSE_MAX = 256  # 每个 SSE 订阅者最多积压多少条事件（满了丢最旧的）
 INTERRUPT_GRACE = 4.0  # 打断后多少秒内落地的用户整句都归属这次打断
 BARGE_POLL = 0.15  # 插话识别的最小间隔（秒）
@@ -892,7 +894,7 @@ class VoiceService:
             ep = self.settings.endpoint_for("chat")
             bad = getattr(self, "_unfit", None)
             if not (ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none")):
-                why = "设置文件坏了，密钥要重新填一下" if getattr(self.settings, "load_error", "") else "听得到，还没接模型：只会做简单的事"
+                why = "" if first_run.later(self.settings) and not getattr(self.settings, "load_error", "") else "设置文件坏了，密钥要重新填一下" if getattr(self.settings, "load_error", "") else "听得到，还没接模型：只会做简单的事"
             elif bad and bad == (ep.get("base_url"), ep.get("model")):
                 why = first_run.UNFIT
             elif sys.platform == "darwin" and not getattr(self.a, "no_mic", False):
@@ -1037,7 +1039,7 @@ class VoiceService:
     def _mic_trouble(self, why: str) -> None:
         if why != self.mic_problem:
             self.mic_problem = why
-            self.emit("mic_error", text=why or "麦克风好了，说吧。")
+            self.emit("mic_error", text=why or "麦克风好了，说吧。", guide=first_run.FLOW.here())
             self.emit_state()
 
     def _audio_reset(self) -> None:
@@ -1064,7 +1066,7 @@ class VoiceService:
             self.mic_q = q
             self._mic_on()
         self.start_asr_worker()
-        quiet, wait = 0, 4.0
+        quiet, wait, heard = 0, 4.0, False
         while True:
             try:
                 chunk = q.get(timeout=1.0)
@@ -1075,11 +1077,13 @@ class VoiceService:
                     if self.player.busy(0):      # 重开要连喇叭一起关：先让它把话说完
                         continue
                     self._audio_reset()
+                    heard = False
                     self.mic_at, wait = time.monotonic(), min(30.0, wait * 1.5)
                 continue
             self.mic_at, wait = time.monotonic(), 4.0
             quiet = 0 if chunk.any() else quiet + len(chunk)      # 没给权限时系统照样来声音，只是全是 0
-            if quiet > engine.SR * 3:
+            heard = heard or not quiet
+            if quiet > engine.SR * (SILENT_S if heard else 3):      # 带降噪的麦克风，没人说话时就是全 0：出过声的多等一会儿，别人家一停口就说坏了
                 self._mic_trouble("麦克风一点声音都没有。看看它是不是静音了，或者系统设置里没允许我用。")
             elif not quiet:
                 self._mic_trouble("")
@@ -2705,6 +2709,7 @@ def make_handler(svc: VoiceService):
             if not self._settings_allowed():
                 return self._json({"error": "forbidden"}, 403)
             if path == "/api/setup":
+                first_run.FLOW.looked = first_run.FLOW.clock()
                 return self._json(first_run.status(svc.settings, getattr(svc, "models", None)))
             if path == "/api/setup/window":
                 return self._json(first_run.FLOW.window(svc.settings, getattr(svc, "models", None)))
@@ -2872,6 +2877,27 @@ def utf8_stdio():
 
 
 class LocalServer(ThreadingHTTPServer):
+    def __init__(self, *a, **k):
+        self.lines: set = set()      # 还连着的
+        super().__init__(*a, **k)
+
+    def process_request(self, request, client_address):
+        self.lines.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        self.lines.discard(request)
+        super().shutdown_request(request)
+
+    def server_close(self):
+        """关门时把还连着的都挂断：引导页和小圆环会自己重连，连到接班的那个；不挂，它们一直跟旧的说话，刚贴的密钥新的不知道。"""
+        super().server_close()
+        for s in list(self.lines):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def server_bind(self):
         """标准库在这里会去查“127.0.0.1 叫什么名字”，有的电脑上一查就是几秒；用不着，跳过。"""
         socketserver.TCPServer.server_bind(self)

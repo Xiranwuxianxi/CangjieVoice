@@ -138,6 +138,18 @@ class Sound(unittest.TestCase):
         self.until(lambda: svc.said)
         self.assertIn("一点声音都没有", svc.said[0])
 
+    def test_a_quiet_room_is_not_a_broken_microphone(self):
+        """带降噪的麦克风，没人说话时给的就是全 0：听到过声音的，停几秒不能说它坏了。"""
+        svc = self.service()
+        for n in (1.0, *[0.0] * 8, 1.0):
+            svc.mic_q.put(np.full(server.engine.SR, n, np.float32))
+        self.until(lambda: svc.process_chunk.call_count == 10)
+        self.assertEqual([], svc.said)
+        for _ in range(server.SILENT_S + 2):
+            svc.mic_q.put(np.zeros(server.engine.SR, np.float32))
+        self.until(lambda: svc.said)
+        self.assertIn("一点声音都没有", svc.said[0])
+
     def test_one_bad_piece_does_not_make_it_deaf(self):
         svc = self.service()
         svc.process_chunk = mock.Mock(side_effect=[RuntimeError("坏"), None])
