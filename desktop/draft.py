@@ -108,7 +108,7 @@ def split(what: str, told: bool = True) -> Tuple[str, str, str]:
         inside, after = s.split("”", 1)
         return inside, (DRAFT if held(after) else ""), ""
     hold, kept = "", ""
-    if (m := _GO_TAIL.search(s)) and _bare(s[:m.start()]) and not re.search(rf"{_THING}|[把将]", s[:m.start()], re.I):
+    if (m := _GO_TAIL.search(s)) and _bare(s[:m.start()]) and (re.search(r"问我|给我看|跟我确认", m[0]) or not re.search(rf"{_THING}|[把将]", s[:m.start()], re.I)):
         s = s[:m.start()]                          # “……然后直接发出去”“……，发出去就行不用问我”：说的是我
     if not told:
         if _order(s):
@@ -186,6 +186,7 @@ def before(s: str) -> Tuple[str, str]:
 _ONLY_WRITE = re.compile(r"(?:写|拟|起草|编辑)(?:好|上|一下)?(?:一?[封个条段份])?(?:给[^，,。]{1,12}的)?(?:电子)?(?:邮件|email|e-mail|微信|消息|短信)", re.I)
 
 
+_NO_NEED = re.compile(r"(?:不用|别|不必|无需|不要|甭)(?:再)?(?:给我|让我|跟我|来)?(?:问|看|确认|检查|核对)(?:我)?(?:了)?[，,\s]*(?=(?:就|直接|马上|赶紧|你)*(?:发|send))", re.I)      # “不用给我看直接发”：是叫我发
 _FREE = re.compile(r"(?:不用|别|不必|无需|不要|甭)(?:再)?(?:给我|让我|跟我|来)?(?:问|看|确认|检查|核对|等)(?:我)?(?:了)?|(?:别|不要)忘了?|不对|不是|不好意思|(?:先|再|看)(?=给|跟|帮|告诉|去|来|打开|说|问|回|通知|提醒|发(?!之|前))|等于|再见|写得|写点", re.I)
 _HARD = re.compile(r"别|不|甭|没(?:让|叫|说)|等|晚点|待会|一会|回头|稍后|过会|明早|明天再|看|瞅|瞧|瞄|检查|确认|核对|过目|过一[眼遍]|琢磨|考虑|想想|问我|告诉我|叫我|喊我|听我|跟我说|自己|我来|我(?:再|点|按)|停|慢着|先|再|\bwait\b|\bcheck\b|\bbefore\b|\buntil\b|n[’']?t\b|\bnot\b|\bhold\b|\blater\b|\bfirst\b|\bmyself\b|\breview\b", re.I)
 _SOFT = re.compile(r"写|编(?!号)|拟|起草|准备|敲|打(?!开|个?招呼|声招呼|电话)|存|草稿|框|搁|放|晾|\bdraft\b|\bwrite\b|\btype\b", re.I)
@@ -211,7 +212,7 @@ def unspoken(said: str, body: str) -> bool:
 
 def held(said: str) -> bool:
     """不管要发到哪儿：他这句话里有没有“先别发”的意思。拿不准算有。"""
-    s = str(said or "").strip()
+    s = _NO_NEED.sub("", str(said or "").strip())
     parts = [p.strip() for p in re.split(r"[，,。；;！!？?…\n]+|(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", s) if p.strip()]
     if any(_WHOLE[k].fullmatch(p) for p in parts for k in (*_STRONG, "mine", "mine_en")):
         return True
@@ -262,7 +263,7 @@ _SWAP = re.compile(rf"(?:把|将)?{_Q}(?P<a>.+?)[”\"」]?(?:这?[两三几四�
 _NOT_THIS = re.compile(rf"(?:不对|错了)?[，,\s]*(?:不是|别说){_Q}(?P<a>[^，,]{{1,16}}?)[”\"」]?[，,\s]*(?:应该)?(?:是|说){_Q}(?P<b>.{{1,30}}?)[”\"」]?")
 _ALL = r"(?:整[句段条个]|全部?|都|全都|这[句段条个]|这条消息|内容|正文|(?:输入|对话|聊天)?框里?的?|刚才?那[句段条]|这句话|它|消息|草稿|一下)*"
 _WRITE_NEW = re.compile(rf"(?:不对|不好|不行|算了)?[，,\s]*(?:(?:把|将)?{_ALL}(?:重新?|再|另外)?(?:改|换|写|改写)(?:成|为)|(?:把|将)?{_ALL}(?:重写|重新写|重新说|重来|换个说法|换一句|换句话)(?:一下|成|一句|一遍|个)?(?:说|写|是)?){_Q}(?P<x>.+?)[”\"」]?", re.S)
-_SWAPS = re.compile(r"(?:把|将).{1,20}?(?:改|换|删|去掉)|(?:改|换)(?:成|为)(?=..)")
+_SWAPS = re.compile(r"(?:把|将).{1,20}?(?:改|换|删|去掉)|(?:改|换)(?:成|为)(?=..|$)")
 _ANEW = re.compile(rf".{{0,16}}?(?:重写|重新写|重来|重新来|从头写|推倒重来|全删了|都不要)[^，,]{{0,4}}{_GAP}+(?:就)?(?:写成?|说|改成|换成){_Q}(?P<x>.+)", re.S)
 _WHOLE_WORD = re.compile(r"整[句段条个]|全|内容|正文|框|重写|重新|重来|换一句|换句话|换个说法|那[句段条]|这[句段条]")
 
@@ -318,7 +319,7 @@ def _then(s: str) -> Tuple[str, bool, bool]:
         if s[m.end():] and _order(s[:m.start()]):
             s = s[m.end():]
             break
-    lead = re.match(rf"(?:{_STOP.pattern}|{_GAP}|啊|哎|诶|我|先)+(?=再|还[要得]|把|后面|前面|最后|加|补|改|换|删|整|重)", s, re.I)
+    lead = re.match(rf"(?:{_STOP.pattern}|{_GAP}|儿|啊|哎|诶|我|先)+(?=再|还[要得]|把|后面|前面|最后|加|补|改|换|删|整|重)", s, re.I)
     if lead and lead.end() < len(s):
         s = s[lead.end():]
     chain, rest = _chain(s)
