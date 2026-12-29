@@ -784,7 +784,7 @@ class Gate:
                 return Verdict(True, v.why if v.ok else "likely", raw, sure=v.ok and n >= SURE)
         if n >= AGAIN and self.near[1] and self.clock() - self.near[0] < 15.0 and _alike(self.near[1], s):
             return Verdict(True, "again", raw)
-        if v.ok and n >= AGAIN and (_BA.match(s) or v.why == "message") and _THING.search(s) and not telling(raw, s):      # 规则认得、也说了是电脑上的哪样东西，只是分低了点
+        if v.ok and n >= 0.0 and (_BA.match(s) or v.why == "message") and _THING.search(s) and not telling(raw, s):      # 规则认得、也说了是电脑上的哪样东西，只是分低了点
             return replace(v, sure=False)
         return replace(v, ok=False, why="unlikely" if v.ok else v.why)
 
