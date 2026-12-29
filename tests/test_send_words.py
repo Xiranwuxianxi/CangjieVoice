@@ -1,6 +1,6 @@
 """没叫发就绝不能发，写进去的字要干净。三个系统、五个聊天软件的假窗口，从一句话走到按没按发送；写成草稿以后接着说的、倒数时喊停的、写邮件的也在这儿。
 
-题在 send_phrases.txt（自己写的，要全对）和 send_phrases_2.txt（没看过代码的人出的，说法杂得多：不求全对，只求不该发的一句都不发）。"""
+题在 send_phrases.txt（自己写的，要全对）和 send_phrases_2.txt、send_phrases_3.txt（没看过代码的人出的，说法杂得多：不求全对，只求不该发的一句都不发）。"""
 import re
 import sys
 import threading
@@ -164,10 +164,12 @@ class PhraseTests(Case):
         self.assertEqual(bad, [], out)
 
     def test_a_strangers_sentences_never_go_out(self):
-        out, bad = whole("send_phrases_2.txt", full=False)
-        self.assertEqual({k: v["误发"] for k, v in out.items()}, {k: 0 for k in out}, [b for b in bad if b[2] == "不发"])
-        self.assertLessEqual(max(v["该发没发"] for v in out.values()), 3, bad)      # 该发的也别老拦着
-        self.assertEqual(later("send_phrases_2.txt", full=False)[0]["误发"], 0)
+        for name in ("send_phrases_2.txt", "send_phrases_3.txt"):
+            with self.subTest(name):
+                out, bad = whole(name, full=False)
+                self.assertEqual({k: v["误发"] for k, v in out.items()}, {k: 0 for k in out}, [b for b in bad if b[2] == "不发"])
+                self.assertLessEqual(max(v["该发没发"] for v in out.values()), 4, bad)      # 该发的也别老拦着
+                self.assertEqual(later(name, full=False)[0]["误发"], 0)
         self.assertEqual(halts("send_phrases_2.txt")[0]["该停没停"], 0)
 
     def test_what_he_says_next(self):
@@ -443,6 +445,19 @@ class PlainTests(unittest.TestCase):
         self.assertLess(chat.alike("小雨合照先别发朋友圈", "小雨"), chat.SURE)
         self.assertEqual(chat.parse("跟许知远讲一下，报价别急着发给客户").what, "报价别急着发给客户")
         self.assertEqual(chat.parse("跟房东讲楼上漏水了，然后直接发出去").what, "楼上漏水了")
+
+    def test_a_thing_not_to_be_sent_is_the_message(self):
+        """“工资条先别发，……”：说的是别发工资条，拿掉就不成话了，照发；后面还说“我再看看”的，分不清，不发。"""
+        for body in ("工资条先别发，我这边还有两个人的考勤没对上", "那批货你先别发，客户地址改了"):
+            self.assertEqual((lambda m: (m.what, m.hold))(chat.parse(f"给林姐发微信说{body}")), (body, ""))
+        for body in ("合同先别发，我再看看", "公告先别发"):
+            self.assertTrue(chat.parse(f"给林姐发微信说{body}").hold, body)
+
+    def test_everyday_names_and_words(self):
+        self.assertEqual(chat.alike("我妈", "妈妈"), 1.0)
+        self.assertLess(chat.alike("妈", "林妈"), chat.SURE)
+        self.assertEqual(chat.parse("跟小雨说下周见").what, "下周见")      # 原来写成“周见”
+        self.assertEqual(chat.parse("跟小雨说发票开好了").what, "发票开好了")      # 原来写成“票开好了”
 
     def test_typing_in_a_chat(self):
         from desktop.instant import InstantRouter

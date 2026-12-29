@@ -5395,8 +5395,9 @@ class _Ctx:
             return False
         said = self._his_words()
         typed = ((cmd.text if cmd.verb == "type" else self.typed) or "").strip()
-        hints = draft.unspoken(said, typed)        # 除了刚打的那段字，他还交代了“先、等、看看”
-        if draft.says_go(said) or re.search(r"发|send", said, re.I) and not draft.held(said) and not hints:
+        whole = draft.covers(said, typed)          # 打的就是他的原话：那段字和其余的分开看，“工资条先别发”是说给对方的
+        hints = draft.unspoken(said, typed) or whole and bool(draft.split(typed)[1])
+        if draft.says_go(said) or whole and not hints or re.search(r"发|send", said, re.I) and not draft.held(said) and not hints:
             return False
         if not self.r.told and _GOES_ON.search(said) and len(said) <= 12 and self.r.dialogue:
             said = "；".join([str(self.r.dialogue[-1][0]), said])
