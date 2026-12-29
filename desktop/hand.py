@@ -453,7 +453,8 @@ class Lookout:
 
     def settle(self, most_s: float = SETTLE_S) -> Optional[Seen]:
         """手到了，要点了：得是刚看过的、站住了的（又看了一眼还在那儿）。没了、一直停不下来是 None。"""
-        end, need = self.eye.clock() + most_s, self.eye.clock() - FRESH_S
+        old = FRESH_S if self.due is None else min(FRESH_S, self.took + 0.015)      # 掐着到的时候看的：截得快就要更新的一眼，几乎不多等
+        end, need = self.eye.clock() + most_s, self.eye.clock() - old
         while True:
             if not self.after(need):      # 截不到了：照最后认准的位置
                 return self.spot
