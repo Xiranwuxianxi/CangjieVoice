@@ -50,8 +50,8 @@
 测试：`test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works`
 
 ### 11. 收不回来的，先问一句
-关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。
-测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
+关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。付钱、转账、删除、清空、注销、卸载这些按钮，点之前倒数几秒、再核对一次他是不是真要；按钮上带着金额、数量、括号、图标，两个动作连着写（“退出并删除”），点了名删的是什么（“删除联系人”），都一样认；同一个按钮里隔开写的几段字合起来认。“支付方式”“已删除”“清空搜索框”“删除空行”这些不倒数，照样马上点。
+测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes` `test_guard.NameTests.test_every_name_on_the_list` `test_guard.WholeTests.test_the_amount_belongs_to_the_button` `test_guard.PressTests.test_more_words_on_it_do_not_open_the_gate` `test_guard.PressTests.test_an_ordinary_button_still_goes_at_once`
 
 ### 12. 密码、付款、验证码，人来
 看到就停下，说清楚轮到他了。

@@ -50,8 +50,8 @@ Do not write into existing files, do not select all and overwrite, do not save u
 Tests: `test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works`
 
 ### 11. Ask before what cannot be undone
-Shut down, empty the trash, force quit, go offline: ask first. Silence is not a yes.
-Tests: `test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
+Shut down, empty the trash, force quit, go offline: ask first. Silence is not a yes. A button that pays, transfers, deletes, empties, closes an account or uninstalls gets a few seconds' countdown and a check that the user really wants it. An amount, a count, brackets or an icon on it, two actions in one (“Leave and delete”) or the name of what goes (“Delete contact”) make no difference, and words set apart inside one button are read together. “Payment methods”, “Deleted”, “Clear search” or “Delete row” get no countdown and are clicked at once.
+Tests: `test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes` `test_guard.NameTests.test_every_name_on_the_list` `test_guard.WholeTests.test_the_amount_belongs_to_the_button` `test_guard.PressTests.test_more_words_on_it_do_not_open_the_gate` `test_guard.PressTests.test_an_ordinary_button_still_goes_at_once`
 
 ### 12. Passwords, payments and codes are for people
 Stop there and say it is the user's turn.

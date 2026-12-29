@@ -4611,6 +4611,7 @@ class _Ctx:
         self.doubted = False           # 已经让模型重新想过一次“已经开着了”
         self.typed = ""                # 刚打进去、还没发出去的字
         self.under = ""                # 刚才在要点的位置认出来的字：模型说的名字不算准
+        self.whole = ""                # 同一个按钮框里隔开写的几段字，合起来
         self.kept: list = []           # 拦下来过的：开着的开关、提前收场的按钮，各拦几回
         self.sent = False              # 做过收不回来的事：不再为“核对一遍”多绕一轮，免得做两次
         self.moved_on = 0              # 点之前发现画面已经变了，重看过几次
@@ -5011,8 +5012,8 @@ class _Ctx:
         """收不回来的操作：第一层规则挑出来，第二层模型核对，同时倒数几秒。返回能不能做。"""
         proc = (self.r._foreground_fast() or ("", ""))[1] or self.frame.process_name or ""
         title = self.frame.window_title or ""
-        names = [target.name if target is not None else "", cmd.label or "", cmd.text if cmd.verb == "pick" else "", self.under if cmd.has_point else ""]
-        step = next((g for g in (guard.sensitive(cmd, n or "", self.frame.platform, proc, self.typed) for n in names) if g is not None), None)
+        names = [target.name if target is not None else "", cmd.label or "", cmd.text if cmd.verb == "pick" else "", *((self.under, self.whole) if cmd.has_point else ())]
+        step = next((g for g in (guard.sensitive(cmd, n or "", self.frame.platform, proc, self.typed, title) for n in names) if g is not None), None)
         if step is None:
             return True
         ask, said = getattr(self.r.planner, "ask", None), self._his_words()
@@ -5481,7 +5482,10 @@ class _Ctx:
         name = el.name if el is not None and 0 < len(el.name.strip()) <= 16 else ""
         read = self.r.aimer.reader.read
         if not spot.is_buy(name):
-            name = spot.under(read(self.frame.pixels, (x - 200, y - 50, x + 200, y + 50), 2) or [], x, y)
+            words = read(self.frame.pixels, (x - 200, y - 50, x + 200, y + 50), 2) or []
+            name, self.whole = spot.under(words, x, y), spot.whole(words, self.frame.pixels, x, y)
+            if not spot.is_buy(name) and spot.is_buy(self.whole):      # “支付　¥1299.00”：离得最近的那段只是金额
+                name = self.whole
         self.under = name or ""
         if spot.is_install(name or cmd.label or "") and spot.wants_install(said, name or cmd.label or "", f"{self.frame.window_title or ''} {cmd.label or ''}") \
                 and not self.unticked and (extra := spot.left_out(said)):
@@ -6507,7 +6511,7 @@ class _Ctx:
             return
         if self.mode.executes and cmd.source == "model" and cmd.verb == "drag" and self._same_stroke(cmd):
             return
-        self.under = ""
+        self.under = self.whole = ""
         if self.mode.executes and cmd.source == "model" and cmd.verb in ("click", "double") and cmd.has_point and self._would_buy(cmd):
             return
         if self.mode.executes and cmd.source == "model" and self._moved_on(cmd):      # 上面认字也要花零点几秒，所以放在最后核对
