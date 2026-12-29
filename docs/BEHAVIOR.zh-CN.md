@@ -38,8 +38,8 @@
 测试：`test_behavior.OnlyLook.test_a_quoted_number_is_a_place_not_text` `test_finder.TypedTextArrives.test_pushed_until_complete` `test_finder.TypedTextArrives.test_missing_letters_are_reported`
 
 ### 8. 没看准，不动手
-目标窗口还没到最前面，不打字；画面变了，不照着旧位置点；同一个没反应的地方，不点第二次。倒数几秒的工夫、打完字到按回车之间，最前面换成了别的软件、别的窗口，就不按，重新看；没做成的不说做成了。标题上只是未读条数变了，不算换。
-测试：`test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once` `test_guard.FrontTests.test_enter_stays_out_of_what_jumped_in_front` `test_guard.FrontTests.test_also_between_the_words_and_the_enter` `test_guard.FrontTests.test_a_count_in_the_title_is_not_another_window`
+目标窗口还没到最前面，不打字；画面变了，不照着旧位置点；同一个没反应的地方，不点第二次。倒数几秒的工夫、打完字到按回车之间，最前面换成了别的软件、别的窗口，就不按，重新看；没做成的不说做成了。标题上只是未读条数变了，不算换。画面一直在变，连着三次对不上，就不做，说一句；不照着旧位置碰运气（要点的本来就是正放着的视频，不算变）。
+测试：`test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once` `test_guard.FrontTests.test_enter_stays_out_of_what_jumped_in_front` `test_guard.FrontTests.test_also_between_the_words_and_the_enter` `test_guard.FrontTests.test_a_count_in_the_title_is_not_another_window` `test_guard.RestlessTests.test_a_page_that_keeps_changing_is_not_clicked` `test_guard.RestlessTests.test_typing_is_not_let_through_the_third_time_either` `test_guard.RestlessTests.test_a_playing_video_can_still_be_clicked`
 
 ### 9. 消息只发一次，只发给对的人
 收信人对不上就不打字；已经发出去的，不再发第二遍。

@@ -242,5 +242,76 @@ class FrontTests(unittest.TestCase):
         self.assertLess(took, 3.0)
 
 
+class RestlessTests(unittest.TestCase):
+    """画面一直在变：连着三次对不上就不做，说一句；不照着旧位置碰运气。"""
+
+    def go(self, answer, change, seed=1, said="点一下那个按钮"):
+        """每次模型想的工夫，画面都变一下。"""
+        w = hw.World(seed)
+        asked = []
+
+        def think(req):
+            asked.append(1)
+            if w.log:
+                return 'done "好了。"\n'
+            line = answer(w, len(asked))
+            w.later(0.05, lambda: change(w, len(asked)))
+            return line
+        return w, asked, think, said
+
+    def page(self, w, n):
+        w.items.clear()
+        hw.listing(w)
+        for s in w.items:
+            s.name = f"第{n}页·" + s.name
+
+    def test_a_page_that_keeps_changing_is_not_clicked(self):
+        for seed in range(3):
+            w, asked, think, said = self.go(lambda w, n: f'click {hw.norm(w.middle(next(s for s in w.items if s.name.endswith("按钮4"))))} "处理"\n', self.page, seed)
+            hw.listing(w)
+            rep = runner(w, think).run(said)
+            with self.subTest(seed=seed):
+                self.assertEqual(([e.hit for e in w.log], len(asked), rep.done), ([], 3, "画面一直在变，我没点。"))
+
+    def test_typing_is_not_let_through_the_third_time_either(self):
+        w = hw.World(4)
+        hw.listing(w)
+        front, typed, drive, cap = ["列表 - 浏览器", "edge.exe"], [], w._drive, w.capture
+        w.foreground_info = lambda: tuple(front)
+
+        def capture():
+            front[:] = ["列表 - 浏览器", "edge.exe"]
+            return cap()
+        w.capture, w._drive = capture, lambda cmd: typed.append(cmd.text) if cmd.verb == "type" else drive(cmd)
+
+        def think(req):
+            front[:] = ["跟王老师的聊天", "WeChat.exe"]
+            return 'type "今天开会"\n'
+        rep = runner(w, think).run("在这儿写上今天开会")
+        self.assertEqual((typed, rep.done), ([], "最前面老是换成别的窗口，我没打字。"))
+
+    def test_twice_is_still_worth_another_look(self):
+        w, asked, think, said = self.go(lambda w, n: f'click {hw.norm(w.middle(next(s for s in w.items if s.name.endswith("按钮4"))))} "处理"\n', lambda w, n: self.page(w, n) if n < 3 else None)
+        hw.listing(w)
+        runner(w, think).run(said)
+        self.assertEqual([e.hit for e in w.log], ["第2页·按钮4"])
+
+    def test_a_playing_video_can_still_be_clicked(self):
+        """它每一眼都不一样，可就在原处自己放着，周围没变。"""
+        w = hw.World(3)
+        film = lambda: w.rng.integers(0, 255, (9, 16, 3), np.uint8).repeat(20, 0).repeat(20, 1)      # noqa: E731
+        video = w.add("视频", film(), 700, 380)
+        for i in range(10):
+            w.add(f"字{i}", hw.words(w.rng, 8), 440 if i % 2 else 1060, 330 + i * 26, solid=False)
+        real = w.paint
+
+        def paint(t):
+            video.pic = film()
+            return real(t)
+        w.paint = paint
+        runner(w, lambda req: 'done "好了。"\n' if w.log else f'click {hw.norm(w.middle(video))} "正在放的视频"\n').run("点一下那个视频")
+        self.assertEqual([e.hit for e in w.log], ["视频"])
+
+
 if __name__ == "__main__":
     unittest.main()

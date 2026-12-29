@@ -674,6 +674,8 @@ def _scene_hint(frame: ScreenFrame) -> str:
 # “退出预览”“退出编辑”“退出会议”：多半是眼前这个软件里的一种状态，不是要退掉叫“预览”“文本编辑”“腾讯会议”的软件
 _A_MODE = re.compile(r"(?:打印)?预览|编辑|会议|设置|查找|搜索|通话|电话|游戏|直播|翻译|阅读|放映|朗读|录音|录屏|截图")
 LAST_LOOK_S = 0.06      # 核对花了这么久以上，点之前再看一眼
+LOOKS = 3               # 连着看几次都对不上，就不做了
+_MOVIE = re.compile(r"视频|画面|播放|直播|动图|封面|video|player|live|gif", re.I)      # 本来就一直在动的东西
 _TITLE_NOISE = re.compile(r"[(（\[【][^)）\]】]{0,6}[)）\]】]|\d+[:%]\d*|[\W_]+")      # 标题自己会跳的：未读条数、播放到几分几秒、没保存的星号
 _TURNS = re.compile(r"下一|上一|继续|next|continue", re.I)      # 每一页都有的按钮
 YIELD_MS, YIELD_BACK_MS, YIELD_MOST_S = 400, 1200, 30.0      # 刚动过键鼠算“他在用”；停手多久接着做；最多等多久
@@ -4625,7 +4627,7 @@ class _Ctx:
         self.kept: list = []           # 拦下来过的：开着的开关、提前收场的按钮，各拦几回
         self.sent = False              # 做过收不回来的事：不再为“核对一遍”多绕一轮，免得做两次
         self.unsent: Optional[tuple] = None      # 倒数完没做的那一步：(是哪一类, 那时做过几步)。后面什么都没做，就不能说做成了
-        self.moved_on = 0              # 点之前发现画面已经变了，重看过几次
+        self.moved_on = 0              # 动手前发现画面已经变了，连着几次；做成一步就从头数
         self.did_at = 0.0          # 上一下是什么时候动的手
         self.all_talk = False      # 光说打算、没动手，提醒过一次
         self.round_start = 0
@@ -4728,7 +4730,7 @@ class _Ctx:
         did = [r.command for r in self.rep.results[self.round_start:] if r.command.is_write and r.status == "executed"]
         if (eye is not None and not did or did and did[-1].verb == "type") and cmd.verb in ("type", "press") and not cmd.has_point and "win" not in cmd.keys \
                 and self._front_changed(self.typed_in if did else self.frame.process_name):
-            return self.moved_on < 2 and self._not_there(cmd, "front")      # 别的软件跳到前面来了：字会打到那儿去
+            return self._not_there(cmd, "front")      # 别的软件跳到前面来了：字会打到那儿去
         if eye is None or cmd.verb not in ("click", "double", "drag", "type", "focus", "pick") or not cmd.has_point or self.frame.pixels is None:
             return False
         if any(c.has_point and abs(c.x - cmd.x) < 60 and abs(c.y - cmd.y) < 40 for c in did):      # 刚在这儿动过手，变了样是自己弄的
@@ -4749,11 +4751,11 @@ class _Ctx:
             if cmd.verb == "drag" and not cmd.path:      # 要放的地方也认一下；认不出来（空地、一条滑轨）就照原来的位置，路上再看
                 self.drop = hand.Mark(self.frame.pixels, int(cmd.x2), int(cmd.y2))
                 if not self.drop.look(now[1]).ok and self.drop.blown(now[1][..., 1]):
-                    return self.moved_on < 2 and self._not_there(cmd, spot.how)
+                    return self._not_there(cmd, spot.how)
             return False
         if cmd.path:      # 画线多半落在一片空白上，认不准是常事：照原来的位置画
             return False
-        return (self.moved_on < 2 or self.lasting and cmd.verb != "drag") and self._not_there(cmd, spot.how)
+        return not (self.moved_on >= LOOKS - 1 and self._plays_on(cmd, mark, now[1], eye)) and self._not_there(cmd, spot.how)
 
     def _not_there(self, cmd: ActionCommand, how: str) -> bool:
         self.moved_on += 1
@@ -4763,7 +4765,26 @@ class _Ctx:
         why = {"front": "，最前面换成了别的窗口", "twins": "，现在有几个一样的，分不清是哪个", "moving": "，它一直在动，停不下来：写 chase X Y \"是什么\"，程序追着点"}.get(how, "，那个位置已经不是原来的东西")
         self.notes.append(f"[没有{'点' if cmd.verb in ('click', 'double') else '做'}：你看图的工夫画面变了{why}。看新截图重新找]")
         self._add(ActionResult(cmd, "skipped", "画面变了，重新看一眼再点", "L0"))
+        if self.moved_on >= LOOKS and not self.lasting:      # 连着几次都对不上：不做，更不能照旧位置碰运气。长活有它自己的时限，接着看
+            did = "点" if cmd.verb in ("click", "double") else "打字" if cmd.verb == "type" else "按" if cmd.verb == "press" else "动"
+            self.rep.done, self.finished = f"{'最前面老是换成别的窗口' if how == 'front' else '画面一直在变'}，我没{did}。", True
         return True
+
+    def _plays_on(self, cmd: ActionCommand, mark, now, eye) -> bool:
+        """要点的就是一直在动的画面（放着的视频、动图）：每一眼都不一样，可它就在原处自己动，周围不动的都还是原样。"""
+        if cmd.verb not in ("click", "double") or not _MOVIE.search(cmd.label or "") or self._other_page() or self._front_changed(self.frame.process_name):
+            return False
+        later = self._glance_again(eye)
+        if later is None or later.shape != now.shape:
+            return False
+        (l, t, r, b), f = mark.core, mark.far
+        moving = lambda a, c: np.abs(a.astype(np.int16) - c) > hand.SAME      # noqa: E731
+        if moving(now[t:b, l:r, 1], later[t:b, l:r, 1]).mean() < 0.1:      # 换过一次就停住了：是换成了别的东西
+            return False
+        a, c = (hand._cut(p[..., 1], f.l, f.t, f.cols * hand.TW, f.rows * hand.TH)[0] for p in (now, later))
+        still = hand._tiles(moving(a, c)) < 4
+        fit, off = (int((x & still).sum()) for x in f.fits(later[..., 1], 0, 0))
+        return off <= 0.2 * (fit + off)
 
     @staticmethod
     def _glance_again(eye) -> Optional[np.ndarray]:
@@ -6644,6 +6665,7 @@ class _Ctx:
                     and (target.role.lower() == "combobox" or "下拉" in target.name) and not _SEARCHY.search(target.name):
                 self.combo = (target, (self.here or self.frame).pixels)
             if cmd.is_write:
+                self.moved_on = 0 if res.status == "executed" else self.moved_on
                 self.r.invalidate_frame()  # 界面可能已变：标脏，后续 observe 必拿新帧
                 self.wrote, self.did_at = True, time.monotonic()
             if cmd.steer is not None and cmd.steer.stopped and res.status == "executed":
