@@ -223,6 +223,8 @@ def _not(m, old: str) -> Optional[str]:
     y = re.sub(r"^(?:应该|要)?(?:是|叫)", "", y)
     if not y or "是" in y or len(y) > len(x) + 6:
         return None
+    if re.fullmatch(rf"[{ft._DH}十百千万\d]+", x) and not re.fullmatch(rf"[{ft._DH}十百千万\dA-Za-z]+", y):      # “写得乱七八糟，不是二百六十六”
+        return None
     if _put(y, old) in old and _as(x, old) is None:
         return old      # 改好了又解释一遍：“二十六号，不是二百六十六”
     return _swap({"x": x, "y": y}, old)
@@ -270,7 +272,7 @@ _OPS: Tuple[Op, ...] = tuple((re.compile(p), f) for p, f in (
     (rf"(?P<side>最后|后面|末尾)(?:还)?(?:少|漏)了?一?[位个](?:数字?)?[，,\s]*(?:应该)?(?:是|有个?)(?P<y>{_ONE}){_END}", _join),
     (rf"(?P<x>(?!是|叫)[{_H}])(?:那个|这个)?字?(?:错了|不对|写错了)?[，,\s]*(?:应该)?(?:是|用|写成?|改成)(?P<note>[{_H}]{{1,5}}的[{_H}]|[{_H}]{{2,3}}[{_H}])字?{_END}", _which),
     (rf"姓(?:错了|不对|写错了)?[，,\s]*(?:应该)?(?:是|改成|姓)?(?:(?P<note>[{_H}]{{1,5}}的[{_H}])|(?P<y>[{_H}]))(?:[，,\s]*不(?:是|姓)姓?(?P<x>[{_H}]))?{_END}", _surname),
-    (rf"(?:是)?(?P<y>[{ft._DH}十百\d]{{1,5}})(?P<u>楼|层|号楼|号|室|栋|幢|单元|弄|岁)(?:[，,\s]*(?:而)?不是(?P<x>[{ft._DH}十百\d]{{1,5}})(?P=u))?{_END}", _unit),
+    (rf"(?:是)?(?P<y>[{ft._DH}十百\d]{{1,5}})(?P<u>楼|层|号楼|号|室|栋|幢|单元|弄|岁)(?:[，,\s]*(?:而)?不是(?P<x>[{ft._DH}十百\d]{{1,5}})(?P=u)?)?{_END}", _unit),
     (rf"(?P<side>最后|后面|末尾)(?:还|再)(?:有|得有|差)一?个?(?P<y>{_ONE}){_END}", _join),
     (rf"(?P<side>{_SIDE})(?:再|还|也|给我|帮我|要|得)*(?:加上?|添上?|补上?|接上?|加个|写上)(?:一?[个句])?[，,\s]*(?P<y>[^，,。；;]{{1,30}}?)(?:[一两二三四五六]个字)?{_END}", _join),
     (rf"(?:是|改成)?(?P<y>[{ft._DH}十\d]{{1,4}})(?P<u>[年月日号])(?:份|的|生的?|出生的?)*(?:[，,\s]*(?:而)?不是(?P<x>[{ft._DH}十\d]{{1,4}})[年月日号](?:份|的)?)?{_END}", _day),
@@ -508,6 +510,12 @@ _FLUFF = re.compile(r"[，,\s]*(?:(?:嘛|呢|哦|啊|呀|啦)[，,\s]*(?:你)?(?
 _TICK_FIRST = re.compile(r"(?:把|将|给我|帮我|麻烦|请|这个|那个|就|我|都|给它|[，,\s])*(?:同意|接受|设(?:成|为|置为|置成)|勾(?:上|选|一下)|选上)(?:一下|这个|那个|那份|了|[，,\s])*(?P<x>须知|协议|条款|声明|隐私|规则|默认地址|默认|承诺书?|告知书?)(?:地址|吧|啊|了|一下|的)*")
 
 
+def denied(talk: Optional[ft.Talk], s: str) -> bool:
+    """要写的正是他说“不是”的那个：“二十六号，不是二百六十六”，绝不能写成二百六十六。"""
+    at = [(st.value, t) for st in (talk.steps if talk else ()) if st.how in ("write", "add") and st.value for t in (s, _nums(s))]
+    return any(v in t and v not in re.sub(rf"不(?:是|叫|姓){re.escape(v)}", "", t) for v, t in at)
+
+
 def tidy_up(s: str) -> str:
     """说的是谁的名字、栏名换了个叫法：先理成平常的样子。"""
     for pat, to in _LOOSE_NAMES:
@@ -518,7 +526,7 @@ def tidy_up(s: str) -> str:
     s = re.sub(r"(?:薪资|工资|月薪)(?:方面)?(?:期望|希望|想要?|大概|要)+(?:是|在)?(?=.)", r"期望薪资填", s)
     terms = list(ft._TERM.finditer(s))
     for m in reversed(terms):
-        if (f := _FLUFF.match(s, m.end())) and f.end() < len(s):
+        if (f := _FLUFF.match(s, m.end())) and f.end() < len(s) and ft._TERM.match(s, f.end()) is None:      # “岁数啊，岁数六十七”：念了一遍栏名
             s = s[:m.end()] + ("加上" if "加" in f[0] else "选" if re.search(r"点|选|勾", f[0]) else "填") + s[f.end():]
     if terms:
         s = re.sub(rf"(?<=[是叫填写])[，,\s]*(?:那个|那什么|嗯+|呃+|额+)+[，,\s]*(?=[{_H}]{{2}})", "", s)

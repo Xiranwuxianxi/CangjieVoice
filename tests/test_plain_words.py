@@ -59,6 +59,17 @@ class Mending(unittest.TestCase):
         self.assertEqual(list(got), ["?"])
         self.assertIn("13800000017", got["?"])
 
+    def test_what_he_says_it_is_not_is_never_written(self):
+        """“二十六号，不是二百六十六”：以前把“不是”后面那个写进去了。"""
+        els = table("收货地址", "邮编")
+        els[0].value = "青禾路266号"
+        boxes = formtalk.boxes_of(ElementTable(els))
+        for said, want in (("地址多打了一个六，二十六号，不是二百六十六", ["青禾路26号"]), ("地址是二十六号，不是二百六十六", ["青禾路26号"]), ("地址写得乱七八糟，不是二百六十六", [])):
+            memo = formtalk.Memo(("", "", 0), 0.0, boxes, None, None, {boxes[0].key: "青禾路266号"})
+            memo.last = boxes[0]
+            talk = formtalk.understand(said, boxes, memo, 1.0)
+            self.assertEqual([s.value for s in talk.steps] if talk else [], want, said)
+
     def test_two_swapped(self):
         self.assertEqual(fixed("twins", "备用手机", "这两个写反了，手机和备用手机换过来", filled={"手机": "13800000001", "备用手机": "13800000002"}), {"手机": "13800000002", "备用手机": "13800000001"})
 
@@ -81,7 +92,7 @@ class Filling(unittest.TestCase):
         for form, said, want in (("survey", "我是男的，三十四了", {"性别": "男", "您的年龄": "34"}), ("survey", "人在杭州", {"所在城市": "杭州"}), ("contact", "13800000055，这个是手机号", {"手机": "13800000055"}),
                                  ("contact", "姓名填谁呢，填韩松吧", {"姓名": "韩松"}), ("contact", "名字跟手机填一下，沈一诺，13800000055", {"姓名": "沈一诺", "手机": "13800000055"}), ("contact", "名字是那个沈一诺，承诺的诺", {"姓名": "沈一诺"}),
                                  ("job", "想要一万二一个月", {"期望薪资": "12000"}), ("survey", "女的，二十六，深圳人", {"性别": "女", "您的年龄": "26", "所在城市": "深圳"}), ("contact", "手机先不填，姓名写林一帆", {"姓名": "林一帆"}),
-                                 ("contact", "我姓林，叫林一帆", {"姓名": "林一帆"}), ("contact", "留言就一句，带小孩来", {"留言": "带小孩来"}), ("survey", "城市嘛，就深圳吧", {"所在城市": "深圳"})):
+                                 ("contact", "我姓林，叫林一帆", {"姓名": "林一帆"}), ("contact", "留言就一句，带小孩来", {"留言": "带小孩来"}), ("survey", "城市嘛，就深圳吧", {"所在城市": "深圳"}), ("survey", "岁数啊 岁数六十七喽", {"您的年龄": "67"})):
             last = next(n for n in (raw_name(b, bs) for bs in [formtalk.boxes_of(ElementTable(FORMS[form]))] for b in bs))
             self.assertEqual(fixed(form, last, said, filled={}), want, said)
 
