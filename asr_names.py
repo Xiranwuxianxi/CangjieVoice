@@ -123,25 +123,27 @@ def _key(s: str) -> str:
 _NAMES = {_key(n): n for n in COMMON_NAMES if n.lower() not in _ORDINARY and len(_key(n)) >= 5}
 
 
-def fix_names(text: str, extra: Iterable[str] = ()) -> str:
-    """把一个（或相邻两个连起来的）英文词改回名单里的名字。只在它不是真单词、并且明显最像某一个名字时才改。"""
+def fix_names(text: str, extra: Iterable[str] = (), leave: Iterable[str] = ()) -> str:
+    """把一个（或相邻两个连起来的）英文词改回名单里的名字。只在它不是真单词、并且明显最像某一个名字时才改。
+    leave：屏幕上确实写着的、刚聊过的，就是它自己：屏幕上有 Codexa，不改成 Codex。"""
     if not _TOKEN.search(text or ""):
         return text
     text = _CLAUDE.sub(r"\1Claude", text)
     names = dict(_NAMES, **{_key(n): n for n in extra if len(_key(n)) >= 5})
+    there = {_key(w) for n in leave for w in _TOKEN.findall(str(n))} - {""}
     toks = [(m.start(), m.end(), m.group()) for m in _TOKEN.finditer(text)]
     out, pos, i = [], 0, 0
     while i < len(toks):
         s, e, w = toks[i]
         hit = None
-        if i + 1 < len(toks) and text[e:toks[i + 1][0]] in (" ", "-") and not (is_word(w) and is_word(toks[i + 1][2])):
+        if _key(w) not in there and i + 1 < len(toks) and text[e:toks[i + 1][0]] in (" ", "-") and not (is_word(w) and is_word(toks[i + 1][2])):
             # “Chat GP”“Kub ernetes”：拆成两截的名字。两截都是真单词（open code review）时不猜
             hit = _nearest(w + toks[i + 1][2], names, 0.85, pair=True)
         if hit:
             e, i = toks[i + 1][1], i + 1
         elif _key(w) in names:  # 名字本身没错，只统一大小写（whatsapp → WhatsApp）；也是普通单词的只在中文句子里改
             hit = names[_key(w)] if " " not in names[_key(w)] and (_HAN.search(text) or not is_word(w)) else None
-        elif len(w) >= 5 and not is_word(w):
+        elif len(w) >= 5 and _key(w) not in there and not is_word(w):
             hit = _nearest(w, names, NEAR)
         if hit:
             out += [text[pos:s], hit]

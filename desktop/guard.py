@@ -35,6 +35,8 @@ _RUNS = re.compile(r"\b(?:rm|rmdir|del|erase|rd|mv|dd|kill(?:all)?|pkill|taskkil
                    r"(?:pip|npm|brew|apt(?:-get)?|winget)\s+(?:un)?(?:install|remove|purge))\b|(?<![0-9&>])>(?!>)\s*\S", re.I)
 _WHAT = {"pay": "付款", "delete": "删除", "send": "发送", "post": "发布", "run": "运行命令"}
 FINAL = frozenset({"pay", "delete", "run"})      # 第二层没点头就不做
+_SAID = re.compile(r"(?<![没别])(?:群发|转发|发(?:送|给|出去|过去|布|表|帖|邮件|短信|信息|消息|红包)|寄(?:出|给|送)|删(?!节|减)|抹掉|清(?:空|掉|除)|移出|踢(?:出|掉|了)|拉黑|解散|粉碎|销毁|卸载|格式化|注销|付(?:款|钱|给|一?下)|支付|"
+                   r"转账|转给|转.{0,8}(?:块|元|钱)|汇款|汇给|打款|打钱|充值|下单|买单|结账|提交|\b(?:send|post|publish|delete|erase|uninstall|pay|transfer|submit)\b)", re.I)
 
 
 @dataclass(frozen=True)
@@ -140,8 +142,13 @@ class Judge:
         return verdict(self.answer) if self._done.is_set() else (None, "")
 
 
+def said(text: str) -> bool:
+    """他这句话要的就是收不回来的事：发送、发布、删除、付款。光看字，不到 0.1 毫秒。"""
+    return bool(_SAID.search(str(text or "")))
+
+
 def names(step: Sensitive) -> str:
     return _WHAT[step.kind]
 
 
-__all__: List[str] = ["Sensitive", "Judge", "sensitive", "question", "verdict", "names", "HOLD_S", "JUDGE_S", "FINAL"]
+__all__: List[str] = ["Sensitive", "Judge", "sensitive", "question", "verdict", "said", "names", "HOLD_S", "JUDGE_S", "FINAL"]

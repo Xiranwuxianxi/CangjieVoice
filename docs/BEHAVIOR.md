@@ -51,7 +51,8 @@ Tests: `test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.Sen
 
 ### 11. Ask before what cannot be undone
 Shut down, empty the trash, force quit, go offline: ask first. Silence is not a yes.
-Tests: `test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
+Before sending, deleting or paying, if it had to correct the spelling of a name (the name is not what was first heard), it asks which one. If two similar names are on screen it reads out both. The choice counts for this one time only. Names it did not change, and plain opening or looking, are never questioned.
+Tests: `test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes` `test_heard.WhichNameTests.test_both_names_are_offered_and_the_answer_is_used` `test_heard.WhichNameTests.test_an_unclear_answer_is_asked_again` `test_heard.WhichNameTests.test_nothing_extra_is_asked` `test_live.HoldTests.test_an_uncertain_name_stops_it`
 
 ### 12. Passwords, payments and codes are for people
 Stop there and say it is the user's turn.
@@ -147,7 +148,8 @@ Tests: `test_spoken.Door.test_real_commands_get_in` `test_spoken.Door.test_peopl
 
 ### 34. What was heard clearly is not changed
 A character is replaced only if it was unclear and sounds the same as a word just talked about or on screen. A different tone usually means a different name (张倩 and 张谦), so it takes far more doubt. A clear one stays, however similar. Names the user registered or taught are the exception.
-Tests: `test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text`
+When two similar names are both on screen, the one written down stands: the other never replaces it, nor does a same-sounding name you taught (a spelling you taught it to correct is still corrected). Only if neither came out right does it pick the one closer in sound and tone.
+Tests: `test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text` `test_asr_context.Settle.test_a_name_written_out_is_never_swapped_for_another` `test_asr_accuracy.NameTests.test_a_name_on_screen_is_itself` `test_heard.ServerTests.test_another_name_on_screen_is_not_the_taught_one` `test_understanding.PhoneticTests.test_a_name_on_screen_is_not_respelled_as_its_twin`
 
 ### 35. Say what broke, and recover alone
 Microphone unplugged, network down, quota used up: say which one it is. Once it is plugged in or connected again, carry on without a restart. A damaged settings file must not lose the key.

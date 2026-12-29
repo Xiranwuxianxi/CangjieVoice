@@ -43,6 +43,16 @@ class Settle(unittest.TestCase):
                                         (-0.6, "张小三", "张小山", "张小三"), (-2.0, "张小三", "张小山", "张小山")):
                 self.assertEqual(ctx.settle(said, [(c, 0.0 if c == "张" else p) for c in said], [word], py), want, (p, said, word))
 
+    def test_a_name_written_out_is_never_swapped_for_another(self):
+        """“张倩”“张谦”都在屏幕上：热词把两个的把握都拉低了，写出来是哪个就是哪个。以前十句认对的有四句被换成另一个。"""
+        py = {"张": "zhang", "倩": "qian", "谦": "qian", "茜": "qian", "李": "li", "黎": "li", "雅": "ya", "静": "jing", "的": "de", "德": "de", "千": "qian"}
+        with mock.patch.object(heard, "TONE", {"倩": "4", "谦": "1", "茜": "4", "千": "1", "李": "3", "黎": "2", "德": "2", "的": "5"}):
+            for said, words, want in (("给张倩发消息", ["张谦", "张倩"], "给张倩发消息"), ("给张倩发消息", ["张倩", "张茜"], "给张倩发消息"),
+                                      ("李雅静的合同", ["李雅", "黎雅静"], "黎雅静的合同"),      # 短名碰巧套在里面：长的那个才是他说的
+                                      ("张倩的合同", ["张倩", "张谦德"], "张倩的合同"),          # “的”不是名字里的字
+                                      ("张千的合同", ["张倩", "张谦"], "张谦的合同"), ("张千的合同", ["张谦", "张倩"], "张谦的合同")):      # 两个都不是：声调也对的那个，不看谁先谁后
+                self.assertEqual(ctx.settle(said, [(c, -4.0) for c in said], words, py), want, (said, words))
+
     def test_different_sound_stays(self):
         self.assertEqual(ctx.settle("点一下右键", sure("点一下右键", "点右键"), ["阆中", "静电容"], PY), "点一下右键")
 
@@ -132,6 +142,22 @@ class Remember(unittest.TestCase):
         self.assertEqual(svc.talk.words(server.time.monotonic()), ["静电容"])
 
 
+@unittest.skipUnless(asr_homophone.shared().load(), "没有词典")
+class Swapped(unittest.TestCase):
+    """最后的字跟识别器原样写的对一遍：哪些名字是改出来的。"""
+
+    def test_which_names_were_changed(self):
+        py, near = ctx_pinyin(), ("张谦", "张倩", "青茶山")
+        for raw, now, want in (("给张千发消息", "给张谦发消息。", [("张千", "张谦", ["张倩"])]), ("给张倩发消息", "给张倩发消息", []), ("打开 github", "打开GitHub", []),
+                               ("看清差山的视频", "看青茶山的视频", [("清差山", "青茶山", [])]), ("", "给张谦发消息", [])):
+            self.assertEqual(ctx.swapped(raw, now, near, py), want, raw)
+
+    def test_a_name_that_is_on_no_list(self):
+        """“李婧”被同音字那一步改成了更常见的“李静”：原来写的那个也是候选。平常词改了字不算名字。"""
+        self.assertEqual(ctx.swapped("给李婧发消息", "给李静发消息", (), ctx_pinyin()), [("李婧", "李静", ["李婧"])])
+        self.assertEqual([x[2] for x in ctx.swapped("删除这个文价", "删除这个文件", (), ctx_pinyin())], [None])
+
+
 class Wired(unittest.TestCase):
     def test_the_recogniser_gets_them(self):
         x = engine.XAsr.__new__(engine.XAsr)
@@ -140,6 +166,7 @@ class Wired(unittest.TestCase):
         x.rec = mock.Mock(create_stream=lambda hotwords: mock.Mock(result=res))
         with mock.patch.object(engine.heard, "pinyin", lambda: PY):
             self.assertEqual(x.transcribe_raw(engine.np.zeros(16000, engine.np.float32)), "阆中好玩吗")
+        self.assertEqual(x.raw, "郎中好玩吗")      # 原来写的是什么也留着
 
 
 if __name__ == "__main__":

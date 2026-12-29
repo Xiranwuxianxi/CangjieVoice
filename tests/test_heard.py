@@ -138,6 +138,15 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(svc.known_names("打开质朴轻言"), "打开智谱清言")
             self.assertEqual(svc.known_names("我要看微信"), "我要看微信")
 
+    def test_another_name_on_screen_is_not_the_taught_one(self):
+        """教过“青茶山”，屏幕上写着同音的“清茶山”，他说的就是后面这个：不换。屏幕上没有，才换成教过的。"""
+        svc = self.service()
+        with mock.patch.object(heard, "pinyin", lambda: {**T, "清": T["青"]}), mock.patch.object(heard, "common_word", ORD):
+            svc.control("learn", {"word": "青茶山"})
+            self.assertEqual(svc.known_names("打开清茶山"), "打开青茶山")
+            svc.screen_words = ("清茶山",)
+            self.assertEqual(svc.known_names("打开清茶山"), "打开清茶山")
+
     def test_ask_opens_the_typing_box(self):
         svc = self.service()
         svc.control("ask_name", "青茶山爱抚")
@@ -330,6 +339,7 @@ class TypedFlagTests(unittest.TestCase):
         svc = mock.Mock()
         svc.typed, svc.starting = "青茶山IF", False
         svc.listen.side_effect = ["青茶山IF", "青茶山爱抚"]
+        svc.swaps_in.side_effect = lambda text: [("张千", "张谦", ["张倩"])] if text == "青茶山爱抚" else []
         make = getattr(server, "make_handler", None)
         if make is None:
             self.skipTest("没有单独的处理器工厂")
@@ -340,8 +350,92 @@ class TypedFlagTests(unittest.TestCase):
         got = []
         for _ in range(2):
             req = urllib.request.Request(f"http://127.0.0.1:{httpd.server_port}/listen", json.dumps({"agent": "a", "timeout": 1}).encode(), {"Content-Type": "application/json"})
-            got.append(json.loads(urllib.request.urlopen(req, timeout=5).read())["typed"])
-        self.assertEqual(got, [True, False])
+            got.append(json.loads(urllib.request.urlopen(req, timeout=5).read()))
+        self.assertEqual([x["typed"] for x in got], [True, False])
+        self.assertEqual([x.get("swaps") for x in got], [None, [["张千", "张谦", ["张倩"]]]])      # 改过字的名字一起交过去；没改过的不带
+
+
+class WhichNameTests(unittest.TestCase):
+    """名字不是识别器原样写的：发送、删除、付款之前先问是哪个；没改过的、平常的事不多问。"""
+
+    PY = {**T, **dict(zip("张倩谦千给发消息说开会删除文件夹里合同李静婧是第一二个付款转一百块到", "zhang qian qian qian gei fa xiao xi shuo kai hui shan chu wen jian jia li he tong li jing jing shi di yi er ge fu kuan zhuan yi bai kuai dao".split()))}
+    TWINS = ("张千", "张谦", ["张倩"])
+
+    def setUp(self):
+        for p in (mock.patch.object(heard, "pinyin", lambda: self.PY), mock.patch.object(phonetic, "_table", self.PY)):
+            p.start()
+            self.addCleanup(p.stop)
+        LearnTests.setUp(self)
+
+    report, turn = LearnTests.report, LearnTests.turn
+
+    def say(self, text, *swaps, report=None):
+        self.brain.swaps = swaps
+        return self.turn(text, report)
+
+    def test_both_names_are_offered_and_the_answer_is_used(self):
+        for said in ("给张谦发消息说开会", "删除张谦的合同", "付款给张谦"):
+            for answer, got in (("第二个", "张倩"), ("张倩", "张倩"), ("第一个", "张谦")):
+                self.tasks.clear()
+                reply = self.say(said, self.TWINS)
+                self.assertIn("「张谦」，还是「张倩」？", reply)
+                self.assertEqual(self.tasks, [], said)      # 问之前什么都没做
+                self.assertEqual([c["say"] for c in self.brain._choices(reply)][:2], ["张谦", "张倩"])
+                self.say(answer, report=self.report("办好了。", "发送"))
+                self.assertEqual([t.rsplit("当前用户要求：", 1)[-1] for t in self.tasks], [said.replace("张谦", got)])
+        self.assertEqual(self.words, {})      # 挑一次不等于教过它：下回说张谦还是张谦
+
+    def test_an_unclear_answer_is_asked_again(self):
+        """两个听着一样，他答的那句也可能被改过、写成第三种字：不算数，请他说第几个。"""
+        self.say("给张谦发消息说开会", self.TWINS)
+        self.assertIn("第一个，还是第二个", self.say("张谦", self.TWINS))
+        self.assertIn("第一个，还是第二个", self.say("是张千"))
+        self.assertEqual(self.tasks, [])
+        self.say("第二个", report=self.report("发出去了。", "发送"))
+        self.assertEqual(self.tasks, ["给张倩发消息说开会"])
+
+    def test_one_name_is_still_confirmed(self):
+        self.assertIn("是「李静」，还是「李婧」？", self.say("给李静发消息说开会", ("李婧", "李静", ["李婧"])))
+        self.say("算了")
+        self.assertIn("是「张谦」，还是「张千」？", self.say("给张谦发消息说开会", ("张千", "张谦", [])))      # 眼前只有张谦，他要的也可能就是原来写的那个
+        self.assertIn("第一个，还是第二个", self.say("是的"))
+        self.say("第一个", report=self.report("发出去了。", "发送"))
+        self.assertEqual(self.tasks, ["给张谦发消息说开会"])
+        self.assertIn("是「青茶山」吗？", self.say("把青茶山删掉", ("清差", "青茶山", [])))
+        self.say("是的", report=self.report("删掉了。", "删除"))
+        self.assertTrue(self.tasks[-1].endswith("把青茶山删掉"))
+
+    def test_nothing_extra_is_asked(self):
+        for said, swaps in (("给张谦发消息说开会", ()), ("打开张谦的合同", (self.TWINS,)), ("给张倩发消息说开会", (self.TWINS,)), ("删除这个文件夹", (("文价", "文件", None),)),
+                            ("给张谦发消息说开会", (("凯", "开", None),))):
+            self.tasks.clear()
+            self.say(said, *swaps, report=self.report("办好了。", "发送"))
+            self.assertEqual([t.rsplit("当前用户要求：", 1)[-1] for t in self.tasks], [said], swaps)
+        self.brain.words = {"张千": "张谦"}      # 教过它“写成张千就是张谦”，眼前又没有第二个像的
+        self.tasks.clear()
+        self.say("给张谦发消息说开会", ("张千", "张谦", []), report=self.report("办好了。", "发送"))
+        self.assertEqual(self.tasks, ["给张谦发消息说开会"])
+
+    def test_found_out_only_when_about_to_send(self):
+        """话里没说要发，办着办着要点“发送”了：执行器停下来问，答了接着办。"""
+        rep = self.report("名字没听准，说第几个就行：是「张谦」，还是「张倩」？")
+        rep.extra = {"which": "张谦"}
+        self.assertIn("还是「张倩」", self.say("把合同转到张谦那里", self.TWINS, report=rep))
+        self.say("第二个", report=self.report("办好了。", "发送"))
+        self.assertTrue(self.tasks[-1].endswith("把合同转到张倩那里"), self.tasks[-1])
+
+    def test_the_service_remembers_what_was_written(self):
+        svc = ServerTests.service(self)
+        svc.rec_lock, svc.screen_words = threading.Lock(), ("张谦", "张倩")
+        svc.rec = SimpleNamespace(set_words=lambda *a, **k: None, raw="给张千发消息。")
+        with mock.patch.object(server.engine, "transcribe", lambda rec, x: "给张谦发消息。"):
+            self.assertEqual(svc.recognize(None), "给张谦发消息。")
+        raw, near = svc.raws["给张谦发消息。"]
+        self.assertEqual(raw, "给张千发消息。")
+        svc.swaps = (("给张谦发消息。", server.asr_context.swapped(raw, "给张谦发消息。", near, self.PY)),)
+        self.assertEqual(svc.swaps_in("打开微信"), [])
+        self.assertEqual(svc.swaps_in("嗯 给张谦发消息。"), [("张千", "张谦", ["张倩"])])
+        self.assertEqual(svc.swaps_in("给张谦发消息。"), [])      # 交过一次就不再算
 
 
 if __name__ == "__main__":

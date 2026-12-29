@@ -464,6 +464,8 @@ def flag(value, default: bool = True) -> bool:
 class VoiceService:
     typed = ""      # 刚打进来、还没交出去的那句
     talk = None     # 刚聊过的词，帮识别选对字
+    raws: dict = {}      # 刚认出来的几句：改好的字 → (识别器原样写的, 当时的名单)
+    swaps: tuple = ()    # 名字改过字、还没交给大脑的：(那句话, asr_context.swapped 说的)
     def __init__(self, a):
         self.init_state(a, realtime=not a.out)
         if getattr(a, "brain", False) and self.settings.get("brain_mode") == "direct":      # 大脑和模型一起载入，它会等我开好门
@@ -1391,7 +1393,13 @@ class VoiceService:
         # 屏幕上的名字不在这里换：到了这一步只剩文字，不知道哪个字没听准。识别器那边看着把握换过了（asr_context.settle）
         text = names.swap_object(text, words, names.common_word)
         firm = {k: v for k, v in words.items() if k == v or not names.loose(k, names.common_word)}
-        return names.apply(settings_store.apply_hotwords(text, firm), words, names.pinyin(), names.common_word)
+        return names.apply(settings_store.apply_hotwords(text, firm), words, names.pinyin(), names.common_word, leave=self.screen_words)
+
+    def swaps_in(self, text: str) -> list:
+        """交给大脑的这句里，哪几个名字不是识别器原样写的（见 asr_context.swapped）：发送、删除之前它要先问一句。"""
+        got = [s for t, ss in self.swaps if t in text for s in ss]
+        self.swaps = tuple(x for x in self.swaps if x[0] not in text)
+        return got
 
     def learn_name(self, v: dict) -> dict:
         """大脑学到一个名字：{"heard": 听成的, "word": 正确的}；{"forget": 名字} 是忘掉。存进配置的 hotwords，设置页看得到。"""
@@ -1413,16 +1421,22 @@ class VoiceService:
 
     def recognize(self, samples: np.ndarray) -> str:
         """识别一段声音；用户登记的热词、刚聊过的词和屏幕上的名字一起交给识别器参考。"""
+        near: tuple = ()
         with self.rec_lock:
             if hasattr(self.rec, "set_name"):
                 self.rec.set_name(callname.current())
             if hasattr(self.rec, "set_words"):
                 said = self.talk.words(time.monotonic()) if self.talk else ()
                 own = tuple((self.settings.get("hotwords") or {}).values())
-                self.rec.set_words((*own, *said, *self.screen_words), own=own)
+                near = (*own, *said, *self.screen_words)
+                self.rec.set_words(near, own=own)
                 if hasattr(self.rec, "set_more"):
                     self.rec.set_more(wordbook.words(self.settings.get("word_packs")), wordbook.command)
-            return engine.transcribe(self.rec, samples)
+            text = engine.transcribe(self.rec, samples)
+            raw = getattr(self.rec, "raw", "")
+            if raw and isinstance(raw, str):
+                self.raws = {**dict([*self.raws.items()][-7:]), text: (raw, near)}
+            return text
 
     def handle_probe(self, samples: np.ndarray, say_start: float):
         if self.interrupt.is_set() or not self.speaking_agent or say_start != self.say_start:
@@ -1827,7 +1841,9 @@ class VoiceService:
             self.settings.reload()
             self._take_name()
         text = self.recognize(seg) if ready is None else ready
+        raw, near = self.raws.get(text, ("", ()))
         text = self.known_names(text)
+        swaps = asr_context.swapped(raw, text, near, names.pinyin())
         if not text or re.fullmatch(r"[\W_]*", text) or self.voices.taking(seg, text):      # 正在登记声音：念的不是吩咐
             return
         if self.stops_hold(text):
@@ -1878,6 +1894,8 @@ class VoiceService:
             self.emit_state()
             return
         self.words_n += 1
+        if swaps:
+            self.swaps = (*self.swaps[-7:], (text, swaps))
         if self.said_hello and self.voice is not None and self.player is not None:      # 刚打开收音，试它听不听得到
             self.said_hello = False
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
@@ -2731,7 +2749,9 @@ def make_handler(svc: VoiceService):
             if path == "/listen":
                 text = svc.listen(agent, timeout)
                 typed, svc.typed = svc.typed, ""
-                return self._json({"text": text, "typed": bool(text) and text.strip() == typed, "sure": not svc.quiet_turn})
+                typed = bool(text) and text.strip() == typed
+                swaps = [] if typed else svc.swaps_in(text or "")
+                return self._json({"text": text, "typed": typed, "sure": not svc.quiet_turn, **({"swaps": swaps} if swaps else {})})
             if path == "/reply":
                 svc.wait_async_idle()
                 r = svc.say(agent, str(body.get("text", "")))

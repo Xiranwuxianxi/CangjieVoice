@@ -9,7 +9,8 @@ from __future__ import annotations
 import math
 import re
 from collections import deque
-from typing import Dict, List, Tuple
+from difflib import SequenceMatcher
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import asr_homophone
 import asr_names
@@ -103,9 +104,20 @@ def _splits(text: str, a: int, b: int, common) -> bool:
     return any(0 < e < len(text) and _HAN.fullmatch(text[e - 1:e + 1]) and common(text[e - 1:e + 1]) for e in (a, b))
 
 
+def _written(text: str, at: List[int], w: str, there: List[Tuple[int, int]]) -> bool:
+    """换成 w 会不会改掉原样写着的另一个名字。屏幕上“张倩”“张谦”都有时，热词把两个的把握都拉低了，看把握分不出来：写出来是哪个就是哪个。
+    只有更长的名字把它整个盖住才许改（“黎雅静”听成“李雅静”，碰巧还有个“李雅”），多出来的全是“的、和、在”这类字的不算。"""
+    for a, b in there:
+        if any(a <= i < b and text[i] != c for i, c in zip(at, w)):
+            more = text[at[0]:max(a, at[0])] + text[min(b, at[-1] + 1):at[-1] + 1]
+            if not (at[0] <= a and b <= at[-1] + 1) or all(c in _LINK for c in more):
+                return True
+    return False
+
+
 def settle(text: str, sure: List[Tuple[str, float]], words, table) -> str:
     """没听准的那几个字，读音和刚聊过、屏幕上写着的词对得上，就是它。两个字的要音完全一样，三个字以上允许口音上的混淆。
-    听得准的不动，哪怕同音：你就是在说另一个词。"""
+    听得准的不动，哪怕同音：你就是在说另一个词。已经原样写着名单里另一个名字的，也不动。"""
     import heard
     han = [i for i, c in enumerate(text) if _HAN.match(c)]
     if not table or len(han) != len(sure) or any(text[i] != c for i, (c, _) in zip(han, sure)):
@@ -113,15 +125,17 @@ def settle(text: str, sure: List[Tuple[str, float]], words, table) -> str:
     weak = [k for k, (_, p) in enumerate(sure) if p <= UNSURE]
     if not weak:
         return text              # 每个字都听准了：登记了上千个词也不用挨个看
-    out, taken = list(text), set()
-    for w in sorted({w for w in words if 2 <= len(w) <= 8 and _HAN.fullmatch(w)}, key=len, reverse=True):
+    names = sorted(dict.fromkeys(w for w in words if 2 <= len(w) <= 8 and _HAN.fullmatch(w)), key=len, reverse=True)
+    there = [m.span() for v in names if v in text for m in re.finditer(v, text)]      # 原样写着名单里的名字的那几截
+    hits = []
+    for w in names:
         if w in text:
             continue
         for k in range(max(0, weak[0] - len(w) + 1), min(len(han) - len(w), weak[-1]) + 1):
             if not any(k <= x < k + len(w) for x in weak):
                 continue
             at = han[k:k + len(w)]
-            if at[-1] - at[0] != len(w) - 1 or taken & set(at):
+            if at[-1] - at[0] != len(w) - 1 or _written(text, at, w, there):
                 continue
             # 和热词一样的那个字，把握是被热词自己拉低的，不算；听成的本来就是个词，要更没把握才换
             low = min((p for (c, p), x in zip(sure[k:k + len(w)], w) if c != x), default=0.0)
@@ -130,12 +144,61 @@ def settle(text: str, sure: List[Tuple[str, float]], words, table) -> str:
             like = [heard.same(table.get(text[i], ""), table.get(c, "")) for i, c in zip(at, w)]
             if not all(like) or (sum(like) / len(w) < 0.85 if len(w) > 2 else min(like) < 1.0):
                 continue
-            if low > UNSURE_FAR and any(s < 1.0 or heard.TONE.get(text[i]) != heard.TONE.get(c) for i, c, s in zip(at, w, like)):
+            tone = [heard.TONE.get(text[i]) == heard.TONE.get(c) for i, c in zip(at, w)]
+            if low > UNSURE_FAR and (min(like) < 1.0 or not all(tone)):
                 continue
             if low > -1.0 and heard.common_word(text[at[0]:at[-1] + 1]) or _splits(text, at[0], at[-1] + 1, heard.common_word):
                 continue
+            hits.append((-len(w), -sum(like) / len(w), -sum(tone) / len(w), at, w))
+            break
+    out, taken = list(text), set()
+    for *_, at, w in sorted(hits, key=lambda h: h[:3]):      # 对得上的不止一个：先长的，再音更近的，再声调也对的；还分不出，先教过的、刚聊过的
+        if not taken & set(at):
             for i, c in zip(at, w):
                 out[i] = c
             taken |= set(at)
-            break
     return "".join(out)
+
+
+def swapped(raw: str, now: str, words: Sequence[str], table: Mapping[str, str]) -> List[Tuple[str, str, Optional[List[str]]]]:
+    """识别器原样写的 raw，最后成了 now：里头哪几个名字是改出来的 → [(原来写的, 改成的, 还可能是哪几个)]。标点、大小写、数字写法不算。
+    名单里的名字：“还可能是”就是名单里另外几个听着像的。名单里没有、也不是常见词的（“李婧”改成“李静”）：是原来写的那个。
+    剩下改了字的平常词：那一格是 None，只有它正好在收信人的名字里才要紧。"""
+    import heard
+    a, b = ("".join(re.findall(r"\w", s.lower())) for s in (raw, now))
+    if not raw or a == b:
+        return []
+    at, moved = [0] * len(b) + [len(a)], set()
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        for j in range(j1, j2):
+            at[j] = min(i2, i1 + j - j1)
+        if tag != "equal":
+            moved |= set(range(j1, j2))
+    out: List[Tuple[str, str, Optional[List[str]]]] = []
+
+    def take(i: int, j: int, name: str, others) -> None:
+        was = a[at[i]:at[j]]
+        if was != b[i:j] and all(name != n for _, n, _ in out):
+            out.append((was, name, others(was)))
+
+    for w in sorted(dict.fromkeys(words), key=len, reverse=True):
+        key = "".join(re.findall(r"\w", w.lower()))
+        for m in re.finditer(re.escape(key), b) if len(key) > 1 and key in b else ():
+            if moved & set(range(*m.span())):
+                take(*m.span(), w, lambda _: [v for v in dict.fromkeys(words) if v != w and len(v) == len(w) and _HAN.fullmatch(v)
+                                              and all(heard.same(table.get(x, x), table.get(y, y)) for x, y in zip(v, w))])
+                moved -= set(range(*m.span()))
+    h = asr_homophone.shared()
+    for run in _HAN.finditer(b) if moved and h.load() else ():
+        i, parts = run.start(), []
+        for w, p in cut(run[0], h):      # 人名多半断成一个个单字：挨着的单字（“的、给”这类不算）合成一截
+            lone = len(w) == 1 and w not in _LINK
+            if lone and parts and parts[-1][1]:
+                parts[-1] = (parts[-1][0] + w, True, True)
+            else:
+                parts.append((w, lone, len(w) > 1 and p < RARE))
+        for w, _, rare in parts:
+            i, j = i + len(w), i
+            if moved & set(range(j, i)):
+                take(j, i, w, lambda was: [was] if rare and len(was) == len(w) else [] if rare else None)
+    return out

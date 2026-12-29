@@ -51,7 +51,8 @@
 
 ### 11. 收不回来的，先问一句
 关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。
-测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
+要发送、删除、付款，名字又是它改过字的（不是听到什么写什么），先问是哪个：眼前有两个像的，两个都念出来让他挑；挑一次只管这一次。没改过字的、只是打开看看的，不多问。
+测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes` `test_heard.WhichNameTests.test_both_names_are_offered_and_the_answer_is_used` `test_heard.WhichNameTests.test_an_unclear_answer_is_asked_again` `test_heard.WhichNameTests.test_nothing_extra_is_asked` `test_live.HoldTests.test_an_uncertain_name_stops_it`
 
 ### 12. 密码、付款、验证码，人来
 看到就停下，说清楚轮到他了。
@@ -147,7 +148,8 @@
 
 ### 34. 听清了的不改
 只有自己没把握、又跟刚聊过的、屏幕上的词同音，才换过去。声调不一样的多半是另一个名字（“张倩”和“张谦”），要没把握得多才换。听清楚的字，再像也不动。他自己登记、教过的名字除外。
-测试：`test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text`
+两个像的名字都在屏幕上时，写出来是哪个就是哪个，不拿另一个去换，教过的同音名字也不拿来换（专门教过“写成这样就是那个”的照旧换）；两个都没写对，才挑音和声调更近的那个。
+测试：`test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text` `test_asr_context.Settle.test_a_name_written_out_is_never_swapped_for_another` `test_asr_accuracy.NameTests.test_a_name_on_screen_is_itself` `test_heard.ServerTests.test_another_name_on_screen_is_not_the_taught_one` `test_understanding.PhoneticTests.test_a_name_on_screen_is_not_respelled_as_its_twin`
 
 ### 35. 坏了说原因，能好就自己好
 麦克风拔了、网断了、额度用完了，要说清是哪一样；插回来、连上了，自己接着干，不用他重开。设置文件坏了，密钥不能丢。
