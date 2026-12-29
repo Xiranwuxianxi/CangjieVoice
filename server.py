@@ -56,6 +56,7 @@ import json
 import os
 import queue
 import re
+import socket
 import socketserver
 import sys
 import threading
@@ -2756,6 +2757,27 @@ def utf8_stdio():
 
 
 class LocalServer(ThreadingHTTPServer):
+    def __init__(self, *a, **k):
+        self.lines: set = set()      # 还连着的
+        super().__init__(*a, **k)
+
+    def process_request(self, request, client_address):
+        self.lines.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        self.lines.discard(request)
+        super().shutdown_request(request)
+
+    def server_close(self):
+        """关门时把还连着的都挂断：引导页和小圆环会自己重连，连到接班的那个；不挂，它们一直跟旧的说话，刚贴的密钥新的不知道。"""
+        super().server_close()
+        for s in list(self.lines):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def server_bind(self):
         """标准库在这里会去查“127.0.0.1 叫什么名字”，有的电脑上一查就是几秒；用不着，跳过。"""
         socketserver.TCPServer.server_bind(self)

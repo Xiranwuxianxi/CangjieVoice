@@ -895,6 +895,9 @@ def wait_for_models(port: int, store, make_handler, server_cls) -> bool:
     while not models.ready() or models.busy or _linking:      # 正在接模型：这时重来，刚贴的密钥就白贴了
         time.sleep(0.5)
     srv.shutdown()
+    time.sleep(0.3)      # 刚接好模型的那句回话，先让它送到页面上
+    while _linking:      # 关门那一下又进来一个
+        time.sleep(0.1)
     srv.server_close()
     print("语音模型下好了", flush=True)
     return True

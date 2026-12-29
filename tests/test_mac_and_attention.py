@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -516,8 +517,44 @@ class GuideCostTests(unittest.TestCase):
         with mock.patch.object(first_run, "Models", return_value=models), mock.patch.object(first_run, "greet"), mock.patch.object(first_run.FLOW, "resume"), \
                 mock.patch.object(first_run.time, "sleep", lambda s: ended.append(server.shutdown.called) or len(ended) > 2 and first_run._linking.discard(me)):
             self.assertTrue(first_run.wait_for_models(1, None, mock.Mock(), mock.Mock(return_value=server)))
-        self.assertEqual(ended, [False] * 3)
+        self.assertEqual(ended[:4], [False] * 3 + [True])
         server.shutdown.assert_called_once()
+
+    def test_pages_move_over_to_the_real_service(self):
+        """真实走到的（Windows）：语音模型下好以后，引导页和小圆环还连着顶班的那个：页面写着“已接上”，真正干活的不知道有密钥，“开始用”也没反应。"""
+        import http.client
+        models = mock.Mock(busy=False, ready=mock.Mock(side_effect=lambda: ready.is_set()))
+        ready, store, port = threading.Event(), settings_store.SettingsStore.memory(), []
+
+        class Srv(server.LocalServer):
+            def __init__(self, at, handler):
+                super().__init__(("127.0.0.1", 0), handler)
+                port.append(self.server_address[1])
+        with mock.patch.object(first_run, "Models", return_value=models), mock.patch.object(first_run, "greet"), mock.patch.object(first_run.FLOW, "resume"):
+            t = threading.Thread(target=first_run.wait_for_models, args=(0, store, lambda s, m: server.make_handler(server.Starting(0, s, m)), Srv), daemon=True)
+            t.start()
+            for _ in range(100):
+                if port:
+                    break
+                time.sleep(0.05)
+            page, ring = (http.client.HTTPConnection("127.0.0.1", port[0], timeout=5) for _ in range(2))
+            self.addCleanup(page.close), self.addCleanup(ring.close)
+            page.request("GET", "/state")
+            self.assertEqual("setup", json.loads(page.getresponse().read())["state"])
+            ring.request("GET", "/events")
+            events = ring.getresponse()
+            events.readline()
+            ready.set()
+            t.join(10)
+        self.assertFalse(t.is_alive())
+        with self.assertRaises((OSError, http.client.HTTPException)):      # 同一条线：旧的不再应声
+            page.auto_open = 0
+            page.request("GET", "/state")
+            page.getresponse()
+        try:      # 到头了，不会一直挂着（挂着是 TimeoutError）
+            events.read()
+        except ConnectionError:
+            pass
 
 
 class OneGoTests(unittest.TestCase):
