@@ -152,8 +152,8 @@
 测试：`test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text` `test_asr_context.Settle.test_a_name_written_out_is_never_swapped_for_another` `test_asr_accuracy.NameTests.test_a_name_on_screen_is_itself` `test_heard.ServerTests.test_another_name_on_screen_is_not_the_taught_one` `test_understanding.PhoneticTests.test_a_name_on_screen_is_not_respelled_as_its_twin`
 
 ### 35. 坏了说原因，能好就自己好
-麦克风拔了、网断了、额度用完了，要说清是哪一样；插回来、连上了，自己接着干，不用他重开。设置文件坏了，密钥不能丢。
-测试：`test_sturdy.Causes.test_says_what_is_really_wrong` `test_sturdy.Sound.test_unplugged_microphone_is_said_and_comes_back` `test_sturdy.Files.test_a_damaged_settings_file_does_not_lose_the_key`
+麦克风拔了、网断了、额度用完了，要说清是哪一样；插回来、连上了，自己接着干，不用他重开。设置文件坏了，密钥不能丢。记忆、提醒、设置、常做的事、用量，存着的文件一时读不出来（被占着、没权限）不当成空的：等一下再试，还不行就不写，直说这会儿没改成；内容坏了先留一份在旁边再写新的；几个进程一起写，谁写的都在。
+测试：`test_sturdy.Causes.test_says_what_is_really_wrong` `test_sturdy.Sound.test_unplugged_microphone_is_said_and_comes_back` `test_sturdy.Files.test_a_damaged_settings_file_does_not_lose_the_key` `test_kept.MemoryFile.test_unreadable_is_not_empty` `test_kept.MemoryFile.test_a_damaged_file_is_kept_aside_and_the_copy_survives` `test_kept.MemoryFile.test_two_processes_lose_nothing` `test_kept.MemoryFile.test_the_brain_says_so_and_does_not_claim_it` `test_kept.ReminderFile.test_unreadable_is_not_empty` `test_kept.ReminderFile.test_a_damaged_file_is_kept_aside` `test_kept.SettingsFile.test_unreadable_does_not_wipe_the_key` `test_kept.SettingsFile.test_a_damaged_file_is_kept_aside` `test_kept.SettingsFile.test_what_another_process_changed_stays`
 
 ### 36. 退出只关自己
 它退出、更新的时候，用语音打开的窗口都留着；派出去的 agent 跟着停，不在后台接着花额度。

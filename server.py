@@ -411,6 +411,14 @@ def offer(q: queue.Queue, item) -> None:
 def change_memory(store, body: dict) -> dict:
     """设置页对长期记忆的增、改、删、清空。大脑那边下次用到时会看到文件变了。"""
     what, text, n = body.get("action"), re.sub(r"\s+", " ", str(body.get("text") or "")).strip(), body.get("id")
+    try:
+        error = _change_memory(store, body, what, text, n)
+    except OSError:
+        error = "存记忆的文件这会儿动不了，没改成，过一会儿再试"
+    return {"ok": not error, "items": store.sync().facts, **({"error": error} if error else {})}
+
+
+def _change_memory(store, body: dict, what, text: str, n) -> str:
     error = ""
     if what in ("add", "edit"):
         if SECRET.search(text):
@@ -425,7 +433,7 @@ def change_memory(store, body: dict) -> dict:
         store.wipe()
     else:
         error = "不认识的操作"
-    return {"ok": not error, "items": store.facts, **({"error": error} if error else {})}
+    return error
 
 
 def change_habits(store, body: dict) -> dict:
@@ -1406,6 +1414,7 @@ class VoiceService:
 
     def learn_name(self, v: dict) -> dict:
         """大脑学到一个名字：{"heard": 听成的, "word": 正确的}；{"forget": 名字} 是忘掉。存进配置的 hotwords，设置页看得到。"""
+        self.settings.catch_up()      # “av hotword add” 是另一个进程加的：接着它的改
         words = self.settings.get("hotwords")
         wrong, word, forget = (str(v.get(k) or "").strip() for k in ("heard", "word", "forget"))
         new = words

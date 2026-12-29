@@ -777,6 +777,7 @@ python bench/words.py 型号一 型号二
 | `talk.py` | 早期单机原型；`Player`/`Voice` 被服务复用 |
 | `av.py` / `av` / `av.cmd` | 命令行与 stdio MCP 服务器（仅标准库）；`av` 给 macOS / Linux / Git Bash，`av.cmd` 给 Windows |
 | `converse.py` | 对话通道：分流规则、性格和说话方式、准备资料、整理记忆的提示词 |
+| `kept.py` | 存他的东西的小文件怎么读写：读不出来不当成空的，坏了先留一份，几个进程排队写；记忆、习惯、提醒、设置、用量共用 |
 | `memory.py` | 长期记忆（本机 JSON）和翻旧对话 |
 | `habits.py` | 他常做的事：从真办成的里头数出来，“老样子”照它补全（本机 JSON） |
 | `spell_word.py` | 说一遍就教会一个词，没听准就请他打字 |

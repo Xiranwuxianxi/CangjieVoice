@@ -777,6 +777,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |
 | `converse.py` | Conversation channel: routing rules, personality and speaking style, preparing reference material, the prompt for organizing memory |
+| `kept.py` | How the small files that hold the user's things are read and written: unreadable is not empty, a damaged one is kept aside, several processes queue; shared by memory, habits, reminders, settings and usage |
 | `memory.py` | Long-term memory (local JSON) and looking up old conversations |
 | `habits.py` | What the user usually does, counted from things that really got done; completes "the usual" (local JSON) |
 | `spell_word.py` | Teach a word by saying it once; ask for typing when it was not heard clearly |
