@@ -1383,6 +1383,8 @@ class VoiceService:
         """电脑正在放别的声音（助手自己的不算）。对照着听的时候直接知道；没开的（Mac 平常不开）当场问一声系统，最多等 0.2 秒。"""
         if getattr(self.aec, "live", False):
             return self.aec.others > 0
+        if self.speaking_agent or time.time() - self.say_end < 1.0:      # 在响的多半是它自己（Windows 上分不出来）
+            return False
         return careful.playing(self._levels)
 
     def odd(self, text: str, why: str, crowd: bool, used: bool = False, seg=None, ready: str | None = None) -> str:

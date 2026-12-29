@@ -245,6 +245,9 @@ class Heard(test_callname.Service):
         self.sounds = {"chrome": (True, 0.4)}
         self.assertEqual(self.odd("把微信关了"), "sound")
         self.assertEqual(self.odd("把这个视频关了"), "")      # 要关的正是在响的那个
+        self.s.say_end = __import__("time").time()
+        self.assertEqual(self.odd("把微信关了"), "")      # 刚才响的是它自己
+        self.s.say_end = 0.0
         self.assertEqual(self.odd("仓颉，把微信关了"), "")
 
     def test_a_verb_it_did_not_catch_asks(self):
