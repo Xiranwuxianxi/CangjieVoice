@@ -773,6 +773,7 @@ python bench/words.py 型号一 型号二
 | `asr_context.py` | 看上下文猜字：从刚聊过的话里挑少见的词，没听准又同音时换过去 |
 | `aec.py` | 回声消除封装 |
 | `ear.py`、`desktop/ears.py` | 办长活时只听正在操作的那个窗口在说什么：前一个在语音服务里拿声音、认成字，后一个在大脑里取回来 |
+| `desktop/popups.py` | 盯着弹窗：他话里写明的、模型点对过一次的那种，在本机认字、当场点；拿不准的交给模型 |
 | `desktop/ponder.py` | 该想的时候停下来：把前后画面、做过的步骤和他的原话交给云端模型，开着思考判断接下来怎么办 |
 | `loopback.py`、`macloop.py` | 拿电脑正在放的声音跟麦克风对照，旁边放视频不当成有人说话；`macloop.py` 是 Mac 上怎么拿 |
 | `talk.py` | 早期单机原型；`Player`/`Voice` 被服务复用 |
