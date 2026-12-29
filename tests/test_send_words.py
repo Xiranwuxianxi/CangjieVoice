@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import attention  # noqa: E402
 from desktop import chat  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
@@ -370,6 +371,29 @@ class MailTests(PageCase):
         self.say("正文写我明天请假")
         self.assertIn("没发", self.say("发吧"))
         self.assertNotEqual(p.focus.name, "发送")
+
+
+class HearTests(unittest.TestCase):
+    """不点名也听得见：刚说完“写好了，没发”，接着的话就是对它说的。"""
+
+    def heard(self, reply, said, gap=20.0):
+        t = [1000.0]
+        g = attention.Gate(clock=lambda: t[0])
+        g.took("给许知远发个微信，就说我到楼下了，先别发我看一眼")
+        t[0] += 2
+        g.replied(reply)
+        t[0] += gap
+        return g.judge(said).ok
+
+    def test_right_after_a_draft(self):
+        for said in ("发吧", "发出去吧", "后面再补一句，你慢慢来", "把楼下改成楼上", "删掉最后一句", "先别发啊，我再看看"):
+            self.assertTrue(self.heard("写好了，没发，在许知远的输入框里，说“发吧”我就发。", said), said)
+        for said in ("今天天气真好啊", "他们说明天要下雨"):
+            self.assertFalse(self.heard("写好了，没发，在许知远的输入框里，说“发吧”我就发。", said), said)
+
+    def test_not_after_anything_else(self):
+        self.assertFalse(self.heard("给许知远发了：我到楼下了。", "后面再补一句，你慢慢来"))
+        self.assertFalse(self.heard("清掉了，没发。", "后面再补一句，你慢慢来"))
 
 
 class PlainTests(unittest.TestCase):
