@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import attention  # noqa: E402
 import habits  # noqa: E402
+import kept  # noqa: E402
 import memory as mem  # noqa: E402
 import server  # noqa: E402
 import test_manners as tm  # noqa: E402
@@ -95,13 +96,13 @@ class CountTests(Base):
             if len(n) <= left:
                 raise PermissionError(13, "拒绝访问")
             return real(a, b)
-        with mock.patch.object(habits, "_TRIES", 6), mock.patch.object(habits.time, "sleep"):
+        with mock.patch.object(kept, "TRIES", 6), mock.patch.object(habits.time, "sleep"):
             with mock.patch.object(habits.os, "replace", lambda a, b: busy(a, b, 4)):
                 self.store.saw([(Deed("open", "抖音"), NOON, "")])
             self.assertEqual([r["name"] for r in habits.Habits(self.path).rows], ["哔哩哔哩", "抖音"])
             with mock.patch.object(habits.os, "replace", lambda a, b: busy(a, b, 10 ** 6)), self.assertRaises(PermissionError):
                 self.store.saw([(Deed("open", "抖音"), NOON - 60, "")])
-        self.assertEqual([p.name for p in self.path.parent.iterdir()], ["habits.json"])
+        self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()), ["habits.json", "habits.json.lock"])
         self.store.saw([(Deed("open", "抖音"), NOON - 60, "")])
         self.assertEqual(self.store.items()[1]["times"], 2)
 
@@ -206,7 +207,7 @@ class IdleTests(Base):
                 pass
 
         real = threading.Event.wait
-        env = {"AV_HABITS_PATH": str(self.path), "AV_MEMORY_PATH": str(self.path.with_name("memory.json")), "AV_HISTORY_DIR": str(self.path.parent)}
+        env = {"AV_CHILD": "1", "AV_HABITS_PATH": str(self.path), "AV_MEMORY_PATH": str(self.path.with_name("memory.json")), "AV_HISTORY_DIR": str(self.path.parent)}
         with mock.patch.dict(os.environ, env), mock.patch.object(fast_chat, "LocalAVClient", Client), mock.patch.object(fast_chat.HeadStart, "start", lambda s: s), mock.patch.object(fast_chat.usage, "start", lambda *a, **k: None), \
                 mock.patch.multiple(fast_chat.FastVoiceBrain, **{k: step(k) for k in ticks}), mock.patch.object(threading.Event, "wait", lambda e, t=None: real(e, 0.02 if t == 5.0 else t)), \
                 mock.patch.object(threading, "excepthook", lambda a: None):

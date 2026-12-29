@@ -142,9 +142,9 @@ Also “我的IP地址是多少” (my IP address), “这台电脑什么配置�
 | “在桌面建个文件夹叫考研资料” (make a folder on the desktop called …), “在桌面新建一个文本文件” (new text file on the desktop) | Creates it. If the name is taken it adds a 2 and never overwrites |
 | “打开刚下载的那个” (open what I just downloaded), “打开刚才的截图” (open the last screenshot) | Opens the newest one. Installers are only shown in their folder, not run for you |
 | Select files, then say “把这个文件移到桌面” (move this file to the desktop), “把这个文件改名叫总结” (rename this file to …), “压缩这个文件” (zip this), “解压这个文件” (unzip this), “这个文件多大” (how big is this) | Works on what is selected |
-| “删除这个文件” (delete this file), “把桌面上的截图都删掉” (delete all screenshots on the desktop) | Only moves things to the recycle bin. For several at once it says how many and asks |
+| “删除这个文件” (delete this file), “把桌面上的截图都删掉” (delete all screenshots on the desktop) | Only moves things to the recycle bin. For several at once it says how many and asks. Where there is no recycle bin (USB sticks, network drives) it says the file cannot be brought back and deletes only after a yes |
 | “把桌面整理一下” (tidy the desktop) | Says how many files there are and how it would sort them, and starts after you agree. Your own folders are left alone |
-| “撤销删除” (undo the delete), “撤销移动” (undo the move), “撤销整理” (undo the tidying) | Puts everything back |
+| “撤销删除” (undo the delete), “撤销移动” (undo the move), “撤销整理” (undo the tidying) | Puts everything from the latest one of that kind back |
 | “看看桌面上有什么” (what is on the desktop), “这个文件夹里有几个文件” (how many files are in this folder), “找出最大的文件” (find the largest files), “有没有重复的文件” (any duplicates) | Only looks |
 
 Verified: making a folder, looking at the desktop, tidying and undoing it were done on a Cloud machine (Windows and Linux). Deleting one file and bringing it back was done on a real Mac. The rest was really carried out in a temporary folder, which counts as Offline.

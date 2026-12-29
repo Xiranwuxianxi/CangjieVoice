@@ -149,18 +149,18 @@ class Lasting(unittest.TestCase):
         self.assertEqual([x for _, x in me.did()], ["第一个", "第二个"])
 
     def test_something_new_while_thinking_is_asked_again(self):
-        """想到一半弹出一条申请：不等它拿旧画面回话，马上拿新的重问。画面一直在动的（放视频）不重问。"""
+        """想到一半弹出一条申请：老不开口才断开，拿新的重问。刚问出去的不断：真记录里挂断后的下一问反而慢一倍。画面一直在动的（放视频）不重问。"""
         import threading
         me = Moving()
         self.addCleanup(me.stop)
         run, px = me._desktop_runner, me.screen._pixels.copy()
         new = px.copy()
         new[100:160, 900:1260] = 20
-        for grab, want in ((lambda: new, True), (lambda: px, False)):
+        for grab, want, patient in ((lambda: new, True, 0.5), (lambda: new, False, 3.0), (lambda: px, False, 0.5)):
             word, stale, cut = threading.Event(), threading.Event(), []
             run.hang_up = lambda: (cut.append(1), word.set())
             threading.Timer(1.2, word.set).start()
-            with mock.patch.object(me.screen, "grab", grab, create=True):
+            with mock.patch.object(me.screen, "grab", grab, create=True), mock.patch.object(longjob, "PATIENT_S", patient):
                 run._fresher(px, word, stale)
             self.assertEqual((stale.is_set(), len(cut)), (want, int(want)))
 
@@ -238,7 +238,7 @@ class Lasting(unittest.TestCase):
         run = me._desktop_runner
         run.lasting, run._rep = True, SimpleNamespace(extra={})
         run.watch = SimpleNamespace(flashed=lambda at: [], clip=lambda at: ["闪过"], film=lambda at, n, until: n, pace=lambda *a: None)
-        run._ctx = ctx = SimpleNamespace(pace="off", idle=0)
+        run._ctx = ctx = SimpleNamespace(pace="off", idle=0, sentry=None)
         self.assertEqual((run._seen_between(1.0, []), ctx.pace), (["闪过"], "off"))      # 自己刚点出来的，不算漏
         ctx.idle = 2
         self.assertEqual((run._seen_between(1.0, []), ctx.pace), (4, "slow"))
