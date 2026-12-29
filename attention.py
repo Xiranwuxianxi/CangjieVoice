@@ -638,6 +638,10 @@ class Gate:
             return True
         return bool(_PICKS.match(s) and re.search(r"哪|还是|谁", last)) or _on_topic(s, self.ask if "还是" in self.ask or "「" in self.ask else last)
 
+    def in_use(self) -> bool:
+        """这两分钟里，他明明白白叫它办过事：接着一句“关掉它”就是在说眼前的。"""
+        return self.clock() - self.sure_at < USED_S
+
     def _to_others(self, s: str) -> bool:
         """刚问完“要关掉微信吗？”，旁边又聊起来了：光一声“对”“好的”多半是在答别人。得说出是关还是删才算。"""
         if not _SURE_ASK.match(re.split(r"[。！!？?]", self.ask.rstrip("？?。. "))[-1]) or not any(at > self.replied_at for at, _ in self.beside):
@@ -776,7 +780,7 @@ class Gate:
         if n >= PASS:
             if telling(raw, s):
                 return Verdict(False, "told", raw)
-            if v.ok or n >= COLD or self.clock() - self.sure_at < USED_S or _THING.search(s) and not re.match(r"^.{1,6}是.{1,6}的$", s) or _ERRAND.search(s) or not _HAN.search(s):
+            if v.ok or n >= COLD or self.in_use() or _THING.search(s) and not re.match(r"^.{1,6}是.{1,6}的$", s) or _ERRAND.search(s) or not _HAN.search(s):
                 return Verdict(True, v.why if v.ok else "likely", raw, sure=v.ok and n >= SURE)
         if n >= AGAIN and self.near[1] and self.clock() - self.near[0] < 15.0 and _alike(self.near[1], s):
             return Verdict(True, "again", raw)

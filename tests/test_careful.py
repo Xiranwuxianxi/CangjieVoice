@@ -231,6 +231,11 @@ class Heard(test_callname.Service):
         for said in ("把微信关了", "关掉这个窗口", "把桌面上的草稿删掉"):
             self.assertEqual(self.odd(said), "", said)
 
+    def test_no_name_for_it_is_fine_while_he_is_using_it(self):
+        self.assertEqual(self.odd("关掉它"), "cut")
+        self.s.gate.sure_at = self.now[0]
+        self.assertEqual(self.odd("关掉它"), "")
+
     def test_right_after_people_talking_it_asks(self):
         self.assertIn("chat", self.odd("把微信关了", CHAT))
         self.assertEqual(self.odd("仓颉，把微信关了", CHAT), "")

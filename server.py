@@ -528,7 +528,7 @@ class VoiceService:
         self.used_at = time.monotonic()      # 上次有人用它：说话、打字、办事、回话
         self.muted = self.quiet_turn = False
         self.doubts: dict[str, str] = {}      # 刚收下、会让他丢东西的那几句有哪儿不对劲：交给大脑时一起带过去，它先问一句再做
-        self._clear, self._rename, self.judged = ("", True), (-1e9, ""), ("", False)
+        self._clear, self._rename, self.judged = ("", True), (-1e9, ""), ("", False, False)
         self._levels = careful.levels if realtime else dict      # 电脑此刻谁在出声：只在有人叫它关、删、发的时候看一眼
         self.mic_lock = threading.Lock()
         self.gate = attention.Gate(in_chat=attention.chat_in_front, own=parse_voice_volume_cmd, seen=lambda: self.seen,
@@ -1385,12 +1385,12 @@ class VoiceService:
             return self.aec.others > 0
         return careful.playing(self._levels)
 
-    def odd(self, text: str, why: str, crowd: bool, seg=None, ready: str | None = None) -> str:
+    def odd(self, text: str, why: str, crowd: bool, used: bool = False, seg=None, ready: str | None = None) -> str:
         """这句有哪儿不对劲：不像在用的人说的、电脑正放着声音、关键的字没听准、刚有人在旁边聊天、是从长句里抠出来的。没有就是空串。"""
         called = why == "called"
         voice = self.voices.last.get("kind", "") if self.voices.on else ""
         clear = True if seg is None else self._clear[1] if ready is not None and self._clear[0] == ready else self.heard_well(seg)
-        return careful.doubts(text, called=called, near=why in ("answer", "follow", "again", "rest", "name"), crowd=crowd, voice="stranger" if voice == "other" else voice,
+        return careful.doubts(text, called=called, near=why in ("answer", "follow", "again", "rest", "name") or used, crowd=crowd, voice="stranger" if voice == "other" else voice,
                               sound=not called and voice != "known" and self.computer_sounds(), heard=clear)
 
     def known_names(self, text: str) -> str:
@@ -1737,7 +1737,7 @@ class VoiceService:
 
     def for_me(self, text: str) -> str:
         """是对电脑说的就返回要办的话（去掉开头叫它的名字），不是就返回空串：不显示、不记录、不交给大脑。"""
-        self.sent_off, self.judged = False, ("", False)      # judged：(门口凭什么放它进来的, 那会儿旁边是不是正聊着)
+        self.sent_off, self.judged = False, ("", False, False)      # judged：(门口凭什么放它进来的, 那会儿旁边是不是正聊着, 是不是正用着)
         if not self.selective():
             self.sent_off = self._sends_off(text) and self.gate.meant()
             return text
@@ -1747,9 +1747,9 @@ class VoiceService:
             self.gate.took(text)
             self.quiet_turn = False
             return text
-        crowd = self.gate.crowd(text)
+        crowd, used = self.gate.crowd(text), self.gate.in_use()      # 收下这句就会记成“刚用过”，得先看
         v = self.gate.judge(text)
-        self.judged = (v.why, crowd)
+        self.judged = (v.why, crowd, used)
         if not v.ok and spell_word.about_words(text, self.settings.get("hotwords")):      # “记住，图鸭是图画的图、鸭子的鸭”“忘掉图鸭”
             v = attention.Verdict(True, "words", text)
         if not v.ok:
