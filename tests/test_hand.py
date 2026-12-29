@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -14,7 +15,7 @@ import hand_world as hw  # noqa: E402
 from desktop import hand  # noqa: E402
 from desktop.cursor import CursorConfig, VirtualCursor, _OverlayBase  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
-from desktop.runner import DesktopRunner  # noqa: E402
+from desktop.runner import DesktopRunner, _Ctx  # noqa: E402
 
 STAY, FIND, LEAVE = ("没变",), ("滚动", "滚整行", "横幅", "窗口挪了", "换了次序"), ("删了这行", "弹窗", "变暗弹窗", "换了页", "分不清")
 
@@ -195,6 +196,90 @@ class ClickTests(unittest.TestCase):
             r.run("点一下那个按钮")
             with self.subTest(kind=kind):
                 self.assertEqual([x.hit for x in w.log], [goal.name] if hit else [])
+
+
+class ArriveTests(unittest.TestCase):
+    """边看边走：手到的时候也看完了，不用站在那儿再等一眼；核对一样不少。"""
+
+    def click(self, seed, kind, after=0.05, strip=0.05, full=0.075, held=0.0):
+        if kind == "没变":
+            w, change = hw.World(seed), None
+            goal = hw.listing(w)[4 + seed % 3]
+        else:
+            w, goal, change = hw.scene(seed, kind)
+        w.grab_s = full
+
+        def cut(top, bottom):      # 截一条也要等的电脑
+            end = time.perf_counter() + strip
+            with w.lock:
+                w._due(w.now())
+                px = w.paint(w.now())[top:bottom]
+            time.sleep(max(0.0, end - time.perf_counter()))
+            return px
+        w.strip = cut
+        asked, came, hit = [], [], []
+
+        def answer(req):
+            asked.append(1)
+            at = w.middle(goal)
+            if w.log or at is None or w.under(*at) is not goal:
+                return 'done "好了。"\n'
+            if change:
+                w.later(after, change)
+            return f"click {hw.norm(at)}\n"
+        r = runner(w, answer)
+        r.cursor = VirtualCursor(CursorConfig(), overlay=_OverlayBase())
+        w.pointer = (300, 900)
+        move, press, target = r.cursor.move_to, w._press, _Ctx._target
+        r.cursor.move_to = lambda *a, **k: (move(*a, **k), came.append(time.perf_counter()))[0]
+        w._press = lambda *a, **k: (hit.append(time.perf_counter()), press(*a, **k))[1]
+        with mock.patch.object(_Ctx, "_target", lambda ctx, cmd: (time.sleep(held), target(ctx, cmd))[1]):
+            r.run("点一下那个按钮")
+        return w, goal, hit[0] - came[0] if hit else None
+
+    def test_already_looked_when_the_hand_gets_there(self):
+        waits = sorted(self.click(s, "没变")[2] for s in range(7))
+        self.assertLess(waits[2], 0.03)      # 截一条要 50 毫秒：到了才去截的话少不了这么久
+
+    def test_changes_at_any_moment_are_still_noticed(self):
+        for kind, hit in [(k, True) for k in ("滚动", "横幅")] + [(k, False) for k in LEAVE[:-1]]:
+            for after in (0.05, 0.17, 0.22):
+                w, goal, _ = self.click(4, kind, after)
+                with self.subTest(kind=kind, after=after):
+                    self.assertIn([x.hit for x in w.log], ([goal.name],) if hit else ([], [goal.name]) if after > 0.2 else ([],))      # 按下去以后才变的不算
+
+    def test_looks_again_after_a_long_check(self):
+        """中间核对别的花了好一会儿：之前看的不算数。"""
+        for kind, hit in (("滚动", True), ("弹窗", False)):
+            w, goal, _ = self.click(4, kind, 0.4, held=0.6)
+            with self.subTest(kind=kind):
+                self.assertEqual([x.hit for x in w.log], [goal.name] if hit else [])
+
+    def test_the_same_picture_is_not_recognised_twice(self):
+        w = hw.World(3)
+        goal = hw.listing(w)[5]
+        x, y = (int(v) for v in w.middle(goal))
+        mark, seen = hand.Mark(w.paint(0), x, y), []
+        look = mark.look
+        mark.look = lambda *a, **k: (seen.append(1), look(*a, **k))[1]
+        px = [w.paint(0)]
+
+        class Eye:
+            clock = staticmethod(time.monotonic)
+
+            def raw(self, rows=None):
+                return time.monotonic(), px[0].copy(), False
+        with hand.Lookout(Eye(), mark) as out:
+            self.assertTrue(out.after(time.monotonic()))
+            self.assertTrue(out.after(time.monotonic()))
+            n = len(seen)
+            self.assertTrue(out.after(time.monotonic()))
+            self.assertEqual((n, len(seen)), (1, 1))
+            px[0] = np.full_like(px[0], 128)      # 整屏变了：马上认
+            self.assertTrue(out.after(time.monotonic()))
+            self.assertTrue(out.after(time.monotonic()))
+            self.assertGreater(len(seen), 1)
+            self.assertTrue(out.missing)
 
 
 class DragTests(unittest.TestCase):

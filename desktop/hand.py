@@ -369,8 +369,12 @@ class Mark:
 class Lookout:
     """手在路上时一直看着要去的那个地方。只在动的那一小会儿看，动完就停；看得久了自己放慢，不超过一个核的三成。"""
 
-    def __init__(self, eye, mark: Mark, skip: Callable[[], Sequence[Box]] = tuple):
-        self.eye, self.mark, self.skip = eye, mark, skip
+    due: Optional[float] = None      # 手什么时候到（eye 的钟）：最后一眼掐着这时候看完，到了不用再等
+
+    def __init__(self, eye, mark: Mark, skip: Callable[[], Sequence[Box]] = tuple, turns: bool = False):
+        self.eye, self.mark, self.skip, self.turns = eye, mark, skip, turns
+        self.began, self.took = eye.clock(), getattr(eye, "took", 0.03)      # 看一眼要多久
+        self.sure = 0      # 真认准了几眼
         self.at, self.frame = float("-inf"), None      # 看完的最近一张是什么时候截的
         self.spot = Seen(mark.x + mark.dx, mark.y + mark.dy, "moved" if mark.dx or mark.dy else "same")      # 最近一次认准的
         self.moved_at = float("-inf")      # 上次挪窝是哪一眼
@@ -391,14 +395,18 @@ class Lookout:
     def _loop(self) -> None:
         began, bad = time.perf_counter(), 0
         while not self._off.is_set():
-            used = time.thread_time()
+            if (idle := self._spare()) > 0:
+                self._off.wait(idle)
+                continue
+            used, t0 = time.thread_time(), self.eye.clock()
             try:
-                last = self.mark.dx, self.mark.dy
-                at, px, part = self.eye.raw(self.mark.rows)
-                got = self.mark.look(px, self.skip())
-                if part and got.how != "busy" and (not got.ok or self.mark.unsure or (self.mark.dx, self.mark.dy) != last):      # 只截了它那一条，看着不对劲：整屏再看
+                last, rows, skip = (self.mark.dx, self.mark.dy), self.mark.rows, self.skip()
+                at, px, part = self.eye.raw(rows)
+                still = self._calm == (rows, skip) and np.array_equal(px[rows[0]:rows[1]], self.frame[rows[0]:rows[1]])      # 跟刚认准的那张一个点都不差：不用再认一遍
+                got = self.spot if still else self.mark.look(px, skip, turns=self.turns)
+                if part and not still and got.how != "busy" and (not got.ok or self.mark.unsure or (self.mark.dx, self.mark.dy) != last):      # 只截了它那一条，看着不对劲：整屏再看
                     at, px, _ = self.eye.raw()
-                    got = self.mark.look(px, self.skip())
+                    got = self.mark.look(px, self.skip(), turns=self.turns)
                 blown = not got.ok and got.how != "busy" and self.mark.blown(px[..., 1], self.skip())
             except Exception:  # noqa: BLE001 —— 一张没截到再截；老截不到就算了，照原来的路走
                 bad += 1
@@ -409,11 +417,13 @@ class Lookout:
                     return
                 continue
             bad = 0
-            used = time.thread_time() - used
+            used, self.took = time.thread_time() - used, self.eye.clock() - t0
             self.cpu += used
             with self._new:
                 self.at, self.frame, self.looks = at, px, self.looks + 1
+                self._calm = (self.mark.rows, skip) if got.ok and not self.mark.unsure and self.mark.rows == rows else None
                 if got.ok:
+                    self.sure += 1
                     if got[:2] != self.spot[:2]:
                         self.moved_at = at
                     self.spot, self.missing, self.blown = got, 0, False
@@ -421,6 +431,15 @@ class Lookout:
                     self.missing, self.blown, self.why = self.missing + 1, blown, got.how
                 self._new.notify_all()
             self._off.wait(0.003 if time.perf_counter() - began < 0.4 else max(0.003, used * 2.4))
+
+    _calm = None      # 上一眼认准了、没有一点拿不准：(看的是哪几行, 被自己挡着哪儿)
+
+    def _spare(self) -> float:
+        """手还在路上，这会儿看早了：看完手还没到，到了又嫌旧，得再等一眼。返回先歇多久。"""
+        if self.due is None:
+            return 0.0
+        now, last = self.eye.clock(), self.due - min(self.took, FRESH_S - 0.01)
+        return last - now if now < last < now + self.took else 0.0
 
     def after(self, at: float, most_s: float = 1.0) -> bool:
         """等到看完一张 at 以后截的。"""

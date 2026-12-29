@@ -4807,7 +4807,14 @@ class _Ctx:
         self._add(ActionResult(cmd, "skipped", "用户刚动过键鼠，重新看一眼再做", "L0"))
         return False
 
-    def _moved_on(self, cmd: ActionCommand) -> bool:
+    out: Optional[hand.Lookout] = None      # 正盯着要点的地方的那双眼
+
+    def _look_away(self) -> None:
+        if self.out is not None:
+            self.out.__exit__()
+            self.out = None
+
+    def _moved_on(self, cmd: ActionCommand, again: bool = False) -> bool:
         """想的这一两秒里，要点的地方已经不是模型看到的样子。滚了一截、被横幅挤下去、窗口挪了：本机当场把同一个东西找回来接着点；
         找不到、有两个一样的、换了页：不点，重新看。一轮里后面几下也一样：前一下点完页面换了，照旧画面定的位置就作废。"""
         eye, self.mark, self.drop, self.here = self.r.watch, None, None, None
@@ -4821,6 +4828,10 @@ class _Ctx:
         if any(c.has_point and abs(c.x - cmd.x) < 60 and abs(c.y - cmd.y) < 40 for c in did):      # 刚在这儿动过手，变了样是自己弄的
             return False
         mark, turns = hand.Mark(self.frame.pixels, int(cmd.x), int(cmd.y)), bool(_TURNS.search(cmd.label or ""))
+        if not did and not again and self.r.gaze is None and cmd.verb in ("click", "double") and self._glides(cmd):      # 多半没动：一边看一边往下走，手到的时候也看完了。有一点不对，_glide 会回来从头核对
+            self.mark = mark
+            self.out = hand.Lookout(eye, mark, self.r.cursor.in_the_way, turns).__enter__()
+            return False
         since = self.did_at if did else float("-inf")
         got = eye.near(mark.rows, since)
         if got is None or got[1].shape != self.frame.pixels.shape:
@@ -4874,7 +4885,13 @@ class _Ctx:
             return True
         if (int(cmd.x), int(cmd.y)) != (mark.x, mark.y):      # 后面的核对改点了别处：照改过的来
             self.mark = self.drop = None
+            self._look_away()
             return True
+        if self.out is not None:
+            if eye.clock() - self.out.began < 0.5:
+                return True
+            self._look_away()      # 中间核对别的花了好一会儿（倒数、等他点头）：从头看
+            return not self._moved_on(cmd, again=True) and self._last_look(cmd)
         if eye.clock() - self.marked[0] > LAST_LOOK_S and (got := eye.near(mark.rows)) is not None:
             was, spot, now = (mark.dx, mark.dy), mark.look(got[1]), got[:2]
             if got[2] and (not spot.ok or mark.unsure or (mark.dx, mark.dy) != was or self.drop is not None):
@@ -5016,7 +5033,28 @@ class _Ctx:
 
     def _glide(self, cmd: ActionCommand, start) -> bool:
         """手往那边走，路上一直看着它：挪了就改道，没了、被盖住就停手。返回能不能点。"""
-        cur, mark = self.r.cursor, self.mark
+        cur, mark, out = self.r.cursor, self.mark, self.out
+        if out is not None:
+            out.due = self.r.watch.clock() + cur.takes(cmd.x, cmd.y, start) / 1000
+            cur.move_to(cmd.x, cmd.y, start=start, aim=lambda: None if out.missing else out.spot[:2])
+            spot = None if out.missing else out.settle()
+            while spot is not None and spot[:2] != cur.position and not out.missing:
+                cur.move_to(spot.x, spot.y, start=cur.position, duration_ms=40)
+                spot = out.settle()
+            good = spot is not None and out.sure and not (out.missing or out.dead)
+            self.rep.extra["glide_looks"] = self.rep.extra.get("glide_looks", 0) + out.looks
+            self._look_away()
+            self._halt_here(cmd)
+            if good and (spot.how == "same" or not self._other_page()):
+                self.mark = mark = copy.copy(mark)      # 那双眼可能还在看最后一张，别让它再改
+                mark.dx, mark.dy = spot.x - mark.x, spot.y - mark.y
+                self._now_at(cmd, spot[:2], out.frame)
+                return True
+            if self._moved_on(cmd, again=True) or not self._last_look(cmd):      # 没了、拿不准：该核对的一样样从头来
+                return False
+            if self.mark is None:
+                return True
+            start, mark = cur.position, self.mark
         with hand.Lookout(self.r.watch, mark, cur.in_the_way) as out:
             cur.move_to(cmd.x, cmd.y, start=start, aim=out.target)
             spot = out.settle()
@@ -5024,16 +5062,20 @@ class _Ctx:
                 cur.move_to(spot.x, spot.y, start=cur.position, duration_ms=40)
                 spot = out.settle()
         self.rep.extra["glide_looks"] = self.rep.extra.get("glide_looks", 0) + out.looks
-        if self._shouted():      # 手在路上他喊停了：不点
-            self.rep.stopped = True
-            self._add(ActionResult(cmd, "skipped", "急停已触发"))
-            raise _Stop()
+        self._halt_here(cmd)
         if spot is None:
             self._not_there(cmd, out.why)
             return False
         if out.frame is not None:
             self._now_at(cmd, spot[:2], out.frame)
         return True
+
+    def _halt_here(self, cmd: ActionCommand) -> None:
+        """手在路上他喊停了：不点。"""
+        if self._shouted():
+            self.rep.stopped = True
+            self._add(ActionResult(cmd, "skipped", "急停已触发"))
+            raise _Stop()
 
     def _just_scrolled(self) -> bool:
         did = [r.command.verb for r in self.rep.results[self.round_start:] if r.status == "executed" and r.command.is_write]
@@ -6342,6 +6384,11 @@ class _Ctx:
             self.r.step(steps.words(res.command))
         self.r.log(f"[{res.status}] {res.command.to_dsl()} {res.level} {res.detail}")
 
+    def _glides(self, cmd: ActionCommand) -> bool:
+        """点之前光标会不会滑过去（路上顺便看着）。"""
+        cur = self.r.cursor
+        return cur is not None and cur.enabled and self.mode.executes and not (self.r.apart and self.r.backend.covered(int(cmd.x), int(cmd.y)))
+
     def _cursor_before(self, cmd: ActionCommand) -> bool:
         """光标滑过去。返回能不能接着做：路上发现要点的东西没了，就别点。"""
         cur = self.r.cursor
@@ -6402,6 +6449,12 @@ class _Ctx:
             cur.move_to(cmd.x2, cmd.y2, start=(cmd.x, cmd.y))
 
     def handle(self, cmd: ActionCommand) -> None:
+        try:
+            self._handle(cmd)
+        finally:
+            self._look_away()
+
+    def _handle(self, cmd: ActionCommand) -> None:
         if self.finished:
             return
         if self.saw is not None:      # 上一条是翻完页重新找的位置；这一条又是照模型看的那张写的
