@@ -530,6 +530,12 @@ AWAY_S = 25.0       # 它刚办完事、刚说过话这么久以内，“你别�
 DESK_S = 20.0       # 刚切过桌面这么久以内，“左边那个”“再往左”说的是桌面（跟办事那边记的一样长）
 
 
+def unsend(text: str, more: bool = False) -> bool:
+    """正倒数着要发出去，这句是不是叫停：“先别发”“等一下”“我再看看”。more：叫停的同时还说了要怎么改。"""
+    from desktop import draft
+    return draft.more(text) if more else draft.stops(text)
+
+
 class Gate:
     """一句话进来，判断要不要理。clock 可注入，方便离线测试。"""
 
@@ -556,6 +562,7 @@ class Gate:
         self.half = ""                # 上一句放行的话只说了一半
         self.tail = (-1e9, "")        # 上一句没放行、但明显没说完的（“帮我把”停一下“音量调小”）
         self.near = (-1e9, "")        # 上一句没放行的，看他是不是又说了一遍
+        self.drafted = False          # 它刚说“写好了，没发”：接着的“发出去吧”“后面再补一句……”说的就是那条
         self.dropped = 0
         self.beside = []              # 最近听到的、不像在跟它说的话：(时刻, 那句)。只在内存里，用来看是不是有人在旁边聊天
         self.mine = False
@@ -618,6 +625,7 @@ class Gate:
             self.beside = [x for x in self.beside if x[0] < self.acted_at - 0.5]
         asks = re.search(r"[？?]$", s) is not None
         self.sure = self.sure or not (chat or asks or only_confused(s))      # 真办成了事，说明就是对它说的；陪着聊一句、反问一句不算
+        self.drafted = not chat and ("没发" in s and "清掉" not in s and "没有那段字" not in s or s.startswith("写好了，在"))
         # 没把握的一句引出来的反问：没听清的不算数，别的也只收真像在答那句的。不然旁边随便一句话都成了“回答”，越接越远
         self.chat, self.ask = chat, s
         self.asked = (self.sure or not chat and not only_confused(s)) and bool(re.search(r"[？?]$|(?:吗|呢|哪个|哪一个|谁)[。.]?$" if chat else r"[？?][^？?]{0,16}$|(?:吗|呢|哪个|哪一个|谁)[。.]?$", s)) \
@@ -750,6 +758,10 @@ class Gate:
             return Verdict(True, "wrong", raw)
         if (v := self.plain(s, raw)).why == "quiet":
             return v
+        if self.drafted and now - self.replied_at < NAME_S and not noise and not _VIEWERS.search(s):
+            from desktop import draft
+            if (go := draft.follow(raw, "那段字")) is not None and (go.do in ("go", "set", "clear") and not go.weak or draft.held(raw)):
+                return Verdict(True, "draft", raw)
         import habits
         if habits.wants_wipe(s) or habits.wants_drop(s):      # “忘掉我的习惯”：只会是对它说的。没叫它就先问一声再清
             return Verdict(True, "usual", raw, sure=False)

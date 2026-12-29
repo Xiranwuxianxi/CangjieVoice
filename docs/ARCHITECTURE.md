@@ -450,6 +450,8 @@ flowchart LR
 - If a name sounds the same but is written differently, or several names are similar, it reads the names out and lets you choose.
 - If the input box holds a draft you have not sent, it leaves it alone and tells you.
 - If you say “没发出去” ("it wasn't sent"), or repeat the same sentence within a minute and a half, it first checks whether the message is in the chat history. It resends only if it is not there, so nothing is sent twice.
+- Instructions such as “先别发” ("don't send yet"), “写好就行” ("just write it") and “我自己发” ("I'll send it") are separated from the message (`desktop/draft.py`). They are not typed, and send is not pressed. If the model takes over, it is not allowed to press send either. The unsent text is remembered in memory. For ten minutes, “发吧” ("send it"), “把……改成……” ("change … to …"), “删掉最后一句” ("delete the last sentence") and “算了” ("never mind") refer to it. After that, “发吧” asks first.
+- On a Mac it only writes the text; you press send yourself.
 - When small text cannot be read, that area is smoothly enlarged two times and read again (`_smooth2` in `desktop/ocr.py`). Two-character names used to be missed often.
 
 Eighteen situations were run on simulated QQ and WeChat windows with real text recognition. All were handled correctly, at 2–4 s per message. It has not been systematically tested on real accounts.
@@ -647,7 +649,8 @@ Every command goes through `desktop/safety.py` before it is executed:
 1. Local rules pick them out in under 1 ms. Other actions are not affected and do not wait.
 2. The floating window starts a countdown (3 s by default; the settings page offers 5 s or none). Meanwhile, what you said and what is about to happen are sent to the model for a check, which takes about 0.7–1.3 s. If they don't match, the action is not done and it tells you why.
 3. During the countdown, saying “停” ("stop"), “别” or “不要” ("don't"), clicking the red stop button or pressing Esc twice cancels it. During these seconds a spoken stop is never filtered out or treated as an echo.
-4. Paying, deleting and running commands: if the check gives no answer, the action is not done. Sending and posting: if there is no answer, it goes ahead when the countdown ends.
+4. Paying, deleting and running commands: if the check gives no answer, the action is not done. Posting: if there is no answer, it goes ahead when the countdown ends. Sending: if there is no answer, text recognition on this computer checks the recipient and the text just typed, and it presses send only if both match.
+5. Messages sent by the fixed steps are not checked by the model, so chat content stays on this computer. When the countdown ends, the name and the text in the box are checked again locally. If you are speaking at that moment, it waits until the sentence is recognized.
 
 Both layers rely on button text and shortcuts. A button that is only an icon is not recognized, so this reduces mistakes but is not foolproof.
 
@@ -803,6 +806,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `desktop/spot.py` | Reading what is written on the button about to be pressed: blocking accidental purchases, clicking directly when a button name is read out, checking for proof of add to cart |
 | `desktop/steps.py` | Writing a completed step as a few words for the floating window |
 | `desktop/chat.py` | Sending QQ and WeChat messages: finding the person, checking the name, typing, checking whether it was sent |
+| `desktop/draft.py` | Separates the message from instructions like "don't send yet"; understands what you say next about an unsent draft |
 | `desktop/codebox.py` | Writing into a code box: replace the whole content, read it back; tells a whole page or a test-case box apart |
 | `desktop/dropdown.py` | Selecting an option in a dropdown: open, find, click, check |
 | `desktop/office.py` | Getting things done directly in Word, Excel and PPT: understanding, giving the instruction, reading back to check |

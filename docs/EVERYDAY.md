@@ -360,6 +360,8 @@ These actions can be undone: say “撤销” (undo) to go back. The exceptions 
 | “给小雨发消息，今晚吃啥” (message Xiaoyu: what's for dinner tonight), “微信跟妈妈说我到了” (tell Mom on WeChat that I've arrived) | Finds the person, checks the name, types, sends, and checks that it was sent |
 | “给第一个好友发你好” (send "hello" to the first friend) | Counts from the top of the chat list |
 | “你没发出去” (you didn't send it) | Checks the chat history first and resends only if the message is not there, so it is never sent twice |
+| “给小雨发微信说我到楼下了，先别发我看一眼” (tell Xiaoyu I'm downstairs, don't send yet, let me look) | Only writes the text and leaves it there, without the second half |
+| Then “发吧” (send it), “把楼下改成楼上” (change "downstairs" to "upstairs"), “后面再补一句……” (add another sentence), “删掉最后一句” (delete the last sentence), “算了” (never mind) | Works on the text in the box. Before sending, checks that it is still the same person and text. “算了” leaves what you wrote yourself |
 
 If you don't say which app to use, it uses the one open in front of you. If several names are similar, it reads them out and lets you choose. Once you say it, it sends right away and does not ask “确定吗” (are you sure).
 
