@@ -225,15 +225,21 @@ class ArriveTests(unittest.TestCase):
             if w.log or at is None or w.under(*at) is not goal:
                 return 'done "好了。"\n'
             if change:
-                w.later(after, change)
+                w.later(after, lambda: (setattr(self, "changed", time.monotonic()), change()))
             return f"click {hw.norm(at)}\n"
+        self.changed = self.looked = float("inf")
+        settle = hand.Lookout.settle
+
+        def seen(out, *a):
+            got, self.looked = settle(out, *a), out.at
+            return got
         r = runner(w, answer)
         r.cursor = VirtualCursor(CursorConfig(), overlay=_OverlayBase())
         w.pointer = (300, 900)
         move, press, target = r.cursor.move_to, w._press, _Ctx._target
         r.cursor.move_to = lambda *a, **k: (move(*a, **k), came.append(time.perf_counter()))[0]
         w._press = lambda *a, **k: (hit.append(time.perf_counter()), press(*a, **k))[1]
-        with mock.patch.object(_Ctx, "_target", lambda ctx, cmd: (time.sleep(held), target(ctx, cmd))[1]):
+        with mock.patch.object(_Ctx, "_target", lambda ctx, cmd: (time.sleep(held), target(ctx, cmd))[1]), mock.patch.object(hand.Lookout, "settle", seen):
             r.run("点一下那个按钮")
         return w, goal, hit[0] - came[0] if hit else None
 
@@ -250,7 +256,8 @@ class ArriveTests(unittest.TestCase):
             for after in (0.05, 0.17, 0.22):
                 w, goal, _ = self.click(4, kind, after)
                 with self.subTest(kind=kind, after=after):
-                    self.assertIn([x.hit for x in w.log], ([goal.name],) if hit else ([], [goal.name]) if after > 0.2 else ([],))      # 按下去以后才变的不算
+                    if self.looked >= self.changed or not w.log:      # 最后一眼截下来以后才变的，谁也看不见：不算
+                        self.assertEqual([x.hit for x in w.log], [goal.name] if hit else [])
 
     def test_looks_again_after_a_long_check(self):
         """中间核对别的花了好一会儿：之前看的不算数。"""
@@ -258,6 +265,29 @@ class ArriveTests(unittest.TestCase):
             w, goal, _ = self.click(4, kind, 0.4, held=0.6)
             with self.subTest(kind=kind):
                 self.assertEqual([x.hit for x in w.log], [goal.name] if hit else [])
+
+    def test_last_look_said_gone_and_the_next_is_slow(self):
+        """最后一眼说它没了，下一眼要看好久：等它看完，绝不照之前认准的位置点下去。"""
+        w = hw.World(3)
+        x, y = (int(v) for v in w.middle(hw.listing(w)[5]))
+        mark, seen = hand.Mark(w.paint(0), x, y), []
+
+        def look(px, *a, **k):
+            seen.append(1)
+            if len(seen) > 2:
+                time.sleep(1.3)
+            return hand.Seen(x, y, "same" if len(seen) == 1 else "gone")
+        mark.look = look
+
+        class Eye:
+            clock = staticmethod(time.monotonic)
+
+            def raw(self, rows=None):
+                return time.monotonic(), np.full((hw.H, hw.W, 3), len(seen), np.uint8), False
+        with hand.Lookout(Eye(), mark) as out:
+            while len(seen) < 3:
+                time.sleep(0.005)
+            self.assertIsNone(out.settle())
 
     def test_the_same_picture_is_not_recognised_twice(self):
         w = hw.World(3)

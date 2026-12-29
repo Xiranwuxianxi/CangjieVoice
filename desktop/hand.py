@@ -423,7 +423,7 @@ class Lookout:
             used, self.took = time.thread_time() - used, self.eye.clock() - t0
             self.cpu += used
             with self._new:
-                self.at, self.frame, self.looks, self.since = at, px, self.looks + 1, None
+                self.at, self.frame, self.looks, self.since, self.still = at, px, self.looks + 1, None, still
                 self._calm = (self.mark.rows, skip) if got.ok and not self.mark.unsure and self.mark.rows == rows else None
                 if got.ok:
                     self.sure += 1
@@ -435,6 +435,7 @@ class Lookout:
                 self._new.notify_all()
             self._off.wait(0.003 if time.perf_counter() - began < 0.4 else max(0.003, used * 2.4))
 
+    still = False      # 最近这一眼跟上一眼一个点都不差
     since: Optional[float] = None      # 正看着的这一眼是什么时候开始的；歇着是 None
     _calm = None      # 上一眼认准了、没有一点拿不准：(看的是哪几行, 被自己挡着哪儿)
 
@@ -460,20 +461,25 @@ class Lookout:
         return None if self.missing >= 2 else self.spot[:2]
 
     def settle(self, most_s: float = SETTLE_S) -> Optional[Seen]:
-        """手到了，要点了：得是刚看过的、站住了的（又看了一眼还在那儿）。没了、一直停不下来是 None。"""
+        """手到了，要点了：得是刚看过的、站住了的（又看了一眼还在那儿）。没了、一直停不下来、慢得看不完是 None。"""
         old = FRESH_S if self.due is None else min(FRESH_S, self.took + 0.015)      # 掐着到的时候看的：截得快就要更新的一眼，几乎不多等
-        end, need = self.eye.clock() + most_s, self.eye.clock() - old
+        began, more = self.eye.clock(), 0
+        need = began - old
         while True:
-            if not self.after(need):      # 截不到了：照最后认准的位置
-                return self.spot
+            seen = self.after(need, 0.1)
+            if self.dead:      # 截不到了：照最后认准的位置；最后一眼说它没了的，不点
+                return None if self.missing else self.spot
             if self.missing >= 2:
                 return None
-            if not self.missing and self.at > self.moved_at:
-                return self.spot
-            if self.eye.clock() > end:
-                self.why = self.why if self.missing else "moving"
+            if seen and not self.missing and self.at > self.moved_at:
+                if self.eye.clock() - self.at < FRESH_S + 0.03 or self.still or more >= 3:
+                    return self.spot
+                more += 1      # 认得太慢，认完这张已经旧了：再截一张，一个点没变就算数，不用再认
+            if self.eye.clock() - began > min(MOST_WAIT_S, max(most_s, 12 * self.pace)):
+                self.why = self.why if self.missing else "moving" if seen else "slow"
                 return None
-            need = self.at + 1e-6
+            if seen:
+                need = self.at + 1e-6
 
 
 class Steer:
