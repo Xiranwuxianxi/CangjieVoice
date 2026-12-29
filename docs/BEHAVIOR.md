@@ -42,8 +42,8 @@ Do not type until the target window is in front, do not click old positions on a
 Tests: `test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once`
 
 ### 9. Messages go once, to the right person
-If the recipient does not match, type nothing. What was sent is never sent again.
-Tests: `test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
+If the recipient does not match, type nothing. What was sent is never sent again. If the user never asked to send, reply or ask anyone anything, it checks first before pressing Enter on text in a chat window; “explain it to the audience” or “tell a story” is not a request to send. When the user did ask, there is no extra question.
+Tests: `test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice` `test_real_use.SendOnlyWhenTold.test_not_told_to_send_is_asked` `test_real_use.SendOnlyWhenTold.test_told_to_send_just_sends` `test_real_use.SendOnlyWhenTold.test_explaining_is_not_a_message`
 
 ### 10. Never damage the user's work
 Do not write into existing files, do not select all and overwrite, do not save unasked, leave unsent drafts alone. If the user did not ask to close or delete, a shortcut (Cmd+W, Cmd+Q, Alt+F4, the delete key) counts the same as clicking the cross: not allowed. What it opened itself for this task may be closed.

@@ -6250,6 +6250,35 @@ class _Ctx:
         self._add(ActionResult(cmd, "skipped", "他只说关一个，再关先问", "L0"))
         return True
 
+    def _sends_unasked(self, cmd: ActionCommand, target: Optional[UIElement]) -> bool:
+        """在聊天窗口里打了字、马上要按回车发出去，他却没说要发、要回、要问谁：先问。发出去就收不回来了。"""
+        if cmd.verb == "press":
+            goes = list(cmd.keys)[-1:] == ["enter"] and "shift" not in cmd.keys or list(cmd.keys) == ["alt", "s"]
+        elif cmd.verb in ("click", "double"):
+            goes = any(re.fullmatch(r"发送(?:消息)?|send(?: message)?", str(n or "").strip(), re.I) for n in (cmd.label, target.name if target is not None else ""))
+        else:
+            goes = cmd.verb == "type" and re.search(r"[\r\n]\s*$", cmd.text or "") is not None
+        text = (cmd.text if cmd.verb == "type" else self.typed) or ""
+        if not goes or not text.strip():
+            return False
+        title, proc = self.r._foreground_fast() or (self.frame.window_title or "", self.frame.process_name or "")
+        kind = chat.is_chat(proc, title)
+        if not kind or _PATH.match(text) or re.match(r"https?://|[\w-]+(?:\.[\w-]+)+(?:/\S*)?$", text.strip()):
+            return False
+        did = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write]
+        if cmd.verb != "type":
+            did = did[:max((i for i, c in enumerate(did) if c.verb == "type"), default=0)]
+        if did and (re.search(r"搜|查找|地址栏|网址|search|find", did[-1].label or "", re.I) or did[-1].verb == "press" and list(did[-1].keys)[-1:] in (["f"], ["k"], ["l"], ["t"])):
+            return False      # 字打在搜索框、地址栏里
+        said = self._his_words()
+        if said == "照你问的做" or self.added or _GOES_ON.search(said) and not self.r.told:
+            said = "；".join([self.rep.text, *self.added])      # 刚问过他、接着上一句说的，连前面的话一起看
+        if chat.told_to_send(said, text, kind == "ai"):
+            return False
+        self.rep.done, self.finished = f"要把「{re.sub(chr(10), ' ', text.strip())[:30]}」发出去吗？", True
+        self._add(ActionResult(cmd, "skipped", "他没说要发，先问", "L0"))
+        return True
+
     @staticmethod
     def _listed(sc: Optional[Scene]) -> Optional[tuple]:
         """开着哪些窗口、标签页；列不出来就是 None。"""
@@ -6558,6 +6587,8 @@ class _Ctx:
             self._add(ActionResult(cmd, "skipped", why, "L0"))
             return
         if self.mode.executes and cmd.source == "model" and self._one_was_enough(cmd, self._target(cmd)):
+            return
+        if self.mode.executes and cmd.source == "model" and self._sends_unasked(cmd, self._target(cmd)):
             return
         if self.must_click and self.mode.executes and cmd.source == "model" and cmd.verb in ("open", "go"):
             name, self.must_click, self.round_failed = self.must_click, "", True

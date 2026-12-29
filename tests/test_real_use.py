@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))
+from desktop import chat  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.protocol import Platform  # noqa: E402
@@ -76,6 +77,7 @@ def closes(said, *rounds, **k):
     b = Desk(**k)
     r = DesktopRunner(b, planner=FakePlanner([x + "\n" for x in rounds] + ['done "弄好了"\n'] * 4), mode="drive", input_guard_ms=0, max_rounds=len(rounds) + 1, text_first="off",
                       cursor=False, confirm=lambda *_: True)
+    r.page_wait_s = r.look_wait_s = 0.02
     # 只考模型那条路上的数量核对：本机规则先办掉的，本来就只关一个
     r._window_fast = r._tab_fast = lambda *a: None
     return b, r.run(said)
@@ -177,8 +179,127 @@ class CloseOne(unittest.TestCase):
                     me = Brain(r)
                     self.assertIn("「菜谱」也要关掉吗", me.turn("那个，把现在这页，关掉，我们接着看")["reply"])
                     del r._window_fast, r._tab_fast
-                    me.turn(said)
+                    self.assertEqual(me.turn(said)["reply"], "关掉了。" if left == 2 else "好，留着。")
                     self.assertEqual(len(b.pages), left, (b.gone, b.log))
+
+
+CHATS = {Platform.MACOS: ("WeChat", "QQ", "Lark"), Platform.WINDOWS: ("Weixin.exe", "QQ.exe", "DingTalk.exe"), Platform.LINUX: ("wechat", "qq", "telegram-desktop")}
+
+
+def chats(said, *rounds, plat=Platform.MACOS, proc="WeChat", title="工作群", elements=()):
+    """眼前是聊天窗口，模型照这几轮回答时，真正做出去的是什么。"""
+    b = FakeBackend(1400, 900, platform=plat, process_name=proc, window_title=title, elements=list(elements))
+    log = []
+    b._apply = lambda cmd, mode: (log.append(cmd.to_dsl()), "ok")[1]
+    r = DesktopRunner(b, planner=FakePlanner([x + "\n" for x in rounds] + ['done "弄好了"\n'] * 3), mode="drive", input_guard_ms=0, max_rounds=len(rounds) + 1, text_first="off",
+                      cursor=False, confirm=lambda *_: True)
+    r.page_wait_s = r.look_wait_s = 0.02
+    return log, r.run(said), r
+
+
+class SendOnlyWhenTold(unittest.TestCase):
+    LINE = "这个问题的答案是什么呢"
+    NOT = lines("""
+        把字调大一点我看不清
+        往上翻翻昨天那段
+        第三个问题那儿
+        给观众讲明白我的想法
+        我得给大家讲清楚这件事
+        给孩子讲个故事
+        那个头像点一下
+        这个群好吵啊
+        聊天记录里找一下发票
+        上个月谁给我发过地址来着
+        他刚才发了什么图
+        最上面那条让我瞅瞅
+        再吸进去一点
+        今天开发进度怎么这么慢
+        这人老发表情包
+        昨天说的那个时间在哪儿
+        我跟你讲哦，那家面馆真不错
+        沙发往左边挪一挪
+        把群公告调出来
+        这条先别回我再想想
+        问题出在哪一步
+        发现新版本了没
+    """)
+    YES = lines("""
+        给小王发一句我路上堵车
+        回他就说好的收到
+        告诉小雨钥匙放门口了
+        问问老张明天几点集合
+        在群里说一下今晚的会取消了
+        帮我回个消息语气客气点
+        跟妈说一声我不回去吃了
+        通知一下大家周五带身份证
+        就回两个字可以
+        替我跟老张道个歉
+        跟他讲钱我转过去了
+        回复一下呗说我考虑两天
+        催一下小王方案啥时候给
+        替我在那儿打上我到楼下了然后回车
+        在这个框里写上明天有课然后发送
+        喊小李下楼拿快递
+        让小王明天把电脑带来
+        艾特所有人开会了
+        祝他生日快乐
+        把刚才那句发出去
+        跟客服聊两句问能不能退
+        tell him I am on my way
+        约小雨周六吃火锅
+    """)
+
+    def test_not_told_to_send_is_asked(self):
+        """真实出过的错：想看聊天里的第三个问题、旁边人的一句闲话，它都在输入框里打了字按了回车。"""
+        for plat in KINDS:
+            for i, said in enumerate(self.NOT):
+                for rounds in ((f'click 700 850 "输入框"\ntype "{self.LINE}"\npress enter',), (f'type "{self.LINE}"', "press enter"), (f'type "{self.LINE}"', 'click 900 850 "发送"'), (f'type "{self.LINE}\\n"',)):
+                    with self.subTest(plat=plat.value, said=said, rounds=rounds):
+                        log, rep, _ = chats(said, *rounds, plat=plat, proc=CHATS[plat][i % 3])
+                        self.assertEqual([x for x in log if "enter" in x or "发送" in x or "\\n" in x], [])
+                        self.assertEqual(rep.done, f"要把「{self.LINE}」发出去吗？")
+
+    def test_told_to_send_just_sends(self):
+        for plat in KINDS:
+            for i, said in enumerate(self.YES):
+                with self.subTest(plat=plat.value, said=said):
+                    log, rep, _ = chats(said, 'click 700 850 "输入框"\ntype "好的我知道了"\npress enter', plat=plat, proc=CHATS[plat][i % 3])
+                    self.assertEqual((log[-1], rep.done), ("press enter", "弄好了"))
+
+    def test_looking_for_a_name_is_not_sending(self):
+        """在搜索框里打一个名字按回车，不是发消息；别的软件里按回车也不归这条管。"""
+        for plat in KINDS:
+            for said, answer in (("打开考研群", 'click 100 60 "搜索"\ntype "考研群"\npress enter'), ("帮我找小雨", 'press ctrl+f\ntype "小雨"\npress enter'),
+                                 ("翻翻有没有合同", 'click 100 60 "搜索聊天记录"\ntype "合同"\npress enter'), ("把备注改成小王二号", 'type "小王二号"\npress enter')):
+                with self.subTest(plat=plat.value, said=said):
+                    self.assertEqual(chats(said, answer, plat=plat, proc=CHATS[plat][0])[0][-1], "press enter")
+            self.assertEqual(chats("这一行往下空一格", 'type "第二段"\npress enter', plat=plat, proc="notepad.exe", title="草稿")[0][-1], "press enter")
+
+    def test_talking_to_an_ai(self):
+        """跟 AI 聊天的窗口：叫它干活就是要发给它，光看、光念的不是。"""
+        for said in ("让它给我列个清单", "帮我想个标题", "西红柿炒蛋要不要放糖呢", "把这段翻译成英文", "接着刚才的继续", "总结一下这篇"):
+            self.assertEqual(chats(said, 'type "列个清单"\npress enter', proc="豆包", title="豆包")[0][-1], "press enter", said)
+        for said in ("第三个问题那儿", "往上翻一翻昨天那段", "再吸进去一点"):
+            for proc, title in (("豆包", "豆包"), ("chrome.exe", "新对话 - ChatGPT - Google Chrome")):
+                self.assertIn("发出去吗", chats(said, f'type "{self.LINE}"\npress enter', proc=proc, title=title)[1].done or "", (said, proc))
+
+    def test_yes_sends_it(self):
+        for said, sent in (("对", True), ("发吧", True), ("发", True), ("可以", True), ("不用", False), ("别发", False)):
+            with self.subTest(said=said):
+                log, _, r = chats("先占个位")
+                me = Brain(r)
+                r.planner = FakePlanner([f'type "{self.LINE}"\npress enter\n', 'press enter\ndone "发了。"\n'])
+                self.assertEqual(me.turn("第三个问题那儿")["reply"], f"要把「{self.LINE}」发出去吗？")
+                reply = me.turn(said)["reply"]
+                self.assertEqual("press enter" in log, sent, log)
+                self.assertEqual(reply, "发了。" if sent else "好，没发，字还在框里。")
+
+    def test_explaining_is_not_a_message(self):
+        for said in ("给观众讲明白我的想法", "给大家讲清楚这个方案", "给孩子讲故事", "给孩子讲个故事", "给我妈讲讲怎么用", "给学生讲一道题", "给他讲解一下这页", "向客户讲透这个方案"):
+            self.assertIsNone(chat.parse(said), said)
+        for said, who, what in (("给小雨讲，我晚点到", "小雨", "我晚点到"), ("跟老张讲一声我不去了", "老张", "我不去了"), ("给小雨发消息，你好呀", "小雨", "你好呀"), ("跟他说我到了", "", "我到了")):
+            got = chat.parse(said)
+            self.assertEqual((got.who, got.what), (who, what), said)
 
 
 if __name__ == "__main__":

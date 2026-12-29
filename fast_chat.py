@@ -109,10 +109,12 @@ _YES_DO = re.compile(r"^(?:对|是|是的|嗯+|好|好的|确定|确认|可以|�
 _YES_MORE = re.compile(r"^(?!没事|没关系)(?:(?:对|是的?|嗯+|好的?|可以|行|确定|确认|没错|要)[吧啊呀的，,\s]*)*(?:(?:清空?|删掉?|删了|删除|整理|关机?|关掉?|重启|结束)(?:吧|了|啊|一下)*)?[，,\s]*(?:没事|没关系)?[。.!！\s]*$")
 _NOT_THAT = re.compile(r"^(?:不是|不对)[，,\s]*(?:我(?:是)?(?:说|要)的?是?|是(?:要)?)[，,\s]*(?=\S{2})")      # “不是，我是说重启”：不要刚才那个，要这个
 # 我刚问了“要点它吗”“是想打开它吧”，他这样答就是让我去做（“分点呀”是“快点呀”听错了）
-_AGREE = re.compile(r"^(?:(?:对|是|嗯+|好|行|可以|要|没错|当然|确定|来|就是|就这个|就是它|就是这个|一样|都一样|随便|都行|弄|做|开|打开|点开?|点它|播放?|放|.?点|去|那你?|你|快|赶紧|直接|给我|帮我)"
+_AGREE = re.compile(r"^(?:(?:对|是|嗯+|好|行|可以|要|没错|当然|确定|来|就是|就这个|就是它|就是这个|一样|都一样|随便|都行|弄|做|开|打开|点开?|点它|播放?|放|发(?:出去)?|.?点|去|那你?|你|快|赶紧|直接|给我|帮我)"
                     r"[吧呀啊的了嘛哦嘞啦呗么它这个，,。.!！\s]*)+$")
-_ASKED_DO = re.compile(r"(?:打开|(?<![讲说早晚几有一快多少差])点(?![儿别什吗])|播|放|关|切|搜|开|找).{0,40}[？?]\s*$")
+_ASKED_DO = re.compile(r"(?:打开|(?<![讲说早晚几有一快多少差])点(?![儿别什吗])|播|放|关|切|搜|开|找).{0,40}[？?]\s*$|」发出去吗？$")
 FORM_WAIT_S = 2.5       # 问“这句填哪一栏”最多等多久
+_ONE_MORE = re.compile(r"」(?:(也要关掉)|发出去)吗？$")      # runner 停下来问的那两句
+_LEAVE_IT = re.compile(r"(?:不用|不要|不是|没有|不|别|算了|取消|先)(?:用|了|关|发|它|别|不|吧|啊|呀|掉|出去|[，,。.!！\s])*")
 ASKED_TTL_S = 45
 HABIT_TURNS = 8          # 光动手没聊天时，攒够这么多句才整理一次习惯
 _HABIT = re.compile(r"以后|每次|每回|总是|一直都|下次|别再|不要再|(?:说|讲|回答)?(?:太|别那么|不要那么)(?:长|慢|啰嗦|吵|快)|啰嗦|我(?:这个?人)?(?:不|最|很|比较)?(?:喜欢|讨厌|习惯)|直接(?:说|做)就")
@@ -1448,6 +1450,8 @@ class FastVoiceBrain:
         _, question, before = asked
         m = re.search(r"「(.{1,60}?)」", question)
         if m:
+            if question.endswith("」发出去吗？"):
+                return f"把「{m.group(1)}」发出去"
             if "关掉" in question:      # “关掉一个了，「某某」也要关掉吗？”：答应的是关，不是点开
                 return "关掉" + ("当前窗口" if m.group(1) == "当前窗口" else f"「{m.group(1)}」")
             return f"{'打开' if '打开' in question else '播放' if '播' in question else '点开'}「{m.group(1)}」"
@@ -2576,6 +2580,9 @@ class FastVoiceBrain:
             return self._again_with(gave[1])
         waits = getattr(self._desktop_runner or self._runner, "awaiting", None)
         busy_asking = self._ask is not None or self._sure is not None or self._sure_pc is not None or callable(waits) and waits(text) is True
+        if self._asked is not None and now - self._asked[0] <= ASKED_TTL_S and (m := _ONE_MORE.search(self._asked[1])) and _LEAVE_IT.fullmatch(s):
+            self._asked = None
+            return say("好，留着。" if m[1] else "好，没发，字还在框里。")
         if self._asked is not None and not busy_asking and now - self._asked[0] <= ASKED_TTL_S and manners.is_no(s) and _ASKED_DO.search(self._asked[1]):
             before = self._asked[2]
             self._asked, self._open = None, (now, before, heard.name_in(before))

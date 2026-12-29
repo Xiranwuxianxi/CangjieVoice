@@ -42,8 +42,8 @@
 测试：`test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once`
 
 ### 9. 消息只发一次，只发给对的人
-收信人对不上就不打字；已经发出去的，不再发第二遍。
-测试：`test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
+收信人对不上就不打字；已经发出去的，不再发第二遍。他没说要发、要回、要问谁，却在聊天窗口里打了字要按回车的，先问一句；“给观众讲明白”“讲故事”不是叫它发消息。真叫它发的，不多问。
+测试：`test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice` `test_real_use.SendOnlyWhenTold.test_not_told_to_send_is_asked` `test_real_use.SendOnlyWhenTold.test_told_to_send_just_sends` `test_real_use.SendOnlyWhenTold.test_explaining_is_not_a_message`
 
 ### 10. 不毁用户的东西
 不往他原有的文件里乱写，不全选覆盖，没让存就不存；没发出去的草稿不动。他没说要关、要删，点叉、按快捷键（⌘W、⌘Q、Alt+F4、删除键）都算，一样不许；这次自己打开的可以关。
