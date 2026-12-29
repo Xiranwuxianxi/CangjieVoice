@@ -296,9 +296,9 @@ class Verdict:
 PASS = 1.0              # 过了这个分才放行
 USED = 0.7              # 两分钟里他明白吩咐过：松一点
 TALK = 2.0              # 旁边正有人聊天，话里又没说到电脑上的东西：严一点
-SURE = 2.0              # 有把握；规则没认出来的要更高才算
-FIRM = 2.8
-LOSES = 1.3             # 规则没认出来、照做又会丢东西的（关、退、删、清、发）：高一点才收，不到有把握就先问一句（why 是 faint，见 careful.doubts）
+SURE, FIRM = 2.0, 2.8   # 有把握：规则也认得的；规则没认出来的
+LOSES = 1.3             # 照做会丢东西（关、退、删、清、发），规则又没认出来：高一点才收
+CLEAR, PLAIN = 1.6, 2.4 # 会丢东西的，不到这个分就先问一句（why 是 faint，见 careful.doubts）：规则也认得的；规则没认出来的
 AGAIN = -0.5            # 差一点没放行的，十几秒内又说一遍：多半真是对它说的
 _model: Optional[tuple] = None
 _TALK_EN = re.compile(r"\b(?:he|she|they|we|you guys|yesterday|was|were|did|think|guess|maybe|because|today we|in this video)\b|[?？]$", re.I)
@@ -341,6 +341,12 @@ BITS = 16               # 特征散进多少个格子里：6 万多格，每格�
 
 
 @lru_cache(maxsize=16)
+def _ruled(s: str, name: str) -> "Verdict":
+    """光看规则怎么说。门口和小分类器都要看，一句只算一遍；name 是它现在叫什么，改了名就不算数了。"""
+    return Gate().plain(s)
+
+
+@lru_cache(maxsize=16)
 def features(s: str) -> tuple:
     """一句话的特征散到哪些格子：一到三个字的片段、整句和每小句的头尾、长短、规则怎么看。"""
     t = "^" + re.sub(r"[\s，,。.、！!？?；;：:~…“”\"']+", " ", s.lower()).strip() + "$"
@@ -350,7 +356,7 @@ def features(s: str) -> tuple:
     if len(parts) > 1:
         f |= {"B:" + p[:n] for p in parts for n in (1, 2, 3)} | {"E:" + p[-n:] for p in parts for n in (1, 2)} | {f"P:{min(5, len(parts))}"}
     core = _END.sub("", _FILL.sub("", s)).strip() or s
-    v = Gate().plain(core)
+    v = _ruled(core, callname.current())
     f |= {"R:" + v.why, "OK" if v.ok else "NO"} | {"X:" + k for k, pat in _CLUES.items() if pat.search(core)}
     return tuple({zlib.crc32(x.encode()) & ((1 << BITS) - 1) for x in f})
 
@@ -745,7 +751,7 @@ class Gate:
             return Verdict(True, "again", s[m.end():])
         if now - self.sure_at < USED_S and len(s) <= 24 and _BLAMES.match(s) and not re.search(r"[他她]", s):      # 刚办过事，在说它做得不对
             return Verdict(True, "wrong", raw)
-        if (v := self.plain(s, raw)).why == "quiet":
+        if (v := replace(_ruled(s, callname.current()), text=raw)).why == "quiet":
             return v
         import habits
         if habits.wants_wipe(s) or habits.wants_drop(s):      # “忘掉我的习惯”：只会是对它说的。没叫它就先问一声再清
@@ -774,13 +780,12 @@ class Gate:
             return Verdict(True, "order", raw, sure=n >= PASS) if _order_en(s) else Verdict(False, "piece", raw)
         if not _HAN.search(s) and not v.ok and not _DO_EN.match(s):
             return replace(v, why="piece")
-        need, sure, why = USED if self.in_use() else PASS, SURE if v.ok else FIRM, v.why if v.ok else "likely"
-        if not v.ok:
-            import careful
-            if careful.ask(s):
-                need, why = LOSES, "faint" if n < FIRM else why
+        import careful
+        need, why = USED if self.in_use() else PASS, v.why if v.ok else "likely"
+        if careful.ask(s):
+            need, why = need if v.ok else LOSES, "faint" if n < (CLEAR if v.ok else PLAIN) else why
         if n >= need:
-            return Verdict(True, why, raw, sure=n >= sure)
+            return Verdict(True, why, raw, sure=why != "faint" and n >= (SURE if v.ok else FIRM))
         if n >= AGAIN and self.near[1] and self.clock() - self.near[0] < 15.0 and _alike(self.near[1], s):
             return Verdict(True, "again", raw)
         return replace(v, ok=False, why="unlikely" if v.ok else v.why)
