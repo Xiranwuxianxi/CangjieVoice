@@ -35,6 +35,7 @@ SYSTEM = f"""你只负责听懂，不动手。用户对着电脑说了一句话�
 规矩：
 - X 用他说的、或者下面列出来的名字；读音像、意思对得上、中英文对得上的，都照列出来的那个写。
 - 只念了一个名字：列出来的里有，就是点击它；是个软件或网站，就是打开它。
+- 打开、点击、切到后面的 X，得是他话里提到的（字一样、读音像、中英文对得上）；他没提到叫什么（“用我这个”“点四”），回“看”，不许挑一个替他填上。
 - 说的是感觉（太吵、太黑、看不清、字小），翻成能解决它的那句。
 - 说得省，就接着“刚才说过”的那件事想；刚打开了什么又说关了，就是关闭当前窗口。
 - 他没说关、删、退出、发送，就绝不翻成那些。
@@ -44,7 +45,7 @@ SYSTEM = f"""你只负责听懂，不动手。用户对着电脑说了一句话�
 例子：
 我想用一下计算器 → 做：打开计算器
 声音有点吵 → 做：电脑声音小一点
-看看我存的那些（名字里有“收藏夹”）→ 做：点击收藏夹
+看看我收藏的那些（名字里有“收藏夹”）→ 做：点击收藏夹
 改特哈布（名字里有“GitHub”）→ 做：点击GitHub
 这段话帮我改通顺 → 看
 右边第二个按钮 → 看
@@ -111,6 +112,35 @@ def _same_thing(his: str, made: str) -> bool:
     return bool(_LATIN.search(made)) or any(a[i:i + 2] in b for i in range(len(a) - 1))      # “刷题那个页面”→ LeetCode：字面比不出来，信它
 
 
+# 同一样东西的两种叫法（字和读音都比不出来的）
+_ALIKE = tuple(re.compile(x, re.I) for x in (
+    r"注册|sign ?up|register|创建账号", r"登[录陆]|log ?in|sign ?in", r"退出登录|注销|log ?out|sign ?out", r"设[置制]|偏好|settings?|preferences|options", r"搜索?|查找|search|find", r"下载|download", r"上传|upload",
+    r"保存|save", r"取消|cancel", r"确[定认]|好的|\bok\b|confirm", r"关闭|close", r"继续|continue", r"下一[步页个]|next", r"上一[步页个]|返回|back|previous", r"首页|主页|home", r"播放|play", r"暂停|pause", r"编辑|edit",
+    r"分享|share", r"复制|copy", r"新建|new|create", r"开始|start|begin", r"帮助|help", r"历史|以前看过|看过的|history", r"收藏|favou?rites?|bookmarks?|starred", r"讨论|discuss\w*", r"评论|comments?", r"问题|problems?|issues?|questions?",
+    r"消息|messages?", r"通知|notifications?", r"个人(?:资料|主页|中心)|头像|profile|account|账[号户]", r"文件|files?", r"视频|videos?", r"图片|照片|相册|photos?|images?|gallery", r"听歌|歌单|放歌|音乐|music", r"上网|网页|浏览器|browser|chrome|safari|edge",
+    r"拍照|自拍|相机|摄像头|camera", r"邮[箱件]|e?-?mail|outlook", r"日历|日程|calendar", r"地图|导航|maps?", r"计算器|算[个一数账]|calc\w*", r"天气|weather", r"终端|命令行|terminal", r"代码|code", r"扣扣|企鹅|qq", r"微信|wechat|weixin",
+    r"访达|finder", r"表格|excel|numbers", r"文档|word|pages", r"幻灯片|演示|ppt|powerpoint|keynote", r"接受|同意|accept|agree|allow", r"跳过|skip", r"更多|more", r"菜单|menu"))
+# 句句都有、说明不了是哪个东西的字
+_COMMON = frozenset("我你他她它们这那哪个些的地得了着过吧呢啊呀嘛吗哈哦嗯哎就也都还再又很太真不没有是在和跟把被给让帮用要想会能可以来去到上下里外前后左右中大小多少一二两三四五六七八九十几第点开关看说做弄打放按切换回找走好行对么什怎样子时候现今天人事东西家先快慢")
+
+
+def _mentioned(said: str, made: str) -> bool:
+    """模型写的这个名字，他话里到底提到过没有：字面、读音、中英文、另一种叫法，有一样对得上就算。真实出过的错：“用我这个”翻成了“点击 Claude”。"""
+    from desktop import apps, phonetic
+    his, x = heard_as(said), heard_as(made)
+    if not x or x in his or len(his) >= 2 and his in x or set(x) & set(his) - _COMMON & set(re.sub(r"[a-z0-9]", "", x)):
+        return True
+    if any(a.search(made) and a.search(said) for a in _ALIKE) or len(phonetic.syllables(made)) >= 2 and phonetic.related(said, made):
+        return True
+    words = {w for w in re.findall(r"[a-z]{3,}", phonetic.canon(made))}
+    hard = re.sub(r"g(?=[iey])", "k", made, flags=re.I)      # GitHub 的 g 念硬的
+    if words & set(re.findall(r"[a-z]{3,}", phonetic.canon(said))) or _LATIN.search(made) and max((phonetic.cross_score(said[i:i + n], name) for name in {made, hard} for n in (3, 4, 5, 6) for i in range(max(1, len(said) - n + 1))), default=0) >= 0.8:
+        return True
+    ix = apps.default_index()      # 同一个软件的另一个名字
+    want = ix.resolve(made, wait=False)
+    return want.known and any((got := ix.resolve(his[i:i + n], wait=False)).known and got.target == want.target for n in range(2, 7) for i in range(len(his) - n + 1))
+
+
 def _names_one(said: str) -> bool:
     from desktop import apps
     s = re.sub(r"(?:我|就)?(?:不要|不用|不想要|不看|用完|看完|弄掉|收掉|收起来).*$", "", str(said or "").strip()).strip()
@@ -118,11 +148,19 @@ def _names_one(said: str) -> bool:
     return bool(_LATIN.search(s)) or len(s) >= 2 and apps.default_index().resolve(s, wait=False).known
 
 
+def _named_by_him(said: str, line: str) -> bool:
+    """“打开X”“点击X”“切到X窗口”里的 X 是他提到的，不是模型替他挑的。别的口令没有名字，不管。"""
+    m = re.fullmatch(r"(?:打开|点击|切到)(.+?)(?:窗口|标签页)?", line)
+    return m is None or bool(re.search(r"桌面$|^第.{1,3}个|^[上下]一个", m[1])) or _mentioned(said, m[1])
+
+
 def kept(said: str, line: str) -> bool:
     """口令还是不是他说的那件事：动作没换，名字没换。真实出过的错：“把 CC Switch 彻底退出”翻成“关闭当前窗口”，关掉了他正用着的另一个软件。"""
     act, name, ok = told(said)
     if not act:      # “CC Switch 不要了”：没说动词，可点了名，也不能拿眼前这个去关
-        return not (line.startswith("关闭当前") and _names_one(said))
+        return not (line.startswith("关闭当前") and _names_one(said)) and _named_by_him(said, line)
+    if not (name and len(name) >= 2) and not _named_by_him(said, line):      # “点四”“点这个”：没说名字，或者只剩一个字
+        return False
     m = re.match(r"(打开|切到|点击|关闭)", line)
     kind = {"打开": "open", "切到": "switch", "点击": "click", "关闭": "close"}.get(m[1] if m else "", "other")
     if kind == "switch" and re.search(r"(?:桌面|标签页)$", line) and re.search(r"第|[左右]边", line):

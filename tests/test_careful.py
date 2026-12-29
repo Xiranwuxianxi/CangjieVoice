@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -213,6 +214,32 @@ class Sounds(unittest.TestCase):
         for name in ("chrome.exe", "safari", "vlc.exe", "哔哩哔哩"):
             self.assertTrue(careful.playing(lambda: {"cloudmusic.exe": (True, 0.3), name: (True, 0.3)}), name)
         self.assertFalse(careful.playing(lambda: {"chrome.exe": (False, 0.0)}))
+
+
+class Leaving(unittest.TestCase):
+    """旁人一句“你把自己退了吧”，它不能当场就没了；他自己说的，一遍就退。"""
+
+    def ask(self, *said, unsure=False, doubt=""):
+        now, out = [0.0], []
+        b = mock.Mock(typed=False, unsure=unsure, doubt=doubt, _leave=-1e9, clock=lambda: now[0])
+        for one in said:
+            if isinstance(one, (int, float)):
+                now[0] += one
+                continue
+            out.append(fast_chat.FastVoiceBrain.leaving(b, one))
+            b.unsure, b.doubt = False, ""
+        return out
+
+    def test_plainly_told_it_leaves(self):
+        self.assertEqual(["go"], self.ask("把自己关掉"))
+        self.assertEqual([""], self.ask("把微信关掉", unsure=True))
+
+    def test_when_in_doubt_it_asks_first(self):
+        for why in ({"unsure": True}, {"doubt": "chat"}):
+            self.assertEqual(["ask", "go"], self.ask("你把自己退了吧", "对", **why))
+            self.assertEqual(["ask", "stay", ""], self.ask("你把自己退了吧", "不用", "对", **why))
+            self.assertEqual(["ask", "", ""], self.ask("你把自己退了吧", "今天天气怎么样", "对", **why))
+            self.assertEqual(["ask", ""], self.ask("你把自己退了吧", 60, "对", **why))
 
 
 class Heard(test_callname.Service):

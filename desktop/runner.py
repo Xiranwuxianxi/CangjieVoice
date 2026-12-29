@@ -620,6 +620,10 @@ _COUNTED = re.compile(r"第([一二两三四五六七八九十]|\d{1,2})[个条�
 # 要点的是“那个……”，或者明说了点、按、选
 _POINTS_AT = re.compile(r"(?:请|麻烦|你|帮我|给我|就|把|我要|我想|，|,|\s)*(?:(?P<how>点(?:一下|开|击|进|选)?|按(?:一下|下)?|选中?|勾选?)|打开|进入?|看看?|播放)(?:一下)?(?P<that>那个|这个|那一?[条款张]|这一?[条款张])?(?P<name>[^，,。；;]{0,16})")
 
+# “点进去”“进里面看看”“进到仓库里”：指着眼前的东西要进去。放进去、填进去、进不去，说的不是这个
+_GO_IN = re.compile(r"(?<![放写填加塞吸拖装传存输倒插贴算混掉怎])(?:进去|进来)(?!以后|之后|的|了|过|不)|进一下|往里(?:点|走|进|去)|[进到](?:到|入)?(?:[这那]个?)?(?:里(?:面|头|边)?)(?:去|看|瞧|瞅|来|$)|进(?:到|入)?(?:这个|那个|这|那)(?:$|里|看|瞧|瞅)|"
+                    r"[看瞧瞅瞄](?:看|瞧|瞅|一?眼|一下)?里(?:面|头|边)儿?(?:有|是|写|的内容|$)|进到?(?P<name>[^，,。；;这那里去来]{1,12})里(?:面|头|边)?(?:去)?$")
+
 
 _PERSON = re.compile(r"姓名|名字|昵称|称呼|^(?:your|full|first)?name")      # “名字叫夕阳”说的是人名，不是“公司名称”
 # 填表那句话里不带内容的字：剩下的都填进去了，才算没别的事
@@ -693,6 +697,12 @@ _TITLE_NOISE = re.compile(r"[(（\[【][^)）\]】]{0,6}[)）\]】]|\d+[:%]\d*|[
 _TURNS = re.compile(r"下一|上一|继续|next|continue", re.I)      # 每一页都有的按钮
 YIELD_MS, YIELD_BACK_MS, YIELD_MOST_S = 400, 1200, 30.0      # 刚动过键鼠算“他在用”；停手多久接着做；最多等多久
 YIELD_FIRST_S = 8.0      # 一步都还没做成时最多等这么久：没有做到一半的东西，不值得让他干等半分钟
+
+
+FULL_TTL_S = 3 * 3600      # 看一部电影那么久
+_FULL = re.compile(r"全屏|视频放大|放大视频|full ?screen", re.I)
+_NOT_FULL = re.compile(r"退出|取消|不要|别|关|不用|结束|exit|leave", re.I)
+_JUST_OUT = re.compile(r"(?:好了?|行了?|嗯|看完了?|可以了?|那|帮我|给我|你|先|就|快|再|[，,\s])*(?:退(?:出|一下|了|回来|回去)(?:来|去)?|出来|[缩变]回(?:去|来)|exit)(?:一下|吧|了|啊|呀|呗|啦|[。.!！\s])*", re.I)
 
 
 class DesktopRunner:
@@ -811,6 +821,7 @@ class DesktopRunner:
         self._rep: Optional[RunReport] = None
         self.ears = ears.Ears(lambda: self.backend.front_pid())      # 长活要听着窗口里的声音才办得了时用；.ask 由语音大脑接上
         self.told = ""                  # 正照着模型翻好的那句办：他的原话。算不算他点过头，只看这个
+        self._full: Optional[tuple] = None      # 刚替他全屏的：(什么时候, 哪个软件)
         self.reword = None              # 本机听不懂时，请模型翻成一句明白口令：reword(原话) → 一个等结果的函数，或者 None
         self.page: Optional[pages.Page] = None      # 最近一次页面分析
         self.exact = ""      # 用户刚打字写明的名字：标签页不叫这个就不切
@@ -1168,11 +1179,15 @@ class DesktopRunner:
         if back and time.monotonic() - at < 60 and window_words.undo(text):      # 只有上一件事就是收起、切换才算；别的时候“撤回”还是撤销编辑
             text, self._back_to = back, hwnd
         was = self._front_now() if window_words.TO_ANOTHER.match(text) else 0
+        router = self.router
+        if (out := self._out_of_full(text)) != text:
+            text, use_instant, self.router = out, None, self._router
         try:
             rep = self._run(text, mode, initial_history, use_instant)
         except _ShutOut:
             rep = RunReport(text=text, mode=(ExecutionMode.parse(mode) if mode is not None else self.mode).value)
         finally:
+            self.router = router
             self._drop_meant()
             self.ears.forget()
             self._back_to = 0
@@ -1187,6 +1202,9 @@ class DesktopRunner:
             rep.route, rep.done, rep.stopped, rep.errors = "shut-out", self._shut, False, []
             rep.results = [r for r in rep.results if r.ok]
             rep.extra["shut_out"] = self._shut
+        if _FULL.search(said := _said_now(text)) and any(r.status == "executed" and r.command.is_write for r in rep.results):
+            fg = None if _NOT_FULL.search(said) else self._foreground_fast()
+            self._full = (time.monotonic(), fg[1]) if fg else None
         return rep
 
     def _front_now(self) -> int:
@@ -1195,6 +1213,14 @@ class DesktopRunner:
             return int(self.backend.front_hwnd() or 0)
         except Exception:  # noqa: BLE001
             return 0
+
+    def _out_of_full(self, text: str) -> str:
+        """刚替他全屏过，还停在那个软件里，他只说“退出”：退的是全屏。"""
+        if self._full is None or not _JUST_OUT.fullmatch(_said_now(text)):
+            return text
+        (at, proc), self._full = self._full, None
+        fg = self._foreground_fast()
+        return "退出全屏" if fg and fg[1] == proc and time.monotonic() - at <= FULL_TTL_S else text
 
     def _drop_meant(self) -> None:
         """本机已经办了、或者不用等了：把还在问的那句断开。"""
@@ -3841,11 +3867,15 @@ class DesktopRunner:
             return "roll"
         if (m := _COUNTED.search(said)) and (len(page.items) < (int(m[1]) if m[1].isdigit() else 1) or not page.items):
             return "nth"
+        words = [t for t in [*(getattr(s, "text", "") for s in page.segs), *(e.name for e in elements)] if t]
+        if (m := _GO_IN.search(said)) and len(said) <= 20 and words:
+            spoken = m["name"] or re.sub(r"[点进去来里面头边儿看瞧瞅瞄到入往这那个下一就它他是的了我你想要帮给直接打开]+", " ", said)      # 说了名字、眼前又写着的，看字就够
+            if not any(len(x) > 1 and any(x in t or m["name"] and phonetic.related(x, t) for t in words) for x in spoken.split()):
+                return "in"
         m = _POINTS_AT.fullmatch(said)
         if m is None or m["that"] is None and m["how"] is None:
             return ""
         name = re.sub(r"(?:那个|这个|那里|这里|按钮|图标|的)+$", "", m["name"])
-        words = [t for t in [*(getattr(s, "text", "") for s in page.segs), *(e.name for e in elements)] if t]
         if not words or name in ("去", "进去", "进来", "开", "") and m["that"] is None:
             return ""
         if len(name) < 2:
@@ -4037,7 +4067,7 @@ class DesktopRunner:
             rep.timing["page_ms"] = round(page.ms, 1)
         rep.timing["text_first"] = why
         self.lasting = ctx.lasting = False
-        if mode.executes and longjob.lasts(text):
+        if mode.executes and not getattr(self, "unsure", False) and longjob.lasts(text):      # 没把握是不是对它说的，绝不一直做下去
             self._keep_at_it(ctx, text)
             budget, text_only = max(budget, longjob.ROUNDS), False      # 走到哪一步得看着图
         began = busy_at = time.perf_counter()
@@ -4599,6 +4629,7 @@ class _Ctx:
         self.wrote = False
         self.scene: Optional[Scene] = None   # 本轮给规划器看的窗口 / 标签页清单
         self.had: Optional[Scene] = None     # 这件事开始时就开着的：不是他要的，不能关
+        self.shut: List[tuple] = []          # 替他关掉的：(命令, 第几步, 关之前开着哪些, 哪个软件)
         self.home: Optional[list] = None     # 他说的就是眼前这个窗口里的事：[窗口, 标签页名字, 几个标签页]
         self.strayed = 0                     # 离开它、又切回来几次
         self.just_opened: Optional[tuple] = None  # 这一轮刚 open 的：(目标, 打开前的前台窗口)
@@ -6311,6 +6342,68 @@ class _Ctx:
             return ""
         return "用户没说要删文件" if what == "files" else "用户没说要关东西"
 
+    def _one_was_enough(self, cmd: ActionCommand, target: Optional[UIElement]) -> bool:
+        """他说关一个，已经关掉一个了，又要关：先问。说了“都、全部、几个”、点了几个名字的照旧；这次自己打开的不算在内。"""
+        if cmd.verb == "press":
+            if heavy.shuts(cmd.keys, self.frame.platform is Platform.MACOS) not in ("window", "app"):
+                return False
+        elif cmd.verb != "close":
+            name = (target.name if cmd.element_id is not None and target is not None else cmd.label) or ""
+            if cmd.verb not in ("click", "double") or not self._closes_something_else(cmd, target, name, ""):
+                return False
+        if self._own_doing("window", str(cmd.text or "") if cmd.verb == "close" else ""):
+            return False
+        item = self.scene.get(cmd.text) if cmd.verb == "close" and self.scene is not None else None
+        title, proc = (item.name, getattr(item, "process", "")) if item is not None else self.r._foreground_fast() or ("", "")
+        did = [x for x in self.shut if any(r.command is x[0] and r.status == "executed" for r in self.rep.results)]
+        if did and did[-1][1] < self.round_start and did[-1][2] is not None and did[-1][2] == self._listed(self.r._scene()):
+            did.pop()      # 上一下其实没关掉：换个办法关的还是同一个
+        said = self._his_words()
+        if not window_words.shuts(said) and _GOES_ON.search(said) and not self.r.told:
+            said = self.rep.text      # “继续”“那个也是”：接着上一句说的
+        same_app = did and proc and proc == did[0][3] and re.search(r"退出|退掉|软件|程序|应用", said)      # 退出一个软件：它开着几个窗口都是它
+        if len(did) < window_words.how_many(said) or same_app:
+            self.shut = did + [(cmd, len(self.rep.results), self._listed(self.scene), proc)]
+            return False
+        shown = re.split(r"\s+[-–—|·]\s+", title.strip())[0][:14] or "当前窗口"
+        self.rep.done, self.finished = f"关掉一个了，「{shown}」也要关掉吗？", True
+        self._add(ActionResult(cmd, "skipped", "他只说关一个，再关先问", "L0"))
+        return True
+
+    def _sends_unasked(self, cmd: ActionCommand, target: Optional[UIElement]) -> bool:
+        """在聊天窗口里打了字、马上要按回车发出去，他却没说要发、要回、要问谁：先问。发出去就收不回来了。"""
+        if cmd.verb == "press":
+            goes = list(cmd.keys)[-1:] == ["enter"] and "shift" not in cmd.keys or list(cmd.keys) == ["alt", "s"]
+        elif cmd.verb in ("click", "double"):
+            goes = any(re.fullmatch(r"发送(?:消息)?|send(?: message)?", str(n or "").strip(), re.I) for n in (cmd.label, target.name if target is not None else ""))
+        else:
+            goes = cmd.verb == "type" and re.search(r"[\r\n]\s*$", cmd.text or "") is not None
+        text = (cmd.text if cmd.verb == "type" else self.typed) or ""
+        if not goes or not text.strip():
+            return False
+        title, proc = self.r._foreground_fast() or (self.frame.window_title or "", self.frame.process_name or "")
+        kind = chat.is_chat(proc, title)
+        if not kind or _PATH.match(text) or re.match(r"https?://|[\w-]+(?:\.[\w-]+)+(?:/\S*)?$", text.strip()):
+            return False
+        did = [r.command for r in self.rep.results if r.status == "executed" and r.command.is_write]
+        if cmd.verb != "type":
+            did = did[:max((i for i, c in enumerate(did) if c.verb == "type"), default=0)]
+        if did and (re.search(r"搜|查找|地址栏|网址|search|find", did[-1].label or "", re.I) or did[-1].verb == "press" and list(did[-1].keys)[-1:] in (["f"], ["k"], ["l"], ["t"])):
+            return False      # 字打在搜索框、地址栏里
+        said = self._his_words()
+        if said == "照你问的做" or self.added or _GOES_ON.search(said) and not self.r.told:
+            said = "；".join([self.rep.text, *self.added])      # 刚问过他、接着上一句说的，连前面的话一起看
+        if chat.told_to_send(said, text, kind == "ai"):
+            return False
+        self.rep.done, self.finished = f"要把「{re.sub(chr(10), ' ', text.strip())[:30]}」发出去吗？", True
+        self._add(ActionResult(cmd, "skipped", "他没说要发，先问", "L0"))
+        return True
+
+    @staticmethod
+    def _listed(sc: Optional[Scene]) -> Optional[tuple]:
+        """开着哪些窗口、标签页；列不出来就是 None。"""
+        return None if sc is None or not sc.windows else ([(w.hwnd, w.title) for w in sc.windows], [(t.hwnd, t.name) for t in sc.tabs])
+
     def _overlay_close(self, cmd: ActionCommand, target: Optional[UIElement]) -> bool:
         """点的是网页里挡路那层的小叉。只认小方块：写着“关闭”两个字的长按钮可能是关订单、关账号，照样要问。"""
         if cmd.verb != "click" or target is None or target.popup or target.where or not _OVERLAY_CLOSE.fullmatch(target.name.strip()):
@@ -6618,6 +6711,10 @@ class _Ctx:
             self.round_failed = True
             self.notes.append(f"[{why}，没有做。换成按快捷键、点叉也一样不行；拿不准他要什么就直接 done 问他]")
             self._add(ActionResult(cmd, "skipped", why, "L0"))
+            return
+        if self.mode.executes and cmd.source == "model" and self._one_was_enough(cmd, self._target(cmd)):
+            return
+        if self.mode.executes and cmd.source == "model" and self._sends_unasked(cmd, self._target(cmd)):
             return
         if self.must_click and self.mode.executes and cmd.source == "model" and cmd.verb in ("open", "go"):
             name, self.must_click, self.round_failed = self.must_click, "", True

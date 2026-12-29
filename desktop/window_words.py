@@ -117,6 +117,39 @@ def pair(text: str) -> Optional[Tuple[str, str]]:
     return (a, b) if m["x"] == "左" else (b, a)
 
 
+MANY = 99
+_SHUT = re.compile(r"关(?!于|注|系|键|心|联|节|卡|怀|机|灯|门|火)|(?<![交分刀开])叉(?!车|子|路|口|开)|退(?!款|货|订|票|后|回|休|群)|合上|(?:删|清|去|弄|收)掉|[删清]了|清[理空场]|不要(?:了|$)|不看了|(?<![A-Za-z])(?:close|quit|exit)(?![A-Za-z])", re.I)
+_DONT_SHUT = re.compile(r"(?:别(?![的人])|甭|不要|不用|不想|不许|先不|没让|没叫|不是(?:让|叫|要)?)(?!了)[^，,。]{0,8}?(?=关|叉|退|删|清)")
+# “我都说了把这页关掉”“都几点了”：这个“都”说的不是要关几个
+_ALL_NOT = re.compile(r"都(?:说|讲|跟你|告诉|几点|什么时候|不|没|已经|快|怪|听|看|用完|弄完)|第\s*[一二两三四五六七八九十\d]+|一[个页张]?都")
+_ALL = re.compile(r"都|全(?!屏)|所有|一切|通通|统统|几[个页张]|一直(?!在|有|没|不|卡|响|弹|是)|不停|挨[个着]|逐个|一个个|一个一个|一个不留|每[一个页张]|其[他它余]|别的|剩|另外|除了|只留|只剩|留一|这些|那些|哪些|一堆|一起|一块儿?|一并|接着关|连着|多余|多出来|重复|一样的|没用的|不用的|清理|清空|清一|干净|光光|关光|两边|(?:[两二俩三仨四五六七八九十]|\d+)\s*(?:[个页张次下]|标签|窗口)|俩|仨|\b(?:all|every|both|other|others|these|those|tabs|windows)\b", re.I)
+_WHICH = re.compile(r"(?:这|那|当前|现在|眼前|最前面|它|刚才|刚刚?|打开|的|一|个|页|张|窗口|标签页?|网页|页面|浏览器|软件|程序|把|给我|帮我|请|你|我|先|就|再|直接|然后|一下|吧|了|掉|啊|呀|嘛|呢|嗯|呃|那个|\s)+")
+
+
+def shuts(text: str) -> bool:
+    """话里有没有说要关掉什么。"""
+    return any(_SHUT.search(p) and not _DONT_SHUT.search(p) for p in re.split(r"[，,。；;：！!？?\n]+", str(text or "")))
+
+
+def how_many(text: str) -> int:
+    """他这句话要关掉几个窗口、标签页：没说“都、全部、几个、一直”就是一个；点了几个名字算几个（“关掉微信和 QQ”）。说不清是几个返回 MANY。"""
+    names, here, before = [], 0, ""
+    for part in re.split(r"[，,。；;：！!？?\n]+|然后|接着(?!关)|(?<=[掉闭了上])再(?=把|关)", str(text or "")):
+        if not _SHUT.search(part) or _DONT_SHUT.search(part):
+            before = part
+            continue
+        name = re.sub(r"\s+", "", _SHUT.sub("", part))
+        this = not name or _WHICH.fullmatch(name) is not None      # 说的就是眼前这个
+        if _ALL.search(_ALL_NOT.sub("", part)) or this and (_ALL.search(_ALL_NOT.sub("", before)) or re.search(r"还有.|、.", before)):      # “这三个标签页，帮我关了”
+            return MANY
+        if this:      # 断断续续说了两遍还是它，“那个也关了”才是另一个
+            here = here + 1 if "也" in part else max(here, 1)
+        else:
+            names += [x for x in re.split(r"(?<=.)(?:和|跟|还有|以及|加上|、)(?=.)", name) if x not in names]
+        before = part
+    return max(1, here + len(names)) if here or names or not _ALL.search(_ALL_NOT.sub("", str(text or ""))) else MANY
+
+
 Box = Tuple[float, float, float, float]
 
 

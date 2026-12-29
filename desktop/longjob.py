@@ -49,6 +49,9 @@ _GUARD = re.compile(r"(?:盯|守|看)[着住紧].{2,}(?:就|马上|立刻)")
 # 说的是最后要的样子，不是点哪一下：装好、填完、整理好
 _WHOLE = re.compile(r"(?:安?装|填|整理|归类|分类|设置|配置|注册|处理|清理|收拾|备份|登记|核对|改名|重命名|搬|下载)(?:[^，,。]{0,12})(?:好|完|齐|到位|干净)(?!.{0,2}(?:没|吗|了吗|了没))|(?:都|全部?|逐个|一个个|挨个)[^，,。]{0,8}(?:整理|归类|分类|改名|重命名|填|处理|登记|核对)")
 _THEN = re.compile(r"然后|接着|再(?!见|说)|之后|最后|(?:弄|做|填|装|写|下载)(?:好|完)了?(?:就|再|以后|之后)")
+# 光数“再、然后”认不出长活：做菜、健身、讲故事也这么说。还得有一样电脑上的东西，或者一个只在电脑上做的动作
+_ON_PC = re.compile(r"打开(?!门|窗户?(?!口)|盖|火|水|灯|冰箱|瓶|锅|煤气|书|包)|点(?:一?下|击|开|进|上|选|那|这|第|确|保|提|登|关|添|加|“|「)|单击|双击|右键|右击|搜(?!身|集)|输入|粘贴|复制|拷贝|剪切|截个?[图屏]|录屏|下载|上传|安装|卸载|登[录陆上]|注册|保存|另存|导[入出]|刷新|滚动|往[上下](?:翻|滚|滑|拉)|翻(?:到|页|译)|下一[页步]|全选|勾选|选中|拖[到进动]|提交|发送|发[给到]|回复|切换?[到回]|新建|删[除掉]|重命名|改名|静音|播放|暂停|全屏|最[大小]化|填[写好上完进到]|生成|"
+                    r"文件|文档|表格|网页|网站|网址|页面|窗口|标签页?|浏览器|桌面|软件|程序|按钮|链接|图标|菜单栏|输入框|弹窗|邮箱|邮件|微信|QQ|钉钉|飞书|群里|百度|谷歌|淘宝|京东|B站|抖音|视频|音量|亮度|字体|字号|加粗|居中|缩进|错别字|设置|头像|通知|左上角|右上角|左下角|右下角|幻灯片|PPT|Word|Excel|PDF|备忘录|记事本|日历|闹钟|相册|网盘|购物车|回收站|代码|账号|密码|验证码|[a-z]{2,}\.(?:com|cn|net|org)|\b(?:click|open|type|search|download|save|copy|paste|tab|window|file|page|browser)\b", re.I)
 _LIST = re.compile(r"(?:^|[\n。；;：:]|\s)\s*(?:\d{1,2}|[一二三四五六七八九十])\s*[.、．)）]\s*\S")
 
 RULE = """这件事要好几步才办得完，一直做到他要的结果出现，中间没人会来催你：
@@ -175,7 +178,7 @@ def lasts(said: str) -> bool:
     s = str(said or "").rsplit("当前用户要求：", 1)[-1].strip()
     if len(s) < 6 or re.search(r"[？?]\s*$|怎么|为什么|是什么", s[-12:]):
         return False
-    return bool(_UNTIL.search(s) or _WHOLE.search(s) or _GUARD.search(s) or _STOP_AT.search(s)) or len(s) >= 14 and len(_THEN.findall(s)) >= 2 or len(s) >= 60 and len(_LIST.findall(s)) >= 2
+    return bool(_UNTIL.search(s) or _WHOLE.search(s) or _GUARD.search(s) or _STOP_AT.search(s)) or len(s) >= 14 and len(_THEN.findall(s)) >= 2 and _ON_PC.search(s) is not None or len(s) >= 60 and len(_LIST.findall(s)) >= 2
 
 
 def pace(said: str) -> str:
