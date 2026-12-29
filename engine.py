@@ -262,7 +262,7 @@ class XAsr(_SherpaOffline):
 
     def _fixed(self, r, homo, names: tuple) -> str:
         text = asr_context.settle(r.text.strip(), asr_context.doubts(r.tokens, r.ys_log_probs), self._words, heard.pinyin()) if self._words else r.text.strip()
-        text = asr_sound.fix(asr_names.fix_names(asr_names.fix_commands(text), names[len(asr_names.COMMON_NAMES):]), names, leave=self._words)
+        text = asr_sound.fix(asr_names.fix_names(asr_names.fix_commands(text), names[len(asr_names.COMMON_NAMES):], self._words), names, leave=self._words)
         return asr_names.digits(homo.fix(text))
 
     def describe(self) -> dict:

@@ -74,6 +74,12 @@ class NameTests(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def test_a_name_on_screen_is_itself(self):
+        """屏幕上就有 Codexa：不改成名单里的 Codex。没在屏幕上的照旧改。"""
+        with mock.patch.object(asr_names, "_words", b"\nopen\n"):
+            self.assertEqual(asr_names.fix_names("打开 Codexa", leave=["Codexa"]), "打开 Codexa")
+            self.assertEqual(asr_names.fix_names("打开 Codexa", leave=["别的"]), "打开 Codex")
+
     def test_misheard_names_are_restored(self):
         for said, want in (("打开 Litcode", "打开 LeetCode"), ("打开 gitub", "打开 GitHub"), ("切到 workbody", "切到 WorkBuddy"),
                            ("打开 Chat GP", "打开 ChatGPT"), ("youtub 视频", "YouTube 视频"),

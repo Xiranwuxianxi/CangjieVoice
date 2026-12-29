@@ -147,7 +147,8 @@
 
 ### 34. 听清了的不改
 只有自己没把握、又跟刚聊过的、屏幕上的词同音，才换过去。声调不一样的多半是另一个名字（“张倩”和“张谦”），要没把握得多才换。听清楚的字，再像也不动。他自己登记、教过的名字除外。
-测试：`test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text`
+两个像的名字都在屏幕上时，写出来是哪个就是哪个，不拿另一个去换，教过的同音名字也不拿来换（专门教过“写成这样就是那个”的照旧换）；两个都没写对，才挑音和声调更近的那个。
+测试：`test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text` `test_asr_context.Settle.test_a_name_written_out_is_never_swapped_for_another` `test_asr_accuracy.NameTests.test_a_name_on_screen_is_itself` `test_heard.ServerTests.test_another_name_on_screen_is_not_the_taught_one` `test_understanding.PhoneticTests.test_a_name_on_screen_is_not_respelled_as_its_twin`
 
 ### 35. 坏了说原因，能好就自己好
 麦克风拔了、网断了、额度用完了，要说清是哪一样；插回来、连上了，自己接着干，不用他重开。设置文件坏了，密钥不能丢。

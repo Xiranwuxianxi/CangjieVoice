@@ -62,6 +62,14 @@ class PhoneticTests(unittest.TestCase):
         with mock.patch.dict(phonetic._table, {"被": "bei"}):
             self.assertEqual(phonetic.restore("贝苏", ["倍速", "被苏"]), "")  # 两个都对得上：不猜
 
+    def test_a_name_on_screen_is_not_respelled_as_its_twin(self):
+        """“张倩”“张谦”都在屏幕上，他说的是“张倩”：不告诉模型“他说的是张谦”。"""
+        with mock.patch.dict(phonetic._table, {"张": "zhang", "倩": "qian", "谦": "qian"}):
+            self.assertEqual(phonetic.restore("点张倩", ["张谦", "张倩"]), "")
+            self.assertEqual(phonetic.restore("点张倩", ["张谦"]), "点张谦")
+            self.assertEqual(phonetic.similar("点张倩", [(1, "张谦"), (2, "张倩")]), [])
+            self.assertEqual(phonetic.similar("点张倩", [(1, "张谦")])[0][:2], (1, "张谦"))
+
     def test_tab_matched_by_sound(self):
         tabs = [SimpleNamespace(role="tab", name=n) for n in ("雅思听力", "我的队伍/成绩 - ModelScope")]
         e, top, second = best_tab("我的对武成级", tabs)

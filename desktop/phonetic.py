@@ -171,10 +171,11 @@ def similar(utterance: str, names: Iterable[Tuple[object, str]], limit: int = 3)
     q = syllables(spoken) if said else []
     if len(q) < 2 or len(q) > 40:
         return []
+    names = [(eid, name, re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(name or "").lower())) for eid, name in names]
+    exact = {tuple(syllables(c)) for _, _, c in names if len(c) > 1 and c in said}      # “张倩”就写在屏幕上：不说他也许说的是“张谦”
     out, seen = [], set()
-    for eid, name in names:
-        clean = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(name or "").lower())
-        if clean in said or clean in seen:
+    for eid, name, clean in names:
+        if clean in said or clean in seen or exact and tuple(syllables(clean)) in exact:
             continue
         seen.add(clean)
         x = 0.0
@@ -204,7 +205,7 @@ def similar(utterance: str, names: Iterable[Tuple[object, str]], limit: int = 3)
 
 def restore(utterance: str, names: Iterable[str]) -> str:
     """把话里和某个名字逐字同音的片段换成那个名字：“点下在” + “下载” → “点下载”。
-    只在整个名字都对上、并且只有一个名字对得上时才换，否则返回空串（不猜）。"""
+    只在整个名字都对上、并且只有一个名字对得上时才换，否则返回空串（不猜）。那一截本来就原样写着另一个名字的，也不换。"""
     if not table():
         return ""
     text = str(utterance or "")
@@ -212,13 +213,14 @@ def restore(utterance: str, names: Iterable[str]) -> str:
     said = "".join(t for t, _a, _b in toks)
     py = [table().get(t, t) for t, _a, _b in toks]
     found = {}
-    for name in names:
-        clean = "".join(_TOKEN.findall(str(name or "").lower()))
+    names = ["".join(_TOKEN.findall(str(n or "").lower())) for n in names]
+    there = [c for c in names if len(c) > 1 and c in said]
+    for clean in names:
         if not 2 <= len(clean) <= 12 or not re.fullmatch(r"[\u4e00-\u9fff]+", clean) or clean in said:
             continue
         n = syllables(clean)
         for i in range(len(py) - len(n) + 1):
-            if py[i:i + len(n)] == n:
+            if py[i:i + len(n)] == n and not any(c in "".join(t for t, _a, _b in toks[i:i + len(n)]) and c not in clean for c in there):
                 found[clean] = (toks[i][1], toks[i + len(n) - 1][2])
                 break
     # 长名字包含短名字（“弹幕设置” ⊃ “弹幕”）时只看最长的

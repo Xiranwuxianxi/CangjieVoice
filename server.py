@@ -1370,7 +1370,7 @@ class VoiceService:
         # 屏幕上的名字不在这里换：到了这一步只剩文字，不知道哪个字没听准。识别器那边看着把握换过了（asr_context.settle）
         text = names.swap_object(text, words, names.common_word)
         firm = {k: v for k, v in words.items() if k == v or not names.loose(k, names.common_word)}
-        return names.apply(settings_store.apply_hotwords(text, firm), words, names.pinyin(), names.common_word)
+        return names.apply(settings_store.apply_hotwords(text, firm), words, names.pinyin(), names.common_word, leave=self.screen_words)
 
     def learn_name(self, v: dict) -> dict:
         """大脑学到一个名字：{"heard": 听成的, "word": 正确的}；{"forget": 名字} 是忘掉。存进配置的 hotwords，设置页看得到。"""

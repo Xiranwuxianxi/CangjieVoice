@@ -304,8 +304,8 @@ def _ordinary(text: str, a: int, b: int, common: Callable[[str], bool]) -> bool:
     return all(fits.get(b - a, (False,)))
 
 
-def apply(text: str, words: Mapping[str, str], table: Mapping[str, str], common: Callable[[str], bool] = lambda w: False, least: float = 0.9) -> str:
-    """记住的名字又被听成了别的同音字：换回来。至少三个音节、每个音都对得上才换，本来就是个普通词的不换。"""
+def apply(text: str, words: Mapping[str, str], table: Mapping[str, str], common: Callable[[str], bool] = lambda w: False, least: float = 0.9, leave: Iterable[str] = ()) -> str:
+    """记住的名字又被听成了别的同音字：换回来。至少三个音节、每个音都对得上才换，本来就是个普通词的不换。leave：屏幕上就写着的另一个名字，也不换。"""
     if not words or not text or not table:
         return text
     low, toks = text.lower(), tokens(text, table)
@@ -323,7 +323,7 @@ def apply(text: str, words: Mapping[str, str], table: Mapping[str, str], common:
                     continue
                 got = [same(a[0], b[0]) if not (a[0].isdigit() or b[0].isdigit()) else float(a[0] == b[0]) for a, b in zip(toks[i:i + n], shape)]
                 span = text[toks[i][1]:toks[i + n - 1][2]]
-                if all(got) and sum(got) / n >= least and not re.search(r"[，,。；;！？!?]", span) and not common(span) and not _ordinary(text, toks[i][1], toks[i + n - 1][2], common):
+                if all(got) and sum(got) / n >= least and span not in leave and not re.search(r"[，,。；;！？!?]", span) and not common(span) and not _ordinary(text, toks[i][1], toks[i + n - 1][2], common):
                     hit = (toks[i][1], toks[i + n - 1][2])
                     break
         if hit:

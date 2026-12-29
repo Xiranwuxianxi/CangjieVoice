@@ -138,6 +138,15 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(svc.known_names("打开质朴轻言"), "打开智谱清言")
             self.assertEqual(svc.known_names("我要看微信"), "我要看微信")
 
+    def test_another_name_on_screen_is_not_the_taught_one(self):
+        """教过“青茶山”，屏幕上写着同音的“清茶山”，他说的就是后面这个：不换。屏幕上没有，才换成教过的。"""
+        svc = self.service()
+        with mock.patch.object(heard, "pinyin", lambda: {**T, "清": T["青"]}), mock.patch.object(heard, "common_word", ORD):
+            svc.control("learn", {"word": "青茶山"})
+            self.assertEqual(svc.known_names("打开清茶山"), "打开青茶山")
+            svc.screen_words = ("清茶山",)
+            self.assertEqual(svc.known_names("打开清茶山"), "打开清茶山")
+
     def test_ask_opens_the_typing_box(self):
         svc = self.service()
         svc.control("ask_name", "青茶山爱抚")

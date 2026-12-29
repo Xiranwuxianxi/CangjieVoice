@@ -43,6 +43,16 @@ class Settle(unittest.TestCase):
                                         (-0.6, "张小三", "张小山", "张小三"), (-2.0, "张小三", "张小山", "张小山")):
                 self.assertEqual(ctx.settle(said, [(c, 0.0 if c == "张" else p) for c in said], [word], py), want, (p, said, word))
 
+    def test_a_name_written_out_is_never_swapped_for_another(self):
+        """“张倩”“张谦”都在屏幕上：热词把两个的把握都拉低了，写出来是哪个就是哪个。以前十句认对的有四句被换成另一个。"""
+        py = {"张": "zhang", "倩": "qian", "谦": "qian", "茜": "qian", "李": "li", "黎": "li", "雅": "ya", "静": "jing", "的": "de", "德": "de", "千": "qian"}
+        with mock.patch.object(heard, "TONE", {"倩": "4", "谦": "1", "茜": "4", "千": "1", "李": "3", "黎": "2", "德": "2", "的": "5"}):
+            for said, words, want in (("给张倩发消息", ["张谦", "张倩"], "给张倩发消息"), ("给张倩发消息", ["张倩", "张茜"], "给张倩发消息"),
+                                      ("李雅静的合同", ["李雅", "黎雅静"], "黎雅静的合同"),      # 短名碰巧套在里面：长的那个才是他说的
+                                      ("张倩的合同", ["张倩", "张谦德"], "张倩的合同"),          # “的”不是名字里的字
+                                      ("张千的合同", ["张倩", "张谦"], "张谦的合同"), ("张千的合同", ["张谦", "张倩"], "张谦的合同")):      # 两个都不是：声调也对的那个，不看谁先谁后
+                self.assertEqual(ctx.settle(said, [(c, -4.0) for c in said], words, py), want, (said, words))
+
     def test_different_sound_stays(self):
         self.assertEqual(ctx.settle("点一下右键", sure("点一下右键", "点右键"), ["阆中", "静电容"], PY), "点一下右键")
 

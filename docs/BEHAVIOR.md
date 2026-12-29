@@ -147,7 +147,8 @@ Tests: `test_spoken.Door.test_real_commands_get_in` `test_spoken.Door.test_peopl
 
 ### 34. What was heard clearly is not changed
 A character is replaced only if it was unclear and sounds the same as a word just talked about or on screen. A different tone usually means a different name (张倩 and 张谦), so it takes far more doubt. A clear one stays, however similar. Names the user registered or taught are the exception.
-Tests: `test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text`
+When two similar names are both on screen, the one written down stands: the other never replaces it, nor does a same-sounding name you taught (a spelling you taught it to correct is still corrected). Only if neither came out right does it pick the one closer in sound and tone.
+Tests: `test_asr_context.Settle.test_unsure_and_same_sound` `test_asr_context.Settle.test_another_tone_is_another_name` `test_asr_context.Settle.test_heard_clearly_stays` `test_asr_accuracy.HomophoneTests.test_heard_clearly_stays_through_the_whole_chain` `test_heard.ServerTests.test_screen_name_never_replaces_finished_text` `test_asr_context.Settle.test_a_name_written_out_is_never_swapped_for_another` `test_asr_accuracy.NameTests.test_a_name_on_screen_is_itself` `test_heard.ServerTests.test_another_name_on_screen_is_not_the_taught_one` `test_understanding.PhoneticTests.test_a_name_on_screen_is_not_respelled_as_its_twin`
 
 ### 35. Say what broke, and recover alone
 Microphone unplugged, network down, quota used up: say which one it is. Once it is plugged in or connected again, carry on without a restart. A damaged settings file must not lose the key.
