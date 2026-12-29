@@ -162,6 +162,9 @@ YIELD_MAX = 4.0       # 要开口时他正在说：最多等他这么久
 HUSH_CONFIRM = env_float("AV_HUSH_CONFIRM", 0.45, 0.05, 2.0)  # 闭嘴之后还听得到他说话这么久，就是真插话：不再接着说
 HUSH_RESUME = env_float("AV_HUSH_RESUME", 0.3, 0.1, 3.0)     # 闭嘴之后安静了这么久、也没听出话来：接着说
 EARLY_SILENCE = env_float("AV_EARLY_SILENCE", 0.12, 0.05, 2.0)  # 停顿多久就先识别着；不小于断句静音时等于关掉
+SHORT_SPEECH = 0.15      # “对”“停”这么短的，主断句（至少 0.25 秒）不收：有这么长就单独看看，要够响、听得准才算
+SHORT_RMS, SHORT_SURE = 0.015, -0.4      # 要这么响；每个字的把握（对数概率）都不低于它
+SHORT_WORD = re.compile(r"(?![嗯啊哦呃额唉哎呀噢喔哼哈嘿呵唔诶欸]+$)[\u4e00-\u9fff]{1,4}")
 EARLY_SLACK = int(engine.SR * 0.1)  # 提前识别的那段和最终断出来的句子，起止相差在这以内才算同一句
 THINK_ACK_S = 0.85  # 默认承接延迟（秒）；实际取 settings.smart_ack.delay_s，环境变量 AV_THINK_ACK_S 优先
 # 兼容旧名：现在是话题感知兜底的通用短语池（不再是固定套话）
@@ -485,9 +488,9 @@ class VoiceService:
         with ThreadPoolExecutor(2) as pool:  # 听和说的模型同时载入：实测 8~10 秒 → 4.5 秒
             rec = pool.submit(self._load_asr, a.threads)
             voice = pool.submit(open_voice, a.tts, a.threads, None, rec)      # 听的先好就先听着，说的随后到
-            self.vad = engine.make_vad()
+            self.vad = engine.FreshVad(engine.make_vad())
             self.barge_vad = engine.make_vad(0.1, 0.06, HUSH_THR)
-            self.early_vad = engine.make_vad(EARLY_SILENCE) if EARLY_SILENCE < engine.MIN_SILENCE else None
+            self.early_vad = engine.FreshVad(engine.make_vad(EARLY_SILENCE, SHORT_SPEECH)) if EARLY_SILENCE < engine.MIN_SILENCE else None
             self.rec, self.voice = rec.result(), voice.result()
         self.load_s = time.perf_counter() - t
         if not a.no_aec and not a.out:
@@ -583,6 +586,7 @@ class VoiceService:
         self.early_vad = None     # 更灵敏的断句：停顿一下就先识别着，确认说完时结果已经在手里
         self.early_start = None   # 这句话（主断句还没结束的那句）在环形缓冲里的起点
         self.early_job = None     # 最近一次提前识别 {start, end, text, done}
+        self.short = None         # 太短、主断句不收的一声：(起点, 终点)
         self.typed = ""                # 刚打进来、还没交出去的那句
         self.writing: tuple = ("", 0.0)      # (正往哪个软件里记, 从什么时候起)
         self.talk = asr_context.Talk()
@@ -1195,7 +1199,7 @@ class VoiceService:
         if self.muted:
             self.ear.aim(0)
         self.voice_hot = self.user_speaking = False
-        self.early_start = self.early_job = None
+        self.early_start = self.early_job = self.short = None
         if getattr(self.player, "paused", False):
             self.player.resume()
         self._mic_on()
@@ -1227,6 +1231,7 @@ class VoiceService:
         if speaking and not self.full_duplex:
             return  # 半双工（关了回声消除时）：agent 说话时不听，避免把它自己的声音当输入
         self.ring.write(chunk)
+        self.vad.hold = speaking
         self.vad.accept_waveform(chunk)
         speech = self.vad.is_speech_detected()
         if speech and not self.user_speaking and (not self.selective() or self.gate.engaged()):
@@ -1269,6 +1274,12 @@ class VoiceService:
                 seg = np.concatenate([self.ring.read(pre_from, start), seg])
             same = early is not None and abs(early["start"] - start) <= EARLY_SLACK and abs(early["end"] - end) <= EARLY_SLACK
             self.submit_segment(seg, engine.MIN_SILENCE, early if same else None)
+        if self.short and self.ring.total - self.short[1] >= engine.SR * engine.MIN_SILENCE:
+            start, end = self.short
+            self.short = None
+            if not self._only_computer(start, end):
+                self.start_asr_worker()
+                self.asr_q.put((1, next(self.asr_seq), ("short", self.ring.read(start - pre, end), end - start, time.perf_counter() - engine.MIN_SILENCE)))
 
     def _hush(self, chunk: np.ndarray, speaking: bool, now: float):
         """正说着，一听到有人开口就先闭嘴（暂停）。闭嘴后没有回声了，还听得到人声就是真插话；只是咳一声、碰一下，就接着说。"""
@@ -1322,10 +1333,16 @@ class VoiceService:
 
     def _recognize_early(self, chunk: np.ndarray, pre: int, speaking: bool):
         """停顿 EARLY_SILENCE 秒就把“到目前为止的这句”先识别一遍；真说完了直接用结果，没说完就作废，不影响断句。"""
+        self.early_vad.hold = speaking
         self.early_vad.accept_waveform(chunk)
+        if speaking or self.user_speaking:      # 后面接着说了：不是单独一声
+            self.short = None
         while not self.early_vad.empty():
             start, n = self.early_vad.front.start, len(self.early_vad.front.samples)
             self.early_vad.pop()
+            if not self.user_speaking and self.vad.empty():      # 主断句没当成一句话
+                self.short = None if speaking else (start, start + n)
+                continue
             if self.early_start is None or self.early_start < self.ring.oldest:
                 self.early_start = start
             if speaking or not self.asr_q.empty() or self._only_computer(self.early_start, start + n):
@@ -1391,10 +1408,27 @@ class VoiceService:
                 self.voices.ahead(job[1], job[2]["text"], fresh, self.gate)      # 趁还没断句，先听是谁说的
                 if fresh and careful.ask(heard):
                     self._clear = (job[2]["text"], self.heard_well(job[1]))
+        elif job[0] == "short":
+            text = self.recognize(job[1])
+            if self.short_word(job[1], job[2], text):
+                self.got_speech(job[1], engine.MIN_SILENCE, ended_at=job[3], ready=text)
         else:
             early = job[4] if len(job) > 4 else None
             ready = early["text"] if early is not None and early["done"].is_set() else None
             self.got_speech(job[1], job[2], ended_at=job[3], ready=ready, sure=len(job) > 5 and job[5])
+
+    def short_word(self, seg: np.ndarray, n: int, text: str) -> bool:
+        """不到 0.25 秒的一声（seg 的最后 n 个点）是不是一个词。清嗓子、椅子响、远处的人说半个字也这么短，所以要：够响、每个字都听得准、
+        不带热词听也是这几个字、不是“嗯啊”；会丢东西的（关、删、发）这么短一律不收，再说一遍就是了。"""
+        words = re.sub(r"[\W_]", "", text)
+        if not SHORT_WORD.fullmatch(words) or careful.ask(text) or float(np.sqrt(np.mean(seg[-n:] ** 2))) < SHORT_RMS:
+            return False
+        if not hasattr(getattr(self, "rec", None), "_hear"):
+            return False
+        with self.rec_lock:
+            r = self.rec._hear(np.asarray(seg, np.float32), engine.SR, "")
+        got = asr_context.doubts(r.tokens, r.ys_log_probs)
+        return "".join(c for c, _ in got) == words and min(p for _, p in got) > SHORT_SURE
 
     def heard_well(self, seg) -> bool:
         """“关、退、删、发”那个字听准了没有。不带热词再听一遍（八九十毫秒，只有会丢东西的那几句才听）：旁人一句“管道了没”听成“关掉了没”，把握只有平常的几分之一。"""
