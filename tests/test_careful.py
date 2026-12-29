@@ -130,6 +130,50 @@ class Door(unittest.TestCase):
             self.assertTrue(g.judge(said).ok, said)
 
 
+class Undo(unittest.TestCase):
+    """旁边的话万一还是让它收起、切走了窗口：说一声“撤回”就回来，不能拿 Ctrl+Z 去撤销编辑。"""
+
+    def screen(self, plat):
+        from desktop.protocol import Platform
+        from desktop.runner import DesktopRunner
+        from desktop.deepseek import FakePlanner
+        from tests.test_jobs import Screen
+        from desktop.scene import Scene, WindowInfo
+        s = Screen(("草稿", "TextEdit"), ("微信", "WeChat"), ("访达", "Finder"))
+        s.platform, s.front, s.hidden = Platform.parse(plat), 100, set()
+        s.scene = lambda: Scene([WindowInfo(i + 1, 100 + i, t, p, 100 + i in s.hidden, 100 + i == s.front) for i, (t, p) in enumerate(s.wins)])
+        s.front_hwnd = lambda: s.front
+
+        def op(win, what):
+            s.ops.append((what, win.process))
+            (s.hidden.add if what == "minimize" else s.hidden.discard)(win.hwnd)
+            s.front = win.hwnd if what == "go" else s.front
+            return True
+        s.window_op = op
+        return s, DesktopRunner(s, planner=FakePlanner(['done "MODEL"\n'] * 9), mode="drive", input_guard_ms=0, max_rounds=1, confirm=lambda *_: True)
+
+    def test_window_moves_come_back(self):
+        for plat in ("windows", "macos"):
+            for back in ("撤回", "撤销", "弄回来", "切回来"):
+                s, r = self.screen(plat)
+                r.run("把窗口收起来")
+                r.run(back)
+                self.assertEqual(s.ops, [("minimize", "TextEdit"), ("go", "TextEdit")], (plat, back))
+                s, r = self.screen(plat)
+                r.run("把其他窗口都收起来")
+                r.run(back)
+                self.assertEqual((s.hidden, s.front), (set(), 100), (plat, back))
+                self.assertEqual([x for x in s.log if "+z" in x], [])
+
+    def test_only_right_after(self):
+        s, r = self.screen("windows")
+        r.run("把窗口收起来")
+        r.run("往下翻")
+        r.run("撤销")      # 中间办过别的：还是平常的撤销
+        self.assertEqual(s.ops, [("minimize", "TextEdit")])
+        self.assertTrue([x for x in s.log if "+z" in x], s.log)
+
+
 class Typing(unittest.TestCase):
     def test_up_there_is_a_place_not_words_to_type(self):
         from desktop.instant import InstantRouter
