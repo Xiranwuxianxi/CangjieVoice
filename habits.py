@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -209,6 +210,20 @@ def _row(d) -> Optional[dict]:
     return got if got["kind"] in KINDS and got["name"] else None
 
 
+_TRIES = 6 if os.name == "nt" else 2
+
+
+def _patient(do):
+    """Windows 上别的进程正好开着这个文件，会说“拒绝访问”：等一下再试，前后不到半秒。"""
+    for i in range(_TRIES):
+        try:
+            return do()
+        except PermissionError:
+            if i == _TRIES - 1:
+                raise
+            time.sleep(0.03 * (i + 1))
+
+
 class Habits:
     def __init__(self, path: Optional[os.PathLike] = None, clock=time.time):
         self.path, self.clock = Path(path) if path else default_path(), clock
@@ -251,9 +266,15 @@ class Habits:
         keep = {r["id"] for r in sorted(rows, key=lambda r: (bool(r["yes"]), self._score(r, now)), reverse=True)[:MAX_KEPT]}
         self.rows = [r for r in rows if r["id"] in keep]
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps({"version": 1, "next": self._next, "wiped": self.wiped, "habits": self.rows}, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, self.path)      # 不留 .bak：说了忘掉就真没了
+        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")      # 大脑和语音服务会同时写：各用各的
+        try:
+            tmp.write_text(json.dumps({"version": 1, "next": self._next, "wiped": self.wiped, "habits": self.rows}, ensure_ascii=False), encoding="utf-8")
+            _patient(lambda: os.replace(tmp, self.path))      # 不留 .bak：说了忘掉就真没了
+        except OSError:
+            self._seen = ()      # 没写成：手上改过的不算，下回照文件里的重来
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            raise
         self._seen = self._stamp()
 
     def _find(self, kind: str, name: str) -> Optional[dict]:

@@ -2308,10 +2308,14 @@ class FastVoiceBrain:
         todo, self._counted = self._counted, []
         if not todo or not self._counts():
             return
-        wiped = self.habits.sync().wiped
-        for what, a, b, before in todo:
-            if before == wiped:
-                self.habits.saw(a, b) if what == "saw" else self.habits.judged(a, b, what == "right")
+        try:
+            while todo:
+                what, a, b, before = todo[0]
+                if before == self.habits.sync().wiped:
+                    self.habits.saw(a, b) if what == "saw" else self.habits.judged(a, b, what == "right")
+                todo.pop(0)
+        finally:
+            self._counted = (todo + self._counted)[-50:]      # 这会儿写不进去的留着，下一圈再写
 
     def settle_habits(self, after_s: float = 25.0) -> None:
         """做完一阵子他都没说不对：算数，写下来。在后台闲着时做，不占他说话的工夫。"""
@@ -3367,11 +3371,22 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         print(f"读旧对话失败：{type(e).__name__}", flush=True)
     done = threading.Event()
 
+    told: List[str] = [""]
+
+    def settle(step: Callable, *a) -> None:
+        """闲时整理的一步：没成也不能连累别的（以前习惯文件写不进去一次，这个线程就没了），下一圈再来。"""
+        try:
+            step(*a)
+        except Exception as e:  # noqa: BLE001
+            why = f"闲时整理没成：{getattr(step, '__name__', '')} {type(e).__name__}"
+            if why != told[0]:      # 一直没好的，日志里只写一回
+                print(why, flush=True)
+            told[0] = why
+
     def keep_learning() -> None:
         while not done.wait(5.0):
-            brain.learn_when_idle()
-            brain.settle_names()
-            brain.settle_habits()
+            for step in (brain.learn_when_idle, brain.settle_names, brain.settle_habits):
+                settle(step)
 
     threading.Thread(target=keep_learning, name="learn", daemon=True).start()
 
@@ -3496,8 +3511,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             if crew is not None:
                 crew.close()
         head.stop()
-        brain.settle_habits(3.0)
-        brain.learn_when_idle(0.0)
+        settle(brain.settle_habits, 3.0)
+        settle(brain.learn_when_idle, 0.0)
         if words is not None:
             words.stop()
         brain.close()
