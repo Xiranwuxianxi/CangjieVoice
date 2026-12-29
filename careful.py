@@ -102,12 +102,12 @@ def plain(text: str) -> bool:
     return _SEND.search(bit) is not None or len(_END.sub("", str(text))) <= _LONG
 
 
-def doubts(text: str, *, called: bool = False, near: bool = False, crowd: bool = False, voice: str = "", sound: bool = False, heard: bool = True) -> str:
+def doubts(text: str, *, called: bool = False, near: bool = False, crowd: bool = False, voice: str = "", sound: bool = False, heard: bool = True, faint: bool = False) -> str:
     """这句该先问一声才做的（会丢东西、改它的名字），有哪几样不对劲（空格隔开）；清清楚楚的是空串。
 
     called：叫了它名字；near：接着它刚办的事、刚问的话说的；crowd：旁边刚有人在聊天；voice：声纹听出来是谁（known / stranger / unsure，没登记过是空的）；
-    sound：电脑正在放声音；heard：字都听准了。认得出是他的声音，就不怕是电脑放的；拿不准是谁不算不对劲，不然登记过的人句句都要被问。"""
-    out = {"voice": voice == "stranger", "sound": sound and voice != "known" and not called and not (_PLAYS.search(text) and plain(text)), "heard": not heard, "chat": crowd and not called, "cut": not (called or near or plain(text))}
+    sound：电脑正在放声音；heard：字都听准了；faint：听着像是对它说的，又拿不太准（attention.FIRM）。认得出是他的声音，就不怕是电脑放的；拿不准是谁不算不对劲，不然登记过的人句句都要被问。"""
+    out = {"voice": voice == "stranger", "sound": sound and voice != "known" and not called and not (_PLAYS.search(text) and plain(text)), "heard": not heard, "faint": faint, "chat": crowd and not called, "cut": not (called or near or plain(text))}
     return " ".join(k for k, v in out.items() if v)
 
 

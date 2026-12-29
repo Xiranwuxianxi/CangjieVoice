@@ -19,12 +19,15 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
+import zlib
+from array import array
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Dict, Optional, Set
+from typing import Callable, Optional
 
 import callname
 
@@ -223,8 +226,7 @@ def sent_away(text: str) -> bool:
     return len(s) <= 30 and _AWAY.match(callname.plain(s)) is not None
 
 
-# 规则没认出来、只靠分数放进来的（“歇多长时间”“再吸进去一点”）：这两分钟里没用过它，话里又没有一样电脑上的东西、一件它能办的事，分数得高得多才收。再说一遍照样收
-USED_S, COLD = 120.0, 2.6
+USED_S = 120.0          # 这么久以内用过它，就算正用着
 _ERRAND = re.compile(r"搜|查|提醒|闹钟|计时|定时|翻译|撤销|恢复|滚|翻[到页]|发(?:送|给|到|过去|我)|回复|抄送|转发|打开|点开|登[录上陆]|签到|注册|申请|保存|复制|粘贴|已读|写[一到个上]|另起|接着放|放(?:完|几|首|一[遍首])|"
                      r"听一遍|第.{1,3}[个行页列段句]|几[点号]|星期几|下一?[屏页个]|再往[上下左右]|找(?:一?下|找|几|出|到)|看(?:一?下|看)[^你我他她]{2,}|有没有|好友|(?:回|退|前进|往前|往后).{0,4}[页步秒]|改[成为]|[倍秒]")
 _I_SAID = re.compile(r"^(?:我(?:刚才?|是|都|就)*(?:是)?(?:说|讲)(?:的?是|了)?|我说的?是)[，,：:\s]*(?=\S{2})")
@@ -288,19 +290,17 @@ class Verdict:
 
 
 # ---------------------------------------------------------------- 小分类器
-# 规则认得准但认不全，再加一个很小的词表模型（attention_data/train.py 训练，一百多 KB，一句不到两毫秒）一起定。
+# 规则认得准但认不全，说法一变就漏，所以由一个很小的模型拿主意（attention_data/train.py 训练，64 KB，一句不到一毫秒），规则怎么看只是它的线索。
+# 门槛是在 selftest.txt（整类没练过的句子）上挑的，零分是一半一半。
 
 PASS = 1.0              # 过了这个分才放行
-SURE = 3.0
-PIECE = 3.5             # 半句话（“会议室当中”“一些听觉的特质”）里没有一个动作，分数再高一截才信
-AGAIN = -1.0            # 差一点没放行的，十几秒内又说一遍：多半真是对它说的
-_model: Optional[Dict[str, float]] = None
-_video: Optional[Dict[str, float]] = None
-# 第二个小模型（video.json）专认视频、直播、电视剧里的话：“打开了两国合作的新局面”。低于这个分就是在讲故事；短句字少看不准，说到电脑上的东西的也多半真是口令，都要更低才算
-TOLD, TOLD_SHORT, TOLD_PC = -0.1, -0.9, -1.5
-_DOES = re.compile(r"[打开关翻放停调改换删选填抄写转发存搜查找点按播切传导缩分移拖拉加减设录截读念听看用算排并标画贴拷复建做弄搞办叫讲说问告帮给请把让去来回退进出连断锁静暂继取消撤恢安装卸整理清空提醒总结译访屏音亮暗响剪裁领润比求刷投挪往拆]|(?:星期|礼拜|周)几")
-# 字里有那个动作、说的不是动手：“关键”“部分”“分钟”“关头”
-_NO_ACT = re.compile(r"关(?=键|于|系|头|乎|心|怀|联)|[有相无机海公难]关|部分|百分|分(?=钟(?!之?后)|之|别|明|外)|打(?=野|算|工|扮)|开(?=心|始|创|辟)|公开|离开|展(?=现|示)|发(?=生|展|现|明|布会)|领(?=域|先|袖|导)|力量|组合|结合|配合|进(?=步|程|攻)|改变|回(?=忆|应|合)|传(?=说|统|奇|球)|标(?=准|志)|计算机|设计|设备|调查|数据|分数|提(?=升|高|醒市)|退(?=役|休)")
+USED = 0.7              # 两分钟里他明白吩咐过：松一点
+TALK = 2.0              # 旁边正有人聊天，话里又没说到电脑上的东西：严一点
+SURE = 2.0              # 有把握；规则没认出来的要更高才算
+FIRM = 2.8
+LOSES = 1.3             # 规则没认出来、照做又会丢东西的（关、退、删、清、发）：高一点才收，不到有把握就先问一句（why 是 faint，见 careful.doubts）
+AGAIN = -0.5            # 差一点没放行的，十几秒内又说一遍：多半真是对它说的
+_model: Optional[tuple] = None
 _TALK_EN = re.compile(r"\b(?:he|she|they|we|you guys|yesterday|was|were|did|think|guess|maybe|because|today we|in this video)\b|[?？]$", re.I)
 # 一听就是在讲故事、教别的事
 _STORY_EN = re.compile(r"[.!?]\s+\w+\s+\w+|,\s*(?:and|but|or|there|it|we|they|he|she|i|you|this is|let's|man|boys|guys)\b|\b(?:make sure|go ahead|go on|go together|go home|look at|take (?:a look|care|your|my)|find out|turns? (?:out|around)|there(?:'s| is)|their|his|her|your (?:mind|time|team|hands?|eyes)|never|somebody|someone|everybody|everyone)\b", re.I)
@@ -328,13 +328,6 @@ def _order_en(s: str) -> bool:
     return not weak or n <= 3 or n <= 12 and _PC_EN.search(s, weak.end()) is not None
 
 
-_PC_THING = re.compile(rf"{_ABOUT.replace('|亮|暗|价格|日期|图片|照片', '')}|{_APPS}|群里|闹钟|倒计时|下一步|往[上下左右]", re.I)
-
-
-def _does(s: str) -> bool:
-    return _DOES.search(_NO_ACT.sub("", s)) is not None
-
-
 _TELL_ME = re.compile(r"[你您]|讲|说说|聊|介绍|告诉|解释|推荐|建议|翻译|总结|概括|分析|念|读|查|搜|看看|帮|给我|教我|想知道|想问")
 
 
@@ -344,43 +337,43 @@ def wants_answer(text: str) -> bool:
     return re.search(r"[?？]", str(text or "")) is not None or (_ASKING.search(s) or _TELL_ME.search(s) if _HAN.search(s) else re.match(r"(?:what|why|how|who|where|when|which|can|could|do|does|is|are|tell|explain|hi|hello|hey)\b", s, re.I)) is not None
 
 
+BITS = 16               # 特征散进多少个格子里：6 万多格，每格一个字节
+
+
 @lru_cache(maxsize=16)
-def features(s: str) -> Set[str]:
+def features(s: str) -> tuple:
+    """一句话的特征散到哪些格子：一到三个字的片段、整句和每小句的头尾、长短、规则怎么看。"""
     t = "^" + re.sub(r"[\s，,。.、！!？?；;：:~…“”\"']+", " ", s.lower()).strip() + "$"
     f = {t[i:i + n] for n in (1, 2, 3) for i in range(len(t) - n + 1)}
-    f |= {"H:" + t[1:1 + n] for n in (1, 2, 3, 4)} | {"T:" + t[-1 - n:-1] for n in (1, 2, 3)}
-    v = Gate().plain(_END.sub("", _FILL.sub("", s)).strip() or s)
-    return f | {f"L:{min(8, len(t) // 4)}", "R:" + v.why, "OK" if v.ok else "NO"}
+    f |= {"H:" + t[1:1 + n] for n in (1, 2, 3, 4)} | {"T:" + t[-1 - n:-1] for n in (1, 2, 3)} | {f"L:{min(8, len(t) // 4)}"}
+    parts = t[1:-1].split(" ")
+    if len(parts) > 1:
+        f |= {"B:" + p[:n] for p in parts for n in (1, 2, 3)} | {"E:" + p[-n:] for p in parts for n in (1, 2)} | {f"P:{min(5, len(parts))}"}
+    core = _END.sub("", _FILL.sub("", s)).strip() or s
+    v = Gate().plain(core)
+    f |= {"R:" + v.why, "OK" if v.ok else "NO"} | {"X:" + k for k, pat in _CLUES.items() if pat.search(core)}
+    return tuple({zlib.crc32(x.encode()) & ((1 << BITS) - 1) for x in f})
 
 
-def _load(name: str) -> Dict[str, float]:
+def _load_gate() -> tuple:
+    """(每格的分, 一分顶多少, 底分)；文件不在、坏了是空的，只按规则来。"""
     try:
-        return json.loads((Path(__file__).resolve().parent / "attention_data" / name).read_text("utf-8"))
-    except (OSError, ValueError):
-        return {}
+        head, _, body = (Path(__file__).resolve().parent / "attention_data" / "gate.bin").read_bytes().partition(b"\n")
+        head = json.loads(head)
+        return (array("b", body), head["scale"], head["base"]) if len(body) == 1 << BITS == 1 << head["bits"] else ()
+    except (OSError, ValueError, KeyError, TypeError):
+        return ()
 
 
-def telling(s: str, core: str) -> bool:
-    """像不像视频里在讲故事、解说。s 是原句，core 是去掉语气词的。"""
-    global _video
-    if _video is None:
-        _video = _load("video.json")
-    n = score(s, _video) if _video else None
-    if n is None:
-        return False
-    return n < (TOLD_PC if _PC_THING.search(core) else TOLD if len(core) >= 8 else TOLD_SHORT)
-
-
-def score(s: str, model: Optional[Dict[str, float]] = None) -> Optional[float]:
-    """有多像对电脑说的。模型文件不在就返回 None，只按规则来。"""
+def score(s: str) -> Optional[float]:
+    """有多像对电脑说的，零分是一半一半。模型文件不在就返回 None，只按规则来。"""
     global _model
-    if model is None:
-        if _model is None:
-            _model = _load("model.json")
-        model = _model
-    if not model:
+    if _model is None:
+        _model = _load_gate()
+    if not _model:
         return None
-    return model.get("", 0.0) + sum(model.get(k, 0.0) for k in features(s))
+    f, (w, scale, base) = features(s), _model
+    return base + scale * sum(w[i] for i in f) / math.sqrt(len(f))
 
 
 def _a_desk(s: str, lately: bool = False) -> bool:
@@ -509,11 +502,15 @@ def _alike(a: str, b: str) -> bool:
 
 
 # 旁边正有人聊天时，这几种凭样子收的才要再看一眼。叫了名字、在答它的话、喊停的，照旧
-_LOOSE = {"wrong", "order", "do", "adjust", "in", "short", "likely", "again", "window", "key", "open", "lookup", "follow", "rest", "name", "close-tab", "undo"}
+_LOOSE = {"wrong", "order", "do", "adjust", "in", "short", "likely", "faint", "again", "window", "key", "open", "lookup", "follow", "rest", "name", "close-tab", "undo"}
 _THING = re.compile(rf"{_ABOUT}|{_APPS}|群里|闹钟|倒计时|下一步|账号|密码|会员|浏览记录|快进|快退|暂停|播放|截图|截屏|录屏|全屏|广告|软件|会议|课件|附件|链接|代码|幻灯片|播放器|回车|按钮|菜单|对话框|弹窗|滑块|网址|网站|朋友圈|历史记录|收件人|单元格|首页|分享|搜|替换|备忘录|缓存|草稿|[a-z]{{3,}}|最(?:底|顶)", re.I)
 _DIAL = re.compile(r"^(?:往[前后](?:快进|快退|跳|倒)|往[上下](?:翻|滚|滑)|(?:换|切|跳过|静音|取消静音|声音|音量|字幕|弹幕|倍速))")
 # 光有动作，没说是什么：对人对电脑都说得通
 _VAGUE = re.compile(r"^(?:把|将)?(?:(?:它|这|那)(?:们|个|些|边)?|再|都|全都?|快|赶紧|直接|先|给我|帮我|你|一下|来|(?:收|关|删|退|撤|拿|放|发|打|点|停|开|藏|弄|搞|换|倒|挂|扔|踢|按|推|拉|切|翻|滚|继续|重)(?:起|掉|了|出|上|下|回|开|过|闭|除|送|走|到)?(?:来|去|始)?|不要|吧|啊|呀|一?[张个次点]|[，,\s])+$")
+
+# 哪几条规则碰上了，也告诉小分类器：“像在讲过去的事”只算一条线索，不是一票否决
+_CLUES = {"VIEWERS": _VIEWERS, "PAST": _PAST, "TALKING": _TALKING, "ASKING": _ASKING, "WHO": _WHO, "YOU_PERSON": _YOU_PERSON, "THINGS": _THINGS, "HANDS": _HANDS, "SHORT": _SHORT, "BA": _BA, "ORDER": _ORDER,
+          "THING_FIRST": _THING_FIRST, "IN": _IN, "THING": _THING, "ERRAND": _ERRAND, "TORN": _TORN, "HALFWAY": _HALFWAY, "VAGUE": _VAGUE, "CARRIES": _CARRIES, "FOLLOW": _FOLLOW, "CROWD": _CROWD}
 
 
 def _of_pc(s: str, v: "Verdict") -> bool:
@@ -684,7 +681,7 @@ class Gate:
             v2 = self._judge(self.tail[1] + text)
             v = v2 if v2.ok else v
         s = _END.sub("", _FILL.sub("", text)).strip()
-        if v.ok and v.why in _LOOSE and self.crowd(s) and not _of_pc(s, v):      # 旁边正聊着：“收起来”“关了吧”多半是说给人听的
+        if v.ok and v.why in _LOOSE and self.crowd(s) and not _of_pc(s, v) and (_VAGUE.match(s) or (score(text) or 0.0) < TALK):      # 旁边正聊着：“收起来”“关了吧”多半是说给人听的
             v = Verdict(False, "beside", text)
         if not peek:
             self.tail = (now, _END.sub("", text)) if not v.ok and len(text) < 20 and _GLUED.search(_END.sub("", text)) else (-1e9, "")
@@ -757,7 +754,7 @@ class Gate:
         if not got.ok and waits and self.chat and self.surely and now - self.replied_at < CHAT_S and not noise and not torn and not _VIEWERS.search(s) and not _NOD.match(s) \
                 and (re.match(r"^我(?!们)[^你他她它们]{2,15}$", s) or 2 <= len(s) <= 5 and _HAN.search(s) and _WH.search(self.ask) and not re.search(r"[你他她了啊呀]", s)):
             return Verdict(True, "answer", raw, sure=False)      # 他叫着名字聊的，紧接着的“红烧肉”“我在改一个问题”；只松这一句，不接着松
-        if not got.ok and got.why != "told" and self.engaged(NEXT_S) and not noise and not _VIEWERS.search(s):
+        if not got.ok and self.engaged(NEXT_S) and not noise and not _VIEWERS.search(s):
             if len(s) <= 12 and _OF_IT.match(s) and self.own(s) is not None:
                 return Verdict(True, "own", raw)
             if not re.match(r"^我.{0,3}[说讲]", s) and (kind := _exact(s)):      # “我说他昨天把窗口关了”是在讲一件事
@@ -769,23 +766,23 @@ class Gate:
         return got
 
     def weigh(self, s: str, raw: str, v: Verdict) -> Verdict:
-        """规则和小分类器一起定。"""
+        """小分类器拿主意，规则怎么看已经算在分里了。"""
         n = score(raw)
         if n is None:
             return v
-        if not v.ok and (n < PIECE and (v.why == "plain" or v.why != "asking" and not s.endswith("吧")) and not _does(s) if _HAN.search(s) else not _DO_EN.match(s)):
-            return replace(v, ok=False, why="piece")
         if not _HAN.search(s) and len(s.split()) >= 2:
-            return Verdict(True, "order", raw, sure=n >= PASS) if _order_en(s) and not telling(raw, s) else Verdict(False, "piece", raw)
-        if n >= PASS:
-            if telling(raw, s):
-                return Verdict(False, "told", raw)
-            if v.ok or n >= COLD or self.in_use() or _THING.search(s) and not re.match(r"^.{1,6}是.{1,6}的$", s) or _ERRAND.search(s) or not _HAN.search(s):
-                return Verdict(True, v.why if v.ok else "likely", raw, sure=v.ok and n >= SURE)
+            return Verdict(True, "order", raw, sure=n >= PASS) if _order_en(s) else Verdict(False, "piece", raw)
+        if not _HAN.search(s) and not v.ok and not _DO_EN.match(s):
+            return replace(v, why="piece")
+        need, sure, why = USED if self.in_use() else PASS, SURE if v.ok else FIRM, v.why if v.ok else "likely"
+        if not v.ok:
+            import careful
+            if careful.ask(s):
+                need, why = LOSES, "faint" if n < FIRM else why
+        if n >= need:
+            return Verdict(True, why, raw, sure=n >= sure)
         if n >= AGAIN and self.near[1] and self.clock() - self.near[0] < 15.0 and _alike(self.near[1], s):
             return Verdict(True, "again", raw)
-        if v.ok and n >= 0.0 and (_BA.match(s) or v.why == "message") and _THING.search(s) and not telling(raw, s):      # 规则认得、也说了是电脑上的哪样东西，只是分低了点
-            return replace(v, sure=False)
         return replace(v, ok=False, why="unlikely" if v.ok else v.why)
 
     def plain(self, s: str, raw: str = "") -> Verdict:
