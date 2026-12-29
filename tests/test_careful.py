@@ -70,5 +70,14 @@ class Hush(unittest.TestCase):
             self.assertFalse(attention.only_confused(said), said)
 
 
+class Typing(unittest.TestCase):
+    def test_up_there_is_a_place_not_words_to_type(self):
+        from desktop.instant import InstantRouter
+        from desktop.protocol import Platform
+        for said, typed in (("打上面", None), ("写上边", None), ("打上头", None), ("写上面试时间", "面试时间"), ("打上面包", "面包"), ("打上头条两个字", "头条两个字"), ("打上你好", "你好")):
+            m = InstantRouter().route(said, Platform.MACOS)
+            self.assertEqual(m and m.dsl, typed and [f'type "{typed}"'], said)
+
+
 if __name__ == "__main__":
     unittest.main()
