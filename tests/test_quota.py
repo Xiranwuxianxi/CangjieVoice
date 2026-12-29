@@ -411,7 +411,9 @@ class Spare(Case):
         b = self.brain(self.cloud(PLAN))
         p = b._desktop_runner.planner
         p.clips = True
-        self.hear(b, DO)
+        with mock.patch("desktop.deepseek._drop_clip", return_value=True) as drop:      # 以前当成“这个型号不收视频”，以后都不给它看了
+            self.hear(b, DO)
+        self.assertFalse(drop.called)
         self.assertTrue(p.clips)
 
 
