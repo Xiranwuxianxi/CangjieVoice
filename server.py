@@ -1008,7 +1008,7 @@ class VoiceService:
     def _mic_trouble(self, why: str) -> None:
         if why != self.mic_problem:
             self.mic_problem = why
-            self.emit("mic_error", text=why or "麦克风好了，说吧。", guide=first_run.FLOW.guiding)
+            self.emit("mic_error", text=why or "麦克风好了，说吧。", guide=first_run.FLOW.here())
             self.emit_state()
 
     def _audio_reset(self) -> None:
@@ -2589,11 +2589,12 @@ def make_handler(svc: VoiceService):
             if path == "/api/update":
                 return self._json(svc.updater.status() if getattr(svc, "updater", None) else {"can": False})
             if path in ("/welcome", "/welcome.html"):
-                first_run.FLOW.trying = first_run.FLOW.guiding = False      # 重新打开：从头来，不接着上回试到一半的
+                first_run.FLOW.trying = False      # 重新打开：从头来，不接着上回试到一半的
                 return self._ui("welcome.html")
             if not self._settings_allowed():
                 return self._json({"error": "forbidden"}, 403)
             if path == "/api/setup":
+                first_run.FLOW.looked = first_run.FLOW.clock()
                 return self._json(first_run.status(svc.settings, getattr(svc, "models", None)))
             if path == "/api/setup/window":
                 return self._json(first_run.FLOW.window(svc.settings, getattr(svc, "models", None)))

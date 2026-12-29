@@ -611,7 +611,6 @@ class OneGoTests(unittest.TestCase):
             with self.subTest(system=system), mock.patch.object(first_run.sys, "platform", system):
                 self.act(action="trying", on=True)
                 self.assertEqual(top, self.flow.trying)
-                self.assertTrue(self.flow.guiding)      # 真实看到的：Linux 上小窗自己展开，把引导正写着的那句盖住
 
     def test_first_time_the_microphone_only_pops_up(self):
         """第一次要麦克风，系统自己弹窗：不再打开系统设置去挡着。不允许过，才带他去系统设置里开。"""
@@ -740,6 +739,21 @@ class OneGoTests(unittest.TestCase):
         self.assertTrue(self.flow.window(self.store, SimpleNamespace(ready=lambda: False))["left"])
         self.flow.finish()
         self.assertEqual(1, self.flow.window(self.store)["over"])
+
+    def test_the_small_window_stays_folded_while_the_guide_is_open(self):
+        """真实看到的（Linux）：还没点“开始试”，小窗就为麦克风的事展开了，把引导的标题和按钮盖住。"""
+        said = []
+        svc = SimpleNamespace(mic_problem="", emit=lambda kind, **k: said.append(k["guide"]), emit_state=lambda: None)
+        srv = server.LocalServer(("127.0.0.1", 0), server.make_handler(server.Starting(0, self.store, SimpleNamespace(ready=lambda: True, status=lambda: {"ready": True}))))
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close), self.addCleanup(srv.shutdown)
+        server.VoiceService._mic_trouble(svc, "没有声音")
+        urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/api/setup", timeout=5).read()      # 引导页来问进度
+        server.VoiceService._mic_trouble(svc, "")
+        self.clock.t += 6      # 引导页关了
+        server.VoiceService._mic_trouble(svc, "没有声音")
+        self.assertEqual([False, True, False], said)
 
     def test_shell_can_ask_even_before_the_voice_models_are_there(self):
         svc = server.Starting(0, self.store, SimpleNamespace(ready=lambda: False))

@@ -717,7 +717,7 @@ function connect() {
       case "hold": holding(e.text, Number(e.s) || 0); break;      // 收不回来的操作：倒数，能停
       case "ignored": if (e.why === "unsure") { thinkingAgent = ""; working = false; } break;
       case "update": if (TRAY) shell("open_page", { name: "update" }); break;      // 新版本下好了：开个小窗口问一声
-      case "mic_error": caption("agent", e.text); if (!e.guide) { peek(12000); expand(); } break;      // 引导页正带着他试时，那边自己会写，别展开来挡着
+      case "mic_error": caption("agent", e.text); if (!e.guide) { peek(12000); expand(); } break;      // 引导页开着时，那边自己会写，别展开来挡着
       case "ptt": if (e.down) peek(LINGER); break;
       case "delivered": thinkingAgent = e.agent; lastAgent = e.agent; break;
       case "agent": thinkingAgent = ""; if (steps.length && steps[steps.length - 1].live) steps.pop(); lastAgent = e.agent; caption("agent", e.text, e.agent); working = false; peek(LINGER); break;

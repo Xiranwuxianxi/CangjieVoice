@@ -495,7 +495,7 @@ class Flow:
         self.on, self.step, self.at, self.due = False, "", 0.0, 0.0
         self.pin = ""                   # 没走一口气，只单独点了某一个“去允许”
         self.trying = False             # 引导页正带着他试：别让他刚打开的窗口把引导盖住
-        self.guiding = False            # 同上，三个系统都算：话已经写在引导页上了，小窗别再展开来挡着
+        self.looked = -1e9              # 引导页上次来问进度的时刻：它每一秒半问一次
         self.front = self.over = 0      # 该把引导叫到前面、该收起引导：各数到第几次了
         self._lock, self._watching = threading.RLock(), False
 
@@ -523,7 +523,7 @@ class Flow:
     def finish(self) -> None:
         """点了“开始用”：收起引导，换小窗出来。"""
         self.stop()
-        self.trying = self.guiding = False
+        self.trying = False
         going(False)
         self.over += 1
 
@@ -577,6 +577,10 @@ class Flow:
                     self.tick()
                 except Exception as e:  # noqa: BLE001 一次没查成，下次再查
                     print(f"盯权限出错：{e!r}", flush=True)
+
+    def here(self) -> bool:
+        """引导页正开着：话已经写在那上面了，小窗别再展开来挡着。"""
+        return self.clock() - self.looked < 5
 
     def window(self, store, models: Optional[Models] = None) -> Dict[str, Any]:
         """引导窗口现在该怎么摆：要不要叫到前面、要不要一直在最上面，还差不差东西（差着，小窗就先不出来）。"""
@@ -822,7 +826,6 @@ def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[st
         models.start()
         return {"ok": True}
     if what == "trying":
-        FLOW.guiding = body.get("on") is True
         FLOW.trying = (app_path() is not None or sys.platform == "win32") and body.get("on") is True
         return {"ok": True}
     if what == "flow":
