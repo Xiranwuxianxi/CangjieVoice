@@ -61,6 +61,19 @@ class Unsure(unittest.TestCase):
             self.assertTrue([x for x in b.did() if x.startswith("click")], (said, b.said))
 
 
+def gate(used=None):
+    """used：多少秒以前它刚替他办过事；没有就是一直没用。"""
+    now = [1000.0]
+    g = attention.Gate(clock=lambda: now[0])
+    if used is not None:
+        g.took("打开微信")
+        now[0] += 1
+        g.replied("打开了。")
+        now[0] += used
+    g.wait = lambda s: now.__setitem__(0, now[0] + s)
+    return g
+
+
 class Hush(unittest.TestCase):
     def test_not_catching_it_is_kept_to_itself(self):
         """本来就没把握是对它说的，又没弄明白：别出声反问。"""
@@ -70,6 +83,53 @@ class Hush(unittest.TestCase):
             self.assertFalse(attention.only_confused(said), said)
 
 
+class Door(unittest.TestCase):
+    """他真用过的记录里挑出来的几种（都改写过）：旁边的话少放进来，他自己的话少漏。"""
+
+    def test_only_a_score_is_not_enough_when_nobody_was_using_it(self):
+        for said in ("歇多长时间", "标签是红色的", "再吸进去一点", "讲给鬼听", "还差一点点往下", "都让我瞧瞧", "一切吧"):
+            self.assertFalse(gate().judge(said).ok, said)
+
+    def test_the_same_words_said_twice_get_in(self):
+        g = gate()
+        self.assertFalse(g.judge("听个相声").ok)
+        g.wait(4)
+        self.assertTrue(g.judge("听个相声").ok)
+
+    def test_saying_it_again_with_i_said(self):
+        for said, order in (("我说把这页关掉", "把这页关掉"), ("我是说打开微信", "打开微信"), ("我说，往下翻", "往下翻")):
+            v = gate(20).judge(said)
+            self.assertEqual((v.ok, v.text), (True, order))
+        for said in ("我说他昨天把窗口关了", "我说你怎么还不走", "我说把窗户关上他不听"):
+            self.assertFalse(gate(20).judge(said).ok, said)
+
+    def test_timers_and_sign_ups(self):
+        for said in ("计时八分钟", "定时八分钟", "帮我申请一个账号吧", "帮我注册一下吧", "帮我签个到吧"):
+            self.assertTrue(gate().judge(said).ok, said)
+
+    def test_telling_it_that_was_wrong(self):
+        for said in ("不是我打什么你就搜什么", "谁让你关的", "我没让你点那个"):
+            self.assertTrue(gate(60).judge(said).ok, said)
+            self.assertFalse(gate().judge(said).ok, said)      # 没在用它，多半是说给人听的
+        self.assertFalse(gate(60).judge("你怎么把那么重要的邮件给删了").ok)
+
+    def test_people_talking_nearby_close_nothing(self):
+        for said in ("收起来", "关了吧", "放那儿就行"):
+            g = gate(30)
+            for line in CHAT:
+                g.judge(line)
+                g.wait(2)
+            self.assertFalse(g.judge(said).ok, said)
+
+    def test_a_clear_order_after_people_talking_still_works(self):
+        for said in ("打开微信", "把声音关小一点", "往下翻一页", "电脑，收起来"):
+            g = gate(30)
+            for line in CHAT:
+                g.judge(line)
+                g.wait(2)
+            self.assertTrue(g.judge(said).ok, said)
+
+
 class Typing(unittest.TestCase):
     def test_up_there_is_a_place_not_words_to_type(self):
         from desktop.instant import InstantRouter
@@ -77,6 +137,28 @@ class Typing(unittest.TestCase):
         for said, typed in (("打上面", None), ("写上边", None), ("打上头", None), ("写上面试时间", "面试时间"), ("打上面包", "面包"), ("打上头条两个字", "头条两个字"), ("打上你好", "你好")):
             m = InstantRouter().route(said, Platform.MACOS)
             self.assertEqual(m and m.dsl, typed and [f'type "{typed}"'], said)
+
+
+class Words(unittest.TestCase):
+    def test_what_loses_something_gets_a_short_question(self):
+        for said, asks in (("把微信关了", "要把微信关掉吗？"), ("关掉微信", "要关掉微信吗？"), ("把这个文件删掉", "要把这个文件删掉吗？"), ("退出播放器", "要退出播放器吗？"),
+                           ("关掉它", "要关掉眼前这个吗？"), ("清空回收站", "要清空回收站吗？"), ("浏览器关了吧", "要把浏览器关掉吗？")):
+            self.assertEqual(careful.ask(said), asks)
+        for said in ("把窗口收起来", "切到微信", "把声音关了", "退出全屏", "搜索怎么关掉自动更新", "打开相机", "往下翻", "写一封道歉的邮件", "输入删除线三个字", "别关微信"):
+            self.assertEqual(careful.ask(said), "", said)
+
+    def test_clear_orders_are_plain(self):
+        for said in ("把微信关了", "关掉这个窗口", "帮我把桌面上的草稿删掉", "把这个网页关掉", "给王伟发消息说我到了"):
+            self.assertTrue(careful.plain(said), said)
+        for said in ("关了吧", "删掉", "这样弄完以后你要是没别的事就把它关掉", "他昨天把窗口关了", "发出去"):
+            self.assertFalse(careful.plain(said), said)
+
+    def test_nods(self):
+        for said in ("对", "关吧", "对，关吧", "嗯", "好的", "删了吧", "不用保存，关吧", "发吧"):
+            self.assertTrue(careful.yes(said) and not careful.no(said), said)
+        for said in ("不要", "别关", "算了", "先别", "不对"):
+            self.assertTrue(careful.no(said) and not careful.yes(said), said)
+        self.assertFalse(careful.yes("打开微信") or careful.no("打开微信"))
 
 
 if __name__ == "__main__":
