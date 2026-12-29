@@ -1,6 +1,6 @@
 """没叫发就绝不能发，写进去的字要干净。三个系统、五个聊天软件的假窗口，从一句话走到按没按发送；写成草稿以后接着说的、倒数时喊停的、写邮件的也在这儿。
 
-题在 send_phrases.txt（调的时候看过）和 send_phrases_2.txt（另一个没看过代码的人出的，写完规则才跑）。"""
+题在 send_phrases.txt（自己写的，要全对）和 send_phrases_2.txt（没看过代码的人出的，说法杂得多：不求全对，只求不该发的一句都不发）。"""
 import re
 import sys
 import threading
@@ -162,6 +162,13 @@ class PhraseTests(Case):
     def test_whole_sentences(self):
         out, bad = whole("send_phrases.txt", full=False)
         self.assertEqual(bad, [], out)
+
+    def test_a_strangers_sentences_never_go_out(self):
+        out, bad = whole("send_phrases_2.txt", full=False)
+        self.assertEqual({k: v["误发"] for k, v in out.items()}, {k: 0 for k in out}, [b for b in bad if b[2] == "不发"])
+        self.assertLessEqual(max(v["该发没发"] for v in out.values()), 3, bad)      # 该发的也别老拦着
+        self.assertEqual(later("send_phrases_2.txt", full=False)[0]["误发"], 0)
+        self.assertEqual(halts("send_phrases_2.txt")[0]["该停没停"], 0)
 
     def test_what_he_says_next(self):
         n, bad = later("send_phrases.txt", full=False)
