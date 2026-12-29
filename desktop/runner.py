@@ -619,6 +619,10 @@ _COUNTED = re.compile(r"第([一二两三四五六七八九十]|\d{1,2})[个条�
 # 要点的是“那个……”，或者明说了点、按、选
 _POINTS_AT = re.compile(r"(?:请|麻烦|你|帮我|给我|就|把|我要|我想|，|,|\s)*(?:(?P<how>点(?:一下|开|击|进|选)?|按(?:一下|下)?|选中?|勾选?)|打开|进入?|看看?|播放)(?:一下)?(?P<that>那个|这个|那一?[条款张]|这一?[条款张])?(?P<name>[^，,。；;]{0,16})")
 
+# “点进去”“进里面看看”“进到仓库里”：指着眼前的东西要进去。放进去、填进去、进不去，说的不是这个
+_GO_IN = re.compile(r"(?<![放写填加塞吸拖装传存输倒插贴算混掉怎])(?:进去|进来)(?!以后|之后|的|了|过|不)|进一下|往里(?:点|走|进|去)|[进到](?:到|入)?(?:[这那]个?)?(?:里(?:面|头|边)?)(?:去|看|瞧|瞅|来|$)|进(?:到|入)?(?:这个|那个|这|那)(?:$|里|看|瞧|瞅)|"
+                    r"[看瞧瞅瞄](?:看|瞧|瞅|一?眼|一下)?里(?:面|头|边)儿?(?:有|是|写|的内容|$)|进到?(?P<name>[^，,。；;这那里去来]{1,12})里(?:面|头|边)?(?:去)?$")
+
 
 _PERSON = re.compile(r"姓名|名字|昵称|称呼|^(?:your|full|first)?name")      # “名字叫夕阳”说的是人名，不是“公司名称”
 # 填表那句话里不带内容的字：剩下的都填进去了，才算没别的事
@@ -3818,11 +3822,15 @@ class DesktopRunner:
             return "roll"
         if (m := _COUNTED.search(said)) and (len(page.items) < (int(m[1]) if m[1].isdigit() else 1) or not page.items):
             return "nth"
+        words = [t for t in [*(getattr(s, "text", "") for s in page.segs), *(e.name for e in elements)] if t]
+        if (m := _GO_IN.search(said)) and len(said) <= 20 and words:
+            spoken = m["name"] or re.sub(r"[点进去来里面头边儿看瞧瞅瞄到入往这那个下一就它他是的了我你想要帮给直接打开]+", " ", said)      # 说了名字、眼前又写着的，看字就够
+            if not any(len(x) > 1 and any(x in t or m["name"] and phonetic.related(x, t) for t in words) for x in spoken.split()):
+                return "in"
         m = _POINTS_AT.fullmatch(said)
         if m is None or m["that"] is None and m["how"] is None:
             return ""
         name = re.sub(r"(?:那个|这个|那里|这里|按钮|图标|的)+$", "", m["name"])
-        words = [t for t in [*(getattr(s, "text", "") for s in page.segs), *(e.name for e in elements)] if t]
         if not words or name in ("去", "进去", "进来", "开", "") and m["that"] is None:
             return ""
         if len(name) < 2:

@@ -21,6 +21,7 @@ from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.protocol import Platform  # noqa: E402
 from desktop.runner import DesktopRunner  # noqa: E402
 from desktop.scene import Scene, TabInfo, WindowInfo  # noqa: E402
+from tests import test_page  # noqa: E402
 from tests.test_short import Brain, Page, page_runner  # noqa: E402
 
 KINDS = (Platform.MACOS, Platform.WINDOWS, Platform.LINUX)
@@ -674,6 +675,77 @@ class SearchTheNameHeMeans(unittest.TestCase):
                     me.on_screen = self.SEEN
                     me.turn(said)
                     self.assertEqual(([urllib.parse.quote(name) in x for x in b.log], r.planner.requests), ([True], []), b.log)
+
+
+class GoInSeesThePicture(unittest.TestCase):
+    """眼前是一页商品。没说名字、只说进去的，头一回问模型就带着截图；看字就够的照旧只给字。"""
+    IN = lines("""
+        点进去
+        进去
+        进去看看
+        点进去看看
+        进去吧
+        进里面去
+        到里面去
+        进到里面去
+        点开它进去
+        就这个，点进去
+        进这个
+        进这里面看看
+        往里点
+        看看里面有什么
+        进到仓库里
+        进到这里头去
+        帮我进一下这个
+        那就进去瞧瞧
+        嗯，进去
+        钻进去看一下
+        你点进去呀
+        直接进去就行
+        进到书架里去
+        咱进去瞅瞅
+    """)
+    WORDS = lines("""
+        点开清风原木纸巾
+        打开那个手帕纸
+        洗洁精多少钱
+        进去以后把声音关小
+        怎么进不去呀
+        把这个文件放进去
+        把名字填进去
+        他们都进去了
+        把这几个加进去
+        进入清风原木纸巾
+        点进清风原木纸巾里
+        这页说的是什么
+        哪个最便宜
+        有没有抽纸
+        点一下销量
+        按销量排一下
+        把图片拖进去
+        再混进去一点
+        他进去过没有
+        刚才进来的那个人是谁
+        把钱存进去
+        最近怎么样
+    """)
+
+    def test_pointing_and_going_in_gets_the_picture(self):
+        """真实出过的事：说“点进去”，头一轮只给文字，模型回一句“我要看图”，白等一秒多。"""
+        for plat in KINDS:
+            for said, sees in [(x, True) for x in self.IN] + [("哪个最便宜", False), ("有没有抽纸", False)]:
+                with self.subTest(plat=plat.value, said=said):
+                    s = test_page.Screen()
+                    s.platform = plat
+                    r, p = test_page.runner(s, *['done "看过了。"\n'] * 4)
+                    r.run(said)
+                    self.assertEqual(p.requests[0].vision is not False, sees)      # False：这一轮只给文字，不带截图
+
+    def test_words_are_still_enough(self):
+        pg = test_page.page.analyze(test_page.frame(test_page.Screen()), test_page.shop())
+        for said in self.WORDS:
+            with self.subTest(said=said):
+                self.assertNotEqual(DesktopRunner._needs_picture(said, pg, []), "in")
 
 
 if __name__ == "__main__":
