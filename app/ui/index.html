@@ -302,7 +302,7 @@ function render() {
   $("who").hidden = who === "CangjieVoice";   // 自己说话不用报名字，外部 agent 才显示
   let t = label[s] || s;
   if (st.listening.length > 1) t += `（${st.listening.length} 个在等）`;
-  if (s === "listening" && st.limit) t = "听得到，还不能动手";
+  if (s === "listening" && st.limit) t = /额度/.test(st.limit) ? "没额度了，简单的事照办" : "听得到，还不能动手";
   if (s === "idle" && st.limit) t = st.limit;
   const say = s === "muted" ? "收音关着。点圆环打开，或者打字" : s === "offline" ? "还没连上，正在重试…" : (s === "listening" || s === "idle") && st.limit || IDLE_CAP;
   if (!$("cap").dataset.kind && $("cap").textContent !== say) {

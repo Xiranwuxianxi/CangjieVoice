@@ -501,6 +501,7 @@ class Settings(Case):
     def test_the_pages_know_what_to_show(self):
         ring, page = ((ROOT / "app" / "ui" / n).read_text("utf-8") for n in ("index.html", "settings.html"))
         self.assertIn('/额度/.test(say) ? [{ label: "再试试"', ring)
+        self.assertIn('"没额度了，简单的事照办"', ring)      # 不能还写“还不能动手”
         self.assertIn("模型：没额度了", page)
         for kind in (quota.HOUR, quota.WEEK, quota.MONTH, quota.PLAN, quota.FREE, quota.CAP, quota.OWED, quota.OVER, quota.SOON):
             self.assertIn("额度", quota._NO[kind][0])      # 两个页面都靠这两个字认
