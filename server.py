@@ -430,17 +430,20 @@ def change_memory(store, body: dict) -> dict:
 def change_habits(store, body: dict) -> dict:
     """设置页对“他常做的事”的改、删、清空。"""
     what, error = body.get("action"), ""
-    if what == "edit":
-        if SECRET.search(str(body.get("name") or "")):
-            error = "像是密码、证件或卡号，这类不存"
-        elif not store.edit(body.get("id"), str(body.get("name") or "")):
-            error = f"写名字就行，2 到 {habits.MAX_NAME} 个字"
-    elif what == "remove":
-        store.remove([body.get("id")])
-    elif what == "wipe":
-        store.wipe()
-    else:
-        error = "不认识的操作"
+    try:
+        if what == "edit":
+            if SECRET.search(str(body.get("name") or "")):
+                error = "像是密码、证件或卡号，这类不存"
+            elif not store.edit(body.get("id"), str(body.get("name") or "")):
+                error = f"写名字就行，2 到 {habits.MAX_NAME} 个字"
+        elif what == "remove":
+            store.remove([body.get("id")])
+        elif what == "wipe":
+            store.wipe()
+        else:
+            error = "不认识的操作"
+    except OSError:
+        error = "习惯文件这会儿动不了，没改成，过一会儿再试"
     return {"ok": not error, "items": store.items(), **({"error": error} if error else {})}
 
 

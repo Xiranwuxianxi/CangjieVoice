@@ -2208,13 +2208,23 @@ class FastVoiceBrain:
             if self.unsure:
                 self._pick = (t0, "", "", [_bare_end(text)])
                 return say("要把我记的你常做的那些都清掉吗？")
-            n = self.habits.wipe()
+            try:
+                n = self.habits.wipe()
+            except OSError:
+                return say("习惯文件这会儿动不了，没清成，过一会儿再说一遍。")
             self._deed, self._counted, self._teaching = None, [], None
             more = self.memory is not None and bool(self.memory.lines(False, "me"))
             return say(("你常做的那些都清掉了。" if n else "你常做的事，我这儿本来就没记。") + ("性格和说话习惯那几条还在，要清就说清空记忆。" if more else ""))
-        if (one := habits.wants_drop(text)) and (gone := self.habits.forget(one)):
-            self._deed = None
-            return say(f"好，{'、'.join(gone[:3])}这条忘掉了。")
+        if one := habits.wants_drop(text):
+            try:
+                gone = self.habits.forget(one)
+            except OSError:
+                return say("习惯文件这会儿动不了，没忘成，过一会儿再说一遍。")
+            if gone:
+                self._deed = None
+                return say(f"好，{'、'.join(gone[:3])}这条忘掉了。")
+            if one.startswith("打开"):      # 不说清楚，后面会当成让我去打开它
+                return say(f"我没记着「{one}」这条，别的都没动。")
         ask = habits.wants(text)
         if ask is None:
             return text

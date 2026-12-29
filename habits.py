@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import re
@@ -58,6 +59,11 @@ _OF_HABIT = r"(?:老?习惯|(?:平时|经常|常)(?:做|用|开)的(?:那?些|�
 _DROP = r"(?:清空|清除|清掉|忘掉|忘了|忘记|删掉|删除|别记|不要记)"
 _WIPE = re.compile(rf"(?:你|请|帮我|给我)*{_DROP}(?:你)?(?:记(?:住|下|着)?的?)?(?:所有|全部)?我的?(?:所有|全部|那些|这些)?的?{_OF_HABIT}(?:了|吧)?|(?:你|请|帮我)*把(?:你记(?:住|下|着)?的?)?我的?(?:所有|全部|那些)?的?{_OF_HABIT}(?:都|全|全都|给我)*{_DROP}(?:了|吧)?")
 _DROP_ONE = re.compile(rf"(?:你|请|帮我|把)*{_DROP}(?:我)?(?P<x>.{{2,24}}?)(?:这个|那个|的)?习惯(?:了|吧)?")
+
+
+# “忘掉打开微信这个习惯”里除了名字以外的字
+_NOT_NAME = (r"打开|开|启动|去|到|上|用|看|给|跟|和|还有|以及|找|在|里面?|搜索|搜东西|搜|查东西|查|东西|发消息|发信息|发微信|发|消息|聊天|联系|视频|时候?|就|要|全屏|每天|早上|上午|中午|下午|晚上|夜里|平时|经常|总是|常|老是?|我|你|他|她"
+             r"|记(?:住|着|下)?|的|了|那个|这个|那条|这条|软件|程序|应用|网站|网页|app|[\s，,、“”「」]")
 
 
 class Ask(NamedTuple):
@@ -231,6 +237,8 @@ class Habits:
         self.rows: List[dict] = []
         self._next, self.wiped = 1, 0      # wiped：清空过几次。清空之前办的、还没来得及写下的，不再写进来
         self._seen: Optional[tuple] = None
+        self._unread = False      # 文件在、可这会儿读不出来（正被别的进程占着）：不知道里面有什么，就不往里写
+        self._broken = False      # 内容坏了：当没有习惯用，写新的之前先把坏的那份留下
         self._line: Tuple[object, str] = (None, "")      # 给模型看的那行：文件没变、还是这个钟点，就不重算
         self.sync()
 
@@ -246,17 +254,35 @@ class Habits:
             now = self._stamp()
             if now != self._seen or now is None:
                 self._load()
-                self._seen = now
+                self._seen = () if self._unread else now      # 没读出来：下回再看
         return self
 
+    def _to_write(self) -> None:
+        """要改之前：先看文件里现在是什么。读不出来就不改，不然会拿空的盖掉他攒下的。"""
+        def look():
+            if self.sync()._unread:
+                raise PermissionError(errno.EACCES, "习惯文件这会儿读不出来")
+        _patient(look)      # 只在要改时等：平常说话读不出来就用手上的，不耽误他
+
     def _load(self) -> None:
+        self._unread = self._broken = False
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            self.rows = []
+            return
+        except OSError:
+            self._unread = True      # 手上原来有的照用
+            return
+        except ValueError:
+            text = ""
+        try:
+            data = json.loads(text)
             self.rows = [r for r in map(_row, data["habits"]) if r is not None]
             self._next = max([int(data.get("next") or 1), *(r["id"] + 1 for r in self.rows)])
             self.wiped = int(data.get("wiped") or 0)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            self.rows = []
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self.rows, self._broken = [], True
 
     def _save(self) -> None:
         now = self.clock()
@@ -268,6 +294,9 @@ class Habits:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")      # 大脑和语音服务会同时写：各用各的
         try:
+            if self._broken:
+                _patient(lambda: os.replace(self.path, self._spoilt()))
+                self._broken = False
             tmp.write_text(json.dumps({"version": 1, "next": self._next, "wiped": self.wiped, "habits": self.rows}, ensure_ascii=False), encoding="utf-8")
             _patient(lambda: os.replace(tmp, self.path))      # 不留 .bak：说了忘掉就真没了
         except OSError:
@@ -277,6 +306,9 @@ class Habits:
             raise
         self._seen = self._stamp()
 
+    def _spoilt(self) -> Path:
+        return self.path.with_name(self.path.name + ".bad")
+
     def _find(self, kind: str, name: str) -> Optional[dict]:
         k = heard.plain(_named(name))      # “B站”和“哔哩哔哩”是一个
         return next((r for r in self.rows if r["kind"] == kind and heard.plain(_named(r["name"])) == k), None)
@@ -284,7 +316,7 @@ class Habits:
     def saw(self, done: Sequence[Tuple[Deed, float, str]], taught: str = "") -> None:
         """真办成了的：(什么事, 什么时候, 当时最前面的软件)。taught：他刚把猜错的改成了这个，记在哪个时段。"""
         with self._lock:
-            self.sync()
+            self._to_write()
             for d, at, front in done:
                 name = fit(d.name)
                 if d.kind not in KINDS or not name:
@@ -307,7 +339,7 @@ class Habits:
     def judged(self, id: int, part: str, right: bool) -> None:
         """照习惯办的（或者问他挑的）对不对：同一个时段下回照着来。"""
         with self._lock:
-            self.sync()
+            self._to_write()
             r = next((r for r in self.rows if r["id"] == id), None)
             if r is not None:
                 r["yes" if right else "no"][part] = round(self.clock())
@@ -364,7 +396,7 @@ class Habits:
     # ---- 改、删
     def edit(self, id: int, name: str) -> bool:
         with self._lock:
-            self.sync()
+            self._to_write()
             r = next((r for r in self.rows if r["id"] == id), None)
             new = fit(name)
             if r is None or not new or r["kind"] == "full":
@@ -380,7 +412,7 @@ class Habits:
 
     def remove(self, ids: Sequence[int]) -> int:
         with self._lock:
-            self.sync()
+            self._to_write()
             want = {int(i) for i in ids if str(i).strip().isdigit()}
             n = sum(r["id"] in want for r in self.rows)
             if n:
@@ -389,18 +421,31 @@ class Habits:
         return n
 
     def forget(self, what: str) -> List[str]:
-        """“打开微信” → 名字是微信的那几条都删掉。"""
+        """“打开微信” → 只删打开微信这一条。先找一字不差的；没有再从长的找起（“微信读书”不会连“微信”一起删），剩下还有没对上的字就不删。"""
+        kind = next((k for k, said in (("search", "搜|查"), ("msg", "发(?:消息|信息|微信)|联系"), ("full", "全屏"), ("open", "打开|^开")) if re.search(said, what)), "")
         with self._lock:
-            self.sync()
-            k = heard.plain(what)
-            hit = [r for r in self.rows if heard.plain(r["name"]) in k]
+            self._to_write()
+            rest = heard.plain(re.sub(rf"^(?:{_NOT_NAME})+|(?:{_NOT_NAME})+$", "", what))
+            name = lambda r: heard.plain(r["name"])      # noqa: E731
+            hit = [r for r in self.rows if name(r) == rest or heard.plain(_named(r["name"])) == heard.plain(_named(rest))]
+            if not hit:
+                left = heard.plain(what)
+                for r in sorted(self.rows, key=lambda r: len(name(r)), reverse=True):
+                    if name(r) in left or any(name(r) == name(x) for x in hit):
+                        hit.append(r)
+                        left = left.replace(name(r), "　")
+                if re.sub(rf"(?:{_NOT_NAME}|　)+", "", left):
+                    hit = []
+            hit = [r for r in hit if r["kind"] == kind] or hit      # “打开B站”说的不是“搜东西去B站”
             self.remove([r["id"] for r in hit])
         return list(dict.fromkeys(r["name"] for r in hit))
 
     def wipe(self) -> int:
         with self._lock:
-            self.sync()
+            self._to_write()
             n = len(self.rows)
             self.rows, self.wiped = [], self.wiped + 1
             self._save()
+            with contextlib.suppress(OSError):      # 要清就清干净：坏了留下的那份也不留
+                self._spoilt().unlink(missing_ok=True)
         return n

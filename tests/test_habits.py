@@ -105,6 +105,57 @@ class CountTests(Base):
         self.store.saw([(Deed("open", "抖音"), NOON - 60, "")])
         self.assertEqual(self.store.items()[1]["times"], 2)
 
+    def test_unreadable_is_not_empty(self):
+        """这会儿读不出来，不等于一条没有：不能拿空的写回去。"""
+        self.used("open", "微信")
+        self.used("open", "哔哩哔哩")
+        real, n = Path.read_text, []
+
+        def read(p, *a, left=0, **k):
+            if p == self.path:
+                n.append(1)
+                if len(n) <= left:
+                    raise PermissionError(13, "拒绝访问")
+            return real(p, *a, **k)
+        with mock.patch.object(habits.time, "sleep"):
+            with mock.patch.object(Path, "read_text", lambda p, *a, **k: read(p, *a, left=1, **k)):      # 刚启动，头一次正好碰上
+                h = habits.Habits(self.path, clock=lambda: NOON)
+                h.saw([(Deed("open", "抖音"), NOON, "")])
+            self.assertEqual([r["name"] for r in habits.Habits(self.path).rows], ["微信", "哔哩哔哩", "抖音"])
+            before = self.path.read_bytes()
+            with mock.patch.object(Path, "read_text", lambda p, *a, **k: read(p, *a, left=10 ** 6, **k)):      # 一直读不出来：哪种改法都不写
+                h = habits.Habits(self.path, clock=lambda: NOON)
+                for change in (lambda: h.saw([(Deed("open", "计算器"), NOON, "")]), lambda: h.judged(1, "下午", True), lambda: h.edit(1, "抖音"), lambda: h.remove([1]), lambda: h.forget("打开微信"), h.wipe):
+                    self.assertRaises(OSError, change)
+                self.assertEqual(server.change_habits(h, {"action": "wipe"})["ok"], False)
+        self.assertEqual(self.path.read_bytes(), before)
+        h.saw([(Deed("open", "计算器"), NOON, "")])
+        self.assertEqual(len(h.rows), 4)
+
+    def test_a_broken_file_is_kept_aside(self):
+        self.path.write_text('{"habits": [{"id": 1, "name": "微信"', encoding="utf-8")
+        h = habits.Habits(self.path, clock=lambda: NOON)
+        self.assertEqual(h.rows, [])
+        h.saw([(Deed("open", "抖音"), NOON, "")])
+        bad = self.path.with_name("habits.json.bad")
+        self.assertIn("微信", bad.read_text(encoding="utf-8"))
+        self.assertEqual([r["name"] for r in habits.Habits(self.path).rows], ["抖音"])
+        h.wipe()      # 他要清空：留着的那份也清
+        self.assertFalse(bad.exists())
+
+    def test_forgets_only_the_one_he_named(self):
+        have = [("open", "微信"), ("open", "微信读书"), ("open", "抖音"), ("open", "B站"), ("search", "B站"), ("msg", "小雨")]
+        for said, gone in (("忘掉打开微信读书这个习惯", [("open", "微信读书")]), ("忘掉打开微信这个习惯", [("open", "微信")]),
+                           ("忘掉打开微信和抖音的习惯", [("open", "微信"), ("open", "抖音")]), ("忘掉打开微信和微信读书的习惯", [("open", "微信"), ("open", "微信读书")]),
+                           ("忘掉打开微信阅读这个习惯", []), ("忘掉打开哔哩哔哩这个习惯", [("open", "B站")]), ("忘掉在B站搜东西的习惯", [("search", "B站")]),
+                           ("忘掉给小雨发消息这个习惯", [("msg", "小雨")]), ("忘掉早上打开抖音的习惯", [("open", "抖音")])):
+            with self.subTest(said):
+                h = habits.Habits(Path(tempfile.mkdtemp()) / "h.json", clock=lambda: NOON)
+                h.saw([(Deed(k, n), NOON, "") for k, n in have])
+                h.forget(habits.wants_drop(said))
+                left = [(r["kind"], r["name"]) for r in h.rows]
+                self.assertEqual([x for x in have if x not in left], gone)
+
     def test_two_writers_never_share_a_half_written_file(self):
         seen, real = [], os.replace
         with mock.patch.object(habits.os, "replace", lambda a, b: (seen.append(str(a)), real(a, b))):
@@ -454,6 +505,9 @@ class GuardTests(Talking):
     def test_one_sentence_clears_it(self):
         self.used("open", "哔哩哔哩")
         self.used("msg", "小雨")
+        self.hear("忘掉打开计算器这个习惯")      # 没有叫这个的：照实说，别去打开它，也别拿像的凑数
+        self.assertIn("没记着", self.said[-1])
+        self.assertEqual((self.names(), self.ran), ({"哔哩哔哩": 3}, []))
         self.hear("忘掉打开哔哩哔哩这个习惯")
         self.assertEqual((self.names(), self.names("msg")), ({}, {"小雨": 3}))
         self.hear("忘掉我的习惯")
