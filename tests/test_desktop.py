@@ -435,6 +435,30 @@ class BriefTests(unittest.TestCase):
         self.assertLess(len(words), 400)
         self.assertFalse(s.timing.incomplete or s.timing.truncated)
 
+    def test_small_crowded_text_gets_the_big_picture(self):
+        """普通 1080p 屏幕上十几像素高的字，缩到 1000 宽只剩五六像素：照平常的大小给。字大的、没什么字的照旧给小图。"""
+        from desktop.deepseek import WHERE_SIDE, _brief_side
+
+        def page(w, h, tall, gap, ink=0, back=255):
+            px = np.full((h, w, 3), back, np.uint8)
+            for y in range(40, h - tall - 8, gap):
+                px[y:y + tall, 40:w // 2:4] = px[y:y + tall, 41:w // 2:4] = ink
+            return px
+        for px, big in ((page(1920, 1080, 12, 24), True), (page(1920, 1080, 12, 24, 200, 22), True), (page(2880, 1800, 27, 60), False),
+                        (np.zeros((1800, 2880, 3), np.uint8), False), (page(1000, 700, 12, 24), False)):
+            self.assertEqual(1800 if big else WHERE_SIDE, _brief_side(px, 1800), px.shape)
+        sent = []
+
+        def urlopen(req, timeout=None):
+            sent.append(json.loads(req.data))
+            return FakeResp(sse(delta('click 943 28 "设置"'), delta(finish="stop")))
+        for tall, gap in ((12, 24), (27, 60)):
+            req = make_req("点右上角的齿轮")
+            req.frame.pixels, req.brief = page(2880, 1800, tall, gap), True
+            list(DeepSeekFlashPlanner(DeepSeekConfig(api_key=FAKE_KEY, max_image_side=1800), urlopen=urlopen).stream(req))
+        size = [len(m["messages"][0]["content"][0]["image_url"]["url"]) for m in sent]
+        self.assertGreater(size[0], 2 * size[1])
+
     def test_not_sure_then_the_full_question(self):
         for unsure in ("无", "无。", "943 28", 'click 943 1300 "设置"', 'click 943 28', 'click 10 10 "甲"\nclick 20 20 "乙"', "没看到齿轮，可能在菜单里"):
             out, sent, _ = self.ask(unsure, 'click 500 500 "设置"\n')
