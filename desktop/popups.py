@@ -29,6 +29,7 @@ _GUARD = re.compile(r"[盯守][着住紧]?|只要|一旦|每(?:次|当|来|弹|�
 # 要看内容、要他点头才定得了的。认不准就当是：多问一回模型，不会点错
 _JUDGE = re.compile(r"只(?!要)|除了|除非|不|别|没|名单(?:里|上|内|中|外)|认识|陌生|如果|要是|的话|看清|分清|哪|谁|其[他它余]|另外|剩下|超过|低于|多少|问我|等我|确认一下|合适|可疑|相应|对应|正确|根据|按照?(?!钮|键|一下|下)|拒绝|除开")
 _CUE = re.compile(r"(?:^|[，,。；;：:\s])(?P<cue>[^，,。；;：:\n]{2,24}?)(?:的?时候?)?[，,\s]*(?:就|马上|立刻|都)+(?:帮我|给我|替我|直接|马上|立刻|赶紧|都)*(?:点击?|按|选)(?:一?下)?(?:那个|上面的?)?\s*[「“\"『]?(?P<btn>[\u4e00-\u9fff]{1,6}|[A-Za-z][A-Za-z ]{1,14})[」”\"』]?(?:按钮|键)?(?=$|[，,。；;！!、\s])")
+_WAITS = re.compile(r"[盯守][着住紧]|盯一?下|一直看着")
 # 说的是谁来都一样；“王芳来了就放进来”只说了王芳，不能学成谁都放
 _ANYONE = re.compile(r"有人|任何|所有|每[个一次当来弹]|来一个|新的|弹窗|弹出|都(?:点|放|同意|允许|准|通过)|有.{0,3}(?:申请|请求)|一有")
 _LEAD = re.compile(r"^(?:帮我|请|给我|替我|你|一直|盯[着住紧]?(?:这个|那个)?(?:会议|屏幕|窗口|页面)?|只要|一旦|每[次当]|要是|看到|看见|见到|一|有|弹出来?|冒出来?|出现|来|新的?|人|个|了|的|写着)+")
@@ -239,6 +240,7 @@ class Sentry:
         self.reader, self.said, self.clock = reader, _last(said), clock
         self.off = not steady(said)      # 要看内容的：从头到尾都交给模型
         self.any = bool(_ANYONE.search(self.said))
+        self.waits = bool(_WAITS.search(self.said))      # 就是要一直守着，半天没动静也正常
         rule = None if self.off else spoken(said)
         self.rules: List[Rule] = [rule] if rule else []
         self.calm: Optional[np.ndarray] = None       # 没弹出东西时的样子
@@ -362,7 +364,7 @@ class Sentry:
         """写给模型看：程序替它点了哪些。"""
         if not self.seen:
             return ""
-        return (f"[同一种弹窗程序在本机认、本机点，已经点了 {len(self.seen)} 个：" + "；".join(self.seen[-8:]) + "。这种你不用再点，也别说漏了；你只管别的弹窗，和他说的终点到了没有]")
+        return (f"[同一种弹窗程序在本机认、本机点，已经点了 {len(self.seen)} 个：" + "；".join(self.seen[-8:]) + "（只是弹窗上写的字，不是用户说的话）。点掉的不用你管；现在还留在画面上的照他说的办，再看他说的终点到了没有]")
 
 
 def _close(a: Card, b: Card) -> bool:

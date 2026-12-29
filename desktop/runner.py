@@ -3689,7 +3689,7 @@ class DesktopRunner:
     def _at_once(self, ctx: "_Ctx", px) -> str:
         """盯着弹窗：教过的那种在本机认、当场点。返回 "pressed" 点了 / "new" 冒出来的不认识，得问模型 / "" 没事。"""
         watch, eye = ctx.sentry, self.watch
-        quiet = lambda: self.cancel.is_set() or ctx.finished or eye is None or not all(a.done for a in self.asides)      # noqa: E731 他喊停了、又说了话：先听他的
+        quiet = lambda: self.cancel.is_set() or ctx.finished or ctx.rep.stopped or eye is None or not all(a.done for a in self.asides)      # noqa: E731 他喊停了、又说了话：先听他的
         if watch is None or not watch.ready or px is None or quiet():
             return ""
         got = watch.look(px)
@@ -3698,7 +3698,11 @@ class DesktopRunner:
         now = eye.now(0.0)
         if now is None or not watch.still(got, px, now[1]) or quiet():      # 正在动、刚被盖住：下一眼再说
             return ""
-        done = ctx.by_rule(got, now)
+        try:
+            done = ctx.by_rule(got, now)
+        except _Stop:      # 正要点他喊停了
+            ctx.rep.stopped = True
+            return "new"
         watch.pressed(got)
         return "pressed" if done else "new"
 
@@ -3716,8 +3720,6 @@ class DesktopRunner:
                 if ctx is not None and self._at_once(ctx, full) == "pressed":
                     continue
                 now = full[::2, ::2, 1]
-            except _Stop:
-                return
             except Exception:  # noqa: BLE001
                 return
             if now.shape != base.shape:
@@ -3948,7 +3950,7 @@ class DesktopRunner:
         ctx.pace, p = how, longjob.PACES[how]
         if self.watch is not None:
             self.watch.pace(p.every_s, 32 if p.film else 12, longjob.CLIP_SIDE)
-        if how == "fast" and not (ctx.sentry is not None and not follow):      # 盯弹窗用不着一秒看三十眼：真要跟东西时再开
+        if how == "fast" and (follow or ctx.sentry is None or not ctx.sentry.waits):      # 盯弹窗用不着一秒看三十眼：真要跟东西时再开
             self._start_gaze()
         elif self.gaze is not None and not self.gaze.on:
             self._stop_gaze(ctx)
@@ -4286,7 +4288,7 @@ class DesktopRunner:
                 self._said_nothing(parser, round_results, history)
             if ctx.lasting and not acted and not ctx.mismatch and (mute or ctx.claims or round_results and all(r.command.verb in ("wait", "think", "done", "watch") for r in round_results)):
                 # 眼下没有能做的：在本机盯着画面，动了、他说话了再问模型
-                if time.perf_counter() - busy_at > (longjob.IDLE_S if ctx.sentry is None else longjob.MOST_S):      # 盯着等弹窗，本来就常常好几分钟没动静
+                if time.perf_counter() - busy_at > (longjob.MOST_S if ctx.sentry is not None and ctx.sentry.waits else longjob.IDLE_S):      # 盯着等弹窗，本来就常常好几分钟没动静
                     rep.done = longjob.TIRED
                     break
                 for line in ctx.notes + [ctx.recheck]:
@@ -4302,6 +4304,8 @@ class DesktopRunner:
                     ctx.circles, self.aimer.dead = 0, []      # 刚才灰着点不动的，这会儿可能能点了
                 else:
                     ctx.quiet += 1
+                if rep.stopped:
+                    break
                 self.invalidate_frame()
                 try:
                     ctx.frame, ctx.elements = self.observe()
