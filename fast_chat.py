@@ -1448,6 +1448,8 @@ class FastVoiceBrain:
         _, question, before = asked
         m = re.search(r"「(.{1,60}?)」", question)
         if m:
+            if "关掉" in question:      # “关掉一个了，「某某」也要关掉吗？”：答应的是关，不是点开
+                return "关掉" + ("当前窗口" if m.group(1) == "当前窗口" else f"「{m.group(1)}」")
             return f"{'打开' if '打开' in question else '播放' if '播' in question else '点开'}「{m.group(1)}」"
         thing = re.sub(r"[\s。.!！?？]+$", "", before.strip())
         if re.search(r"打开|开", question) and len(thing) <= 16:

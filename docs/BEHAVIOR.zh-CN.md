@@ -174,8 +174,8 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 测试：`test_short.Access.test_says_permission_is_missing`
 
 ### 41. 点了名，就只动那一个
-说退出、打开、弹出、点击某个软件，动的就是它，做的就是那件事，绝不拿眼前的窗口顶替。没退就说没退；开着的是安装盘里的旧版，先说清楚，答应了才换；两张盘同名，问弹哪张。
-测试：`test_named_things.Quit.test_an_app_without_a_window_is_quit_by_name` `test_named_things.Quit.test_saying_it_is_quitting_is_not_quitting` `test_named_things.Rewording.test_his_own_window_stays_open` `test_named_things.Open.test_a_copy_from_the_installer_disk_is_said_and_offered` `test_named_things.Open.test_swapping_quits_first_and_tells_the_truth` `test_named_things.Eject.test_two_alike_are_asked_about` `test_named_things.Eject.test_a_disk_in_use_says_by_what` `test_named_things.Click.test_opening_is_not_clicking`
+说退出、打开、弹出、点击某个软件，动的就是它，做的就是那件事，绝不拿眼前的窗口顶替。没退就说没退；开着的是安装盘里的旧版，先说清楚，答应了才换；两张盘同名，问弹哪张。一句话没说“都、全部、几个、一直”，就只关一个窗口或标签页（点了几个名字算几个），再要关先问；头一下没关掉，换个办法关的还是同一个，不用问。
+测试：`test_named_things.Quit.test_an_app_without_a_window_is_quit_by_name` `test_named_things.Quit.test_saying_it_is_quitting_is_not_quitting` `test_named_things.Rewording.test_his_own_window_stays_open` `test_named_things.Open.test_a_copy_from_the_installer_disk_is_said_and_offered` `test_named_things.Open.test_swapping_quits_first_and_tells_the_truth` `test_named_things.Eject.test_two_alike_are_asked_about` `test_named_things.Eject.test_a_disk_in_use_says_by_what` `test_named_things.Click.test_opening_is_not_clicking` `test_real_use.CloseOne.test_one_means_one` `test_real_use.CloseOne.test_many_means_many` `test_real_use.CloseOne.test_yes_closes_the_one_it_asked_about`
 
 ### 42. 眼前是什么，才能做什么
 “清空”“全部删除”只在输入框里做；邮件、相册、整篇文档里说，删掉的是真东西，本机规则不碰。“保存”“下一个”“暂停”也先看眼前是不是能存、能换、在放的东西；没做就不说做了，Linux 上打不开的软件不说打开了。

@@ -4546,6 +4546,7 @@ class _Ctx:
         self.wrote = False
         self.scene: Optional[Scene] = None   # 本轮给规划器看的窗口 / 标签页清单
         self.had: Optional[Scene] = None     # 这件事开始时就开着的：不是他要的，不能关
+        self.shut: List[tuple] = []          # 替他关掉的：(命令, 第几步, 关之前开着哪些, 哪个软件)
         self.home: Optional[list] = None     # 他说的就是眼前这个窗口里的事：[窗口, 标签页名字, 几个标签页]
         self.strayed = 0                     # 离开它、又切回来几次
         self.just_opened: Optional[tuple] = None  # 这一轮刚 open 的：(目标, 打开前的前台窗口)
@@ -6221,6 +6222,39 @@ class _Ctx:
             return ""
         return "用户没说要删文件" if what == "files" else "用户没说要关东西"
 
+    def _one_was_enough(self, cmd: ActionCommand, target: Optional[UIElement]) -> bool:
+        """他说关一个，已经关掉一个了，又要关：先问。说了“都、全部、几个”、点了几个名字的照旧；这次自己打开的不算在内。"""
+        if cmd.verb == "press":
+            if heavy.shuts(cmd.keys, self.frame.platform is Platform.MACOS) not in ("window", "app"):
+                return False
+        elif cmd.verb != "close":
+            name = (target.name if cmd.element_id is not None and target is not None else cmd.label) or ""
+            if cmd.verb not in ("click", "double") or not self._closes_something_else(cmd, target, name, ""):
+                return False
+        if self._own_doing("window", str(cmd.text or "") if cmd.verb == "close" else ""):
+            return False
+        item = self.scene.get(cmd.text) if cmd.verb == "close" and self.scene is not None else None
+        title, proc = (item.name, getattr(item, "process", "")) if item is not None else self.r._foreground_fast() or ("", "")
+        did = [x for x in self.shut if any(r.command is x[0] and r.status == "executed" for r in self.rep.results)]
+        if did and did[-1][1] < self.round_start and did[-1][2] is not None and did[-1][2] == self._listed(self.r._scene()):
+            did.pop()      # 上一下其实没关掉：换个办法关的还是同一个
+        said = self._his_words()
+        if not window_words.shuts(said) and _GOES_ON.search(said) and not self.r.told:
+            said = self.rep.text      # “继续”“那个也是”：接着上一句说的
+        same_app = did and proc and proc == did[0][3] and re.search(r"退出|退掉|软件|程序|应用", said)      # 退出一个软件：它开着几个窗口都是它
+        if len(did) < window_words.how_many(said) or same_app:
+            self.shut = did + [(cmd, len(self.rep.results), self._listed(self.scene), proc)]
+            return False
+        shown = re.split(r"\s+[-–—|·]\s+", title.strip())[0][:14] or "当前窗口"
+        self.rep.done, self.finished = f"关掉一个了，「{shown}」也要关掉吗？", True
+        self._add(ActionResult(cmd, "skipped", "他只说关一个，再关先问", "L0"))
+        return True
+
+    @staticmethod
+    def _listed(sc: Optional[Scene]) -> Optional[tuple]:
+        """开着哪些窗口、标签页；列不出来就是 None。"""
+        return None if sc is None or not sc.windows else ([(w.hwnd, w.title) for w in sc.windows], [(t.hwnd, t.name) for t in sc.tabs])
+
     def _overlay_close(self, cmd: ActionCommand, target: Optional[UIElement]) -> bool:
         """点的是网页里挡路那层的小叉。只认小方块：写着“关闭”两个字的长按钮可能是关订单、关账号，照样要问。"""
         if cmd.verb != "click" or target is None or target.popup or target.where or not _OVERLAY_CLOSE.fullmatch(target.name.strip()):
@@ -6522,6 +6556,8 @@ class _Ctx:
             self.round_failed = True
             self.notes.append(f"[{why}，没有做。换成按快捷键、点叉也一样不行；拿不准他要什么就直接 done 问他]")
             self._add(ActionResult(cmd, "skipped", why, "L0"))
+            return
+        if self.mode.executes and cmd.source == "model" and self._one_was_enough(cmd, self._target(cmd)):
             return
         if self.must_click and self.mode.executes and cmd.source == "model" and cmd.verb in ("open", "go"):
             name, self.must_click, self.round_failed = self.must_click, "", True
