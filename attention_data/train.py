@@ -3,7 +3,7 @@
 训练用的句子全是编的，没有真人对话：
 - said.txt      一句一句写的（do/no|会不会丢东西|种类|句子），最管用，算得最重；
 - corpus.py     按“动作 × 东西 × 说法”搭的，补常见说法的各种搭配；
-- commands.txt / beside.txt / chatter.txt / video.txt（类别|句子）和 tests/daily_phrases.txt，老的那几份。
+- commands.txt / beside.txt / chatter.txt / video.txt（类别|句子）和 tests/daily_phrases.txt：老的那几份，也是一句一句写的，一样重。
 训练时一句都不看的：selftest.txt（整类留着，门槛按它选）、corpus.SELF_TEST 那几类、exam_*.txt。
 
 想让它更懂你：把它听漏的、听错的句子按格式加进 said.txt，再跑一遍。只用 numpy，一分钟。
@@ -48,7 +48,7 @@ def material():
     yes, no = corpus.build()
     out = [(s, True, 1) for k, s in yes if k not in corpus.SELF_TEST] + [(s, False, 1) for k, s in no if k.removeprefix("wrap-") not in corpus.SELF_TEST]
     out += [(s, do, 8) for do, _, _, s in said("said.txt")]
-    return out + [(s, True, 2) for s in load("commands.txt") + everyday() + load("beside.txt")] + [(s, False, 2) for s in load("chatter.txt") + load("video.txt")]
+    return out + [(s, True, 8) for s in load("commands.txt") + everyday() + load("beside.txt")] + [(s, False, 8) for s in load("chatter.txt") + load("video.txt")]
 
 
 def fit(cells, starts, y, w, epochs=15, l2=1e-6, drop=.15, rate=.01, batch=128, seed=0):

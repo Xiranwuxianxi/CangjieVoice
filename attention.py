@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -290,7 +291,7 @@ class Verdict:
 
 
 # ---------------------------------------------------------------- 小分类器
-# 规则认得准但认不全，说法一变就漏，所以由一个很小的模型拿主意（attention_data/train.py 训练，64 KB，一句不到一毫秒），规则怎么看只是它的线索。
+# 规则认得准但认不全，说法一变就漏，所以由一个很小的模型拿主意（attention_data/train.py 训练，128 KB，一句一毫秒上下），规则怎么看只是它的线索。
 # 门槛是在 selftest.txt（整类没练过的句子）上挑的，零分是一半一半。
 
 PASS = 1.0              # 过了这个分才放行
@@ -337,7 +338,9 @@ def wants_answer(text: str) -> bool:
     return re.search(r"[?？]", str(text or "")) is not None or (_ASKING.search(s) or _TELL_ME.search(s) if _HAN.search(s) else re.match(r"(?:what|why|how|who|where|when|which|can|could|do|does|is|are|tell|explain|hi|hello|hey)\b", s, re.I)) is not None
 
 
-BITS = 16               # 特征散进多少个格子里：6 万多格，每格一个字节
+BITS = 17               # 特征散进多少个格子里：13 万格，每格一个字节
+# 撑起句子的字：谁、做没做、什么口气，加上最常见的动作。别的字都抹掉，剩下的骨架最看得出是吩咐还是闲聊
+_BONES = frozenset("你我他她它咱们把将给让叫跟被了过着的吗呢吧啊呗嘛就都也还又再先别不没要会能得可想说是有这那谁啥哪怎为因所但然后点开关删退发搜放调改换找看写填选存打来去到在上下一")
 
 
 @lru_cache(maxsize=16)
@@ -348,7 +351,7 @@ def _ruled(s: str, name: str) -> "Verdict":
 
 @lru_cache(maxsize=16)
 def features(s: str) -> tuple:
-    """一句话的特征散到哪些格子：一到三个字的片段、整句和每小句的头尾、长短、规则怎么看。"""
+    """一句话的特征散到哪些格子：一到三个字的片段、整句和每小句的头尾、长短、句子的骨架、规则怎么看。"""
     t = "^" + re.sub(r"[\s，,。.、！!？?；;：:~…“”\"']+", " ", s.lower()).strip() + "$"
     f = {t[i:i + n] for n in (1, 2, 3) for i in range(len(t) - n + 1)}
     f |= {"H:" + t[1:1 + n] for n in (1, 2, 3, 4)} | {"T:" + t[-1 - n:-1] for n in (1, 2, 3)} | {f"L:{min(8, len(t) // 4)}"}
@@ -357,7 +360,13 @@ def features(s: str) -> tuple:
         f |= {"B:" + p[:n] for p in parts for n in (1, 2, 3)} | {"E:" + p[-n:] for p in parts for n in (1, 2)} | {f"P:{min(5, len(parts))}"}
     core = _END.sub("", _FILL.sub("", s)).strip() or s
     v = _ruled(core, callname.current())
-    f |= {"R:" + v.why, "OK" if v.ok else "NO"} | {"X:" + k for k, pat in _CLUES.items() if pat.search(core)}
+    hits = [k for k, pat in _CLUES.items() if pat.search(core)]
+    f |= {"R:" + v.why, "OK" if v.ok else "NO"} | {"X:" + k for k in hits} | {"XX:" + a + b for a, b in itertools.combinations(hits, 2)}
+    w = re.sub(r"[^\w]+", "", s.lower())
+    bones = [c for c in w if c in _BONES]
+    f |= {"S:" + a + b for i, a in enumerate(bones) for b in bones[i + 1:i + 4]} | {f"P:{min(i // 2, 6)}{c}" for i, c in enumerate(w) if c in _BONES}
+    t = "^" + re.sub("_+", "_", "".join(c if c in _BONES else "_" for c in w)) + "$"
+    f |= {"F:" + t[i:i + n] for n in (3, 4, 5) for i in range(len(t) - n + 1)}
     return tuple({zlib.crc32(x.encode()) & ((1 << BITS) - 1) for x in f})
 
 
