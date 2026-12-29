@@ -466,7 +466,7 @@ class GuideComesBackTests(unittest.TestCase):
     def test_empty_key_box_is_hidden_once_connected(self):
         page = (Path(__file__).resolve().parents[1] / "app/ui/welcome.html").read_text("utf-8")
         self.assertIn('<div id="form" hidden>', page)
-        self.assertIn('$("form").hidden = r.key.ok && !changing', page)
+        self.assertIn('$("form").hidden = (r.key.ok || skip) && !changing', page)
 
 
 class GuideCostTests(unittest.TestCase):
@@ -574,6 +574,7 @@ class OneGoTests(unittest.TestCase):
             with self.subTest(system=system), mock.patch.object(first_run.sys, "platform", system):
                 self.act(action="trying", on=True)
                 self.assertEqual(top, self.flow.trying)
+                self.assertTrue(self.flow.guiding)      # 真实看到的：Linux 上小窗自己展开，把引导正写着的那句盖住
 
     def test_first_time_the_microphone_only_pops_up(self):
         """第一次要麦克风，系统自己弹窗：不再打开系统设置去挡着。不允许过，才带他去系统设置里开。"""

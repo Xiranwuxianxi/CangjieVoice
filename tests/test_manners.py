@@ -210,7 +210,7 @@ class Hearing(unittest.TestCase):
     def service(self, mode="direct", alive=True, listeners=None, ep=None):
         s = server.VoiceService.__new__(server.VoiceService)
         s.listeners, s.a = listeners or {}, SimpleNamespace(no_mic=False)
-        s.settings = SimpleNamespace(endpoint_for=lambda _: ep if ep is not None else {"base_url": "x", "model": "m", "api_key": "k"})
+        s.settings = SimpleNamespace(get=lambda _: {}, endpoint_for=lambda _: ep if ep is not None else {"base_url": "x", "model": "m", "api_key": "k"})
         s._is_direct_mode, s._direct_brain_alive = lambda: mode == "direct", lambda: alive
         return s
 
@@ -222,6 +222,9 @@ class Hearing(unittest.TestCase):
             self.assertEqual(self.service("external", listeners={"codex": 1}).limit(), "")
             self.assertIn("没在运行", self.service(alive=False).limit())
             self.assertIn("没接模型", self.service(ep={}).limit())
+            chose = self.service(ep={})
+            with mock.patch.object(server.first_run, "later", return_value=True):
+                self.assertEqual(chose.limit(), "")      # 他自己选了先不接：不天天念叨
         with mock.patch.object(server.first_run, "permissions", return_value={**ok, "ax": False}), mock.patch.object(server.sys, "platform", "darwin"):
             self.assertIn("辅助功能", self.service().limit())
 
