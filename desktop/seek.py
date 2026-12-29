@@ -116,8 +116,8 @@ def asks(text: str) -> bool:
 
 
 def just_go(text: str) -> bool:
-    """“行，搜吧”“点搜索”：刚把字打进框里，叫我按下去。"""
-    return _GO_ONLY.fullmatch(re.sub(r"[。.!！\s]+$", "", text.strip())) is not None
+    """“行，搜吧”“点搜索”：刚把字打进框里，叫我按下去。光说“确定”，说的是眼前那个确定按钮，不归这里。"""
+    return "确定" not in text and _GO_ONLY.fullmatch(re.sub(r"[。.!！\s]+$", "", text.strip())) is not None
 
 
 def again(text: str, last: str) -> Optional[str]:

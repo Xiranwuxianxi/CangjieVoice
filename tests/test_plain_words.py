@@ -154,6 +154,7 @@ class Seeking(unittest.TestCase):
         for said in ("换成焖烧杯再搜一遍", "不要这个，搜焖烧杯", "把保温换成焖烧", "保温杯不对，是焖烧杯"):
             self.assertEqual(seek.again(said, "保温杯"), "焖烧杯", said)
         self.assertIsNone(seek.again("再搜一遍", "保温杯"))
+        self.assertEqual([seek.just_go(s) for s in ("行，搜吧", "点搜索", "按回车", "点确定", "确定")], [True, True, True, False, False])
         for said in ("他搜到了没有", "搜索框在哪儿", "这个网站搜东西好慢"):
             self.assertIsNone(seek.box(said, "青禾商店"), said)
 
