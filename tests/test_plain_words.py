@@ -48,7 +48,9 @@ class Mending(unittest.TestCase):
                 ("contact", "手机", "名字是程小满，满意的满", {"姓名": "程小满"}), ("contact", "手机", "是程小满，满意的满", {"姓名": "程小满"}), ("contact", "姓名", "号码不对，13800000077", {"手机": "13800000077"}),
                 ("contact", "邮箱", "下划线换成点", {"邮箱": "xm.163@qq.com"}), ("contact", "邮箱", "开头那个字母是大写的", {"邮箱": "Xm_163@qq.com"}), ("contact", "留言", "最后那句不要了", {"留言": "到了先打电话。"}),
                 ("contact", "留言", "留言不要了，清空吧", {"留言": ""}), ("contact", "手机", "名字删掉重新写，沈一诺", {"姓名": "沈一诺"}), ("job", "出生日期", "应该是九月", {"出生日期": "1998-09-15"}),
-                ("job", "期望薪资", "少写了个零", {"期望薪资": "15000"}), ("job", "期望薪资", "点错了，我是女的", {"性别": "女"})):
+                ("job", "期望薪资", "少写了个零", {"期望薪资": "15000"}), ("job", "期望薪资", "点错了，我是女的", {"性别": "女"}),
+                ("contact", "姓名", "曼字错了，是满意的满", {"姓名": "程小满"}), ("contact", "姓名", "姓错了，是陈皮的陈", {"姓名": "陈小曼"}), ("contact", "姓名", "不是程小曼是程小满，满意的满", {"姓名": "程小满"}), ("contact", "邮箱", "后缀应该是126的", {"邮箱": "xm_163@126.com"}),
+                ("contact", "手机", "最后少了一位，是六", {"手机": "138000000146"}), ("job", "出生日期", "日子不对，是九号", {"出生日期": "1998-06-09"}), ("job", "出生日期", "六月改八月", {"出生日期": "1998-08-15"})):
             self.assertEqual(fixed(form, last, said), want, said)
 
     def test_what_does_not_match_is_asked_not_written(self):
@@ -70,7 +72,7 @@ class Mending(unittest.TestCase):
             self.assertEqual([(s.how, s.value) for s in talk.steps] if talk else None, [(how, value)], said)
 
     def test_talk_about_it_changes_nothing(self):
-        for said in ("最后一位是谁", "后面还有吗", "备注我等会儿再想", "不是这个意思，你听我说完嘛", "电话是对的", "底下的人都没意见", "先不要", "皮去掉再切", "这个号码是谁的", "前面加上不锈钢重新搜", "名字好难听", "我叫了外卖", "备注一下就行", "手机没电了"):
+        for said in ("最后一位是谁", "后面还有吗", "备注我等会儿再想", "不是这个意思，你听我说完嘛", "电话是对的", "底下的人都没意见", "先不要", "皮去掉再切", "这个号码是谁的", "前面加上不锈钢重新搜", "名字好难听", "我叫了外卖", "备注一下就行", "手机没电了", "你是不是又把我的文件删了", "理由很充分"):
             self.assertEqual({k: v for k, v in fixed("contact", "手机", said).items() if k != "?"}, {}, said)
 
 
@@ -78,7 +80,8 @@ class Filling(unittest.TestCase):
     def test_said_the_long_way_round(self):
         for form, said, want in (("survey", "我是男的，三十四了", {"性别": "男", "您的年龄": "34"}), ("survey", "人在杭州", {"所在城市": "杭州"}), ("contact", "13800000055，这个是手机号", {"手机": "13800000055"}),
                                  ("contact", "姓名填谁呢，填韩松吧", {"姓名": "韩松"}), ("contact", "名字跟手机填一下，沈一诺，13800000055", {"姓名": "沈一诺", "手机": "13800000055"}), ("contact", "名字是那个沈一诺，承诺的诺", {"姓名": "沈一诺"}),
-                                 ("job", "想要一万二一个月", {"期望薪资": "12000"})):
+                                 ("job", "想要一万二一个月", {"期望薪资": "12000"}), ("survey", "女的，二十六，深圳人", {"性别": "女", "您的年龄": "26", "所在城市": "深圳"}), ("contact", "手机先不填，姓名写林一帆", {"姓名": "林一帆"}),
+                                 ("contact", "我姓林，叫林一帆", {"姓名": "林一帆"}), ("contact", "留言就一句，带小孩来", {"留言": "带小孩来"}), ("survey", "城市嘛，就深圳吧", {"所在城市": "深圳"})):
             last = next(n for n in (raw_name(b, bs) for bs in [formtalk.boxes_of(ElementTable(FORMS[form]))] for b in bs))
             self.assertEqual(fixed(form, last, said, filled={}), want, said)
 
@@ -94,7 +97,7 @@ class Rolling(unittest.TestCase):
         return [(x.direction, x.side) for x in roll.loose(said, fresh)]
 
     def test_any_order(self):
-        for said, want in (("右边正文往下走一走", [("down", "右")]), ("往下拉拉左边那栏", [("down", "左")]), ("哎翻过了，往上回一点", [("up", "")]), ("左边往下，右边往上", [("down", "左"), ("up", "右")]), ("往上，不对，往下翻翻", [("down", "")])):
+        for said, want in (("右边正文往下走一走", [("down", "右")]), ("往下拉拉左边那栏", [("down", "左")]), ("哎翻过了，往上回一点", [("up", "")]), ("左边往下，右边往上", [("down", "左"), ("up", "右")]), ("往上，不对，往下翻翻", [("down", "")]), ("左边的菜单拉到底", [("down", "左")]), ("滚下去一点", [("down", "")])):
             self.assertEqual(self.heard(said), want, said)
 
     def test_not_scrolling(self):
@@ -137,7 +140,9 @@ class Seeking(unittest.TestCase):
         for said, q, go in (("就在这个网站里搜一下保温杯", "保温杯", True), ("在搜索框里输入保温杯，然后点搜索", "保温杯", True), ("搜索框里打上保温杯，先别搜", "保温杯", False)):
             got = seek.box(said, "青禾商店")
             self.assertEqual((got.q, got.go) if got else None, (q, go), said)
-        self.assertEqual(seek.again("换成焖烧杯再搜一遍", "保温杯"), "焖烧杯")
+        for said in ("换成焖烧杯再搜一遍", "不要这个，搜焖烧杯", "把保温换成焖烧", "保温杯不对，是焖烧杯"):
+            self.assertEqual(seek.again(said, "保温杯"), "焖烧杯", said)
+        self.assertIsNone(seek.again("再搜一遍", "保温杯"))
         for said in ("他搜到了没有", "搜索框在哪儿", "这个网站搜东西好慢"):
             self.assertIsNone(seek.box(said, "青禾商店"), said)
 
@@ -178,7 +183,7 @@ class Tidying(unittest.TestCase):
 
     def test_said_plainly_it_is_done(self):
         import pc
-        for said, where, want in (("把下载里那个报价单挪到桌面上", "桌面", "报价单.xlsx"), ("会议纪要改个名，叫周会记录", "桌面", "周会记录.docx")):
+        for said, where, want in (("把下载里那个报价单挪到桌面上", "桌面", "报价单.xlsx"), ("会议纪要改个名，叫周会记录", "桌面", "周会记录.docx"), ("把周会记录拷一份放文档里", "文档", "周会记录.docx"), ("新建一个叫工作的文件夹在桌面", "桌面", "工作")):
             ask, do = self.do(said, True)
             self.assertEqual(ask, "", said)
             pc.run(do)

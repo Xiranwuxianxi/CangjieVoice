@@ -1294,10 +1294,12 @@ def understand(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now
     s = formfix.tidy_up(s)
     got = _hear(s, boxes, memo, now, known, sure)
     if got is None or got.puzzle or got.doubt:
-        plain = formfix.loosen(s, boxes, memo, memo is not None and now - memo.at <= ANSWER_S) if sure else ""
-        more = _hear(plain, boxes, memo, now, None, sure) if plain and plain != s else None
-        if more is not None and more.steps and not (more.puzzle or more.doubt or more.missing):
-            return more
+        fresh = memo is not None and now - memo.at <= ANSWER_S
+        for how in (formfix.loosen, formfix.gather) if sure else ():
+            plain = how(s, boxes, memo, fresh)
+            more = _hear(plain, boxes, memo, now, None, sure) if plain and plain != s else None
+            if more is not None and more.steps and not (more.puzzle or more.doubt or more.missing):
+                return more
     return got
 
 
