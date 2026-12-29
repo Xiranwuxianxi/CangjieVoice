@@ -72,10 +72,11 @@ def mend(text: str, words: str) -> str:
     t = table()
     if not t:
         return text
+    said = [t.get(c, c) for c in text]
     for w in sorted(words.split(), key=len, reverse=True):
-        want, n, i = [t.get(c) for c in w], len(w), 0
-        while None not in want and i + n <= len(text):
-            if text[i:i + n] != w and [t.get(c) for c in text[i:i + n]] == want:
+        want, n, i = [t.get(c, c) for c in w], len(w), 0
+        while i + n <= len(text):
+            if said[i:i + n] == want and text[i:i + n] != w:
                 text = text[:i] + w + text[i + n:]
                 i += n
             else:
