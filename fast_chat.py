@@ -45,6 +45,7 @@ import heard  # noqa: E402
 import memory as mem  # noqa: E402
 import settings_store  # noqa: E402
 import calc  # noqa: E402
+import careful  # noqa: E402
 import coder  # noqa: E402
 import converse  # noqa: E402
 import dictation  # noqa: E402
@@ -61,10 +62,11 @@ import reword  # noqa: E402
 import steward  # noqa: E402
 import usage  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
-from desktop import draft, everyday, guard, longjob  # noqa: E402
+from desktop import draft, everyday, guard, hush, longjob  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
+from desktop.samehost import open_url  # noqa: E402
 
 DEFAULT_SYSTEM_PROMPT = (
     "你正在和用户实时通电话。像真人朋友一样自然干脆地回应：\n"
@@ -77,6 +79,18 @@ DEFAULT_SYSTEM_PROMPT = (
 
 EXIT_RE = re.compile(r"^(?:结束语音|退出语音(?:模式)?|挂了吧|先挂了|关闭语音(?:对话)?)$")
 QUIT_RE = re.compile(r"^(?:那|请|帮我)?(?:把?你自己(?:给)?(?:关(?:掉|闭|了|上)?|退出)|(?:关掉|关闭|关了|退出)(?:你自己|仓颉|cangjie\s*voice|语音助手|(?:这个)?悬浮[窗球])|你(?:可以)?(?:退出|退下|关掉自己)|你?自我关闭|(?:你)?自己(?:关掉|退出)|关(?:闭|掉)自己)(?:吧|了|呀|啊)*$", re.I)
+# “把自己关掉”“你先把自己关一下”“我要开会了，你把自己退了吧”：说的是它。中间夹着别的东西（“把自己的窗口关掉”“把自己关在房间里”）、说的是别人的，不是
+_ITSELF = re.compile(r"^(?:[^，,他她它咱]{1,14}[，,]\s*(?:你?对?就是你[，,]\s*)?)?(?:你|请|麻烦|那|先|就|可以|能不能|现在|快|再|给我|帮我|\s)*"
+                     r"(?:(?:把|将)(?:你?这个助手)?你?(?:自己|自个儿?)(?:先|给我|给|都)*(?:关(?:掉|闭|上|了|一下|停)?|退(?:出|了|掉|一下)|停掉|结束掉)|(?<=你)(?:现在|先|就|能不能|可以)*(?:自己|自个儿?|自行)(?:先|给我|就)*(?:关(?:掉|闭|上|了|一下)|退(?:出|下|了|掉|一下)|下线)|"
+                     r"关(?:掉|闭|了)?你?自己|(?<=你先)退下|(?<=你就)退下)(?:一下|就行|吧|了|呀|啊|啦|呗|吗|好吗|行吗)*(?:[，,](?:谢谢|辛苦了?|有事再叫你|我自己[弄来]))?$", re.I)
+
+
+def quits(text: str) -> bool:
+    """叫它把自己关掉。"""
+    s = re.sub(r"[。.!！?？\s]+$", "", callname.plain(text))
+    return bool(QUIT_RE.match(s) or _ITSELF.match(s))
+
+
 FIRST_CLAUSE_BREAK = re.compile(r"[，。！？；：,!?;:\n]")
 NEXT_CLAUSE_BREAK = re.compile(r"[。！？!?；;\n]")
 SOFT_CLAUSE_BREAK = re.compile(r"[，,、：:]")
@@ -104,16 +118,18 @@ ECHO_S = 1.2          # 正听着窗口时，他说的话等这么久，对一�
 _GONE = re.compile(r"关(?!注|于|联|键|系|心)|退出|删|清空|注销|锁屏|睡眠|休眠|重启|卸载|还原|\b(?:close|quit|delete|exit)\b", re.I)
 _GONE_SAID = re.compile(r"关(?:掉|闭|了|上|一下|机)|关.{0,6}(?:窗|页|标签|软件|程序|灯|声)|退出|退掉|叉掉|删|清空|注销|锁屏|锁定|睡眠|休眠|重启|卸载|还原|\b(?:close|quit|delete|exit|shut)\b", re.I)
 _HALT = re.compile(r"(?:(?:停|停下来?|停一下|别动|别弄|别点|别搞|住手|算了|取消|不用|不弄|不要|等等|等一?下|等会儿?|先别[动弄点]?|先等等|stop|wait|hold on|cancel)[了吧啊呀，,。.!！\s]*)+", re.I)
-_CHANGE = re.compile(r"^(?:啊|哦|诶|哎|嗯|，|,|\s)*(?:不对|不是|错了|搞错|弄错|点错|换成|改成|我说的是|我是说|我要的是|应该是|不要|别(?!人|的)|先别|停|算了)")
+_CHANGE = re.compile(r"^(?:啊|哦|诶|哎|嗯|，|,|\s)*(?:不对|不是|错了|搞错|弄错|点错|换成|改成|我说的是|我是说|我要的是|应该是|不要|别(?!人|的)|先别|停|算了|不[发删付]了|先不[发删付弄]|慢着)")
 _NOT_THERE = re.compile(r"没(?:有)?(?:给我)?(?:打开|开|看[到见]|出来|反应|动静|弹出来)|哪儿?呢|在哪[里儿]?[啊呀]?$|看不[到见]")
 _YES_DO = re.compile(r"^(?:对|是|是的|嗯+|好|好的|确定|确认|可以|行|没错|关|关吧|关机|重启吧?|清空?|结束|要|要的|保存(?:好)?了)[吧啊呀的了，,。.!！\s]*(?:关吧?|关机|重启)?[吧。.!！\s]*$")
 _YES_MORE = re.compile(r"^(?!没事|没关系)(?:(?:对|是的?|嗯+|好的?|可以|行|确定|确认|没错|要)[吧啊呀的，,\s]*)*(?:(?:清空?|删掉?|删了|删除|整理|关机?|关掉?|重启|结束)(?:吧|了|啊|一下)*)?[，,\s]*(?:没事|没关系)?[。.!！\s]*$")
 _NOT_THAT = re.compile(r"^(?:不是|不对)[，,\s]*(?:我(?:是)?(?:说|要)的?是?|是(?:要)?)[，,\s]*(?=\S{2})")      # “不是，我是说重启”：不要刚才那个，要这个
 # 我刚问了“要点它吗”“是想打开它吧”，他这样答就是让我去做（“分点呀”是“快点呀”听错了）
-_AGREE = re.compile(r"^(?:(?:对|是|嗯+|好|行|可以|要|没错|当然|确定|来|就是|就这个|就是它|就是这个|一样|都一样|随便|都行|弄|做|开|打开|点开?|点它|播放?|放|.?点|去|那你?|你|快|赶紧|直接|给我|帮我)"
+_AGREE = re.compile(r"^(?:(?:对|是|嗯+|好|行|可以|要|没错|当然|确定|来|就是|就这个|就是它|就是这个|一样|都一样|随便|都行|弄|做|开|打开|点开?|点它|播放?|放|发(?:出去)?|.?点|去|那你?|你|快|赶紧|直接|给我|帮我)"
                     r"[吧呀啊的了嘛哦嘞啦呗么它这个，,。.!！\s]*)+$")
-_ASKED_DO = re.compile(r"(?:打开|(?<![讲说早晚几有一快多少差])点(?![儿别什吗])|播|放|关|切|搜|开|找).{0,40}[？?]\s*$")
+_ASKED_DO = re.compile(r"(?:打开|(?<![讲说早晚几有一快多少差])点(?![儿别什吗])|播|放|关|切|搜|开|找).{0,40}[？?]\s*$|」发出去吗？$")
 FORM_WAIT_S = 2.5       # 问“这句填哪一栏”最多等多久
+_ONE_MORE = re.compile(r"」(?:(也要关掉)|发出去)吗？$")      # runner 停下来问的那两句
+_LEAVE_IT = re.compile(r"(?:不用|不要|不是|没有|不|别|算了|取消|先)(?:用|了|关|发|它|别|不|吧|啊|呀|掉|出去|[，,。.!！\s])*")
 ASKED_TTL_S = 45
 HABIT_TURNS = 8          # 光动手没聊天时，攒够这么多句才整理一次习惯
 _HABIT = re.compile(r"以后|每次|每回|总是|一直都|下次|别再|不要再|(?:说|讲|回答)?(?:太|别那么|不要那么)(?:长|慢|啰嗦|吵|快)|啰嗦|我(?:这个?人)?(?:不|最|很|比较)?(?:喜欢|讨厌|习惯)|直接(?:说|做)就")
@@ -405,31 +421,48 @@ def _same_gist(a: str, b: str) -> bool:
     return all(c in it for c in a)
 
 
+_LOG = hush.Notes()      # 打印进 server.log 的话，密码、验证码、卡号先抹掉
+
+
+def _hushed(dsl: str) -> str:
+    """一行动作里要打的那串字，只留头两个字和字数。"""
+    return re.sub(r'^(\s*(?:type|code|pick)\b[^"]*)"((?:[^"\\]|\\.)*)("?)', lambda m: f'{m[1]}"{hush.shorten(m[2])}{m[3]}', str(dsl))
+
+
 def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
-    """每次桌面操作写一行执行轨迹（history/desktop-YYYY-MM-DD.jsonl，随对话记录一起按天清理）：
-    出了“说做了其实没做 / 点错了”能复盘到每一步。失败静默。"""
+    """每次桌面操作写一行执行轨迹（history/desktop-YYYY-MM-DD.jsonl，设了留几天就随对话记录一起清理）：
+    出了“说做了其实没做 / 点错了”能复盘到每一步。打进去的字只记头两个字和字数，密码、号码抹掉。失败静默。"""
     try:
         import json as _json
-        from history import env_dir
+        from history import env_dir, only_mine, private_dir
         d = env_dir()
-        d.mkdir(parents=True, exist_ok=True)
-        rec = {"ts": round(time.time(), 3), "user": user_text, "reply": reply}
+        private_dir(d)
+        typed = sorted({t for r in (getattr(report, "results", None) or []) if r.command.verb in ("type", "code", "pick") and len(t := str(r.command.text or "")) > 3}, key=len, reverse=True)
+
+        def safe(x, most: int = 400) -> str:
+            """别处又提到打进去的那串，也只留头两个字和字数。"""
+            s = str(x if x is not None else "")
+            for t in typed:
+                s = s.replace(t, hush.shorten(t))
+            return hush.redact(s)[:most]
+
+        rec = {"ts": round(time.time(), 3), "user": _LOG.same(user_text), "reply": hush.redact(reply)}
         if target != user_text:
-            rec["target"] = target[:400]
+            rec["target"] = hush.redact(target)[:400]
         if report is not None:
             rec.update({
                 "route": getattr(report, "route", ""), "rounds": getattr(report, "rounds", 0),
-                "done": getattr(report, "done", None), "errors": list(getattr(report, "errors", []) or [])[:5],
-                "steps": [[r.command.to_dsl() + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, str(getattr(r, "detail", "") or "")[:160]]
+                "done": None if getattr(report, "done", None) is None else safe(report.done), "errors": [safe(e) for e in list(getattr(report, "errors", []) or [])[:5]],
+                "steps": [[(_hushed if r.command.verb in ("type", "code", "pick") else safe)(r.command.to_dsl()) + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, safe(getattr(r, "detail", "") or "", 160)]
                           for r in (getattr(report, "results", None) or [])][:30],
-                "unread": [[str(a)[:200], str(b)[:80]] for a, b in (getattr(report, "parse_errors", None) or [])][:6]
-                + [[str(x)[:200], "没写完"] for x in (getattr(report, "dropped", None) or [])][:2],      # 模型写了、但没认出来的：没执行时全靠它查原因
-                "thought": next((r.command.text for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
+                "unread": [[safe(_hushed(a), 200), safe(b, 80)] for a, b in (getattr(report, "parse_errors", None) or [])][:6]
+                + [[safe(_hushed(x), 200), "没写完"] for x in (getattr(report, "dropped", None) or [])][:2],      # 模型写了、但没认出来的：没执行时全靠它查原因
+                "thought": next((safe(r.command.text) for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
                 "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint", "aimed")},
                 "timing": {k: v for k, v in (getattr(report, "timing", {}) or {}).items()
                            if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "button_ms", "media_verified", "media_fallback")},
             })
-        with open(d / time.strftime("desktop-%Y-%m-%d.jsonl"), "a", encoding="utf-8") as f:
+        with open(d / time.strftime("desktop-%Y-%m-%d.jsonl"), "a", encoding="utf-8", opener=only_mine) as f:
             f.write(_json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     except Exception:
         pass
@@ -855,6 +888,9 @@ class FastVoiceBrain:
         self._exact = ""                                # 他刚打字写明的名字
         self.notes = dictation.Notes(self)              # 开了记事本，接着说的直接写进去
         self.unsure = False                             # 门口没把握这句是不是对我说的
+        self.doubt = ""                                 # 会让他丢东西的一句，服务那边觉得哪儿不对劲（careful.doubts）
+        self._leave = -1e9                              # 刚问了“要把我自己关掉吗？”的时刻
+        self._twice: Tuple[float, str, tuple] = (-1e9, "", ())     # 刚问了“要关掉微信吗？”“是要我搜……吗？”，等他点头：(时刻, 原来那句)
         self._in_chat = False                           # 告诉过语音服务“现在是在聊天”
         self.typed = False                              # 这句是打字来的：字是准的，拿来对照刚才听错的
         self._began, self._full, self._note_later, self._yours = -1e9, "", "", False
@@ -1170,7 +1206,7 @@ class FastVoiceBrain:
         try:
             if KeepAliveTransport.proxied(c.endpoint):
                 req = urllib.request.Request(c.endpoint, data=body, headers=headers)
-                stream = quota.through(urllib.request.urlopen, req, c.timeout)
+                stream = quota.through(open_url, req, c.timeout)
                 pooled = False
             else:
                 stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
@@ -1230,9 +1266,11 @@ class FastVoiceBrain:
         if one and one != "code" and self.steward is not None:
             self.steward.stop(one="" if one == "all" else one)
 
-    def interrupted(self, text: Optional[str] = None, settled: bool = False) -> None:
+    def interrupted(self, text: Optional[str] = None, settled: bool = False, doubt: str = "") -> None:
         """用户插话了（text 是他新说的话，None 表示刚打断还没听完）：正在说的、正在想的都停下。settled：这句服务自己已经办了，不会再交过来。"""
         if text is None or text.strip() not in self._hearing:  # 服务会把连着的几句合成一句交过来，那几句不算插话
+            if text and self._acting and doubt:      # 会丢东西、又不对劲的：别并进手上的活，办完再问他
+                return
             if text and self._acting and self._crumb(text):
                 self.asides.add(text).done = True
                 return
@@ -1503,6 +1541,10 @@ class FastVoiceBrain:
         _, question, before = asked
         m = re.search(r"「(.{1,60}?)」", question)
         if m:
+            if question.endswith("」发出去吗？"):
+                return f"把「{m.group(1)}」发出去"
+            if "关掉" in question:      # “关掉一个了，「某某」也要关掉吗？”：答应的是关，不是点开
+                return "关掉" + ("当前窗口" if m.group(1) == "当前窗口" else f"「{m.group(1)}」")
             return f"{'打开' if '打开' in question else '播放' if '播' in question else '点开'}「{m.group(1)}」"
         thing = re.sub(r"[\s。.!！?？]+$", "", before.strip())
         if re.search(r"打开|开", question) and len(thing) <= 16:
@@ -1667,7 +1709,7 @@ class FastVoiceBrain:
                    **{str(k): str(v) for k, v in (c.extra_headers or {}).items()}}
         try:
             if KeepAliveTransport.proxied(c.endpoint):
-                stream = quota.through(urllib.request.urlopen, urllib.request.Request(c.endpoint, data=body, headers=headers), c.timeout)
+                stream = quota.through(open_url, urllib.request.Request(c.endpoint, data=body, headers=headers), c.timeout)
             else:
                 stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
         except Exception as e:
@@ -1773,7 +1815,7 @@ class FastVoiceBrain:
         if kind == "do" and _GONE.search(line) and not _GONE_SAID.search(said):      # 没听准、靠猜的：关窗口、退软件这种先问，猜错了他的东西就没了
             kind, line = "ask", f"刚才那句没听准，是要「{line}」吗？"
         if self.trace:
-            print(f"（模型听成：{'问他' if kind == 'ask' else '做'}「{line}」）", flush=True)
+            print(f"（模型听成：{'问他' if kind == 'ask' else '做'}「{hush.redact(line)}」）", flush=True)
         if kind == "ask":
             return self._answered(said, line, say_fn, record_fn, t0)
         runner = self._get_desktop_runner()
@@ -2252,13 +2294,23 @@ class FastVoiceBrain:
             if self.unsure:
                 self._pick = (t0, "", "", [_bare_end(text)])
                 return say("要把我记的你常做的那些都清掉吗？")
-            n = self.habits.wipe()
+            try:
+                n = self.habits.wipe()
+            except OSError:
+                return say("习惯文件这会儿动不了，没清成，过一会儿再说一遍。")
             self._deed, self._counted, self._teaching = None, [], None
             more = self.memory is not None and bool(self.memory.lines(False, "me"))
             return say(("你常做的那些都清掉了。" if n else "你常做的事，我这儿本来就没记。") + ("性格和说话习惯那几条还在，要清就说清空记忆。" if more else ""))
-        if (one := habits.wants_drop(text)) and (gone := self.habits.forget(one)):
-            self._deed = None
-            return say(f"好，{'、'.join(gone[:3])}这条忘掉了。")
+        if one := habits.wants_drop(text):
+            try:
+                gone = self.habits.forget(one)
+            except OSError:
+                return say("习惯文件这会儿动不了，没忘成，过一会儿再说一遍。")
+            if gone:
+                self._deed = None
+                return say(f"好，{'、'.join(gone[:3])}这条忘掉了。")
+            if one.startswith("打开"):      # 不说清楚，后面会当成让我去打开它
+                return say(f"我没记着「{one}」这条，别的都没动。")
         ask = habits.wants(text)
         if ask is None:
             return text
@@ -2352,10 +2404,14 @@ class FastVoiceBrain:
         todo, self._counted = self._counted, []
         if not todo or not self._counts():
             return
-        wiped = self.habits.sync().wiped
-        for what, a, b, before in todo:
-            if before == wiped:
-                self.habits.saw(a, b) if what == "saw" else self.habits.judged(a, b, what == "right")
+        try:
+            while todo:
+                what, a, b, before = todo[0]
+                if before == self.habits.sync().wiped:
+                    self.habits.saw(a, b) if what == "saw" else self.habits.judged(a, b, what == "right")
+                todo.pop(0)
+        finally:
+            self._counted = (todo + self._counted)[-50:]      # 这会儿写不进去的留着，下一圈再写
 
     def settle_habits(self, after_s: float = 25.0) -> None:
         """做完一阵子他都没说不对：算数，写下来。在后台闲着时做，不占他说话的工夫。"""
@@ -2472,6 +2528,21 @@ class FastVoiceBrain:
         say_fn((f"{got.word}，{got.how}，记住了。" if got.how else f"「{got.word}」记住了。") + "说错了就讲“忘掉刚才那个词”。" if new
                else f"「{got.word}」早就记着了。" if kept else f"「{got.word}」没记成。", False, True)
         return True
+
+    def _same_sound(self, text: str) -> Tuple[str, str, str]:
+        """叫它去搜一个名字：眼前单独写着、或者词本里记着一个读音一模一样的，搜那个；没有、不止一个，照他说的搜。返回同 _sounds_like。"""
+        from desktop import phonetic
+        q = "" if self._was_typed else everyday.looked_for(text)
+        if not q or not phonetic.table():
+            return text, "", ""
+        there = {x for n in (*self.on_screen, *self.words.values()) for x in (n, *re.split(r"[^\w\u4e00-\u9fff]+", n)) if 2 <= len(x) <= 12 and re.search(r"[\u4e00-\u9fff]", x)}
+        for said in dict.fromkeys((q, *re.split(r"的|是谁|是什么|是哪|在哪|怎么|多少|几点|地址|电话|\s", q))):
+            if len(said) < 2 or not re.search(r"[\u4e00-\u9fff]{2}", said) or any(said in x for x in there):
+                continue
+            hits = [x for x in there if len(x) == len(said) and phonetic.syllables(x) == phonetic.syllables(said)]
+            if len(hits) == 1:
+                return hits[0].join(text.rsplit(said, 1)), said, hits[0]
+        return text, "", ""
 
     def _sounds_like(self, text: str) -> Tuple[str, str, str]:
         """他说的名字眼前没有，但有且只有一个读音对得上的：换成那个。返回 (换好的话, 听成的, 正确的)。"""
@@ -2678,6 +2749,9 @@ class FastVoiceBrain:
             return self._again_with(gave[1])
         waits = getattr(self._desktop_runner or self._runner, "awaiting", None)
         busy_asking = self._ask is not None or self._sure is not None or self._sure_pc is not None or callable(waits) and waits(text) is True
+        if self._asked is not None and now - self._asked[0] <= ASKED_TTL_S and (m := _ONE_MORE.search(self._asked[1])) and _LEAVE_IT.fullmatch(s):
+            self._asked = None
+            return say("好，留着。" if m[1] else "好，没发，字还在框里。")
         if self._asked is not None and not busy_asking and now - self._asked[0] <= ASKED_TTL_S and manners.is_no(s) and _ASKED_DO.search(self._asked[1]):
             before = self._asked[2]
             self._asked, self._open = None, (now, before, heard.name_in(before))
@@ -2785,7 +2859,9 @@ class FastVoiceBrain:
         self._began = t0
         self._count_last(user_text)
         self._chatting(False)
-        filled = self._fill_in(user_text, say_fn, record_fn, t0)      # 正填着表的时候，“重写”“X I N”都是在说那张表：得赶在别的猜法前面
+        user_text, filled = self._nodded(user_text, say_fn, record_fn, t0)
+        self._guarded(user_text)
+        filled = filled or self._fill_in(user_text, say_fn, record_fn, t0)      # 正填着表的时候，“重写”“X I N”都是在说那张表：得赶在别的猜法前面
         text = filled if filled is not None else self._meant(user_text, say_fn, record_fn, t0)
         by = None
         if filled is None and isinstance(text, str):
@@ -2820,6 +2896,53 @@ class FastVoiceBrain:
             w = window_words.parse(user_text)
             self._dial = ("窗口" if w and w[0] in ("bigger", "smaller", "maximize", "left", "right", "center") else "页面" if re.search(r"(?:网页|页面)(?:放大|缩小)", user_text) else "", self.clock())
         return res
+
+    # ------------------------------------------------ 没把握的话，先问再动手
+    def _guarded(self, text: str) -> None:
+        """没把握是不是对我说的、话里也听不出是什么吩咐：办事的那个（runner.unsure）就只做看得见、退得回的，别的停下来问。"""
+        runner = self._desktop_runner or self._runner
+        if runner is None and self.unsure and self.config.desktop_enabled and self.desktop_executor is None:
+            with contextlib.suppress(Exception):
+                runner = self._get_desktop_runner()
+        if runner is not None:
+            runner.unsure = self.unsure and not self._an_order(text)
+
+    def leaving(self, text: str) -> str:
+        """叫它把自己关掉：go 就退；没把握是不是对它说的、哪儿不对劲，先问（ask）；问完说不用就留下（stay）；说的是别的事是空串。"""
+        asked, self._leave = self.clock() - self._leave <= careful.WAIT_S, -1e9
+        if asked and careful.yes(text):
+            return "go"
+        if asked and careful.no(text):
+            return "stay"
+        if not quits(text):
+            return ""
+        if not self.typed and (self.unsure or self.doubt):
+            self._leave = self.clock()
+            return "ask"
+        return "go"
+
+    def _nodded(self, text: str, say_fn, record_fn, t0: float) -> Tuple[str, Optional[dict]]:
+        """刚问了“要……吗？”，这句是不是答应：是就换回原来那句，这回直接办。返回 (该办的话, 已经答完了的结果)。"""
+        (at, before, swaps), self._twice = self._twice, (-1e9, "", ())
+        if before and t0 - at <= careful.WAIT_S:
+            if careful.yes(text):
+                self.unsure, self.doubt, self.swaps = False, "", swaps      # 名字改过字的还得问是哪个：“对”答的只是要不要做
+                return before, None
+            if careful.no(text):
+                return text, self._answered(text, "好，不动它。", say_fn, record_fn, t0)
+        if self.doubt and not self.typed and (asks := careful.ask(text)) and not (self._which(text) and (guard.said(text) or chatting.parse(text))):      # 名字也没听准的，等下反正要问是哪个，不问两遍
+            # 关、退、删、清空、发出去：声音不像他、电脑正响着、没听准、刚在聊天，先问一句短的
+            self._twice = (t0, text, self.swaps)
+            return text, self._answered(text, asks, say_fn, record_fn, t0)
+        return text, None
+
+    def _held(self, text: str, report, say_fn, record_fn, t0: float) -> Optional[dict]:
+        """没把握的一句，手停在打字、点击之前了：问一句是不是要它做这个。"""
+        cmd = (getattr(report, "extra", None) or {}).get("held") if isinstance(getattr(report, "extra", None), dict) else None
+        if cmd is None:
+            return None
+        self._twice = (self.clock(), text, self.swaps)
+        return self._answered(text, f"刚才那句，是要我{_would(cmd)}吗？", say_fn, record_fn, t0)
 
     def _form_runner(self, text: str):
         """这句像在填眼前的表就给出办事的那个；不像回 None。只看字，不截屏，平常的话不到 0.1 毫秒。"""
@@ -2982,7 +3105,9 @@ class FastVoiceBrain:
             return self._stop_trying(user_text, say_fn, record_fn, t0)
         swapped: tuple = ()
         if not agreed and not messaging and self.config.desktop_enabled:
-            user_text, *swapped = self._sounds_like(user_text)      # 名字字不对、读音对得上眼前的：就是它
+            user_text, *swapped = self._same_sound(user_text)
+            if not any(swapped):
+                user_text, *swapped = self._sounds_like(user_text)      # 名字字不对、读音对得上眼前的：就是它
             if self._pick is not None:      # 读音对得上的不止一个：别替他挑
                 return self._answered(user_text, manners.which(self._pick[3]), say_fn, record_fn, t0)
         self._instant_report = None
@@ -2994,6 +3119,8 @@ class FastVoiceBrain:
             instant = self._try_volume(user_text) or _fast_courtesy(user_text) or self._about_me(user_text) or self._what_i_did(user_text) or None
         else:
             instant = None if messaging or exact else self.try_instant(user_text, desktop_follow=(follow and kind != "follow") or bool(retry))
+        if (asks := self._held(user_text, self._instant_report, say_fn, record_fn, t0)) is not None:
+            return asks
         if instant is None and kind in ("talk", "follow"):
             res = self._talk(user_text, say_fn, record_fn, t0)
             if "act" not in res:
@@ -3091,7 +3218,7 @@ class FastVoiceBrain:
                     if self._resuming and "initial_history" in inspect.signature(runner.run).parameters:
                         kwargs["initial_history"] = [*(kwargs.get("initial_history") or []), longjob.RESUMED]
                     self._resuming = False
-                    if longjob.lasts(user_text):
+                    if longjob.lasts(user_text) and not getattr(runner, "unsure", False):
                         self._long = (user_text, self.clock())
                     if self._as_told:
                         kwargs["initial_history"] = [*kwargs.get("initial_history", []), f"[他的原话是「{self._as_told[:60]}」]"] if "initial_history" in inspect.signature(runner.run).parameters else None
@@ -3111,6 +3238,8 @@ class FastVoiceBrain:
                         return self._as_meant(user_text, got, say_fn, record_fn, is_interrupted, on_clause, t0)
                     finally:
                         self._acting = False
+                if (asks := self._held(user_text, report, say_fn, record_fn, t0)) is not None:
+                    return asks
                 reply = "" if _silent_report(report) else _report_text(report, "弄好了。", _speaks_english(self._own(user_text)))
                 why = next(iter(getattr(report, "errors", None) or []), "")
                 if getattr(report, "stopped", False) and self.clock() - self._halted < 60:
@@ -3120,7 +3249,7 @@ class FastVoiceBrain:
             except Exception:
                 report, why = None, ""
                 reply = "这个没弄成，我这边出了点问题。"
-            if not (self.config.base_url and self.config.api_key) and self.desktop_planner is None and self._runner is None \
+            if not (self.config.base_url and self.config.api_key) and self.desktop_planner is None and self.desktop_runner is None \
                     and not getattr(report, "ok", False):
                 reply = NO_MODEL       # 不是没弄成，是还没法弄：直说该去哪接
             if reply and quota.read(why):      # 没额度了：不算一次失败的尝试，也不记进聊天
@@ -3223,6 +3352,19 @@ class FastVoiceBrain:
 
 
 # 当没听见：不出声，也不记成一件事
+def _would(cmd) -> str:
+    """还没做的那一步，说给他听：“搜「红烧肉」”“点「登录」”。"""
+    what = str(cmd.label or cmd.text or "").strip()[:16]
+    if cmd.verb == "open":
+        got = re.search(r"[?&](?:q|wd|word|query|keyword|search\w*|k)=([^&]+)", cmd.text or "")
+        return f"搜「{urllib.parse.unquote_plus(got[1])[:16]}」" if got else "上网搜"
+    if cmd.verb == "type":
+        return f"打上「{str(cmd.text or '')[:16]}」"
+    if cmd.verb in ("click", "double", "pick", "focus"):
+        return f"点「{what}」" if what else "点一下那里"
+    return {"press": f"按 {'+'.join(cmd.keys or ())}", "close": f"关掉「{what}」", "quit": f"退出「{what}」", "drag": "拖一下那个"}.get(cmd.verb, "动手")
+
+
 _HUSH = {"reply": "", "instant": True, "silent": True, "first_token_ms": 0.0, "first_clause_ms": 0.0, "total_ms": 0.0, "clauses": []}
 
 
@@ -3367,7 +3509,7 @@ class HeadStart:
                             ev = json.loads(line[6:])
                             self.talking(0.3)      # 叫停的话，halt 紧跟着就到
                             if ev.get("queued"):
-                                self.brain.interrupted(str(ev.get("text") or ""), bool(ev.get("courtesy")))
+                                self.brain.interrupted(str(ev.get("text") or ""), bool(ev.get("courtesy")), str(ev.get("doubt") or ""))
                 finally:
                     conn.close()
             except (OSError, ValueError, http.client.HTTPException):
@@ -3488,11 +3630,22 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         print(f"读旧对话失败：{type(e).__name__}", flush=True)
     done = threading.Event()
 
+    told: List[str] = [""]
+
+    def settle(step: Callable, *a) -> None:
+        """闲时整理的一步：没成也不能连累别的（以前习惯文件写不进去一次，这个线程就没了），下一圈再来。"""
+        try:
+            step(*a)
+        except Exception as e:  # noqa: BLE001
+            why = f"闲时整理没成：{getattr(step, '__name__', '')} {type(e).__name__}"
+            if why != told[0]:      # 一直没好的，日志里只写一回
+                print(why, flush=True)
+            told[0] = why
+
     def keep_learning() -> None:
         while not done.wait(5.0):
-            brain.learn_when_idle()
-            brain.settle_names()
-            brain.settle_habits()
+            for step in (brain.learn_when_idle, brain.settle_names, brain.settle_habits):
+                settle(step)
 
     threading.Thread(target=keep_learning, name="learn", daemon=True).start()
 
@@ -3587,15 +3740,19 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             text = (r.get("text") or "").strip()
             if not text:
                 continue
-            print(f"你：{text}", flush=True)
+            print(f"你：{_LOG.clean(text)}", flush=True)
             head.used()
             text = brain.answers_to(text)
-            brain.typed, brain.unsure = r.get("typed") is True, r.get("sure") is False
+            brain.typed, brain.unsure, brain.doubt = r.get("typed") is True, r.get("sure") is False, str(r.get("doubt") or "")
             brain.swaps = tuple(tuple(x) for x in r.get("swaps") or ())
             if EXIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):
                 say_fn("好的，回头聊。", True, True)
                 break
-            if QUIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", callname.plain(text))):      # 把悬浮窗和服务一起关掉
+            leave = brain.leaving(text)
+            if leave in ("ask", "stay"):
+                say_fn("要把我自己关掉吗？" if leave == "ask" else "好，我还在。", False, True)
+                continue
+            if leave:      # 把悬浮窗和服务一起关掉
                 say_fn("好，我先退下，要用再打开我。", True, True)
                 client.call("/control", {"action": "quit"}, timeout=5.0)
                 break
@@ -3605,7 +3762,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                     with tidy():
                         res = brain.handle_turn(one, say_fn=say_fn, record_fn=record_fn)
                     tag = "秒通道" if res["instant"] else f"首句 {res['first_clause_ms']:.0f}ms / 总 {res['total_ms']:.0f}ms"
-                    print(f"我（{tag}）：{res['reply']}", flush=True)
+                    print(f"我（{tag}）：{_LOG.clean(res['reply'], False)}", flush=True)
             except Exception as e:
                 print(f"回复失败：{e!r}", flush=True)
                 say_fn(_friendly_error(e, _speaks_english(text)), False, True)
@@ -3619,8 +3776,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             if crew is not None:
                 crew.close()
         head.stop()
-        brain.settle_habits(3.0)
-        brain.learn_when_idle(0.0)
+        settle(brain.settle_habits, 3.0)
+        settle(brain.learn_when_idle, 0.0)
         if words is not None:
             words.stop()
         brain.close()

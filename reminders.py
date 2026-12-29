@@ -42,7 +42,7 @@ def parse(text: str, now: Optional[float] = None) -> Optional[Tuple[float, str, 
     s = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip())
     if len(s) > 60:
         return None
-    alarm = re.search(r"(?:(?:定|设|订)(?:一?个|好|置)?|(?:上|开|来)一?个).{0,16}?(?:的)?(?P<k>闹钟|倒计时|计时器?|定时器?|提醒)|倒计时|^(?:帮我|给我|请)*计(?:个|一下)?时(?!比赛|收费|工资|赛)", s)
+    alarm = re.search(r"(?:(?:定|设|订)(?:一?个|好|置)?|(?:上|开|来)一?个).{0,16}?(?:的)?(?P<k>闹钟|倒计时|计时器?|定时器?|提醒)|倒计时|^(?:帮我|给我|请)*(?:计(?:个|一下)?时(?!比赛|收费|工资|赛)|定时(?=[\d零一二两三四五六七八九十半几]+个?(?:多|半)?(?:秒|分|小时|钟头)钟?$))", s)
     ask = re.search(_ASK, s)
     if not alarm and not ask or re.match(r"(?:怎么|如何|为什么|我?有没有)", s) or ask and _OTHERS.search(s[:ask.start()].rstrip()):
         return None

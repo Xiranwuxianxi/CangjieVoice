@@ -31,6 +31,7 @@ import callname
 NEXT_S = 30.0          # 刚打过交道：接着来的整句口令不再挑说法
 FOLLOW_S = 15.0        # 办完一件事之后这么久内，短的接话算数
 ANSWER_S = 25.0        # 它问了一句之后，等回答的时间
+CROWD_S = 12.0         # 旁边刚有人说过话（聊天、电话、视频）的这么久内，话里得说到电脑上的东西才算对它说的
 CHAT_S = 10.0          # 聊天时它反问了一句，这么久内的短话还当成在答
 HELLO_S = 60.0         # 刚打开收音这么久内，“你好”“听得到吗”是在试它
 BUSY_S = 90.0          # 交给它一件事之后最多当它还在忙这么久（忙的时候“停”“不对”都算数）
@@ -39,18 +40,25 @@ MAX_PLAIN = 48         # 没点名、又没有明确说法的长句，多半是�
 _PUNCT = r"[\s，,。.、！!？?；;：:~～…“”\"'‘’（）()]"
 _FILL = re.compile(rf"^(?:(?:嗯+|呃+|额+|啊+|哦+|噢+|唉+|哎+|诶+|欸+|喂|好了?|行了?|对了?|ok|okay|那个|那就?|然后|现在|麻烦了?|再){_PUNCT}*)+(?=\S{{2}})", re.I)
 _END = re.compile(rf"{_PUNCT}+$")
+_ER = re.compile(r"[，,]\s*(?:呃+|额+|嗯+|那个)(?=[，,])[，,]\s*(?=\S{2})")      # “把这张图，呃，转成 PDF”
 
 # ---------------------------------------------------------------- 点名
 
-_NAME = re.compile(rf"^(?:嘿|嗨|喂|hey|hi|你好|哎|诶)?{_PUNCT}*(?:仓颉|苍颉|仓杰|苍杰|仓结|藏颉|cang\s*jie)(?:助手|语音|同学)?{_PUNCT}*", re.I)
+_NAME = re.compile(rf"^(?:嘿|嗨|喂|hey|hi|你好|哎|诶)?{_PUNCT}*(?:仓颉|苍颉|仓杰|苍杰|仓结|藏颉|cang\s*jie)(?:助手|语音|同学)?(?!创造|造(?:字|了|出)|发明|输入法|是(?:谁|黄帝|古代|传说)|的(?:传说|故事)|庙){_PUNCT}*", re.I)
 _PC_CALL = re.compile(rf"^(?:嘿|嗨|喂|hey|hi|你好|哎|诶)?{_PUNCT}*电脑(?:助手)?(?:{_PUNCT}+|(?=(?:你|帮我|给我|请)))(?!.{{0,4}}(?:坏|卡|慢|死机|太|好|真))", re.I)
 
+
+
+# 话说到一半才叫它：“电话打完了，电脑，把会议软件关掉”。两边都有停顿，后面又是一句吩咐才算
+_MID = re.compile(rf"[，,。；;]\s*(?:电脑|仓颉|苍颉)[，,]\s*(?=(?:把|将|帮我|给我|打开|关|退出|搜|播放|暂停|切|删|发|放))")
 
 
 def called(text: str) -> int:
     """开头叫了它一声，叫到第几个字为止；没叫就是 0。“电脑”不在这里：它后面得像在吩咐才算（_PC_CALL）。"""
     m = _NAME.match(text)
-    return m.end() if m else callname.starts(text)
+    if m or (n := callname.starts(text)) == 0 and (m := _MID.search(text)):
+        return m.end()
+    return n
 
 
 # 试它在不在、听不听得到。只在刚打开收音时算数
@@ -100,8 +108,8 @@ _WHEN = r"(?:[\d一两二三四五六七八九十半几]+个?(?:半)?(?:秒钟?|
 _APPS = r"(?:微信|qq|钉钉|飞书|抖音|快手|小红书|微博|知乎|淘宝|京东|拼多多|美团|b站|哔哩哔哩|优酷|爱奇艺|腾讯视频|网易云(?:音乐)?|qq音乐|酷狗|百度|必应|谷歌|google|chrome|safari|edge|浏览器|word|excel|ppt|powerpoint|wps|文档|表格|访达|finder|备忘录|邮件|邮箱|日历|地图|电脑|网页|桌面|地址栏|搜索框|输入框|文件夹|剪贴板)"
 _LEAD = r"(?:你|请|麻烦你?|劳驾|帮忙|帮我|帮(?=[^\s我]{0,3}把)|给我|替我|直接|马上|赶紧|快点?|立刻|现在|就|再|先|往[上下左右]边?|重新|继续|接着|顺便|自动|强制|定时|稍微|慢一?点儿?|快一?点儿?|一直|全部|都|让电脑|让它|" + _WHEN + r"|" + _APPS + r"(?:上面?|里面?|中|这边)?(?!的)|能不能|能|可以|可不可以|我(?:想|要|想要)|我(?=[看听]?一?下)|听我说|把它|，|,|\s)*"
 _ACT = (
-    r"打开|进(?:入|一?下|到)|降(?:低|到)|升(?:高|到)|起草|拟(?:一|个)|回绝|婉拒|睡眠|截(?:取|下)|求(?:个|一下)?(?:和|平均)|不要(?:自动|休眠|锁屏|息屏|弹)|关(?=微信|qq|浏览器|窗口|标签)|连(?=wifi|蓝牙|热点)|开启|启动|开(?:一?下|个|一个|到|始(?:录|播|放|计时|共享|下载)|弹幕|字幕|声音|静音|麦|摄像头|会员|评论)|关(?:闭|掉|了|上|一下|弹幕|字幕|声音|静音|麦|摄像头|评论)|共享屏幕|联系客服|组合|退出|退回|切换?(?:到|回|成|一下)|切[^，。]{0,8}(?:窗口|标签|输入法|模式|桌面)|跳(?:到|转|过)|回到|返回|后退|前进|刷新|重新加载|"
-    r"(?:往|向|朝)[上下左右](?:翻|滚|滑|拉|划|移|挪|一点)|滚(?:动)?(?:到|一下)?|翻(?:到|页|译|一[页下])|上翻|下翻|放大|缩小|调[大小高低亮暗到成整一]|最[小大]化|全屏|分屏|靠[左右]|置顶|"
+    r"打开|进(?:入|一?下|到)|降(?:低|到)|升(?:高|到)|起草|拟(?:一|个)|回绝|婉拒|睡眠|截(?:取|下)|注册|申请(?:一?下|一?个|个)|登[录陆]|签(?:个|一?下)?到|求(?:个|一下)?(?:和|平均)|不要(?:自动|休眠|锁屏|息屏|弹)|关(?=微信|qq|浏览器|窗口|标签)|连(?=wifi|蓝牙|热点)|开启|启动|开(?:一?下|个|一个|到|始(?:录|播|放|计时|共享|下载)|弹幕|字幕|声音|静音|麦|摄像头|会员|评论)|关(?:闭|掉|了|上|一下|弹幕|字幕|声音|静音|麦|摄像头|评论)|共享屏幕|联系客服|组合|退出|退回|切换?(?:到|回|成|一下)|切[^，。]{0,8}(?:窗口|标签|输入法|模式|桌面)|跳(?:到|转|过)|回到|返回|后退|前进|刷新|重新加载|"
+    r"(?:往|向|朝)[上下左右](?:翻|滚|滑|拉|划|移|挪|一点)|(?:往|向)[前后](?:跳|倒|快进|快退)|滚(?:动)?(?:到|一下)?|翻(?:到|页|译|一[页下])|上翻|下翻|放大|缩小|调[大小高低亮暗到成整一]|最[小大]化|全屏|分屏|靠[左右]|置顶|"
     r"点(?:一?下|击|开|那个|这个|第|左|右|上|下|最|中间|确定|取消|保存|登录|发送|关闭|播放|暂停|赞|(?=[「“\"\w]))|单击|双击|右键|右击|选(?:中|择|上|第|那个|这个|一下)|全选|勾(?:选|上)|取消(?:勾选|静音|全屏|选中|关机|收藏|关注|订阅)?|拖(?:动|到|进|拽)|"
     r"输入|打字|打上|写上|写(?:一|个|封|段|篇|份|条|句)|填(?:上|写|入|一下|到)|粘贴|贴(?:到|上|过去)|复制|拷贝|剪切|撤销|撤回|重做|恢复|保存|另存|存(?:到|成|为|一下|个|进)|删(?:除|掉|了|一下|去)|清(?:空|除|理|掉)|重命名|改(?:成|为|名|一下|到)|换(?:成|到|个|一[个首集张])|替换|"
     r"新建|新开|新增|创建|建(?:一?个|好)|截(?:图|屏|个|一[张个下])|录(?:屏|个屏|一段)|搜(?:索|一?下|搜|个|到)?|百度(?:一下|搜)|谷歌(?:一下|搜)|查(?:找|询|看|一?下|查|个)?|找(?:一?下|到|出|找|个|出来)?|"
@@ -110,7 +118,7 @@ _ACT = (
     r"发(?:给|送|到|一[条个份封下]|个|条|封|消息|邮件|微信)|回(?:复|一下|他|她)|转发|写(?:邮件|信)|翻译|总结|概括|整理|归类|归档|汇总|提取|列(?:出|个|一下)|对比|比较一下|计算|算(?!了|是|不)(?:一?下|出|个)?|统计|检查|校对|润色|改写|生成|画(?:个|一)|做(?:个|成|一[个张份])|"
     r"导出|导入|下载|上传|安装|卸载|更新|升级|解压|压缩|打包|打印|扫描|连(?:接|上|一下)|断开|锁(?:屏|定|上)|关机|重启|注销|睡眠|休眠|待机|息屏|熄屏|投屏|提醒|定(?:个|一个)|设(?:个|一个)?(?:闹钟|提醒)|倒计时|记(?:住|下|一下|录)|读(?:一?下|出|给)|念(?:一?下|出|给)|看(?:一?下|看)?|显示|隐藏|展开|收起|折叠|移(?:动|到|走)|挪(?:到)?|登录|提交|确认|同意|接受|拒绝|允许|签到|播报")
 _ORDER = re.compile(rf"^{_LEAD}(?:{_ACT})", re.I)
-_BA = re.compile(rf"^{_LEAD}(?:把|将)(?P<o>.{{1,24}}?)(?:都|全部?|全都|给我|再|重新|往[上下左右]|从.{{1,10}})*(?:{_ACT}|弄|搞|做|变|合|调|发|存|放|排|关|开|删|改|贴|填|写|移|拉|读|念|算|标|去掉|叉掉|拿掉|切|换|拖|传|加|缩|放)", re.I)
+_BA = re.compile(rf"^{_LEAD}(?:把|将)(?P<o>.{{1,24}}?)(?:都|全部?|全都|给我|再|重新|往[上下左右]|从.{{1,10}})*(?:{_ACT}|弄|搞|做|变|合|调|发|存|放|排|关|开|删|改|贴|填|写|移|拉|读|念|算|标|去掉|叉掉|拿掉|切|换|转|收|拖|传|加|缩|放|(?:给\s*)?(?:quit|close|delete|open|copy|save|send|share|download|mute))", re.I)
 _IN = re.compile(rf"^{_LEAD}(?:在|用|去|到|从|给|按|对|跟|和|以|照着?|根据)(?P<o>.{{1,20}}?)(?:里面?|上面?|中|那里|这里|里头|旁边|下面|后面|前面|最后|开头|末尾)?(?:帮我|给我|再|都|直接|重新)*(?:{_ACT}|发|写|填|打|存|放|贴)", re.I)
 # 东西放前面说的：“声音小一点”“微信关掉”“字体大一号”
 _ABOUT = (r"声音|音量|亮度|屏幕|字(?:体|号)?|页面|网页|窗口|画面|视频|弹幕|字幕|倍速|速度|播放|歌|音乐|背景|颜色|行距|间距|格式|标题|正文|表格|单元格|这[一]?[行列页段张个句]|第.{1,3}[行列页段张个条集首章]|"
@@ -122,23 +130,26 @@ _SHORT = re.compile(
     r"^(?:全屏|退出全屏|截图|截屏|截个[图屏]|录屏|静音|取消静音|暂停|播放|继续播放?|锁屏|撤销|重做|全选|复制|粘贴|剪切|保存|刷新|后退|前进|返回|回车|确认|删除|换行|空格|退格|加粗|斜体|居中|下划线|倍速|求和|分屏|"
     r"(?:下|上)一?(?:页|首|集|个视频|首歌|个标签页?|张|曲|步)|往[上下左右](?:翻|滚|滑|拉|划)?(?:一?点儿?|一?下|一?页|一?些)?|(?:大|小)声一?点儿?|(?:再)?(?:大|小|响|轻)一?点儿?声|(?:翻|滚|回|跳|拉|划)到(?:最)?(?:顶部?|底部?|上面|下面|开头|末尾)|(?:两|一点五|一点二五|二|三|\d(?:\.\d+)?)倍速?(?:播放)?|点赞|投币|收藏|关注|举手|自动换行|全部(?:删除|关掉|关闭|选中|展开)|到[a-z]\d+|(?:快|慢)一?点放?|"
     r"(?:深色|浅色|夜间|暗色|勿扰|专注|飞行)模式|(?:双|单)击|右键|新标签页?|显示桌面|回到桌面|不看了|别放了|别播了)(?:一下|吧|了)?$", re.I)
+_DONE_WITH = re.compile(rf"^(?:这|那)?(?:个|些|几个)?(?:{_ABOUT}|{_APPS}).{{0,3}}不(?:看|用|要|听)了[，,\s]*(?:把?它?们?)?(?:关|退|删)(?:掉|了|闭)?(?:它们?)?(?:吧)?$", re.I)
 # 写给别人的话、要写的内容里什么词都可能有：动作已经说清楚了，后面的内容不拿来判断
-_CARRIES = re.compile(rf"^{_LEAD}(?:用(?:微信|qq|钉钉|飞书|邮件))?(?:(?:给|跟|向|和|回复?|发给|通知|告诉)(?P<w>(?!你|咱)[^，,。：:的]{{1,8}}?)(?:发|回|写|打|留|说|讲)(?:一?[个条封句声下]|微信|消息|信息|邮件|qq|短信|私信|语音|说)*|(?:起草|拟|回绝|婉拒|回复)|(?:在.{{1,8}})?加(?:上)?一[句段行]|(?:标题|正文|主题|内容|备注)(?:写|改成|填|就写)|(?:输入|打字|写上|打上|填上|写入|记下|记一下|搜索|翻译(?:一下)?|百度(?:一下)?|(?:微信|qq|钉钉|飞书)(?:上|里)?(?:给|跟|告诉|回复?).{{1,8}}?(?:说|发|讲)))", re.I)
+_CARRIES = re.compile(rf"^{_LEAD}(?:用(?:微信|qq|钉钉|飞书|邮件))?(?:(?:给|跟|向|和|回复?|发给|通知|告诉)(?P<w>(?!你|咱)[^，,。：:的]{{1,8}}?)(?:发|回|写|打|留|说|讲)(?:一?[个条封句声下]|微信|消息|信息|邮件|qq|短信|私信|语音|说)*|在.{{1,10}}?群里?面?发(?:一?[句条个段]|消息|信息)|(?:起草|拟|回绝|婉拒|回复)|(?:在.{{1,8}})?加(?:上)?一[句段行]|(?:标题|正文|主题|内容|备注)(?:写|改成|填|就写)|(?:输入|打字|写上|打上|填上|写入|记下|记一下|搜索|翻译(?:一下)?|百度(?:一下)?|(?:微信|qq|钉钉|飞书)(?:上|里)?(?:给|跟|告诉|回复?).{{1,8}}?(?:说|发|讲)))", re.I)
 
 # 接着上一件事说的短话
 _FOLLOW = re.compile(
     r"^(?:不|不对|不是(?:这个|那个|的|这样)?.{0,10}|错了|点错了.{0,8}|弄错了|不要这个|换一?个|换别的|另一?个.{0,4}|另外.{0,8}|(?:再|还要?)(?:来|往|大|小|多|少|快|慢|高|低|亮|暗|试|找|看|点|翻).{0,8}|"
-    r"第.{1,3}[个条行页张集首项](?:.{0,6})?|(?:上|下|左|右|前|后|中间|最)(?:面|边|一)?(?:的)?(?:那?一?个|那?一?条)?|就?(?:这|那)个(?:吧|就行)?|继续|接着(?:来|做|弄)?|然后.{2,16}|"
+    r"不要(?:这|那)个[，,\s]*(?:点|选|要|换|打开|放).{2,12}|(?:弄|放|切|换|退)回(?:来|去)|第.{1,3}[个条行页张集首项](?:.{0,6})?|(?:上|下|左|右|前|后|中间|最)(?:面|边|一)?(?:的)?(?:那?一?个|那?一?条)?|就?(?:这|那)个(?:吧|就行)?|继续|接着(?:来|做|弄)?|然后.{2,16}|"
     r"没(?:有)?(?:打开|关掉|成功|反应|点到|弄好|发出去|变|看到|保存).{0,6}|(?:还是|又)(?:没|不|错).{0,8}|(?:大|小|多|少|快|慢|高|低)(?:一?点儿?|一?些)|多了|少了|太(?:大|小|快|慢|亮|暗|响|吵)了?|够了|可以了|"
     r"(?:不对|不是|错了|点错了)[，,\s]+(?:是|要|我要|我说的是)?(?!.*[他她们]).{2,14}|取消|算了.{0,4}|不用了|别(?:发|关|删|点|弄|动|放|开|写|搜)了?.{0,4}|撤回来?|改回(?:来|去)|还原|关掉|关了|打开它?|发(?:吧|出去)?|删(?:了|掉)吧?|都要|都不要|全部|(?:不用了?[，, ]?)?(?:多?谢谢?|辛苦)(?:你|啦|了)?)$")
 _ANSWER = re.compile(r"^(?:是的?|对的?|好的?|行|可以|嗯+|没错|要|要的|确认|确定|发吧|删吧|关吧|不是?|不要|不用|不行|先不|别|取消|算了|第.{1,3}[个条]|.{1,24})$")
 _STOP = re.compile(r"^(?:停|停下|停一下|停停停|别说了|别念了|闭嘴|安静|等等|等一下|取消|不对|不是|错了|别|算了|别动|别弄了|够了|stop|wait|cancel|no)(?:吧|了|啊)?$", re.I)
+_STOP_THEN = re.compile(r"^(?:(?:停|等等|等一下|不对|错了|别弄了?|别动)[，,。\s]*)+(?:先|别|不|是|我(?:要|说)的?是|换|要).{1,12}$")
 # 半句话的后半截：“的关键一环”“也在最后关头”“而另一支队伍”。口令不这么起头
 _TORN = re.compile(r"^(?:的(?!确|话|士)|们|而(?!且[把打关])|却|则|以及|并(?!排|列|[把且])|所(?!有)|也(?=在|是|有|就|不|没|许|能|会|曾|都|让|从)|是(?=(?:整个|这个|那个|一|他|她|我|最|因为|由|当).{4}))")
 # 问的是要写、要说、要找的内容：答什么都可能，长一点也收
 _WHAT_TO = re.compile(r"(?:说|写|发|搜|查|找|填|输入|打|记|叫|提醒|标题|内容|名字|备注)[^，,。？?]{0,4}(?:什么|啥|哪几个字|几点)|几点|多久|存(?:到|在)哪|发给谁")
 _WH = re.compile(r"什么|啥|哪|谁|怎么|咋|为何|多少|多久|几(?=[点号次岁天楼]|个人)")
 _NOD = re.compile(r"^(?:是的?呀?|对[的啊呀]?|嗯+|好[的啊呀吧]?|行[啊吧]?|可以[啊的]?|没错|要[的啊]?|想[听看要]?|确认|确定|不是?|不对|不要|不行|不想|没有|有|先不要?|先别|别|再?来(?:一个|吧)|继续|来|yes|no|ok(?:ay)?|sure)(?:[，,\s].{1,16})?$", re.I)
+_SURE_ASK = re.compile(r"^(?:刚才那句[，,]?是)?要.{2,40}吗$")      # 会丢东西、没把握的，动手前问的那一句
 _SHRUG = re.compile(r"^(?:随便|都行|都可以|无所谓|不知道|不清楚|算了|不用了?|没事|不说了|你定|你决定|你看着办|取消)(?:吧|了|啊|呀|啦)*$")
 _PICKS = re.compile(r"^(?:就|要|是|选)?(?:第.{1,3}[个条张份]|[左右上下前后中]面?边?(?:的)?那?[一个]+|最.{1,2}(?:的|那个)|这个|那个|两个都要?|都要|都不是?|全部)(?:吧|的)?$|^(?!.*[你他她]).{2,14}(?:那|这)一?个$")
 # 办事时问了一句，答话该像什么样。问的是谁、哪个、几点、放哪儿，答的就该是个名字、时间、地方；视频里随便一句多半对不上
@@ -168,6 +179,9 @@ def _on_topic(s: str, asked: str) -> bool:
     return any(v not in "是有说" and v in s[:3] for v in re.findall(r"([\u4e00-\u9fff])(?:什么|啥|哪|谁)", asked))
 
 
+# 话没说完，或者说到一半不要了：“关了之后”“发给那个谁”“往下面再”“放那个，算了”
+_HALFWAY = re.compile(r"(?:之后|以后|的时候|的话|那个谁|什么来着\S{0,3}|就是(?:那个)?|[，,]\s*(?:取消|算了|呃+|嗯+))$|^(?:往|向|到).{1,4}再$|^(?:打开|关掉?|点|选|切到)那个就是")
+_NO_VERB = re.compile(rf"^{_LEAD}(?:把|将)[^，,]{{0,6}}?(?:{_ABOUT}|{_APPS}|[那这]个)$", re.I)      # “把那个窗口”
 _GLUED = re.compile(r"(?:然后|还有|接着|帮我|给我|把|声音|音量|亮度|这个|那个|当前|打开|搜索?|发给|告诉|跟|和|到|在|输入|写)$")
 
 
@@ -209,7 +223,19 @@ def sent_away(text: str) -> bool:
     return len(s) <= 30 and _AWAY.match(callname.plain(s)) is not None
 
 
-_HUH = re.compile(r"听不(?:太|大)?(?:清|懂|明白)|没(?:太)?听(?:清|懂|明白)|听不(?:清|懂)|没(?:太)?(?:明白|懂)|再说一[遍次]|^你(?:是|这)(?:想|要|说|指).{0,40}[？?吗呢]")
+# 规则没认出来、只靠分数放进来的（“歇多长时间”“再吸进去一点”）：这两分钟里没用过它，话里又没有一样电脑上的东西、一件它能办的事，分数得高得多才收。再说一遍照样收
+USED_S, COLD = 120.0, 2.6
+_ERRAND = re.compile(r"搜|查|提醒|闹钟|计时|定时|翻译|撤销|恢复|滚|翻[到页]|发(?:送|给|到|过去|我)|回复|抄送|转发|打开|点开|登[录上陆]|签到|注册|申请|保存|复制|粘贴|已读|写[一到个上]|另起|接着放|放(?:完|几|首|一[遍首])|"
+                     r"听一遍|第.{1,3}[个行页列段句]|几[点号]|星期几|下一?[屏页个]|再往[上下左右]|找(?:一?下|找|几|出|到)|看(?:一?下|看)[^你我他她]{2,}|有没有|好友|(?:回|退|前进|往前|往后).{0,4}[页步秒]|改[成为]|[倍秒]")
+_I_SAID = re.compile(r"^(?:我(?:刚才?|是|都|就)*(?:是)?(?:说|讲)(?:的?是|了)?|我说的?是)[，,：:\s]*(?=\S{2})")
+_BLAMES = re.compile(r"^(?:不是|不对|错了|哎|诶|欸|喂|[，,\s])*(?:谁让你|谁叫你|我?(?:又|可|都)?没(?:让|叫)你|不是(?:让|叫|要)你|不是我.{1,8}你就|你(?:怎么|干嘛|干吗|为什么|为啥)(?:又|老|就|给我){1,2}(?:关|点|打开|搜|删|切|跳|换|放|停|翻|退|发|输|写|填).{0,3}$|我说的不是(?:这|那))")
+
+
+def _judged_order(why: str) -> bool:
+    return why not in ("talk", "asking", "name-me", "quiet")
+
+
+_HUH = re.compile(r"没(?:听|找|看)准|没(?:弄|选)成|没看到结果|(?:指|说)的?是(?:什么|啥|哪)|(?:要|想让?)我(?:做|干)(?:什么|啥|嘛)|听不(?:太|大)?(?:清|懂|明白)|没(?:太)?听(?:清|懂|明白)|听不(?:清|懂)|没(?:太)?(?:明白|懂)|再说一[遍次]|^你(?:是|这)(?:想|要|说|指).{0,40}[？?吗呢]")
 
 
 def only_confused(said: str) -> bool:
@@ -427,7 +453,7 @@ def _parsed(s: str) -> str:
         return "window"
     if _a_desk(s):
         return "desk"
-    if "提醒" in s and reminders.parse(s) is not None or re.search(r"(?:点|后).{0,3}叫我", s) and reminders.parse(s) is not None:
+    if re.search(r"提醒|^(?:帮我|给我|请)*(?:倒?计个?时|定时)", s) and reminders.parse(s) is not None or re.search(r"(?:点|后).{0,3}叫我", s) and reminders.parse(s) is not None:
         return "remind"
     if everyday.find(s.lower(), ("web", "files", "office", "word", "sheet", "ppt", "text")) is not None:
         return "key"
@@ -482,6 +508,23 @@ def _alike(a: str, b: str) -> bool:
     return min(len(a), len(b)) >= 3 and SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.7
 
 
+# 旁边正有人聊天时，这几种凭样子收的才要再看一眼。叫了名字、在答它的话、喊停的，照旧
+_LOOSE = {"wrong", "order", "do", "adjust", "in", "short", "likely", "again", "window", "key", "open", "lookup", "follow", "rest", "name", "close-tab", "undo"}
+_THING = re.compile(rf"{_ABOUT}|{_APPS}|群里|闹钟|倒计时|下一步|账号|密码|会员|浏览记录|快进|快退|暂停|播放|截图|截屏|录屏|全屏|广告|软件|会议|课件|附件|链接|代码|幻灯片|播放器|回车|按钮|菜单|对话框|弹窗|滑块|网址|网站|朋友圈|历史记录|收件人|单元格|首页|分享|搜|替换|备忘录|缓存|草稿|[a-z]{{3,}}|最(?:底|顶)", re.I)
+_DIAL = re.compile(r"^(?:往[前后](?:快进|快退|跳|倒)|往[上下](?:翻|滚|滑)|(?:换|切|跳过|静音|取消静音|声音|音量|字幕|弹幕|倍速))")
+# 光有动作，没说是什么：对人对电脑都说得通
+_VAGUE = re.compile(r"^(?:把|将)?(?:(?:它|这|那)(?:们|个|些|边)?|再|都|全都?|快|赶紧|直接|先|给我|帮我|你|一下|来|(?:收|关|删|退|撤|拿|放|发|打|点|停|开|藏|弄|搞|换|倒|挂|扔|踢|按|推|拉|切|翻|滚|继续|重)(?:起|掉|了|出|上|下|回|开|过|闭|除|送|走|到)?(?:来|去|始)?|不要|吧|啊|呀|一?[张个次点]|[，,\s])+$")
+
+
+def _of_pc(s: str, v: "Verdict") -> bool:
+    """旁边有人在聊天时，这句还算不算对电脑说的：是一句完整明白的吩咐，说了要动的是什么。"""
+    if _VAGUE.match(s):
+        return False
+    if v.sure or _THING.search(s) or _DIAL.match(s):
+        return True
+    return _ERRAND.search(s) is not None and not re.search(r"发|过去", s) or re.match(rf"^{_LEAD}(?:搜|查(?!岗|房|完)|播放|暂停|截[图屏]|快[进退])", s) is not None
+
+
 NAME_S = 90.0       # 他明明白白吩咐过一句，这么久以内，光念一个眼前就有的名字也算叫它点
 AWAY_S = 25.0       # 它刚办完事、刚说过话这么久以内，“你别吵”才当成冲着它说的
 DESK_S = 20.0       # 刚切过桌面这么久以内，“左边那个”“再往左”说的是桌面（跟办事那边记的一样长）
@@ -521,6 +564,7 @@ class Gate:
         self.near = (-1e9, "")        # 上一句没放行的，看他是不是又说了一遍
         self.drafted = False          # 它刚说“写好了，没发”：接着的“发出去吧”“后面再补一句……”说的就是那条
         self.dropped = 0
+        self.beside = []              # 最近听到的、不像在跟它说的话：(时刻, 那句)。只在内存里，用来看是不是有人在旁边聊天
         self.mine = False
         self.vouched = False          # 下一句听声音就认得出是该听的人（voices.py 说的），只管一句
 
@@ -545,6 +589,11 @@ class Gate:
         self.acted_at = self.replied_at = self.sure_at = self.called_at = -1e9
         self.asked = self.open_ask = self.surely = self.desk = self.bare = self.chat = False
         self.half, self.ask, self.tail, self.near = "", "", (-1e9, ""), (-1e9, "")
+
+    def crowd(self, s: str = "") -> bool:
+        """旁边刚有人在说话，而且那以后他没有明明白白吩咐过。s 是眼下这句：刚才没听进去、他又说了一遍的，不算旁人。"""
+        now = self.clock()
+        return any(now - t < CROWD_S and t > self.sure_at and not _alike(was, s) for t, was in self.beside)
 
     def _asked_name(self) -> bool:
         """它刚问了叫什么好，正等着。"""
@@ -572,6 +621,8 @@ class Gate:
         if self.surely and self.replied_at - self.acted_at < 300:
             self.sure_at = self.replied_at
         s = str(said or "").strip()
+        if not only_confused(s):      # 接上话了：放进来的那句不算旁人的
+            self.beside = [x for x in self.beside if x[0] < self.acted_at - 0.5]
         asks = re.search(r"[？?]$", s) is not None
         self.sure = self.sure or not (chat or asks or only_confused(s))      # 真办成了事，说明就是对它说的；陪着聊一句、反问一句不算
         self.drafted = not chat and ("没发" in s and "清掉" not in s and "没有那段字" not in s or s.startswith("写好了，在"))
@@ -587,9 +638,24 @@ class Gate:
         if len(s) > 24 or _VIEWERS.search(s):
             return False
         last = re.split(r"[。！!？?]", self.ask.rstrip("？?。. "))[-1]
+        if _SURE_ASK.match(last):      # “要关掉微信吗？”：“对”“关吧”“对，关吧”
+            import careful
+            if careful.yes(s) or careful.no(s):
+                return True
         if _SHRUG.match(s) or _NOD.match(s) and (re.search(r"要不要|是不是|好不好|行不行|吗$", last) or not _WH.search(last)):
             return True
         return bool(_PICKS.match(s) and re.search(r"哪|还是|谁", last)) or _on_topic(s, self.ask if "还是" in self.ask or "「" in self.ask else last)
+
+    def in_use(self) -> bool:
+        """这两分钟里，他明明白白叫它办过事：接着一句“关掉它”就是在说眼前的。"""
+        return self.clock() - self.sure_at < USED_S
+
+    def _to_others(self, s: str) -> bool:
+        """刚问完“要关掉微信吗？”，旁边又聊起来了：光一声“对”“好的”多半是在答别人。得说出是关还是删才算。"""
+        if not _SURE_ASK.match(re.split(r"[。！!？?]", self.ask.rstrip("？?。. "))[-1]) or not any(at > self.replied_at for at, _ in self.beside):
+            return False
+        import careful
+        return careful.yes(s) and not careful.acts(s)
 
     def _fits(self, s: str) -> bool:
         """它办事时问了一句，这句话的样子对不对得上那个问题。只凭“正等着回答”就什么都收，旁边视频里十句能进来六七句。"""
@@ -625,6 +691,9 @@ class Gate:
         if not v.ok and self.tail[1] and now - self.tail[0] < 4.0:      # 跟上半句接起来再看
             v2 = self._judge(self.tail[1] + text)
             v = v2 if v2.ok else v
+        s = _END.sub("", _FILL.sub("", text)).strip()
+        if v.ok and v.why in _LOOSE and self.crowd(s) and not _of_pc(s, v):      # 旁边正聊着：“收起来”“关了吧”多半是说给人听的
+            v = Verdict(False, "beside", text)
         if not peek:
             self.tail = (now, _END.sub("", text)) if not v.ok and len(text) < 20 and _GLUED.search(_END.sub("", text)) else (-1e9, "")
             self.dropped += not v.ok
@@ -632,6 +701,8 @@ class Gate:
             self.near = (-1e9, "") if v.ok else (now, _END.sub("", _FILL.sub("", text)).strip())
             if v.why == "called":
                 self.called_at = now
+            if not (v.ok and v.sure) and len(re.findall(r"[\u4e00-\u9fff]|[a-z]{2,}", s, re.I)) >= 2:
+                self.beside = [*self.beside[-5:], (now, s)]
         return v
 
     def _judge(self, raw: str) -> Verdict:
@@ -643,7 +714,7 @@ class Gate:
             return Verdict(True, "name-me", raw)
         if now - self.opened_at < HELLO_S and _HELLO.match(_END.sub("", raw)):
             return Verdict(True, "hello", raw)
-        s = _END.sub("", _FILL.sub("", raw)).strip()
+        s = re.sub(r"那个什么(?=[^么\W]{2})", "那个", _ER.sub("", _END.sub("", _FILL.sub("", raw)))).strip()
         if not s:
             return Verdict(False, "empty", raw)
         busy = self.replied_at < self.acted_at and now - self.acted_at < BUSY_S
@@ -651,13 +722,17 @@ class Gate:
             return Verdict(True, "hello", raw)
         if (busy or now - self.replied_at < FOLLOW_S and self.replied_at > 0) and _STOP.match(s):
             return Verdict(True, "stop", raw)
+        if (busy or self.sure and now - self.replied_at < FOLLOW_S) and _STOP_THEN.match(s) and len(s) <= 18 and not _VIEWERS.search(s):      # “停，先别弄了”“不对不对，是另外一个文件夹”
+            return Verdict(True, "stop", raw)
         if sent_away(s) and not self.wants_words():
             return Verdict(self.meant(), "away", raw, sure=False)
         # 问了一句，听到的却是一整串不像吩咐的英文：多半是旁边的声音
         noise = not _HAN.search(s) and len(s.split()) > 3 and not _DO_EN.match(s)
         if noise and self.asked:
             return Verdict(False, "piece", raw)
-        waits, torn = self.asked and now - self.replied_at < ANSWER_S, _TORN.match(s) is not None
+        waits, torn = self.asked and now - self.replied_at < ANSWER_S, _TORN.match(s) is not None or _HALFWAY.search(s) is not None or _NO_VERB.match(s) is not None and _BA.match(s) is None
+        if waits and self._to_others(s):
+            return Verdict(False, "beside", raw)
         if waits and self._answers(s):
             return Verdict(True, "answer", raw)
         fits = self.mine or waits and not self.loose and self._fits(s)
@@ -675,6 +750,12 @@ class Gate:
             return Verdict(True, "follow", raw)
         if waits and self.near[1] and now - self.near[0] < 12.0 and _alike(self.near[1], s) and len(s) <= 24:      # 刚才没收，他又说了一遍：那就是在答
             return Verdict(True, "answer", raw)
+        if re.match(r"^(?:帮我|给我|请)*(?:倒?计个?时|定时)", s) and _parsed(s) == "remind":      # “计时八分钟”：话短，分数低，可只会是对它说的
+            return Verdict(True, "remind", raw)
+        if (m := _I_SAID.match(s)) and (v := self.plain(s[m.end():])).ok and not re.search(r"[他她]|结果|人家|没人", s) and _judged_order(v.why):      # “我说把这页关掉”：刚才没听见，他又说了一遍
+            return Verdict(True, "again", s[m.end():])
+        if now - self.sure_at < USED_S and len(s) <= 24 and _BLAMES.match(s) and not re.search(r"[他她]", s):      # 刚办过事，在说它做得不对
+            return Verdict(True, "wrong", raw)
         if (v := self.plain(s, raw)).why == "quiet":
             return v
         if self.drafted and now - self.replied_at < NAME_S and not noise and not _VIEWERS.search(s):
@@ -684,14 +765,14 @@ class Gate:
         import habits
         if habits.wants_wipe(s) or habits.wants_drop(s):      # “忘掉我的习惯”：只会是对它说的。没叫它就先问一声再清
             return Verdict(True, "usual", raw, sure=False)
-        got = Verdict(False, "piece", raw) if torn else self.weigh(s, raw, v)
+        got = Verdict(False, "piece", raw) if torn else replace(self.weigh(s, re.sub(r"那个什么(?=[^么\W]{2})", "那个", _ER.sub("", raw)), v), text=raw)
         if not got.ok and waits and self.chat and self.surely and now - self.replied_at < CHAT_S and not noise and not torn and not _VIEWERS.search(s) and not _NOD.match(s) \
                 and (re.match(r"^我(?!们)[^你他她它们]{2,15}$", s) or 2 <= len(s) <= 5 and _HAN.search(s) and _WH.search(self.ask) and not re.search(r"[你他她了啊呀]", s)):
             return Verdict(True, "answer", raw, sure=False)      # 他叫着名字聊的，紧接着的“红烧肉”“我在改一个问题”；只松这一句，不接着松
         if not got.ok and got.why != "told" and self.engaged(NEXT_S) and not noise and not _VIEWERS.search(s):
             if len(s) <= 12 and _OF_IT.match(s) and self.own(s) is not None:
                 return Verdict(True, "own", raw)
-            if kind := _exact(s):
+            if not re.match(r"^我.{0,3}[说讲]", s) and (kind := _exact(s)):      # “我说他昨天把窗口关了”是在讲一件事
                 return Verdict(True, kind, raw, sure=False)
             if self._on_desks() and _a_desk(s, True):      # 刚切过桌面，“再往左”“切回来”
                 return Verdict(True, "desk", raw, sure=False)
@@ -711,9 +792,12 @@ class Gate:
         if n >= PASS:
             if telling(raw, s):
                 return Verdict(False, "told", raw)
-            return Verdict(True, v.why if v.ok else "likely", raw, sure=v.ok and n >= SURE)
+            if v.ok or n >= COLD or self.in_use() or _THING.search(s) and not re.match(r"^.{1,6}是.{1,6}的$", s) or _ERRAND.search(s) or not _HAN.search(s):
+                return Verdict(True, v.why if v.ok else "likely", raw, sure=v.ok and n >= SURE)
         if n >= AGAIN and self.near[1] and self.clock() - self.near[0] < 15.0 and _alike(self.near[1], s):
             return Verdict(True, "again", raw)
+        if v.ok and n >= 0.0 and (_BA.match(s) or v.why == "message") and _THING.search(s) and not telling(raw, s):      # 规则认得、也说了是电脑上的哪样东西，只是分低了点
+            return replace(v, sure=False)
         return replace(v, ok=False, why="unlikely" if v.ok else v.why)
 
     def plain(self, s: str, raw: str = "") -> Verdict:
@@ -723,7 +807,7 @@ class Gate:
             return Verdict(True, "quiet", raw)
         # “打开勿扰模式，我要开会了”“页面放大一点看不清”：要做的事在前半句，后半句是为什么，不拿来判断
         head = re.split(r"[，,。；;！!]|(?<=[^\s]{4})\s+", s)[0].strip()
-        if head != s and len(head) >= 3 and not _VIEWERS.search(s) and not re.search(r"^(?:你|那|这|他|她|我)", head):
+        if head != s and len(head) >= 3 and not _VIEWERS.search(s) and not re.search(r"^(?:你|那|这(?![几些个张份条].{0,8}(?:删|关|打印|保存|复制))|他|她|我)", head):
             v = self.one(head, raw)
             if v.ok and (v.why != "short" or len(head) >= 4):
                 return v
@@ -734,9 +818,11 @@ class Gate:
         m = _CARRIES.match(s)
         if m and not re.match(r"^(?:你|让|叫)", s) and not re.fullmatch(r"他|她|你|我|他们|她们|你们|大家|人家|别人", m.group("w") or ""):
             return Verdict(True, "message", raw)
+        if _DONE_WITH.match(s):      # “这个网页不看了，关掉它”
+            return Verdict(True, "order", raw)
         if s in ("点赞", "三连", "一键三连"):
             return Verdict(True, "short", raw)
-        if "叫我" in s and _parsed(s) == "remind":
+        if re.search(r"叫我|提醒我", s) and _parsed(s) == "remind":
             return Verdict(True, "remind", raw)
         if _VIEWERS.search(s):
             return no("viewers")
@@ -759,7 +845,7 @@ class Gate:
         if _SHORT.match(s):
             return Verdict(True, "short", raw)
         asks = _ASKING.search(s)
-        if asks and not re.match(rf"^{_LEAD}(?:帮我|给我|搜|查|用.{{1,6}}(?:搜|查)|看看?(?:屏幕|这|是?哪个(?:软件|程序|文件|窗口|标签)|电脑|内存|硬盘|磁盘|电量)|(?:这台|我的?)?电脑(?:的)?(?:ip|内存|硬盘|电量|系统|型号|配置))", s, re.I):
+        if asks and not re.match(rf"^(?:在|用|去)?{_APPS}(?:上|里)?(?:看|搜|查|找)|^{_LEAD}(?:帮我|给我|搜|查|用.{{1,6}}(?:搜|查)|看看?(?:屏幕|这|是?哪个(?:软件|程序|文件|窗口|标签)|电脑|内存|硬盘|磁盘|电量)|(?:这台|我的?)?电脑(?:的)?(?:ip|内存|硬盘|电量|系统|型号|配置))", s, re.I):
             return no("asking")
         if re.search(r"了(?:没有?|吗|呢|啊|呀|吧|哦)?$", s) and not re.search(r"(?:关|删|退|停|撤|去掉|别.{0,3}|不.{0,2})(?:掉)?了$|^(?:帮我|给我|请)*把[^我他她你]*[^好完吗]了吧?$", s):
             return no("past")

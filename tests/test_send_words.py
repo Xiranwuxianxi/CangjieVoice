@@ -334,6 +334,21 @@ class ModelTests(Case):
                     self.assertEqual((app.sent, app.input), ([], DRAFT), (system, soft, last))
                     self.assertIn("没发", rep.done)
 
+    def test_a_line_break_does_not_send(self):
+        """打字时带着换行，在聊天软件里就是发送。"""
+        app, _ = self.go(f"给许知远发微信说{DRAFT}，先别发", f'type "{DRAFT}\\n"\ndone "写好了"\n')
+        self.assertEqual((app.sent, app.input), ([], DRAFT))
+
+    def test_then_send_it_without_a_model(self):
+        """模型写好、被拦下没发的那条，接着说“发吧”在本机就办。"""
+        app, desk, r = make(planner=FakePlanner([f'type "{DRAFT}"\npress enter\ndone "发了"\n']))
+        app.cur, app.focus = "许知远", "in"
+        r.run(f"替我给许知远写句话，{DRAFT}，我瞅一眼没问题了再让你发")
+        self.assertEqual((app.sent, app.input), ([], DRAFT))
+        self.assertTrue(r.awaiting("发吧"))
+        r.run("发吧")
+        self.assertEqual(app.sent, [("许知远", DRAFT)])
+
     def test_any_way_of_saying_wait(self):
         """说法认不全：除了要发的那段，话里还剩“先、等、看看、放着”的意思，模型按回车就拦下。"""
         for said in ("微信许知远{}就写那儿别动等我回来看", "先写后发，发之前必须问我，给许知远，{}", "替我给许知远写句话，{}，我瞅一眼没问题了再让你发", "微信给许知远，{}，内容先搁框里头", "想跟许知远说{}，不过现在太晚了明早再发"):

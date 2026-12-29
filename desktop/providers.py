@@ -37,6 +37,7 @@ from . import prefs as _prefs
 from .deepseek import (CODE_RULE, CODE_TOKENS, HEARD, KeepAliveTransport, PlannerError, PlanRequest, PlanStream, PlanTiming, fence_untrusted,
                        frame_image, iter_sse, new_nonce, redact)
 from .protocol import COORD_SPACES, CoordMapper, ExecutionMode, Platform, image_dims, parse_coord_space
+from .samehost import open_url
 
 WIRE_FORMATS = ("openai_chat", "openai_responses", "anthropic", "gemini", "custom_http")
 ACTION_PROTOCOLS = ("streaming_dsl", "json_actions", "tool_call")
@@ -1221,7 +1222,7 @@ class ProviderPlanner:
         self.spec = resolve_spec(spec)
         self.env = env
         self.adapter = ADAPTERS[self.spec.wire_format]
-        self._urlopen = urlopen or urllib.request.urlopen
+        self._urlopen = urlopen or open_url
         self._custom_urlopen = urlopen is not None
         self.meter: Optional[Callable] = None      # 记用量，见 DeepSeekFlashPlanner.meter
         self.transport = transport or KeepAliveTransport()

@@ -268,6 +268,178 @@ class Files(unittest.TestCase):
             self.assertIsNone(filejobs.parse(said), said)
 
 
+class HalfWay(unittest.TestCase):
+    """一批文件弄到一半，有一个动不了：动过的都撤得回来，撤的是这一次，不是更早那次；哪个没动、为什么，说得清。"""
+
+    def setUp(self):
+        self.real_trash = filejobs.trash
+        Files.setUp(self)
+        self.busy = set()      # 正被别的软件开着的
+        for mod, name in ((filejobs.os, "rename"), (filejobs.shutil, "move")):
+            def fake(a, b, *rest, real=getattr(mod, name), **kw):
+                if Path(a).name in self.busy:
+                    raise PermissionError(13, "另一个程序正在使用此文件，进程无法访问")
+                return real(a, b, *rest, **kw)
+            p = mock.patch.object(mod, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+        self.chosen = [self.put("桌面", "合同.pdf", "早先的事")]      # 几分钟前：他让把合同移到文档
+        self.do("把这个文件移到文档")
+
+    put, do = Files.put, Files.do
+
+    def tree(self, where):
+        return sorted(p.relative_to(self.at[where]).as_posix() for p in self.at[where].rglob("*"))
+
+    def test_tidy(self):
+        for n in ("a.png", "b.jpg", "报表.xlsx", "说明.docx"):
+            self.put("桌面", n)
+        before, self.busy = self.tree("桌面"), {"报表.xlsx"}
+        said = self.do("把桌面整理一下")[1]
+        for words in ("挪了 3 个", "「报表.xlsx」没动", "正被别的软件用着"):
+            self.assertIn(words, said)
+        self.assertEqual(self.tree("桌面"), ["图片", "图片/a.png", "图片/b.jpg", "报表.xlsx", "文档", "文档/说明.docx"])
+        self.assertIn("3 个都放回", self.do("撤销整理")[1])
+        self.assertEqual((self.tree("桌面"), self.tree("文档")), (before, ["合同.pdf"]))
+
+    def test_move(self):
+        self.chosen = [self.put("下载", n) for n in ("甲.txt", "乙.txt", "丙.txt")]
+        self.busy = {"乙.txt"}
+        said = self.do("把这几个文件移到桌面")[1]
+        self.assertIn("2 个移到桌面了；「乙.txt」没动，正被别的软件用着", said)
+        self.do("撤销移动")
+        self.assertEqual((self.tree("下载"), self.tree("桌面"), self.tree("文档")), (["丙.txt", "乙.txt", "甲.txt"], [], ["合同.pdf"]))
+
+    def test_trash(self):
+        real = filejobs.trash
+
+        def trash(ps):
+            if any(p.name in self.busy for p in ps):
+                raise OSError("没删掉，可能正被别的软件用着")
+            return real(ps)
+        for said in ("删除这几个文件", "把下载里的图片都删掉"):
+            self.chosen = [self.put("下载", n) for n in ("1.png", "2.png", "3.png")]
+            self.busy = {"2.png"}
+            with mock.patch.object(filejobs, "trash", trash):
+                answer = self.do(said)[1]
+            with self.subTest(said=said):
+                self.assertIn("「2.png」没动，正被别的软件用着", answer)
+                self.assertEqual(self.tree("下载"), ["2.png"])
+                self.assertIn("2 个都放回", self.do("撤销删除")[1])
+                self.assertEqual((self.tree("下载"), self.tree("文档")), (["1.png", "2.png", "3.png"], ["合同.pdf"]))
+
+    def test_nothing_moved_leaves_nothing_behind(self):
+        self.chosen = [self.put("下载", "报表.xlsx")]
+        self.busy = {"报表.xlsx"}
+        self.assertEqual(self.do("把这个文件移到桌面")[1], "「报表.xlsx」没动，正被别的软件用着。")
+        self.assertIn("没动", self.do("把这个文件改名叫总结")[1])
+        self.put("桌面", "报表.xlsx")
+        self.do("把桌面整理一下")
+        self.assertEqual(self.tree("桌面"), ["报表.xlsx"])      # 不留一个空的“表格”
+
+    def test_undo_that_gets_stuck_can_be_said_again(self):
+        self.chosen = [self.put("下载", n) for n in ("甲.txt", "乙.txt")]
+        self.do("把这几个文件移到桌面")
+        self.busy = {"甲.txt"}
+        self.assertRegex(self.do("撤销移动")[1], "1 个放回.*「甲.txt」没动")
+        self.busy = set()
+        self.do("撤销移动")
+        self.assertEqual((self.tree("下载"), self.tree("桌面"), self.tree("文档")), (["乙.txt", "甲.txt"], [], ["合同.pdf"]))
+
+    def test_other_disk_never_two_copies_never_none(self):
+        """挪到别的盘是先抄再删：删不掉原来的，就把抄的那份清掉；原来的已经删了一些，抄全的那份留着。"""
+        away = OSError(filejobs.errno.EXDEV, "Cross-device link")
+        a, to = self.put("下载", "a.txt", "内容"), self.at["桌面"]
+
+        def half(src, dst):
+            filejobs.shutil.copy2(src, dst)
+            raise PermissionError(13, "in use")
+        with mock.patch.object(filejobs.os, "rename", side_effect=away), mock.patch.object(filejobs.shutil, "move", half):
+            with self.assertRaises(OSError):
+                filejobs._shift(a, to / "a.txt")
+        self.assertEqual((a.read_text("utf-8"), self.tree("桌面")), ("内容", []))
+        d = self.at["下载"] / "夹"
+        d.mkdir()
+        for n in "12":
+            (d / n).write_text(n)
+
+        def most(src, dst):
+            filejobs.shutil.copytree(src, dst)
+            (Path(src) / "1").unlink()
+            raise PermissionError(13, "in use")
+        with mock.patch.object(filejobs.os, "rename", side_effect=away), mock.patch.object(filejobs.shutil, "move", most):
+            filejobs._shift(d, to / "夹")
+        self.assertEqual(self.tree("桌面"), ["夹", "夹/1", "夹/2"])
+
+    def test_the_real_bin_of_linux(self):
+        import linuxsys
+        real = self.real_trash
+        ps = [self.put("下载", n) for n in ("1.txt", "2.txt", "3.txt")]
+        self.busy, done, stuck = {"2.txt"}, [], []
+        with mock.patch.object(linuxsys, "trash_dir", lambda: self.home / "Trash"), mock.patch.object(filejobs, "MAC", False), mock.patch.object(filejobs, "trash", real):
+            filejobs._bin(ps, done, stuck)
+        self.assertEqual(([a.name for a, _ in done], [p.name for p, _ in stuck], self.tree("下载")), (["1.txt", "3.txt"], ["2.txt"], ["2.txt"]))
+        self.assertEqual(sorted(p.name for p in (self.home / "Trash" / "info").iterdir()), ["1.txt.trashinfo", "3.txt.trashinfo"])
+
+    def test_the_bin_of_mac(self):
+        import types
+        said = []
+
+        class Manager:
+            @staticmethod
+            def defaultManager():
+                return Manager()
+
+            def trashItemAtURL_resultingItemURL_error_(self, url, _, __):
+                said.append(Path(url).name)
+                if "2" in Path(url).name:
+                    return False, None, types.SimpleNamespace(localizedDescription=lambda: "未能完成操作，因为文件正在使用")
+                return True, types.SimpleNamespace(path=lambda: str(self_home / Path(url).name)), None
+        self_home, done, stuck = self.home, [], []
+        kit = types.ModuleType("Foundation")
+        kit.NSURL, kit.NSFileManager = types.SimpleNamespace(fileURLWithPath_=lambda p: p), Manager
+        with mock.patch.dict(sys.modules, {"Foundation": kit}), mock.patch.object(filejobs, "MAC", True), mock.patch.object(filejobs, "trash", self.real_trash):
+            filejobs._bin([self.put("下载", n) for n in ("1.txt", "2.txt", "3.txt")], done, stuck)
+        self.assertEqual((said, [a.name for a, _ in done]), (["1.txt", "2.txt", "3.txt"], ["1.txt", "3.txt"]))
+        self.assertIn("「2.txt」没动，正被别的软件用着", filejobs._left(stuck))
+
+
+@unittest.skipUnless(sys.platform.startswith("win"), "真的 Windows")
+class WindowsHalfWay(unittest.TestCase):
+    """真的开着一个文件、真的回收站。"""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.home = Path(d.name).resolve()
+        (self.home / "去处").mkdir()
+        self.ps = [self.home / f"仓颉试 {i}.txt" for i in range(4)]
+        for p in self.ps:
+            p.write_text(p.name, encoding="utf-8")
+        filejobs._undo.clear()
+
+    def names(self, at=None):
+        return sorted(p.name for p in (at or self.home).iterdir() if p.is_file())
+
+    def test_move(self):
+        with open(self.ps[1], encoding="utf-8"), filejobs._noting("移动") as done:
+            stuck = []
+            filejobs._send(self.ps, self.home / "去处", False, done, stuck)
+        self.assertEqual((self.names(), len(done), filejobs._left(stuck)), ([self.ps[1].name], 3, f"「{self.ps[1].name}」没动，正被别的软件用着"))
+        self.assertEqual(len(self.names(self.home / "去处")), 3)      # 开着的那个没有多抄出一份
+        self.assertIn("3 个都放回", filejobs.undo())
+        self.assertEqual(self.names(), [p.name for p in self.ps])
+
+    def test_trash(self):
+        with open(self.ps[1], encoding="utf-8"), filejobs._noting("删除") as done:
+            stuck = []
+            filejobs._bin(self.ps, done, stuck)
+        self.assertEqual((self.names(), len(done)), ([self.ps[1].name], 3))
+        self.assertIn("正被别的软件用着", filejobs._left(stuck))
+        self.assertIn("3 个", filejobs.undo())
+        self.assertEqual(self.names(), [p.name for p in self.ps])
+
+
 class Guide(unittest.TestCase):
     def test_every_new_example_in_the_guide_is_understood(self):
         s = (Path(__file__).resolve().parents[1] / "docs" / "EVERYDAY.zh-CN.md").read_text("utf-8")

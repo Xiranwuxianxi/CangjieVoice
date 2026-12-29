@@ -12,6 +12,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence
 
+from . import buttons
 from .deepseek import fence_untrusted, new_nonce
 from .protocol import ActionCommand, Platform
 
@@ -20,7 +21,6 @@ JUDGE_S = 5.0           # 第二层最多等多久
 
 _CHAT_APP = re.compile(r"weixin|wechat|微信|wxwork|^qq(?:\.exe)?$|企业微信|^tim\.|dingtalk|钉钉|feishu|飞书|lark|telegram|slack|messages|^信息$|discord|whatsapp", re.I)
 _MAIL_APP = re.compile(r"outlook|^mail$|^邮件$|foxmail|thunderbird", re.I)
-_WEB_CHAT = re.compile(r"whatsapp|telegram|messenger|discord|slack|gmail|outlook|微信|钉钉|飞书|邮箱|写邮件|写信|私信|聊天", re.I)
 _TERMINAL = re.compile(r"^(?:terminal|终端|iterm2?|cmd|powershell|pwsh|windowsterminal|wt|conhost|warp|ghostty|alacritty|kitty|konsole|xterm|gnome-terminal[\w-]*)(?:\.exe)?$", re.I)
 _FILES_APP = re.compile(r"^(?:finder|访达|explorer(?:\.exe)?|nautilus|dolphin|thunar|nemo)$", re.I)
 
@@ -57,13 +57,21 @@ def _short(text: str, limit: int) -> str:
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
-def sensitive(cmd: ActionCommand, name: str, platform: Platform, process: str, typed: str = "") -> Optional[Sensitive]:
-    """这一步收不收得回来。name：要点的东西上写的字；typed：这次刚打进去的字。"""
+def _named(name: str, title: str) -> Optional[str]:
+    """按钮上的字是哪一类。付钱、删除只认正好几个字不够：金额、数量、图标、点了名的都算（buttons.py）。"""
+    for kind, words in _NAMES:
+        if words.fullmatch(name):
+            return kind
+    return buttons.kind(name, title) or next((k for k, words in _NAMES[2:] if any(words.fullmatch(p) for p in buttons.pieces(name))), None)
+
+
+def sensitive(cmd: ActionCommand, name: str, platform: Platform, process: str, typed: str = "", title: str = "") -> Optional[Sensitive]:
+    """这一步收不收得回来。name：要点的东西上写的字；typed：这次刚打进去的字；title：窗口标题。"""
     proc, name = (process or "").strip(), (name or "").strip()
     if cmd.verb in ("click", "double", "pick") and cmd.button == "left":
-        for kind, words in _NAMES:
-            if words.fullmatch(name):
-                return Sensitive(kind, f"点「{_short(name, 12)}」", f"点击写着「{_short(name, 40)}」的按钮" + (f"；刚打进去的字：{_short(typed, 300)}" if typed else ""))
+        kind = _named(name, title)
+        if kind is not None:
+            return Sensitive(kind, f"点「{_short(name, 12)}」", f"点击写着「{_short(name, 40)}」的按钮" + (f"；刚打进去的字：{_short(typed, 300)}" if typed else ""))
         return None
     if cmd.verb == "press":
         keys = tuple(cmd.keys)
@@ -87,11 +95,6 @@ def sensitive(cmd: ActionCommand, name: str, platform: Platform, process: str, t
         if _CHAT_APP.search(proc) and re.search(r"[\r\n]\s*$", cmd.text or ""):
             return Sensitive("send", f"发送「{_short(cmd.text, 12)}」", f"发出这段话：{_short(cmd.text, 300)}")
     return None
-
-
-def messaging(process: str, title: str = "") -> bool:
-    """眼前是不是聊天、写邮件的地方：网页版也算。"""
-    return _CHAT_APP.search(process or "") is not None or _MAIL_APP.search(process or "") is not None or _WEB_CHAT.search(title or "") is not None
 
 
 def _command(text: str) -> Optional[Sensitive]:

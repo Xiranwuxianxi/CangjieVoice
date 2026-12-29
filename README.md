@@ -104,7 +104,7 @@ Each published version has three installers on the [releases page](https://githu
 | System | File | How to install |
 |---|---|---|
 | Mac (Apple silicon) | `CangjieVoice-macOS-arm64.dmg` | Open it, drag the icon to Applications, then open it from there. macOS stops the first launch; follow the steps below |
-| Windows (64-bit) | `CangjieVoice-Windows-x64-setup.exe` | Double-click it; no administrator rights needed. If you see "Windows protected your PC", choose More info › Run anyway |
+| Windows (64-bit) | `CangjieVoice-Windows-x64-setup.exe` | Double-click it; no administrator rights needed. If Edge says it "isn't commonly downloaded", choose … › Keep on that line, then the small arrow next to Delete › Keep anyway. If you see "Windows protected your PC", choose More info › Run anyway |
 | Debian / Ubuntu (x86_64) | `CangjieVoice-Linux-x64.deb` | Double-click it and choose Install in the software centre, or run `sudo apt install ./CangjieVoice-Linux-x64.deb`. Ubuntu 22.04 or later |
 
 The warnings appear because the installers are not signed with a paid developer certificate. Each appears only once.
@@ -118,7 +118,9 @@ The warnings appear because the installers are not signed with a paid developer 
 
 ![The four steps of the first launch on a Mac](docs/img/mac-first-open.png)
 
-**Once it opens**, a guide window appears at once and takes you through the rest. The speech models (270 MB) download in the background while you connect a model. There is nothing to choose or press: if the official address cannot be reached or is too slow, it moves on to a mirror by itself. Losing the network or shutting down does no harm: what was downloaded is kept. The mirrors are run by others, so every file is checked after download, and one that does not match is never used.
+**Once it opens**, a guide window appears at once and takes you through the rest. The speech models (270 MB) download in the background while you connect a model. There is nothing to choose or press: if the official address cannot be reached or is too slow, it moves on to a mirror by itself. Losing the network or shutting down does no harm: what was downloaded is kept. The mirrors are run by others, so every file is checked after download, and one that does not match is never used. If none of the addresses works, that page lets you pick one and try again.
+
+**No key yet?** Click 「先不接，先用起来」 (start without one). Opening apps, volume, windows, reminders and the time all work; understanding the screen and chatting need a model.
 
 **Uninstalling.** On Windows, use Settings › Apps; it asks whether to delete your settings and the speech models too. On a Mac, drag the app from Applications to the Trash; on Linux, use the software centre or `sudo apt remove cangjievoice`. Both of these keep your settings and speech models, in `~/Library/Application Support/AgentVoice` on a Mac and in `~/.local/share/agentvoice` and `~/.config/agentvoice` on Linux. Delete those folders if you no longer need them.
 
@@ -241,7 +243,7 @@ Does it keep mishearing a name or a technical term? You can teach it, and it als
 - **Chat apps**: “给某某发消息” (message so-and-so) runs locally, and chat content is not sent to the model. If you ask it to “看看妈妈发了什么” (see what Mum sent), it has to look at the screen, so a screenshot is sent.
 - **What it remembers about you**: stored on your computer in `memory.json`. When you talk to it or have it do something, these entries are sent along to the model service you configured. What you usually do is kept next to it in `habits.json`: only names, times and which app was in front. The model is sent only the few names you open most, where you usually search and whether you watch videos full screen, never who you message.
 - **Tokens used**: only daily numbers are kept, on your computer in `tokens.json`, with none of your words. Say “今天花了多少 token” (how many tokens today) and it answers right away; 「花了多少」 (tokens used) on the settings page shows today, the last 7 days and this month, what they went on and which model, and lets you clear them. Work handed to agents such as Claude Code is not included.
-- **Conversation history**: stored on your computer in `history/`, for 30 days by default. Keys are stored in a local configuration file, and the settings page only shows them masked.
+- **Conversation history**: stored on your computer in `history/`, for 30 days by default. Passwords, codes, card numbers and ID numbers you say out loud are written as "…". Keys are stored in a local configuration file, and the settings page only shows them masked.
 
 ## What still needs work
 

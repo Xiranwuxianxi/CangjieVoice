@@ -21,6 +21,7 @@ from . import draft, ocr, phonetic, spoken
 from .page import Seg, split
 
 Box = Tuple[int, int, int, int]
+_PEOPLE = re.compile(r"weixin|wechat|微信|wxwork|wecom|企业微信|^qq(?:\.exe)?$|^tim(?:\.exe)?$|dingtalk|钉钉|feishu|飞书|lark|telegram|slack|messages|^信息$|discord|whatsapp|messenger|^line(?:\.exe)?$", re.I)      # 跟人聊天的软件
 APPS = {"qq": ("qq",), "微信": ("weixin", "wechat"), "企业微信": ("wxwork", "wecom", "企业微信"), "钉钉": ("dingtalk", "钉钉", "com.alibabainc.dingtalk"), "飞书": ("feishu", "lark", "飞书", "bytedance-feishu")}
 SURE, MAYBE = 0.86, 0.5      # 名字读音对得上多少算就是他 / 可能是他
 
@@ -68,7 +69,7 @@ class Drafted:
 _LEAD = re.compile(r"^(?:你|把|请|麻烦|帮我|替我|给我(?=给|跟|发)|我(?:想|要)(?=给|跟|向|对|和|发|回)|直接|现在|然后|接着|那|就|再(?!见)|嗯+|呃+|啊|好的?(?=[，,\s])|[，,。\s])+")
 _APP = r"(?:(?:打开|在|用|去|到)?(?P<app>企业微信|微信|qq|钉钉|飞书)(?:里面?|上|中)?(?:的)?[，,\s]*)?"
 _WHO = r"(?P<who>[^，,。！？!?：:“”\"]{1,18}?)"
-_SAY = r"(?:发(?:送)?(?:一?[条个句])?(?:消息|信息|企业微信|微信|qq|短信|钉钉|飞书)(?:过去)?|(?:说话|说一?[声句下]|聊天|打个?招呼|留个?言|回个?话|回复|说|讲|发(?=[，,：:\s“\"])))"
+_SAY = r"(?:发(?:送)?(?:一?[条个句])?(?:消息|信息|企业微信|微信|qq|短信|钉钉|飞书)(?:过去)?|(?:说话|说一?[声句下]|聊天|打个?招呼|留个?言|回个?话|回复|说|讲(?!明白|清楚|透|懂|解|讲|[^，,。]{0,8}(?:故事|笑话)|[一个两三几段点些道节]{0,3}(?:题|课|道理|历史))|发(?=[，,：:\s“\"])))"
 _BODY = r"[，,：:\s]*(?:(?:就|内容是?|内容为|(?<!说)(?:告诉|跟)[他她])*(?:说|写(?!字|好|完|作|的|得|了|不|在|到)|发(?=[，,：:\s“\"])|讲(?!得|的|了|完|好|课|话|不|义))?(?:一?[声句](?!话)|一下(?=[，,：:\s]))?)[，,：:\s“\"]*(?P<what>.*?)[”\"]?"
 _FORMS = [re.compile(p, re.I | re.S) for p in (
     rf"{_APP}(?:给|跟|和|向|对){_WHO}{_SAY}{_BODY}",
@@ -119,13 +120,49 @@ def parse(text: str) -> Optional[Msg]:
             app, who = k[1].lower(), k[2]
         if not app and (k := re.search(r"发(?:送)?(?:一?[条个句段])?(企业微信|微信|qq|钉钉|飞书)(?:过去)?[，,：:\s“\"]*(?:就?说|内容[是为]?)?[，,：:\s“\"]*$", s[:m.start("what")], re.I)):
             app = k[1].lower()      # “发个钉钉”：说的就是用哪个
-        if re.search(r"邮件|邮箱|email", who, re.I) or _NOT_WHO.fullmatch(who) or not written and _NOT_TEXT.match(what) or re.search(r"[的了过]$", who) or _HOW.search(what):
+        if re.search(r"邮件|邮箱|email", who, re.I) or _NOT_WHO.fullmatch(who) or not written and _NOT_TEXT.match(what) or re.search(r"[的了过讲]$", who) or _HOW.search(what):
             return None
         n = _NTH.fullmatch(who)
         if n:
             return Msg("", what, app, int(spoken.number(n["n"]) or 1) if n["n"] else 1, only=pat is _OPEN, hold=hold, kept=kept)
         return Msg("" if _HERE.fullmatch(who) else who, what, app, only=pat is _OPEN, hold=hold, kept=kept)
     return None
+
+
+# 话里有没有要发出去的意思。“发现、问题、回到、听说、小说”这些字面像，说的是别的事
+_NOT_SENDING = re.compile(r"发(?:现|生|票|明|展|音|烧|型|呆|热|霉|芽|达|育|动机|财|愁|言稿|行|的)|(?:[头沙]|开|出|理|批|自|激|触|(?<!转)研)发|(?:谁|他们?|她们?|我|差点|已经|昨天|之前|老|老是|怎么).{0,3}发(?:来|过来|出去|过去)?(?:了|过|的)|(?:老|老是|给我)发"
+                          r"|(?:访|疑|顾|学)问|问(?:题|卷|号|世|我)|回(?:到|去|来|顶|头|车键|收|忆|放|看|顾|家|退|合|答案|个神|过神|复?得)|(?:[来返收撤召]|第.{1,3}|找)回|[下上每这那几一两三]回|聊天(?:记录|窗口|框|界面|列表|内容|页面)"
+                          r"|(?:听|据|小|传|学|胡|再|难|瞎|虽|就是|照)说|说(?:明书|明|法|不定|实话|白了|起来|到底|是|的|过|了|话)|(?:我|他们?|她们?|老师|人家)说|(?:跟你|给你们?)(?:说|讲)+|讲给.{1,6}听|给(?:大家|你们|观众|听众|学生们?|同学们?|孩子们?|小朋友们?|粉丝|家人们)[^，,。]{0,4}讲"
+                          r"|讲(?:明白|清楚|透|懂|解|座|究|义|道理|讲|[^，,。]{0,10}(?:故事|笑话|题|课|历史))|(?:听|开)讲|告诉我|(?:别|不要|不用|先不|没让你?|没叫你?)[^，,。]{0,3}(?:发|回|说|问)", re.I)
+_SENDING = re.compile(r"发(?:现|生|票|明|展|音|烧|型|呆|热|霉|芽|达|育|动机|财|愁|言稿|行|的)|(?:[头沙]|开|出|理|批|自|激|触|(?<!转)研)发|(?:谁|他们?|她们?|我|刚才?|昨天|之前)发(?:来|过来|了|的|给我)"
+                          r"|(?:访|疑|顾|学)问|问(?:题|卷|号|世)|回(?:到|去|来|顶|头|车键|收|忆|放|看|顾|家|退|合|答案)|(?:[来返收撤召]|第.{1,3}|找)回|[下上每这那几一两三]回"
+                          r"|(?:听|据|小|传|学|胡|再|难|瞎|虽|就是|照)说|说(?:明书|明|法|不定|实话|白了|起来|到底|是|的|过|了|话)|(?:我|他们?|她们?|老师|人家)说|讲(?:明白|清楚|透|懂|解|座|究|义|道理|故事|笑话|[一个两三几段点些讲]{0,3}(?:故事|笑话|题|课|历史))|(?:听|开)讲|告诉我|(?:别|不要|不用|先不|没让你?|没叫你?)[^，,。]{0,3}(?:发|回|说|问)", re.I)
+_SENDING = re.compile(r"发|回|说|问|告诉|讲|聊|转(?!到|一?[下圈]|过去|换)|通知|留(?:个)?言|评论|弹幕|打(?:个)?招呼|喊|叫(?!做|什么)|催|约(?!定)|邀请|提醒|祝|道(?:个)?[谢歉]|让(?![我你])|谢谢|请(?:个|一天|半天|.{0,3})假|答应|拒绝|汇报|报备|反馈|联系|艾特|@|输入|打字|打上|写|敲|填|回车|(?<![A-Za-z])(?:send|reply|ask|tell|say|text|message|enter)(?![A-Za-z])", re.I)
+# 跟 AI 聊天的窗口：叫它干什么都是要发给它的，光是看、翻、找才不算
+_AI = re.compile(r"豆包|chatgpt|(?<![A-Za-z])claude(?![A-Za-z])|kimi|deepseek|通义|千问|文心|元宝|gemini|copilot|智谱|perplexity|grok", re.I)
+_ASKS_AI = re.compile(r"帮我|让它|给我(?!看)|翻译|总结|生成|画|做|改|解释|分析|列|算|推荐|继续|怎么|什么|为什么|多少|哪|谁|吗|呢|几[个点]|是不是|[？?]", re.I)
+_LOOKS = re.compile(r"看|打开|点|找|搜|查|切|进|翻|选|去|改|备注|命名|名字|建|设|@")
+
+
+def is_chat(process: str, title: str = "") -> str:
+    """眼前是不是聊天的窗口：people 跟人聊，ai 跟 AI 聊，都不是返回空串。"""
+    if _PEOPLE.search(process or "") or re.match(r"(?:\(\d+\)\s*)?(?:whatsapp|telegram web|messenger|discord|slack)\b", title or "", re.I):
+        return "people"
+    return "ai" if _AI.search(process or "") or _AI.search(re.split(r"\s+[-–—|·]\s+", re.sub(r"\s+[-–—|·]\s+(?:google chrome|microsoft.?edge|mozilla firefox|safari).*$", "", title or "", flags=re.I))[-1]) else ""
+
+
+def writes_to_people(process: str, title: str = "") -> bool:
+    """眼前是聊天或写邮件的地方：打好的字一按发送就到别人那儿了。"""
+    return bool(is_chat(process, title)) or re.search(r"outlook|^mail$|^邮件$|foxmail|thunderbird", process or "", re.I) is not None or re.search(r"gmail|outlook|邮箱|写邮件|写信|私信", title or "", re.I) is not None
+
+
+def told_to_send(said: str, typed: str = "", ai: bool = False) -> bool:
+    """他这句话是不是要把打好的字发出去。typed：打进去的字；正好是他念的一个名字，那是在搜索框里找它，不是发消息。"""
+    s = str(said or "")
+    if _SENDING.search(_NOT_SENDING.sub(" ", s)) or ai and _ASKS_AI.search(s):
+        return True
+    a, b = _bare(typed), _bare(s)
+    return bool(a) and a in b and len(a) < len(b) and bool(_LOOKS.search(s.replace(typed, "", 1)))
 
 
 def tidy(what: str) -> str:

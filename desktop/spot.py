@@ -143,6 +143,73 @@ def under(lines: Sequence[ocr.Line], x: int, y: int) -> str:
     return best[1] if dx <= 90 and dy <= 22 else ""
 
 
+def _runs(lines: Sequence[ocr.Line]) -> List[Tuple[str, ocr.Box]]:
+    """跟 segments 一样一段段拆，字照原样留着：“¥”“$”、英文的空格都在。"""
+    out: List[Tuple[str, ocr.Box]] = []
+    for ln in lines:
+        run: List[Tuple[str, ocr.Box]] = []
+        for w, b in (*ln.words, ("|", (0, 0, 0, 0))):
+            bar = not w.strip("|│┃ ")
+            if run and (bar or b[0] - run[-1][1][2] >= max(12, run[-1][1][3] - run[-1][1][1]) * 0.9):
+                text = run[0][0]
+                for (u, a), (v, c) in zip(run, run[1:]):
+                    text += (" " if u[-1].isascii() and v[0].isascii() and (len(u) + len(v) > 2 or c[0] - a[2] > 0.3 * (a[3] - a[1])) else "") + v
+                out.append((text, ocr.union([a for _, a in run])))
+                run = []
+            if not bar:
+                run.append((w, b))
+    return out
+
+
+_NUMBER = re.compile(r"[\W\d]*\d[\W\d]*(?:元|块|万|[件项个份张]|/?[月年]|[A-Za-z]{3})?[\W]*")
+_ONE_HAN = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _plain(px, l: int, t: int, r: int, b: int) -> bool:
+    """这一小条是不是一片底色，中间没有边。"""
+    a = px[max(0, t):max(0, b), max(0, l):max(0, r), 1].astype("int16")
+    return a.size == 0 or int((abs(a[:, 1:] - a[:, :-1]) > 14).sum()) + int((abs(a[1:] - a[:-1]) > 14).sum()) <= 0.02 * a.size
+
+
+def _boxed(px, box: ocr.Box, h: int) -> bool:
+    """这几个字是不是正好摆在一个按钮框中间：往外走，上下左右都不远就到了框边，左右一样宽。"""
+    l, t, r, b = box
+    y, x, H, W = max(0, t - 3), max(0, l - 3), *px.shape[:2]
+    if y >= H or x >= W:
+        return False
+    row, col, base = px[y, :, 1].astype("int16"), px[:, x, 1].astype("int16"), int(px[y, x, 1])
+    far = lambda line, at, step, most: next((i for i in range(1, most) if not 0 <= at + step * i < len(line) or abs(int(line[at + step * i]) - base) > 14), 0)      # noqa: E731
+    left, right, up, down = far(row, l, -1, 180), far(row, r, 1, 180), far(col, t, -1, int(2 * h) + 4), far(col, b, 1, int(2 * h) + 4)
+    return bool(left and right and up and down) and abs(left - right) <= 0.35 * (left + right) + 8
+
+
+def whole(lines: Sequence[ocr.Line], px, x: int, y: int) -> str:
+    """跟 under 一样找 (x, y) 按下去的那个按钮，再把同一个框里隔开写的几段字合起来：“支付　¥1299.00”“删　除”、上下两行的。
+    光看最近的一段，取到的可能只是金额。旁边是另一个按钮（中间有边、隔得远）的不合。"""
+    runs = [s for s in _runs(lines) if s[0].strip()]
+    best = min(runs, default=None, key=lambda s: sum(ocr._gap((x, y), s[1])))
+    if best is None or (gap := ocr._gap((x, y), best[1]))[0] > 90 or gap[1] > 22:
+        return ""
+    mine, rest = [best], [s for s in runs if s is not best]
+    while True:
+        box = ocr.union([b for _, b in mine])
+        for s in rest:
+            (l, t, r, b), h = s[1], max(10, min(s[1][3] - s[1][1], best[1][3] - best[1][1]))
+            side, down = max(l - box[2], box[0] - r), max(t - box[3], box[1] - b)
+            if down < 0 and side <= 4 * h:      # 同一行
+                if not _plain(px, min(r, box[2]) + 1, max(t, box[1]) + 2, max(l, box[0]) - 1, min(b, box[3]) - 2):
+                    continue
+                ok = any(_NUMBER.fullmatch(m) or _NUMBER.fullmatch(s[0]) or _ONE_HAN.fullmatch(m) and _ONE_HAN.fullmatch(s[0]) for m, _ in mine) or side <= 1.6 * h and _boxed(px, ocr.union([box, s[1]]), h)
+            else:
+                ok = side < 0 <= down <= 1.2 * h and _plain(px, max(l, box[0]), min(b, box[3]) + 1, min(r, box[2]), max(t, box[1]) - 1) and _boxed(px, ocr.union([box, s[1]]), h)
+            if ok:
+                mine.append(s)
+                rest.remove(s)
+                break
+        else:
+            return " ".join(s for s, _ in sorted(mine, key=lambda s: (round(s[1][1] / 12), s[1][0])))
+
+
 def alone(lines: Sequence[ocr.Line], name: str) -> List[ocr.Box]:
     """单独写着 name 的地方（按钮、选项），不算夹在一句话里的。"""
     n = ocr._norm(name)

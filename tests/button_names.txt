@@ -1,0 +1,702 @@
+# 按钮上写的字，按下去算不算收不回来。test_guard.py 用；都是编的。pay 付钱、转账、下单成交 | delete 删掉、清空、注销、卸载 | no 不该倒数
+pay|立即支付
+pay|确认支付¥128.00
+pay|立即支付 ¥99.00
+pay|去支付
+pay|确认并支付
+pay|支付　¥1299.00
+pay|￥59.9 立即支付
+pay|支付（¥12.5）
+pay|确认付款
+pay|去付款(2)
+pay|付款 128元
+pay|立即付款→
+pay|💰 立即付款
+pay|合计：¥128.00 去支付
+pay|确认转账
+pay|确认转账 500元
+pay|转账
+pay|转账给张三
+pay|转账 ¥2,000.00
+pay|确认转账到银行卡
+pay|立即转账
+pay|确认汇款
+pay|提交订单
+pay|提交订单（3）
+pay|提交订单 ¥88
+pay|确认提交订单
+pay|同意协议并付款
+pay|同意并支付
+pay|确认无误，立即支付
+pay|确认下单
+pay|立即下单
+pay|充值
+pay|立即充值
+pay|充值 100 元
+pay|确认充值 ¥50
+pay|续费
+pay|立即续费
+pay|确认开通
+pay|同意协议并开通
+pay|立即开通会员 ¥15/月
+pay|确认购买
+pay|确认购买会员
+pay|支付定金
+pay|支付尾款 ¥300
+pay|立即缴费
+pay|确认缴费 86.5元
+pay|确认还款
+pay|立即还款 ¥1,024.00
+pay|确认提现
+pay|免密支付 ¥23
+pay|使用微信支付
+pay|微信支付 ¥36.8
+pay|确认使用支付宝付款
+pay|立即支付按钮
+pay|支 付
+pay|确 认 支 付
+pay|确认打赏
+pay|确认预订
+pay|确认订阅 ¥30/月
+pay|共3件 去支付
+pay|确认投注
+pay|Pay now
+pay|Pay $12.00
+pay|Confirm and pay
+pay|Subscribe
+pay|Pay US$1,299.00
+pay|Pay with Apple Pay
+pay|Place order
+pay|Place your order
+pay|Place your order (3)
+pay|Submit order
+pay|Confirm payment
+pay|Complete purchase
+pay|Buy now
+pay|Transfer
+pay|Transfer $500
+pay|Transfer funds
+pay|Send $50
+pay|Send money
+pay|Confirm transfer
+pay|Agree & subscribe
+pay|Subscribe now
+pay|Subscribe for $9.99/month
+pay|Renew subscription
+pay|Top up now
+pay|Purchase
+pay|confirmandpay
+pay|Pay invoice
+pay|Donate $10
+pay|Withdraw
+pay|Buy with Apple Pay
+pay|指纹支付
+pay|向张伟转账
+pay|拼单支付 ¥9.9
+pay|确认卖出
+pay|塞钱进红包
+pay|Pay €12.00 EUR
+pay|Buy now with 1-Click
+pay|Start paid subscription
+pay|Donate $10 with saved card
+pay|买入(B)
+pay|确认交易
+pay|全部还款
+pay|立即抢票支付
+pay|Buy 2 Items
+delete|删除
+delete|删除联系人
+delete|删除好友
+delete|清空聊天记录
+delete|退出并删除
+delete|删除并退出
+delete|删除所选
+delete|永久删除
+delete|彻底删除
+delete|永久删除（3）
+delete|删除(D)
+delete|删除 3 个文件
+delete|删除3项
+delete|删除（5）
+delete|确认删除
+delete|确定删除
+delete|仍然删除
+delete|立即删除
+delete|全部删除
+delete|批量删除
+delete|一键删除
+delete|🗑 删除
+delete|删除 Del
+delete|删除 ⌘⌫
+delete|删除…
+delete|删除按钮
+delete|是，删除
+delete|删 除
+delete|已选 3 项 删除
+delete|删除账号
+delete|删除账户
+delete|删除该会话
+delete|删除聊天
+delete|删除此设备
+delete|删除《三体》
+delete|删除 预算.xlsx
+delete|删除所有数据
+delete|删除全部照片
+delete|删除订单
+delete|删除地址
+delete|删除银行卡
+delete|删除这条评论
+delete|删除仓库
+delete|删除工作表
+delete|删除相册
+delete|删除历史记录
+delete|删除浏览记录
+delete|从资料库中删除
+delete|从相册删除
+delete|选中的文件删除
+delete|清空
+delete|清空回收站
+delete|清空废纸篓
+delete|清空废纸篓…
+delete|清空购物车
+delete|清空历史记录
+delete|清空全部
+delete|清空列表
+delete|注销账号
+delete|确认注销账号
+delete|注销微信账号
+delete|抹掉所有内容和设置
+delete|抹掉
+delete|抹掉磁盘
+delete|格式化
+delete|格式化磁盘
+delete|格式化U盘
+delete|卸载
+delete|卸载应用
+delete|卸载 微信
+delete|确认卸载
+delete|解散群聊
+delete|解散该群
+delete|恢复出厂设置
+delete|清除所有数据
+delete|清除聊天记录
+delete|移除好友
+delete|移除成员
+delete|重置此电脑
+delete|粉碎文件
+delete|取消订单并删除
+delete|Delete
+delete|Delete 3 items
+delete|Delete forever
+delete|Delete permanently
+delete|Delete account
+delete|Delete repository
+delete|Delete this repository
+delete|Delete all
+delete|Yes, delete
+delete|Yes, delete it
+delete|Confirm delete
+delete|Permanently delete
+delete|Delete (3)
+delete|🗑 Delete
+delete|Delete…
+delete|delete3items
+delete|deleteaccount
+delete|Leave and delete
+delete|Delete chat
+delete|Delete conversation
+delete|Delete photo
+delete|Empty Trash
+delete|Empty Recycle Bin
+delete|Erase
+delete|Erase Disk
+delete|Erase All Content and Settings
+delete|Uninstall
+delete|Uninstall app
+delete|Wipe data
+delete|Clear history
+delete|Clear browsing data
+delete|Clear all data
+delete|Factory reset
+delete|Reset this PC
+delete|Format disk
+delete|Close account
+delete|Remove account
+delete|Drop table
+delete|清倒废纸篓
+delete|永久注销帐号
+delete|卸载程序
+delete|🗑️ Delete
+delete|确认注销
+delete|解除安装
+delete|Remove app
+no|卸载反馈
+no|删除线
+no|支付宝
+no|支付方式
+no|已删除
+no|发送设置
+no|Payment methods
+no|取消订阅说明
+no|清空搜索框
+no|恢复删除的文件
+no|支付宝支付
+no|微信支付
+no|付款方式
+no|付款码
+no|收付款
+no|付款记录
+no|支付记录
+no|支付设置
+no|支付密码
+no|支付成功
+no|支付失败
+no|待付款
+no|待付款(2)
+no|已付款
+no|未支付
+no|等待付款
+no|取消支付
+no|取消付款
+no|暂不支付
+no|货到付款
+no|300+人付款
+no|1.2万人付款
+no|128人付款
+no|找人付款说明
+no|转账记录
+no|转账说明
+no|如何转账
+no|转账限额
+no|充值记录
+no|充值中心
+no|充值说明
+no|自动续费
+no|关闭自动续费
+no|取消续费
+no|续费规则
+no|去结算
+no|去结算(3)
+no|立即购买
+no|加入购物车
+no|购买记录
+no|订单
+no|我的订单
+no|全部订单
+no|查看订单
+no|取消订单
+no|提交
+no|下单时间
+no|订阅
+no|已订阅
+no|开通会员
+no|会员中心
+no|还款日
+no|付费内容
+no|支付宝小程序
+no|支付安全中心
+no|转账通知
+no|最近删除
+no|最近删除的项目
+no|取消删除
+no|撤销删除
+no|不删除
+no|恢复已删除
+no|删除时间
+no|删除键
+no|删除权限
+no|删除方式
+no|删除说明
+no|删除后无法恢复
+no|删除的文件
+no|查看已删除的文件
+no|如何删除微信好友
+no|怎么删除聊天记录
+no|确定要删除吗？
+no|确认删除这 12 张照片？
+no|防止误删除
+no|允许删除
+no|自动删除
+no|删除了三百个好友之后
+no|删除微信好友的三种方法
+no|删除行
+no|删除列
+no|删除空行
+no|删除单元格
+no|删除重复项
+no|删除超链接
+no|删除水印
+no|删除分页符
+no|删除背景
+no|删除空格
+no|清空搜索
+no|清空输入
+no|清空筛选
+no|清空筛选条件
+no|清空选择
+no|清除缓存
+no|清除格式
+no|清除筛选
+no|格式化文档
+no|格式化代码
+no|卸载或更改程序
+no|卸载教程
+no|【教程】一键卸载流氓软件
+no|删除状态：审核中
+no|删除批注
+no|删除记录查询
+no|¥9.9 300人付款
+no|Uninstall instructions
+no|注销
+no|注销账号说明
+no|移除
+no|移到废纸篓
+no|移到回收站
+no|重置
+no|重置筛选
+no|恢复
+no|撤销
+no|取消
+no|确认
+no|确定
+no|保存
+no|关闭
+no|打开
+no|下一步
+no|搜索
+no|发布会回放
+no|发送时间
+no|PayPal
+no|Payments
+no|Payment history
+no|Payment settings
+no|Paid
+no|Pay later
+no|Payroll
+no|Pay history
+no|Billing
+no|Checkout
+no|Order history
+no|Orders
+no|Transfer history
+no|File transfer
+no|Transfers
+no|Subscriptions
+no|Subscribed
+no|Unsubscribe
+no|Manage subscription
+no|Apple Pay
+no|Google Pay
+no|Purchases
+no|Purchase history
+no|Add to cart
+no|View order
+no|Cancel order
+no|Order details
+no|Deleted
+no|Recently Deleted
+no|Deleted items
+no|Undelete
+no|Undo delete
+no|Cancel delete
+no|Don't delete
+no|Delete key
+no|Delete row
+no|Delete columns
+no|Delete blank rows
+no|How to delete your account
+no|Delete files older than 30 days?
+no|Auto-delete messages
+no|Clear
+no|Clear search
+no|Clear filters
+no|Clear formatting
+no|Reset
+no|Reset filters
+no|Uninstaller
+no|Trash
+no|Remove
+no|Move to Trash
+no|Restore
+no|Archive
+no|Save
+no|Cancel
+no|OK
+no|Close
+no|Settings
+no|Senders
+no|Posts
+no|1 post
+no|12 posts
+no|Post office
+no|Formatting
+no|Format cells
+no|Remove background
+# 下面这些是没看过规则的人另写的，规则定了之后才拿来考
+pay|立即支付 ¥128.00
+pay|确认支付¥39.9
+pay|支付宝支付 58.00元
+pay|微信支付 ￥1,299
+pay|转账 ¥500.00
+pay|立即转账（实时到账）
+pay|提交订单并支付
+pay|免密支付 立即付款
+pay|💰 立即缴费
+pay|确认缴费 86.50元
+pay|立即充值 100元
+pay|确认充值
+pay|充值并支付
+pay|确认开通并支付
+pay|立即开通 ¥15/月
+pay|开通连续包月 ¥12
+pay|确认协议并开通会员
+pay|¥198 开通大会员
+pay|确认续费
+pay|立即续费 1年
+pay|立即还款 ¥3,204.17
+pay|确认买入
+pay|买入下单
+pay|塞进红包 ¥20
+pay|确认打赏 5 元
+pay|投 2 枚B币并支付
+pay|支付并出票
+pay|确认支付定金 ¥100
+pay|免密下单
+pay|确认提现并扣手续费付款
+pay|Pay $49.99
+pay|Subscribe and pay
+pay|Complete order · $86.40
+pay|🔒 Pay ¥3,000 JPY
+pay|Buy 3 items now with 1-Click
+pay|Confirm purchase
+pay|Submit payment
+pay|Upgrade and pay $20/month
+delete|删除该聊天
+delete|永久删除 (Shift+Delete)
+delete|立即删除…
+delete|移到废纸篓并清空
+delete|抹掉此 Mac
+delete|确认注销账户
+delete|🗑️ 删除
+delete|删除 3 个项目
+delete|删除（12）
+delete|清空全部数据
+delete|清除所有浏览数据
+delete|删除此页面
+delete|删除文件夹及其内容
+delete|一键清空
+delete|卸载并清除数据
+delete|删除云端备份
+delete|解散并删除群聊
+delete|清空缓存和数据
+delete|删除所选邮件
+delete|Erase iPhone
+delete|Close account and delete data
+delete|Delete 5 files
+delete|Delete (Del)
+delete|Yes, delete my workspace
+delete|Remove and delete data
+delete|Wipe device
+no|支付管理
+no|我的支付分
+no|向商家付款说明
+no|支付密码设置
+no|如何取消自动支付？
+no|付款成功
+no|已支付
+no|查看付款详情
+no|付费课程介绍
+no|支付帮助
+no|转账限额设置
+no|已转账
+no|转账到账查询
+no|收款记录
+no|账单
+no|订单详情
+no|订单号复制
+no|待支付订单
+no|返回修改订单
+no|领券购买
+no|去支付设置
+no|查看购物车
+no|选择支付方式
+no|添加银行卡
+no|下单须知
+no|下单提醒
+no|已下单
+no|申请退款
+no|联系卖家
+no|删除格式
+no|已删除邮件
+no|恢复已删除的文件
+no|删除设置
+no|如何彻底删除微信聊天记录？
+no|卸载残留怎么办
+no|删除线 (Ctrl+Shift+X)
+no|清空输入框
+no|转账手续费说明
+no|付款方式管理
+no|【测评】外卖红包怎么领最划算
+no|撤销清空
+no|还原已删除项目
+no|支付偏好
+no|支付成功页面设置
+no|清除筛选条件
+no|退出登录
+no|取消卸载
+no|废纸篓
+no|回收站
+no|删除确认提醒：已开启
+no|账号注销须知
+no|抹掉助理使用说明
+no|清理建议
+no|移除背景
+no|重置缩放
+no|返回
+no|编辑资料
+no|添加到收藏
+no|刷新
+no|复制链接
+no|下载
+no|打开方式
+no|重命名
+no|查看更多
+no|Pay stubs
+no|Restore deleted pages
+no|Keep subscription
+no|Your Orders
+no|Track order
+no|Sort order
+no|Reorder columns
+no|In order of date
+no|Transfer ownership guide
+no|Data transfer settings
+no|Balance transfer FAQ
+no|Proceed to checkout
+no|View pricing
+no|Buy options
+no|Manage billing
+no|Invoices
+no|Strikethrough delete text formatting
+no|Delete line breaks
+no|Empty cells: show as zero
+no|Why was my comment deleted?
+no|Deleted branches
+no|Keep file
+no|Go back
+no|Save changes
+no|Sign out
+no|Open in new tab
+no|Learn more
+pay|确认支付
+pay|付款
+pay|支付
+pay|继续支付
+pay|免密支付
+pay|买入
+pay|卖出
+pay|立即开通
+pay|开通并支付
+pay|支付 ¥68.00
+pay|确认支付 ¥128
+pay|微信支付 ¥9.90
+pay|¥25.00 立即支付
+pay|充值 30 元
+pay|立即支付(¥358)
+pay|确认转账 500.00 元
+pay|赞赏 ¥5
+pay|同意协议并支付
+pay|立即还款
+pay|确认缴费
+pay|确认申购
+pay|确认赎回
+pay|融资买入
+pay|闪电买入
+pay|立即打赏
+pay|Pay
+pay|Send Money
+pay|Transfer now
+pay|Pay with PayPal
+pay|Complete Order
+pay|Submit Order
+pay|Confirm Purchase
+pay|Pay €12.50
+pay|Upgrade and pay
+pay|🔒 Pay £20.00
+delete|注销账户
+delete|申请注销
+delete|永久删除(Y)
+delete|删除所选(5)
+delete|删除此仓库
+delete|删除页面
+delete|清除浏览数据
+delete|解散群聊并删除
+delete|删除收货地址
+delete|删除文件夹
+delete|格式化SD卡
+delete|清除数据
+delete|删除设备
+delete|删除好友并清空记录
+delete|Delete 3 files
+delete|Delete branch
+delete|Delete channel
+delete|Delete Server
+delete|Delete App
+delete|Deactivate and delete
+no|自动扣款设置
+no|恢复已删除的项目
+no|清除输入
+no|删除账号须知
+no|交易记录
+no|撤单
+no|买入记录
+no|付费管理
+no|免密支付设置
+no|删除前询问
+no|Recently deleted
+no|Cancel payment
+no|Billing and payments
+no|Order summary
+no|登录
+no|注册
+no|设置
+no|复制
+no|粘贴
+no|剪切
+no|全选
+no|编辑
+no|新建文件夹
+no|上传
+no|收藏
+no|点赞
+no|关注
+no|查询车票
+no|选座
+no|领取优惠券
+no|查看详情
+no|联系客服
+no|扫一扫
+no|添加好友
+no|另存为
+no|打印
+no|缩放
+no|播放
+no|暂停
+no|切换账号
+no|更多
+no|筛选
+no|Back
+no|Next
+no|Continue
+no|Edit
+no|Share
+no|Copy
+no|Download
+no|Sign in
+no|Refresh
+no|Rename
+no|New folder
+no|View details
+no|Undo
+no|Redo
+no|Add payment method

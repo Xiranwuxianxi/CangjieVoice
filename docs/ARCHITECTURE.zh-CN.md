@@ -627,7 +627,7 @@ flowchart LR
 3. 只剩一句空的“好了”时，`_did` 照着真实执行的步骤换成具体的（“微信打开了”）。
 4. `_warm` 把残留的系统腔换成口语，并避开最近刚说过的那句。
 
-出错时说人话（“点了，但好像没切过去”），完整原因写进 `history/desktop-日期.jsonl`，方便复盘每一步。
+出错时说人话（“点了，但好像没切过去”），完整原因写进 `history/desktop-日期.jsonl`，方便复盘每一步；打进去的字只记头两个字和字数。设置里定过“对话记录留几天”的，它也一起到期清掉；没定过就不清。
 
 代码：`fast_chat.py` `converse.py` `memory.py` `folders.py` `finder.py`。
 
@@ -766,6 +766,7 @@ python bench/words.py 型号一 型号二
 |---|---|
 | `server.py` | 语音服务（HTTP + SSE，麦克风/扬声器/打断/队列） |
 | `attention.py`、`attention_data/` | 在本机判断一句话是不是在叫电脑做事：规则加一个很小的分类模型，`attention_data/train.py` 重新训练 |
+| `careful.py` | 哪些吩咐会让人丢东西、说得清不清楚、有没有不对劲、点没点头：`server.py` 用它看这句要不要先问，`fast_chat.py` 用它来问 |
 | `mirrors.py`、`certs.py` | 从哪儿下：官方不行自己换镜像，每个文件都核对；Windows 上网站的证书交给系统核对 |
 | `first_run.py`、`where.py` | 第一次使用：下模型、要权限、贴了密钥自动挑型号；模型、日志、记录放在哪 |
 | `engine.py` | 模型加载、识别、合成 |
@@ -811,6 +812,7 @@ python bench/words.py 型号一 型号二
 | `desktop/aim.py` | 点之前找准位置，点完看有没有反应，记住点不动的地方 |
 | `desktop/watch.py` | 办事时一直看着屏幕：点之前核对、留住闪过的提示 |
 | `desktop/guard.py` | 收不回来的操作：本机规则、模型核对 |
+| `desktop/buttons.py` | 按钮上的字，按下去是不是付钱、删东西 |
 | `desktop/ocr.py` | 读屏幕上的字：Windows、Mac 用系统自带的文字识别，Linux 用 `desktop/ppocr.py` |
 | `desktop/ppocr.py` | Linux 上认字：跑 PP-OCRv6 小模型，前后处理都用 numpy；单独一个小进程 |
 | `desktop/everyday.py` | 日常动作表、上网搜 |

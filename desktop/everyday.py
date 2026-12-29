@@ -224,15 +224,28 @@ _SHOPS = ("淘宝", "天猫", "京东", "闲鱼", "亚马逊", "什么值得买"
 _NOT_GOODS = re.compile(r"天气|气温|新闻|是什么|什么是|什么意思|的意思|为什么|怎么|如何|是谁|谁是|教程|攻略|官网|股价|汇率|热搜|比分|几号|多少度")
 
 
-def web_search(text: str, front_site=None, web_front: bool = False) -> Optional[Tuple[str, str]]:
-    """“在B站搜猫”“搜一下哈尼斯是什么”→ (网址, 在哪搜)。说的是本机文件、聊天记录之类的返回 None。
-    没说在哪搜：前台网页自己能搜就在那儿搜，否则用搜索引擎；前台根本不是网页时也返回 None，让看屏幕的那一路判断。"""
+def _asks(text: str) -> Optional[re.Match]:
     from . import apps, sites
     s = re.sub(r"[。.!！?？~\s]+$", "", str(text or "").rsplit("当前用户要求：", 1)[-1].strip())
     m = _SITE_FIRST.fullmatch(s)
     m = m if m and (m["site"] in ("网上", "上网", "网") or sites.find(m["site"])) else _VIA.fullmatch(s) or _FIND.fullmatch(s)
     if m is None and (v := re.fullmatch(r"(百度|谷歌|google|必应|bing)\s*([a-z0-9_.-]+)(?:/\S*)?", s, re.I)) and apps.is_domain(v[2]):      # “百度 xiranya.cn”
         m = _VIA.fullmatch(f"{v[1]}一下{s[v.end(1):]}")
+    return m
+
+
+def looked_for(text: str) -> str:
+    """叫它去网上搜的是哪几个字；不是叫它搜的是空串。"""
+    m = _asks(text)
+    q = re.sub(r"(?:一下|吧|呗|好吗|可以吗|行吗)$", "", m.group("q").strip(" “”\"'「」")).strip() if m is not None else ""
+    return "" if _NOT_WEB.search(q) else q
+
+
+def web_search(text: str, front_site=None, web_front: bool = False) -> Optional[Tuple[str, str]]:
+    """“在B站搜猫”“搜一下哈尼斯是什么”→ (网址, 在哪搜)。说的是本机文件、聊天记录之类的返回 None。
+    没说在哪搜：前台网页自己能搜就在那儿搜，否则用搜索引擎；前台根本不是网页时也返回 None，让看屏幕的那一路判断。"""
+    from . import apps, sites
+    m = _asks(text)
     if m is None:
         return None
     q = re.sub(r"(?:一下|吧|呗|好吗|可以吗|行吗)$", "", m.group("q").strip(" “”\"'「」")).strip()

@@ -627,7 +627,7 @@ If you say “停” ("stop"), “算了” ("never mind"), “不对” ("that'
 3. When all that remains is an empty “好了” ("done"), `_did` replaces it with something specific based on the steps actually executed (“微信打开了”, "WeChat is open").
 4. `_warm` turns leftover system-style wording into spoken language and avoids the sentence it said most recently.
 
-When something goes wrong, it speaks like a person (“点了，但好像没切过去”, "I clicked it, but it doesn't seem to have switched"). The full reason is written to `history/desktop-<date>.jsonl`, so every step can be reviewed later.
+When something goes wrong, it speaks like a person (“点了，但好像没切过去”, "I clicked it, but it doesn't seem to have switched"). The full reason is written to `history/desktop-<date>.jsonl`, so every step can be reviewed later; for typed text it keeps only the first two characters and the length. If you have set how many days to keep the conversation history, this file expires with it; otherwise it is not deleted.
 
 Code: `fast_chat.py` `converse.py` `memory.py` `folders.py` `finder.py`.
 
@@ -766,6 +766,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 |---|---|
 | `server.py` | Voice service (HTTP + SSE, microphone/speaker/interruption/queue) |
 | `attention.py`, `attention_data/` | Decides on this computer whether a sentence is a request for the computer: rules plus a small n-gram classifier. `attention_data/train.py` retrains it |
+| `careful.py` | Which orders lose something, whether they were said plainly, whether anything is off, and what counts as a yes. `server.py` uses it to decide whether to ask first, `fast_chat.py` to ask |
 | `mirrors.py`, `certs.py` | Where to download from: moves to a mirror by itself when the official address fails, and checks every file; on Windows, website certificates are checked by the system |
 | `first_run.py`, `where.py` | First launch: model download, permissions, picking a model for a pasted key; where models, logs and history live |
 | `engine.py` | Model loading, recognition, synthesis |
@@ -811,6 +812,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `desktop/aim.py` | Finding the exact position before a click, checking for a response afterwards, remembering places that do not respond |
 | `desktop/watch.py` | Watching the screen during a task: checking before a click, keeping messages that flash by |
 | `desktop/guard.py` | Actions that cannot be undone: local rules and the model check |
+| `desktop/buttons.py` | Whether the words on a button mean paying or deleting |
 | `desktop/ocr.py` | Reading the text on the screen: the text recognition built into Windows and macOS, `desktop/ppocr.py` on Linux |
 | `desktop/ppocr.py` | Text recognition on Linux: runs the small PP-OCRv6 models, with numpy before and after; a small process of its own |
 | `desktop/everyday.py` | Table of everyday actions, web search |
