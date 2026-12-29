@@ -41,6 +41,8 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence,
 
 import numpy as np
 
+import quota
+
 from . import longjob, office
 from .protocol import ElementTable, ExecutionMode, Platform, ScreenFrame, image_dims
 
@@ -182,11 +184,13 @@ class PlanStream:
 def iter_sse(lines: Iterable[Union[bytes, str]]) -> Iterator[str]:
     """按 SSE 规范把行流组装成事件 data（多行 data 用 \\n 连接，空行结束一个事件，: 开头为注释）。"""
     data: List[str] = []
+    heard = getattr(getattr(lines, "ask", None), "heard", lambda _: None)      # 额度没了、又有了，都从回话里认（quota.py）
     for raw in lines:
         line = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
         line = line.rstrip("\r\n")
         if not line:
             if data:
+                heard("\n".join(data))
                 yield "\n".join(data)
                 data = []
             continue
@@ -198,6 +202,7 @@ def iter_sse(lines: Iterable[Union[bytes, str]]) -> Iterator[str]:
         if name == "data":
             data.append(value)
     if data:
+        heard("\n".join(data))
         yield "\n".join(data)
 
 
@@ -654,8 +659,19 @@ class KeepAliveTransport:
         other = self.spare.get(main, "")
         if not other or other == main:
             return body, body, ""
-        swapped = b'{"model": ' + json.dumps(other, ensure_ascii=False).encode("utf-8") + body[body.index(b'"', 11) + 1:]
+        swapped = _with_model(body, other)
         return (swapped, body, main) if time.monotonic() - self._jammed.get(main, -1e9) < JAMMED_S else (body, swapped, main)
+
+    def _unspent(self, url: str, headers: Dict[str, str], body: bytes) -> bytes:
+        """这份额度用光了就别问，当场抛 quota.Empty。只是这一个型号的免费额度没了、备用的还有：改问备用的。"""
+        ask = quota.Ask(url, headers, _model_in(body))
+        out = ask.shut()
+        if out is None:
+            return body
+        other = self.spare.get(ask.model, "")
+        if out.lack.one_model and other and other != ask.model and quota.Ask(url, headers, other).shut() is None:
+            return _with_model(body, other)
+        raise quota.Empty(url, out)
 
     def _waits(self, key, timeout: float) -> Tuple[float, ...]:
         """隔多久再多问一份；最后一个数是都问出去之后还等多久。没用过或本来就慢的服务，最后给足 timeout。
@@ -817,6 +833,7 @@ class KeepAliveTransport:
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         hdrs = dict(headers)
         hdrs.setdefault("Connection", "keep-alive")
+        body = self._unspent(url, hdrs, body)
         waits = self._waits(key, timeout)
         if self.eager:      # 画面一变就断开重问、慢了就补问：手边总备着一条连好的，省掉重新握手的将近半秒
             threading.Timer(0.02, self._spare_line, (url,)).start()
@@ -841,8 +858,15 @@ class KeepAliveTransport:
                     if won:
                         if main and n and what[3] is other and lead is body:
                             self._jammed[main] = time.monotonic()
-                        resp = self._won(url, key, what, timeout, len(waits) > 2)
-                        resp.model = _model_in(what[3])
+                        ask = quota.Ask(url, hdrs, _model_in(what[3]))
+                        try:
+                            resp = self._won(url, key, what, timeout, len(waits) > 2)
+                        except urllib.error.HTTPError as e:
+                            lack = ask.refused(e.code, str(e.reason or ""), quota.body_of(e), e.headers)
+                            if lack is not None and lack.one_model and self.spare.get(ask.model, ask.model) != ask.model:
+                                return self.post(url, what[3], headers, timeout)      # 换备用的接着问；它也没了就在里面抛
+                            raise
+                        resp.model, resp.ask = ask.model, ask
                         sent.remove(what[3])
                         resp.again = [_model_in(b) for b in sent]
                         return resp
@@ -927,6 +951,10 @@ class _Race:
         self.left, self.done = 0, False
 
 
+def _with_model(body: bytes, name: str) -> bytes:
+    return b'{"model": ' + json.dumps(name, ensure_ascii=False).encode("utf-8") + body[body.index(b'"', 11) + 1:]
+
+
 def _model_in(body: bytes) -> str:
     m = re.match(rb'\{"model": "([^"\\]+)"', body)
     return m[1].decode("utf-8", "replace") if m else ""
@@ -936,6 +964,7 @@ class _PooledResponse:
     """包一层 HTTPResponse：可按行迭代；finish(drain=True) 读完剩余字节后把连接放回池子。"""
 
     model = ""                    # 真正答话的型号（卡住时可能是备用的）
+    ask: Optional[quota.Ask] = None
     again: Sequence[str] = ()     # 等不及又多问的、最后没用上的那几份，各是问谁的
 
     def __init__(self, transport: KeepAliveTransport, key, conn, resp):
@@ -1186,7 +1215,7 @@ class DeepSeekFlashPlanner:
             if c.keep_alive and not self._custom_urlopen and not KeepAliveTransport.proxied(c.endpoint):
                 return self.transport.post(c.endpoint, body, headers, c.timeout)
             request = urllib.request.Request(c.endpoint, data=body, method="POST", headers=headers)
-            return self._urlopen(request, timeout=c.timeout)
+            return quota.through(self._urlopen, request, c.timeout)
         except urllib.error.HTTPError as e:
             try:
                 detail = e.read(2000).decode("utf-8", "replace")
@@ -1207,7 +1236,7 @@ class DeepSeekFlashPlanner:
         try:
             resp = self._open(payload, timing)
         except PlannerError as e:
-            if not (self.clips and "HTTP 4" in str(e) and _drop_clip(payload)):
+            if not (self.clips and "HTTP 4" in str(e) and quota.read(str(e)) is None and _drop_clip(payload)):
                 raise
             self.clips = False          # 这个型号不收视频：去掉再发，以后也不发了
             resp = self._open(payload, timing)

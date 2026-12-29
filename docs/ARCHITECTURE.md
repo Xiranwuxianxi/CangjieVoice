@@ -788,6 +788,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `osjobs.py` | Mute, keep awake, scheduled shutdown, Do Not Disturb, speakers, headphones, settings pages, clipboard |
 | `filejobs.py` | Create, move, rename, recycle, zip, tidy, undo; never overwrites |
 | `calc.py` | Sums, units, holidays, lunar dates, stopwatch |
+| `quota.py` | Model quota used up: recognised from the error text, what to say, no pointless requests meanwhile, let through again after a while or when the user says “再试试” (try again); in memory only |
 | `usage.py` | Tokens used: a few numbers per question to the model, kept per day on this computer; read by the settings page and by “今天花了多少 token” (how many tokens today) |
 | `macaudio.py`, `linuxsys.py` | Sound devices on a Mac; system commands on Linux |
 | `manners.py` | Manners: say what is about to happen, stop after repeated failures, explain errors in plain words |

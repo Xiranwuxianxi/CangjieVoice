@@ -83,6 +83,7 @@ import certs
 import first_run
 import voices
 import heard as names
+import quota
 import settings_store
 import usage
 import agents
@@ -868,6 +869,11 @@ class VoiceService:
             return "" if self.listeners else "听得到，还没有程序来接活"
         if not self._direct_brain_alive() and not self.listeners.get(DIRECT_AGENT):
             return "听得到，动手的部分没在运行"
+        why, until = getattr(self, "_cloud", ("", 0.0))      # 大脑报来的；它和这边各问各的，哪边先碰到都算
+        if why := why if not 0 < until < time.time() else "":
+            return why
+        if why := quota.status():
+            return why
         at, was = getattr(self, "_limit", (-1e9, ""))
         if time.monotonic() - at < 5.0:
             return was
@@ -886,6 +892,19 @@ class VoiceService:
             why = ""
         self._limit = (time.monotonic(), why)
         return why
+
+    def quota_changed(self) -> None:
+        """这边问模型时发现额度没了、或者又有了：显示跟着变；有了也告诉大脑，它不用等到下回放行。"""
+        if quota.status():
+            self.emit_state()
+        else:
+            self.quota_back()
+
+    def quota_back(self) -> None:
+        self._cloud = ("", 0.0)
+        quota.clear()
+        self.emit("cloud_ok")
+        self.emit_state()
 
     def emit_state(self):
         self.emit("state", **self.state())
@@ -924,6 +943,7 @@ class VoiceService:
         proc = getattr(self, "_brain_process", None)
         if self.settings.get("brain_mode") != "direct" or proc is None or proc.poll() is not None:
             return
+        quota.clear()
         self.exam_model()
         proc.terminate()
         try:
@@ -949,7 +969,8 @@ class VoiceService:
             proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve().parent / "fast_chat.py"),
                                      "--agent", "CangjieVoice", "--url", f"http://127.0.0.1:{getattr(self.a, 'port', 0) or 8765}"],
                                     env={**os.environ, "AV_CHILD": "1"}, **kwargs)
-            self._brain_process = proc
+            self._brain_process, self._cloud = proc, ("", 0.0)      # 换了密钥、型号也走这里：有没有额度重新算
+            quota.clear()
         elif value == "external" and proc is not None:
             if proc.poll() is None:
                 proc.terminate()
@@ -1630,7 +1651,10 @@ class VoiceService:
             cfg, saved = self._resolve_settings_cfg(body)
         except SettingsError as e:
             return {"ok": False, "latency_ms": 0.0, "reply": "", "error": str(e)}
-        r = settings_store.test_connection(cfg, transport=self.settings_transport)
+        with quota.anyway():      # 他点了测试：没额度时也真去问一次，好了就全都恢复
+            r = settings_store.test_connection(cfg, transport=self.settings_transport)
+        if r["ok"] and all(cfg.get(k) == saved.get(k) for k in ("base_url", "api_key")) and "额度" in self.limit():
+            self.quota_back()
         if body.get("look") and cfg.get("wire_format") != "custom_http" and (r["ok"] or r["error"].startswith("HTTP 4")):      # 要它看屏幕办事的：连得上还不够，得真能看图
             e = first_run.exam(cfg, self.settings_transport)
             r.update(ok=e["ok"], unfit=e["unfit"], error=e["error"] if e["unfit"] or r["ok"] else r["error"], look_ms=e["ms"])
@@ -1706,6 +1730,8 @@ class VoiceService:
         v = self.gate.judge(text)
         if not v.ok and spell_word.about_words(text, self.settings.get("hotwords")):      # “记住，图鸭是图画的图、鸭子的鸭”“忘掉图鸭”
             v = attention.Verdict(True, "words", text)
+        if not v.ok and quota.AGAIN.fullmatch(text.strip()) and "额度" in self.limit():      # “再试试”“充好了”：是我请他这么说的
+            v = attention.Verdict(True, "again", text)
         if not v.ok:
             self.emit("ignored", why=v.why)      # 只说有一句没理，不带内容
             return ""
@@ -2409,6 +2435,11 @@ class VoiceService:
             self.hold_until = time.monotonic() + secs + 5.0 if secs > 0 else 0.0      # 倒数完可能还在等核对
             self.emit("hold", text=str(v.get("text") or "").strip()[:24], s=secs)
             return {"ok": True}
+        elif action == "cloud":      # 模型的额度没了 / 又有了：圆环和设置页上看得出来
+            v = value if isinstance(value, dict) else {}
+            self._cloud = (str(v.get("why") or "")[:60], float(v["until"]) if isinstance(v.get("until"), (int, float)) else 0.0)
+            if not self._cloud[0]:
+                quota.clear()
         elif action == "quit":      # 用户说“把你自己关掉”：让悬浮窗自己关，它关的时候会把服务一起停掉
             self.emit("quit")
             return {**self.state(), "ok": True}
@@ -2819,6 +2850,7 @@ def main():
     threading.Thread(target=svc.updater.watch, name="update-watch", daemon=True).start()
     threading.Thread(target=svc.mic_loop, daemon=True).start()
     threading.Thread(target=svc.watch_brain, name="brain-watch", daemon=True).start()
+    quota.listeners.append(svc.quota_changed)
     svc.exam_model()
     threading.Thread(target=svc._rest_loop, name="rest", daemon=True).start()
     warmcopy.start(svc.quiet_for)

@@ -308,7 +308,7 @@ function render() {
   if (!$("cap").dataset.kind && $("cap").textContent !== say) {
     caption("", say);
     if (say === IDLE_CAP && !(st.crew || []).length) $("steps").innerHTML = EXAMPLES;
-    showPicks(window.__TAURI__ && /模型|差“/.test(say) ? [{ label: "去弄好", do: "fix" }] : []);      // 差权限、差模型：点一下就到引导页
+    showPicks(/额度/.test(say) ? [{ label: "再试试", say: "再试试" }] : window.__TAURI__ && /模型|差“/.test(say) ? [{ label: "去弄好", do: "fix" }] : []);      // 差权限、差模型：点一下就到引导页
   }
   card.classList.toggle("busy", s === "thinking" || s === "speaking");
   if (st.pending && s !== "offline") t += ` · 还有 ${st.pending} 句`;
@@ -361,7 +361,7 @@ if (window.__TAURI__) window.__TAURI__.event.listen("tray", (e) => {
   present().then(() => e.payload === "type" && setTyping(true));
 });
 let working = false;      // 正在办一件事：不收
-if (window.__TAURI__) $("status").onclick = () => { if (st.state === "setup" || /模型|差“/.test(st.limit || "")) page("open_page", "welcome"); };      // 说还差什么的那行字：点一下就到引导
+if (window.__TAURI__) $("status").onclick = () => { if (/额度/.test(st.limit || "")) return; if (st.state === "setup" || /模型|差“/.test(st.limit || "")) page("open_page", "welcome"); };      // 说还差什么的那行字：点一下就到引导
 
 function renderBrainMode() {
   const mode = st.brain_mode === "external" ? "external" : "direct";

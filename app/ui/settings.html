@@ -947,7 +947,10 @@ function renderStatus() {
   const ep = st.chat_endpoint || {};
   const src = { env: "，来自环境变量", opencode: "，来自 opencode" }[ep.source] || "";
   $("pEp").textContent = ep.usable ? `模型：${ep.model || "?"}${src}` : "还没接模型";
-  $("pEp").className = "pill " + (ep.usable ? "ok" : "warn");
+  const dry = ep.usable && /额度/.test(st.limit || "") ? st.limit : "";      // 没额度了：鼠标放上去看得到什么时候恢复
+  if (dry) $("pEp").textContent = "模型：没额度了";
+  $("pEp").title = dry;
+  $("pEp").className = "pill " + (ep.usable && !dry ? "ok" : "warn");
   const ack = (data.settings || {}).smart_ack || {};
   const ai = (st.smart_ack || {}).ai_available;
   $("pAck").textContent = !ack.enabled ? "先应一声：关着" : (ai ? "先应一声：现想" : "先应一声：现成的");
