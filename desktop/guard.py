@@ -11,6 +11,7 @@ import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence
 
+from . import buttons
 from .deepseek import fence_untrusted, new_nonce
 from .protocol import ActionCommand, Platform
 
@@ -55,13 +56,21 @@ def _short(text: str, limit: int) -> str:
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
-def sensitive(cmd: ActionCommand, name: str, platform: Platform, process: str, typed: str = "") -> Optional[Sensitive]:
-    """这一步收不收得回来。name：要点的东西上写的字；typed：这次刚打进去的字。"""
+def _named(name: str, title: str) -> Optional[str]:
+    """按钮上的字是哪一类。付钱、删除只认正好几个字不够：金额、数量、图标、点了名的都算（buttons.py）。"""
+    for kind, words in _NAMES:
+        if words.fullmatch(name):
+            return kind
+    return buttons.kind(name, title) or next((k for k, words in _NAMES[2:] if any(words.fullmatch(p) for p in buttons.pieces(name))), None)
+
+
+def sensitive(cmd: ActionCommand, name: str, platform: Platform, process: str, typed: str = "", title: str = "") -> Optional[Sensitive]:
+    """这一步收不收得回来。name：要点的东西上写的字；typed：这次刚打进去的字；title：窗口标题。"""
     proc, name = (process or "").strip(), (name or "").strip()
     if cmd.verb in ("click", "double", "pick") and cmd.button == "left":
-        for kind, words in _NAMES:
-            if words.fullmatch(name):
-                return Sensitive(kind, f"点「{_short(name, 12)}」", f"点击写着「{_short(name, 40)}」的按钮" + (f"；刚打进去的字：{_short(typed, 300)}" if typed else ""))
+        kind = _named(name, title)
+        if kind is not None:
+            return Sensitive(kind, f"点「{_short(name, 12)}」", f"点击写着「{_short(name, 40)}」的按钮" + (f"；刚打进去的字：{_short(typed, 300)}" if typed else ""))
         return None
     if cmd.verb == "press":
         keys = tuple(cmd.keys)

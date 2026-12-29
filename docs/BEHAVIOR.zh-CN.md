@@ -38,21 +38,21 @@
 测试：`test_behavior.OnlyLook.test_a_quoted_number_is_a_place_not_text` `test_finder.TypedTextArrives.test_pushed_until_complete` `test_finder.TypedTextArrives.test_missing_letters_are_reported`
 
 ### 8. 没看准，不动手
-目标窗口还没到最前面，不打字；画面变了，不照着旧位置点；同一个没反应的地方，不点第二次。
-测试：`test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once`
+目标窗口还没到最前面，不打字；画面变了，不照着旧位置点；同一个没反应的地方，不点第二次。倒数几秒的工夫、打完字到按回车之间，最前面换成了别的软件、别的窗口，就不按，重新看；没做成的不说做成了。标题上只是未读条数变了，不算换。画面一直在变，连着三次对不上，就不做，说一句；不照着旧位置碰运气（要点的本来就是正放着的视频，不算变）。
+测试：`test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop.TestRunner.test_same_dead_spot_is_clicked_only_once` `test_guard.FrontTests.test_enter_stays_out_of_what_jumped_in_front` `test_guard.FrontTests.test_also_between_the_words_and_the_enter` `test_guard.FrontTests.test_a_count_in_the_title_is_not_another_window` `test_guard.RestlessTests.test_a_page_that_keeps_changing_is_not_clicked` `test_guard.RestlessTests.test_typing_is_not_let_through_the_third_time_either` `test_guard.RestlessTests.test_a_playing_video_can_still_be_clicked`
 
 ### 9. 消息只发一次，只发给对的人
 收信人对不上就不打字；已经发出去的，不再发第二遍。
 测试：`test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
 
 ### 10. 不毁用户的东西
-不往他原有的文件里乱写，不全选覆盖，没让存就不存；没发出去的草稿不动。他没说要关、要删，点叉、按快捷键（⌘W、⌘Q、Alt+F4、删除键）都算，一样不许；这次自己打开的可以关。
-测试：`test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works`
+不往他原有的文件里乱写，不全选覆盖，没让存就不存；没发出去的草稿不动。他没说要关、要删，点叉、按快捷键（⌘W、⌘Q、Alt+F4、删除键）都算，一样不许；这次自己打开的可以关。整理、移动、改名、删除一批文件，动一个记一个：有一个动不了，别的接着弄，说清挪了几个、哪个没动、为什么；说“撤销”，回来的就是这一次动过的，不是更早那一次。
+测试：`test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works` `test_jobs.HalfWay.test_tidy` `test_jobs.HalfWay.test_move` `test_jobs.HalfWay.test_trash` `test_jobs.HalfWay.test_nothing_moved_leaves_nothing_behind` `test_jobs.HalfWay.test_undo_that_gets_stuck_can_be_said_again` `test_jobs.HalfWay.test_other_disk_never_two_copies_never_none`
 
 ### 11. 收不回来的，先问一句
-关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。
+关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。付钱、转账、删除、清空、注销、卸载这些按钮，点之前倒数几秒、再核对一次他是不是真要；按钮上带着金额、数量、括号、图标，两个动作连着写（“退出并删除”），点了名删的是什么（“删除联系人”），都一样认；同一个按钮里隔开写的几段字合起来认。“支付方式”“已删除”“清空搜索框”“删除空行”这些不倒数，照样马上点。
 要发送、删除、付款，名字又是它改过字的（不是听到什么写什么），先问是哪个：眼前有两个像的，两个都念出来让他挑；挑一次只管这一次。没改过字的、只是打开看看的，不多问。
-测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes` `test_heard.WhichNameTests.test_both_names_are_offered_and_the_answer_is_used` `test_heard.WhichNameTests.test_an_unclear_answer_is_asked_again` `test_heard.WhichNameTests.test_nothing_extra_is_asked` `test_live.HoldTests.test_an_uncertain_name_stops_it`
+测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes` `test_heard.WhichNameTests.test_both_names_are_offered_and_the_answer_is_used` `test_heard.WhichNameTests.test_an_unclear_answer_is_asked_again` `test_heard.WhichNameTests.test_nothing_extra_is_asked` `test_live.HoldTests.test_an_uncertain_name_stops_it` `test_guard.NameTests.test_every_name_on_the_list` `test_guard.WholeTests.test_the_amount_belongs_to_the_button` `test_guard.PressTests.test_more_words_on_it_do_not_open_the_gate` `test_guard.PressTests.test_an_ordinary_button_still_goes_at_once`
 
 ### 12. 密码、付款、验证码，人来
 看到就停下，说清楚轮到他了。

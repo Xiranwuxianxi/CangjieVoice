@@ -807,6 +807,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `desktop/aim.py` | Finding the exact position before a click, checking for a response afterwards, remembering places that do not respond |
 | `desktop/watch.py` | Watching the screen during a task: checking before a click, keeping messages that flash by |
 | `desktop/guard.py` | Actions that cannot be undone: local rules and the model check |
+| `desktop/buttons.py` | Whether the words on a button mean paying or deleting |
 | `desktop/ocr.py` | Reading the text on the screen: the text recognition built into Windows and macOS, `desktop/ppocr.py` on Linux |
 | `desktop/ppocr.py` | Text recognition on Linux: runs the small PP-OCRv6 models, with numpy before and after; a small process of its own |
 | `desktop/everyday.py` | Table of everyday actions, web search |

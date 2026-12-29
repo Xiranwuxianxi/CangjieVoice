@@ -807,6 +807,7 @@ python bench/words.py 型号一 型号二
 | `desktop/aim.py` | 点之前找准位置，点完看有没有反应，记住点不动的地方 |
 | `desktop/watch.py` | 办事时一直看着屏幕：点之前核对、留住闪过的提示 |
 | `desktop/guard.py` | 收不回来的操作：本机规则、模型核对 |
+| `desktop/buttons.py` | 按钮上的字，按下去是不是付钱、删东西 |
 | `desktop/ocr.py` | 读屏幕上的字：Windows、Mac 用系统自带的文字识别，Linux 用 `desktop/ppocr.py` |
 | `desktop/ppocr.py` | Linux 上认字：跑 PP-OCRv6 小模型，前后处理都用 numpy；单独一个小进程 |
 | `desktop/everyday.py` | 日常动作表、上网搜 |
