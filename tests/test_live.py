@@ -172,6 +172,21 @@ class SayStopTests(unittest.TestCase):
         for text in ("停", "停停停", "别", "不要", "不要发", "等一下", "先别发", "算了", "取消", "stop"):
             self.assertTrue(self.hears(self.service(), text), text)
 
+    def test_typing_it_counts_the_same(self):
+        for text in ("停", "别发", "不发了", "不删了", "不付了", "先不发", "慢着", "no, don't send it"):
+            with self.subTest(text):
+                svc = self.service()
+                svc.history, svc.queue_utterance = mock.MagicMock(), mock.MagicMock()
+                self.events.clear()
+                self.assertEqual(svc.submit_text(text), {"ok": True, "queued": False, "interrupted": True})
+                self.assertIn("halt", self.events)
+                svc.queue_utterance.assert_not_called()
+                self.assertEqual(svc.history.add.call_args.kwargs["source"], "text")
+        svc = self.service()
+        self.events.clear()
+        svc.submit_text("马上发送了")
+        self.assertNotIn("halt", self.events)
+
     def test_other_words_do_not(self):
         svc = self.service()
         for text in ("马上发送了。", "发送了", "我想把整个报告先从头到尾看一遍再决定"):
@@ -197,6 +212,17 @@ class HaltTests(unittest.TestCase):
         b.transport, b._desktop_runner = mock.MagicMock(), SimpleNamespace(cancel=cancel)
         b.halt()
         self.assertTrue(cancel.is_set() and b._stop_talk.is_set())
+
+
+    def test_these_words_stop_it_without_asking_the_model(self):
+        for text, stops in (("不发了", True), ("不删了", True), ("不付了", True), ("先不发", True), ("慢着", True), ("发完再截个图", False), ("要不要发给小雨", False)):
+            with self.subTest(text):
+                b, cancel = object.__new__(fast_chat.FastVoiceBrain), threading.Event()
+                b._stop_talk, b._acting, b._hearing, b._halted, b.clock = threading.Event(), True, "给小雨发消息说到了", 0.0, time.monotonic
+                b._began, b.asides, b._crumb, b._weigh = 0.0, fast_chat.interject.Asides(), lambda t: False, mock.MagicMock()
+                b.transport, b._desktop_runner = mock.MagicMock(waiting_s=lambda: 0), SimpleNamespace(cancel=cancel, lasting=False)
+                b.interrupted(text)
+                self.assertEqual(cancel.is_set(), stops)
 
 
 class YieldTests(unittest.TestCase):

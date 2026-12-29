@@ -61,10 +61,11 @@ import reword  # noqa: E402
 import steward  # noqa: E402
 import usage  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
-from desktop import everyday, guard, longjob  # noqa: E402
+from desktop import everyday, guard, hush, longjob  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
+from desktop.samehost import open_url  # noqa: E402
 
 DEFAULT_SYSTEM_PROMPT = (
     "你正在和用户实时通电话。像真人朋友一样自然干脆地回应：\n"
@@ -104,7 +105,7 @@ ECHO_S = 1.2          # 正听着窗口时，他说的话等这么久，对一�
 _GONE = re.compile(r"关(?!注|于|联|键|系|心)|退出|删|清空|注销|锁屏|睡眠|休眠|重启|卸载|还原|\b(?:close|quit|delete|exit)\b", re.I)
 _GONE_SAID = re.compile(r"关(?:掉|闭|了|上|一下|机)|关.{0,6}(?:窗|页|标签|软件|程序|灯|声)|退出|退掉|叉掉|删|清空|注销|锁屏|锁定|睡眠|休眠|重启|卸载|还原|\b(?:close|quit|delete|exit|shut)\b", re.I)
 _HALT = re.compile(r"(?:(?:停|停下来?|停一下|别动|别弄|别点|别搞|住手|算了|取消|不用|不弄|不要|等等|等一?下|等会儿?|先别[动弄点]?|先等等|stop|wait|hold on|cancel)[了吧啊呀，,。.!！\s]*)+", re.I)
-_CHANGE = re.compile(r"^(?:啊|哦|诶|哎|嗯|，|,|\s)*(?:不对|不是|错了|搞错|弄错|点错|换成|改成|我说的是|我是说|我要的是|应该是|不要|别(?!人|的)|先别|停|算了)")
+_CHANGE = re.compile(r"^(?:啊|哦|诶|哎|嗯|，|,|\s)*(?:不对|不是|错了|搞错|弄错|点错|换成|改成|我说的是|我是说|我要的是|应该是|不要|别(?!人|的)|先别|停|算了|不[发删付]了|先不[发删付弄]|慢着)")
 _NOT_THERE = re.compile(r"没(?:有)?(?:给我)?(?:打开|开|看[到见]|出来|反应|动静|弹出来)|哪儿?呢|在哪[里儿]?[啊呀]?$|看不[到见]")
 _YES_DO = re.compile(r"^(?:对|是|是的|嗯+|好|好的|确定|确认|可以|行|没错|关|关吧|关机|重启吧?|清空?|结束|要|要的|保存(?:好)?了)[吧啊呀的了，,。.!！\s]*(?:关吧?|关机|重启)?[吧。.!！\s]*$")
 _YES_MORE = re.compile(r"^(?!没事|没关系)(?:(?:对|是的?|嗯+|好的?|可以|行|确定|确认|没错|要)[吧啊呀的，,\s]*)*(?:(?:清空?|删掉?|删了|删除|整理|关机?|关掉?|重启|结束)(?:吧|了|啊|一下)*)?[，,\s]*(?:没事|没关系)?[。.!！\s]*$")
@@ -405,31 +406,48 @@ def _same_gist(a: str, b: str) -> bool:
     return all(c in it for c in a)
 
 
+_LOG = hush.Notes()      # 打印进 server.log 的话，密码、验证码、卡号先抹掉
+
+
+def _hushed(dsl: str) -> str:
+    """一行动作里要打的那串字，只留头两个字和字数。"""
+    return re.sub(r'^(\s*(?:type|code|pick)\b[^"]*)"((?:[^"\\]|\\.)*)("?)', lambda m: f'{m[1]}"{hush.shorten(m[2])}{m[3]}', str(dsl))
+
+
 def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
-    """每次桌面操作写一行执行轨迹（history/desktop-YYYY-MM-DD.jsonl，随对话记录一起按天清理）：
-    出了“说做了其实没做 / 点错了”能复盘到每一步。失败静默。"""
+    """每次桌面操作写一行执行轨迹（history/desktop-YYYY-MM-DD.jsonl，设了留几天就随对话记录一起清理）：
+    出了“说做了其实没做 / 点错了”能复盘到每一步。打进去的字只记头两个字和字数，密码、号码抹掉。失败静默。"""
     try:
         import json as _json
-        from history import env_dir
+        from history import env_dir, only_mine, private_dir
         d = env_dir()
-        d.mkdir(parents=True, exist_ok=True)
-        rec = {"ts": round(time.time(), 3), "user": user_text, "reply": reply}
+        private_dir(d)
+        typed = sorted({t for r in (getattr(report, "results", None) or []) if r.command.verb in ("type", "code", "pick") and len(t := str(r.command.text or "")) > 3}, key=len, reverse=True)
+
+        def safe(x, most: int = 400) -> str:
+            """别处又提到打进去的那串，也只留头两个字和字数。"""
+            s = str(x if x is not None else "")
+            for t in typed:
+                s = s.replace(t, hush.shorten(t))
+            return hush.redact(s)[:most]
+
+        rec = {"ts": round(time.time(), 3), "user": _LOG.same(user_text), "reply": hush.redact(reply)}
         if target != user_text:
-            rec["target"] = target[:400]
+            rec["target"] = hush.redact(target)[:400]
         if report is not None:
             rec.update({
                 "route": getattr(report, "route", ""), "rounds": getattr(report, "rounds", 0),
-                "done": getattr(report, "done", None), "errors": list(getattr(report, "errors", []) or [])[:5],
-                "steps": [[r.command.to_dsl() + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, str(getattr(r, "detail", "") or "")[:160]]
+                "done": None if getattr(report, "done", None) is None else safe(report.done), "errors": [safe(e) for e in list(getattr(report, "errors", []) or [])[:5]],
+                "steps": [[(_hushed if r.command.verb in ("type", "code", "pick") else safe)(r.command.to_dsl()) + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, safe(getattr(r, "detail", "") or "", 160)]
                           for r in (getattr(report, "results", None) or [])][:30],
-                "unread": [[str(a)[:200], str(b)[:80]] for a, b in (getattr(report, "parse_errors", None) or [])][:6]
-                + [[str(x)[:200], "没写完"] for x in (getattr(report, "dropped", None) or [])][:2],      # 模型写了、但没认出来的：没执行时全靠它查原因
-                "thought": next((r.command.text for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
+                "unread": [[safe(_hushed(a), 200), safe(b, 80)] for a, b in (getattr(report, "parse_errors", None) or [])][:6]
+                + [[safe(_hushed(x), 200), "没写完"] for x in (getattr(report, "dropped", None) or [])][:2],      # 模型写了、但没认出来的：没执行时全靠它查原因
+                "thought": next((safe(r.command.text) for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
                 "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint", "aimed")},
                 "timing": {k: v for k, v in (getattr(report, "timing", {}) or {}).items()
                            if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "button_ms", "media_verified", "media_fallback")},
             })
-        with open(d / time.strftime("desktop-%Y-%m-%d.jsonl"), "a", encoding="utf-8") as f:
+        with open(d / time.strftime("desktop-%Y-%m-%d.jsonl"), "a", encoding="utf-8", opener=only_mine) as f:
             f.write(_json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     except Exception:
         pass
@@ -1170,7 +1188,7 @@ class FastVoiceBrain:
         try:
             if KeepAliveTransport.proxied(c.endpoint):
                 req = urllib.request.Request(c.endpoint, data=body, headers=headers)
-                stream = quota.through(urllib.request.urlopen, req, c.timeout)
+                stream = quota.through(open_url, req, c.timeout)
                 pooled = False
             else:
                 stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
@@ -1667,7 +1685,7 @@ class FastVoiceBrain:
                    **{str(k): str(v) for k, v in (c.extra_headers or {}).items()}}
         try:
             if KeepAliveTransport.proxied(c.endpoint):
-                stream = quota.through(urllib.request.urlopen, urllib.request.Request(c.endpoint, data=body, headers=headers), c.timeout)
+                stream = quota.through(open_url, urllib.request.Request(c.endpoint, data=body, headers=headers), c.timeout)
             else:
                 stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
         except Exception as e:
@@ -1773,7 +1791,7 @@ class FastVoiceBrain:
         if kind == "do" and _GONE.search(line) and not _GONE_SAID.search(said):      # 没听准、靠猜的：关窗口、退软件这种先问，猜错了他的东西就没了
             kind, line = "ask", f"刚才那句没听准，是要「{line}」吗？"
         if self.trace:
-            print(f"（模型听成：{'问他' if kind == 'ask' else '做'}「{line}」）", flush=True)
+            print(f"（模型听成：{'问他' if kind == 'ask' else '做'}「{hush.redact(line)}」）", flush=True)
         if kind == "ask":
             return self._answered(said, line, say_fn, record_fn, t0)
         runner = self._get_desktop_runner()
@@ -2247,13 +2265,23 @@ class FastVoiceBrain:
             if self.unsure:
                 self._pick = (t0, "", "", [_bare_end(text)])
                 return say("要把我记的你常做的那些都清掉吗？")
-            n = self.habits.wipe()
+            try:
+                n = self.habits.wipe()
+            except OSError:
+                return say("习惯文件这会儿动不了，没清成，过一会儿再说一遍。")
             self._deed, self._counted, self._teaching = None, [], None
             more = self.memory is not None and bool(self.memory.lines(False, "me"))
             return say(("你常做的那些都清掉了。" if n else "你常做的事，我这儿本来就没记。") + ("性格和说话习惯那几条还在，要清就说清空记忆。" if more else ""))
-        if (one := habits.wants_drop(text)) and (gone := self.habits.forget(one)):
-            self._deed = None
-            return say(f"好，{'、'.join(gone[:3])}这条忘掉了。")
+        if one := habits.wants_drop(text):
+            try:
+                gone = self.habits.forget(one)
+            except OSError:
+                return say("习惯文件这会儿动不了，没忘成，过一会儿再说一遍。")
+            if gone:
+                self._deed = None
+                return say(f"好，{'、'.join(gone[:3])}这条忘掉了。")
+            if one.startswith("打开"):      # 不说清楚，后面会当成让我去打开它
+                return say(f"我没记着「{one}」这条，别的都没动。")
         ask = habits.wants(text)
         if ask is None:
             return text
@@ -2347,10 +2375,14 @@ class FastVoiceBrain:
         todo, self._counted = self._counted, []
         if not todo or not self._counts():
             return
-        wiped = self.habits.sync().wiped
-        for what, a, b, before in todo:
-            if before == wiped:
-                self.habits.saw(a, b) if what == "saw" else self.habits.judged(a, b, what == "right")
+        try:
+            while todo:
+                what, a, b, before = todo[0]
+                if before == self.habits.sync().wiped:
+                    self.habits.saw(a, b) if what == "saw" else self.habits.judged(a, b, what == "right")
+                todo.pop(0)
+        finally:
+            self._counted = (todo + self._counted)[-50:]      # 这会儿写不进去的留着，下一圈再写
 
     def settle_habits(self, after_s: float = 25.0) -> None:
         """做完一阵子他都没说不对：算数，写下来。在后台闲着时做，不占他说话的工夫。"""
@@ -3470,11 +3502,22 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
         print(f"读旧对话失败：{type(e).__name__}", flush=True)
     done = threading.Event()
 
+    told: List[str] = [""]
+
+    def settle(step: Callable, *a) -> None:
+        """闲时整理的一步：没成也不能连累别的（以前习惯文件写不进去一次，这个线程就没了），下一圈再来。"""
+        try:
+            step(*a)
+        except Exception as e:  # noqa: BLE001
+            why = f"闲时整理没成：{getattr(step, '__name__', '')} {type(e).__name__}"
+            if why != told[0]:      # 一直没好的，日志里只写一回
+                print(why, flush=True)
+            told[0] = why
+
     def keep_learning() -> None:
         while not done.wait(5.0):
-            brain.learn_when_idle()
-            brain.settle_names()
-            brain.settle_habits()
+            for step in (brain.learn_when_idle, brain.settle_names, brain.settle_habits):
+                settle(step)
 
     threading.Thread(target=keep_learning, name="learn", daemon=True).start()
 
@@ -3569,7 +3612,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             text = (r.get("text") or "").strip()
             if not text:
                 continue
-            print(f"你：{text}", flush=True)
+            print(f"你：{_LOG.clean(text)}", flush=True)
             head.used()
             text = brain.answers_to(text)
             brain.typed, brain.unsure = r.get("typed") is True, r.get("sure") is False
@@ -3587,7 +3630,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                     with tidy():
                         res = brain.handle_turn(one, say_fn=say_fn, record_fn=record_fn)
                     tag = "秒通道" if res["instant"] else f"首句 {res['first_clause_ms']:.0f}ms / 总 {res['total_ms']:.0f}ms"
-                    print(f"我（{tag}）：{res['reply']}", flush=True)
+                    print(f"我（{tag}）：{_LOG.clean(res['reply'], False)}", flush=True)
             except Exception as e:
                 print(f"回复失败：{e!r}", flush=True)
                 say_fn(_friendly_error(e, _speaks_english(text)), False, True)
@@ -3601,8 +3644,8 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             if crew is not None:
                 crew.close()
         head.stop()
-        brain.settle_habits(3.0)
-        brain.learn_when_idle(0.0)
+        settle(brain.settle_habits, 3.0)
+        settle(brain.learn_when_idle, 0.0)
         if words is not None:
             words.stop()
         brain.close()

@@ -625,7 +625,7 @@ If you say “停” ("stop"), “算了” ("never mind"), “不对” ("that'
 3. When all that remains is an empty “好了” ("done"), `_did` replaces it with something specific based on the steps actually executed (“微信打开了”, "WeChat is open").
 4. `_warm` turns leftover system-style wording into spoken language and avoids the sentence it said most recently.
 
-When something goes wrong, it speaks like a person (“点了，但好像没切过去”, "I clicked it, but it doesn't seem to have switched"). The full reason is written to `history/desktop-<date>.jsonl`, so every step can be reviewed later.
+When something goes wrong, it speaks like a person (“点了，但好像没切过去”, "I clicked it, but it doesn't seem to have switched"). The full reason is written to `history/desktop-<date>.jsonl`, so every step can be reviewed later; for typed text it keeps only the first two characters and the length. If you have set how many days to keep the conversation history, this file expires with it; otherwise it is not deleted.
 
 Code: `fast_chat.py` `converse.py` `memory.py` `folders.py` `finder.py`.
 

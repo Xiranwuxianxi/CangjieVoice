@@ -5,6 +5,7 @@
    注：Windows 正常截屏全程纯内存不落盘，此项同时为 macOS / Linux 兜底截屏与异常强杀提供保障。
 2. 自动限制 `server.log` 大小（默认上限 5 MB，超限轮转覆盖为 `.1` 并清空当前日志，绝不无限膨胀）。
 3. 可配置的 `history/` 旧记录自动过期清理（默认保留 30 天，环境变量 `AV_HISTORY_KEEP_DAYS`，设 0 表示永久保留）。
+   操作记录 `desktop-日期.jsonl` 只在他自己定过天数时一起清。
 4. 后台守护线程：启动即清理一次，之后每 30 分钟（`AV_CLEANUP_INTERVAL`，默认 1800 秒）轻扫一次，失败静默不中断主服务。
 """
 from __future__ import annotations
@@ -24,7 +25,7 @@ DEFAULT_HISTORY_KEEP_DAYS = 30
 DEFAULT_INTERVAL_S = 1800.0           # 30 分钟巡扫一次
 
 _TEMP_PREFIXES = ("desktop-cap-", "agentvoice-cap-")
-_DAY_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.(jsonl|md)$")
+_DAY_FILE_RE = re.compile(r"^(desktop-)?(\d{4}-\d{2}-\d{2})\.(jsonl|md)$")      # 对话记录；desktop- 开头的是每次动手的操作记录
 
 
 def env_int(name: str, default: int, lo: int = 0, hi: int = 3650) -> int:
@@ -83,8 +84,8 @@ def rotate_log(log_path: Optional[Path], max_bytes: int = DEFAULT_LOG_MAX_BYTES)
 
 
 def cleanup_old_history(history_dir: Optional[Path], keep_days: int = DEFAULT_HISTORY_KEEP_DAYS,
-                        now: Optional[float] = None) -> int:
-    """删除超过 keep_days 天的旧对话记录文件（keep_days<=0 表示关闭自动清理），返回删除数。"""
+                        now: Optional[float] = None, desktop: bool = True) -> int:
+    """删除超过 keep_days 天的旧对话记录、操作记录文件（keep_days<=0 表示关闭自动清理），返回删除数。desktop=False：操作记录先不动。"""
     if not history_dir or keep_days <= 0:
         return 0
     base = Path(history_dir)
@@ -101,7 +102,7 @@ def cleanup_old_history(history_dir: Optional[Path], keep_days: int = DEFAULT_HI
         if not p.is_file():
             continue
         m = _DAY_FILE_RE.match(p.name)
-        if m and m.group(1) < cutoff_day:
+        if m and m.group(2) < cutoff_day and (desktop or not m.group(1)):
             try:
                 p.unlink(missing_ok=True)
                 removed += 1
@@ -123,6 +124,7 @@ class Housekeeper:
         self.tmp_dir = Path(tmp_dir) if tmp_dir else None
         self.temp_ttl_s = float(temp_ttl_s)
         self.log_max_bytes = int(log_max_bytes)
+        self.said_so = history_keep_days is not None or bool(os.environ.get("AV_HISTORY_KEEP_DAYS"))      # 留几天是他定的，不是默认的 30：操作记录只在这时跟着清
         self.history_keep_days = (env_int("AV_HISTORY_KEEP_DAYS", DEFAULT_HISTORY_KEEP_DAYS, 0, 3650)
                                   if history_keep_days is None else int(history_keep_days))
         self.interval_s = (float(env_int("AV_CLEANUP_INTERVAL", int(DEFAULT_INTERVAL_S), 60, 86400))
@@ -131,13 +133,17 @@ class Housekeeper:
         self._thread: Optional[threading.Thread] = None
         self.last_report: Dict[str, object] = {}
 
+    def keep(self, days: int) -> None:
+        """他在设置里定了留几天。"""
+        self.history_keep_days, self.said_so = int(days), True
+
     def run_once(self, now: Optional[float] = None) -> Dict[str, object]:
         t = time.time() if now is None else float(now)
         rep = {
             "ts": round(t, 1),
             "temp_removed": cleanup_temp_captures(self.tmp_dir, self.temp_ttl_s, now=t),
             "log_rotated": rotate_log(self.log_path, self.log_max_bytes),
-            "history_removed": cleanup_old_history(self.history_dir, self.history_keep_days, now=t),
+            "history_removed": cleanup_old_history(self.history_dir, self.history_keep_days, now=t, desktop=self.said_so),
         }
         self.last_report = rep
         return rep

@@ -18,6 +18,7 @@ from collections import deque
 from pathlib import Path
 
 import where
+from desktop import hush
 
 DEFAULT_DIR = where.HISTORY
 MAX_ITEMS = 300  # 内存里最多留几条
@@ -109,6 +110,7 @@ class HistoryStore:
         self.lock = threading.Lock()
         self.on_change = on_change  # 回调 (kind, payload)：kind = "add" | "reset"
         self.seq = 0
+        self._hush = hush.Notes()      # 密码、验证码、卡号这些不留底：文件里、内存里都是抹过的
         self._md_sections: set = set()  # 已在 Markdown 文件里写过标题的 (日期, 会话)
         self.session_id = ""
         if persist:
@@ -132,9 +134,9 @@ class HistoryStore:
         return str(self.dir / f"{day or day_of(time.time())}.{ext}")
 
     def _write(self, it: dict):
-        self.dir.mkdir(parents=True, exist_ok=True)
+        private_dir(self.dir)
         day = it["date"]
-        with open(self.dir / f"{day}.jsonl", "a", encoding="utf-8", newline="\n") as f:
+        with open(self.dir / f"{day}.jsonl", "a", encoding="utf-8", newline="\n", opener=only_mine) as f:
             f.write(json.dumps(it, ensure_ascii=False) + "\n")
         md = self.dir / f"{day}.md"
         parts = []
@@ -145,7 +147,7 @@ class HistoryStore:
             parts.append("\n" + _md_session_header(it["session_id"], it["ts"]) + "\n\n")
             self._md_sections.add(key)
         parts.append(_md_line(it) + "\n")
-        with open(md, "a", encoding="utf-8", newline="\n") as f:
+        with open(md, "a", encoding="utf-8", newline="\n", opener=only_mine) as f:
             f.write("".join(parts))
 
     # ---------- 对外接口 ----------
@@ -156,6 +158,7 @@ class HistoryStore:
             return None
         ts = time.time() if ts is None else float(ts)
         with self.lock:
+            text = self._hush.clean(text, role == "user")
             self.seq += 1
             it = {"id": self.seq, "ts": round(ts, 3), "date": day_of(ts), "time": clock_of(ts), "role": role,
                   "agent": agent or "agent", "text": text, "session_id": self.session_id,
@@ -206,6 +209,19 @@ class HistoryStore:
                 self.on_change(kind, payload)
             except Exception as e:  # 推送给悬浮窗失败不影响记录
                 print(f"[history] 通知失败：{e!r}", flush=True)
+
+
+def private_dir(d: Path) -> None:
+    """记录文件夹只给他自己看（Windows 上它本来就在他自己的用户目录里）。别处现成的文件夹是他自己指的，权限不去动。"""
+    made = not d.is_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix" and (made or d == DEFAULT_DIR) and d.stat().st_mode & 0o077:
+        d.chmod(0o700)
+
+
+def only_mine(path, flags) -> int:
+    """open(…, opener=only_mine)：新建的记录文件别的用户读不到；已经有的不改。"""
+    return os.open(path, flags, 0o600)
 
 
 def env_dir() -> Path:

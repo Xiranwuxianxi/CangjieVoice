@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -815,6 +816,30 @@ class TestSettingsHttp(unittest.TestCase):
         self.assertEqual(st, 200)
         st, _ = self.req("GET", "/api/settings", headers={"Origin": "tauri://localhost"})
         self.assertEqual(st, 200)
+
+    def test_saving_something_else_is_not_setting_the_days(self):
+        """没定过天数时页面上显示的是默认的 30；他只改了音量，30 跟着交回来，不算他定过。"""
+        import housekeeper
+        with mock.patch.dict(os.environ):
+            os.environ.pop("AV_HISTORY_KEEP_DAYS", None)
+            hk = housekeeper.Housekeeper(history_dir=None)
+        with mock.patch.object(self.svc, "housekeeper", hk):
+            shown = self.svc.settings_payload()["settings"]["preferences"]["history_keep_days"]
+            self.assertEqual(shown, 30)
+            self.svc.apply_settings({"preferences": {"history_keep_days": shown, "volume": 0.5}})
+            self.assertEqual((self.svc.settings.get("preferences")["history_keep_days"], hk.said_so), (None, False))
+            for days in (7, 30):      # 真改过的才算；改过再改回 30 也算
+                self.svc.apply_settings({"preferences": {"history_keep_days": days}})
+                self.assertEqual((self.svc.settings.get("preferences")["history_keep_days"], hk.said_so, hk.history_keep_days), (days, True, days))
+
+    def test_no_other_page_can_put_it_in_a_frame(self):
+        for method, path in (("GET", "/settings"), ("GET", "/"), ("GET", "/welcome"), ("GET", "/update"), ("GET", "/api/settings"), ("GET", "/state"), ("GET", "/events"), ("GET", "/没有"), ("OPTIONS", "/input"), ("POST", "/control")):
+            with self.subTest(path):
+                c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+                self.addCleanup(c.close)
+                c.request(method, urllib.parse.quote(path), body=b"{}" if method == "POST" else None)
+                r = c.getresponse()
+                self.assertEqual((r.getheader("X-Frame-Options"), r.getheader("Content-Security-Policy")), ("DENY", "frame-ancestors 'none'"))
 
     def test_control_open_settings(self):
         opened = threading.Event()

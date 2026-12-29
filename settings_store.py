@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 import callname
 import mirrors
 import quota
+from desktop.samehost import open_url, same_place
 from heard import MAX_KEEP
 from wordbook import PACKS
 
@@ -352,6 +353,26 @@ def _merge_endpoint(cur: Dict[str, Any], patch: Dict[str, Any], name: str, deskt
     return out
 
 
+NEW_KEY = "换了接口地址，原来那把密钥不会带过去。请重新填这一家的密钥"
+
+
+def leave_secrets(old: Mapping[str, Any], new: Dict[str, Any], typed: Any) -> Dict[str, Any]:
+    """存着的密钥只跟原来那一家走。换了地址又没填新密钥（typed）就不办：不然本机随便哪个程序改一下地址，就能把密钥骗走。"""
+    if old.get("base_url") == new.get("base_url") or same_place(old.get("base_url"), new.get("base_url")):
+        return new
+    mine = old.get("extra_headers") or {}
+    new["extra_headers"] = {k: v for k, v in (new.get("extra_headers") or {}).items() if not (_SENSITIVE_HEADER.search(str(k)) and mine.get(k) == v)}
+    if new.get("api_key") and not (isinstance(typed, str) and typed.strip() and not _is_masked(typed)):
+        if new.get("auth") != "none":
+            raise SettingsError(NEW_KEY)
+        new["api_key"] = ""
+    return new
+
+
+def _change_endpoint(cur: Dict[str, Any], patch: Dict[str, Any], name: str, desktop: bool = False) -> Dict[str, Any]:
+    return leave_secrets(cur, _merge_endpoint(cur, patch, name, desktop), patch.get("api_key"))
+
+
 def _merge_smart_ack(cur: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:
     out = copy.deepcopy(cur)
     unknown = sorted(set(patch) - set(_SMART_ACK_DEFAULT))
@@ -608,10 +629,10 @@ class SettingsStore:
             if top_clear is not None:
                 chat_patch = {**chat_patch, "clear_api_key": top_clear}
             if chat_patch:
-                new["chat"] = _merge_endpoint(new["chat"], chat_patch, "chat")
+                new["chat"] = _change_endpoint(new["chat"], chat_patch, "chat")
             if patch.get("desktop") is not None:
-                new["desktop"] = _merge_endpoint(new["desktop"], _as_dict(patch["desktop"], "desktop"), "desktop",
-                                                 desktop=True)
+                new["desktop"] = _change_endpoint(new["desktop"], _as_dict(patch["desktop"], "desktop"), "desktop",
+                                                  desktop=True)
             if patch.get("smart_ack") is not None:
                 new["smart_ack"] = _merge_smart_ack(new["smart_ack"], _as_dict(patch["smart_ack"], "smart_ack"))
             if patch.get("preferences") is not None:
@@ -635,10 +656,10 @@ class SettingsStore:
             if data:
                 data = _as_dict(data, "profile")
                 if data.get("chat") is not None:
-                    new["chat"] = _merge_endpoint(new["chat"], _as_dict(data["chat"], "chat"), "chat")
+                    new["chat"] = _change_endpoint(new["chat"], _as_dict(data["chat"], "chat"), "chat")
                 if data.get("desktop") is not None:
-                    new["desktop"] = _merge_endpoint(new["desktop"], _as_dict(data["desktop"], "desktop"), "desktop",
-                                                     desktop=True)
+                    new["desktop"] = _change_endpoint(new["desktop"], _as_dict(data["desktop"], "desktop"), "desktop",
+                                                      desktop=True)
             if name not in new["profiles"] and len(new["profiles"]) >= 50:
                 raise SettingsError("最多保存 50 个配置方案")
             new["profiles"][name] = {"label": (str(label).strip() or name)[:60], "chat": copy.deepcopy(new["chat"]),
@@ -779,7 +800,7 @@ def resolve_chat_endpoint(store: Any = None, env: Optional[Mapping[str, str]] = 
             st = store
         chat = st.get("chat") if st is not None else None
         if chat and endpoint_usable(chat):
-            ep.update({"base_url": base or chat["base_url"], "api_key": key or chat.get("api_key", ""),
+            ep.update({"base_url": base or chat["base_url"], "api_key": chat.get("api_key", ""),      # 只给了环境变量里的密钥、没给地址：那把是别家的，不往这个地址发
                        "model": model or chat.get("model", ""), "thinking": thinking or chat.get("thinking", "off"),
                        "wire_format": chat.get("wire_format") or "openai_chat", "auth": chat.get("auth", ""),
                        "extra_headers": dict(chat.get("extra_headers") or {}),
@@ -960,7 +981,7 @@ def _post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, t
     else:
         resp = None
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-        with quota.through(urllib.request.urlopen, req, timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
+        with quota.through(open_url, req, timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
             raw, ask = r.read(), getattr(r, "ask", None)
     if isinstance(raw, str):
         raw = raw.encode("utf-8")
@@ -1047,7 +1068,7 @@ def get_json(url: str, headers: Dict[str, str], timeout: float, transport: Any =
                 fin(drain=True)
     else:
         req = urllib.request.Request(url, headers=headers, method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
+        with open_url(req, timeout) as r:  # noqa: S310 - 用户自己配置的模型地址
             raw = r.read()
     if isinstance(raw, str):
         raw = raw.encode("utf-8")

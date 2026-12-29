@@ -431,17 +431,20 @@ def change_memory(store, body: dict) -> dict:
 def change_habits(store, body: dict) -> dict:
     """设置页对“他常做的事”的改、删、清空。"""
     what, error = body.get("action"), ""
-    if what == "edit":
-        if SECRET.search(str(body.get("name") or "")):
-            error = "像是密码、证件或卡号，这类不存"
-        elif not store.edit(body.get("id"), str(body.get("name") or "")):
-            error = f"写名字就行，2 到 {habits.MAX_NAME} 个字"
-    elif what == "remove":
-        store.remove([body.get("id")])
-    elif what == "wipe":
-        store.wipe()
-    else:
-        error = "不认识的操作"
+    try:
+        if what == "edit":
+            if SECRET.search(str(body.get("name") or "")):
+                error = "像是密码、证件或卡号，这类不存"
+            elif not store.edit(body.get("id"), str(body.get("name") or "")):
+                error = f"写名字就行，2 到 {habits.MAX_NAME} 个字"
+        elif what == "remove":
+            store.remove([body.get("id")])
+        elif what == "wipe":
+            store.wipe()
+        else:
+            error = "不认识的操作"
+    except OSError:
+        error = "习惯文件这会儿动不了，没改成，过一会儿再试"
     return {"ok": not error, "items": store.items(), **({"error": error} if error else {})}
 
 
@@ -1580,6 +1583,9 @@ class VoiceService:
             patch = {**patch, "preferences": {**patch["preferences"], "own_name": None}}
         elif name and name != callname.current() and (why := callname.trouble(name)):
             raise SettingsError(why + "换一个吧。")
+        hk, sent = self.housekeeper, patch.get("preferences")
+        if hk is not None and not hk.said_so and isinstance(sent, dict) and str(sent.get("history_keep_days")) == str(hk.history_keep_days):
+            patch = {**patch, "preferences": {k: v for k, v in sent.items() if k != "history_keep_days"}}      # 页面上填的那个默认天数原样带了回来：他改的是别的，不算他定过
         self.settings.update(patch)
         self._take_name()
         if before != [self.settings.get(k) for k in settings_store.ENDPOINT_SECTIONS]:
@@ -1600,7 +1606,7 @@ class VoiceService:
                 threading.Thread(target=self._ask_mac_sound, name="ask-mac-sound", daemon=True).start()
         if "history_keep_days" in prefs_patch and prefs.get("history_keep_days") is not None \
                 and self.housekeeper is not None:
-            self.housekeeper.history_keep_days = int(prefs["history_keep_days"])
+            self.housekeeper.keep(prefs["history_keep_days"])
         self.emit_state()
         self.emit("settings", **self.settings.public_dict())
         return self.settings_payload()
@@ -1653,6 +1659,7 @@ class VoiceService:
         key = body.get("api_key")
         if isinstance(key, str) and key.strip() and settings_store.MASK not in key:
             cfg["api_key"] = key.strip()
+        settings_store.leave_secrets(saved, cfg, key)
         if body.get("use_resolved") and not cfg.get("base_url"):
             ep = self.smart_ack.endpoint()
             if ep:
@@ -1807,15 +1814,15 @@ class VoiceService:
             return self.interrupt_agent
         return ""
 
-    def stops_hold(self, text: str) -> bool:
+    def stops_hold(self, text: str, **how) -> bool:
         """倒数的时候喊停：不管是不是像回声、是不是在跟电脑说话，先停下来再说。"""
         if time.monotonic() >= self.hold_until or len(re.sub(r"\W", "", text)) > 12 or not HOLD_STOP.match(text.strip()):
             return False
         self.hold_until = 0.0
         self.trigger_interrupt(text, grace=0.0)
-        self.emit("user", text=text, queued=False)
+        self.emit("user", text=text, queued=False, **how)
         self.emit("halt")
-        self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (self.last_agent or "agent"))
+        self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (self.last_agent or "agent"), **how)
         return True
 
     def quick_stop_hit(self, text: str) -> bool:
@@ -1959,6 +1966,8 @@ class VoiceService:
         text = (text or "").strip()
         if not text:
             return {"ok": False, "error": "text 不能为空"}
+        if self.stops_hold(text, source="text"):      # 倒数时打字喊停，跟说的一样当场停
+            return {"ok": True, "queued": False, "interrupted": True}
         self.quiet_turn = False
         if self.talk:
             self.talk.note(text, time.monotonic())
@@ -2505,6 +2514,11 @@ def make_handler(svc: VoiceService):
                 self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+
+        def end_headers(self):      # 每个回应都带：别的网页不许把这些页面放进框里骗他点（框里的请求算自己的页面，来源核对拦不住）
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            super().end_headers()
 
         def _send(self, b: bytes, ctype: str, code=200):
             self.send_response(code)
