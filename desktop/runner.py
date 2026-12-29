@@ -5025,6 +5025,10 @@ class _Ctx:
         if cmd.steer.stopped == "stop":
             self.rep.stopped = True
             return replace(res, status="skipped", detail="他喊停了，退回原处松手")
+        if cmd.steer.stopped in ("blind", "moving"):
+            why = "截图一直没截下来，看不清要放的地方还在不在" if cmd.steer.stopped == "blind" else "要放的地方一直在动，等不到它停"
+            self.notes.append(f"[{why}：没有放下去，退回原来的地方松的手。看新截图，再拖一次]")
+            return replace(res, status="skipped", detail=f"{why}，退回原处松手")
         self.notes.append("[拖到半路画面变了，要放的地方不见了（多半弹出了窗口，或者换了页）：没有放下去，退回原来的地方松的手。看新截图，先处理挡着的，再重新拖]")
         return replace(res, status="skipped", detail="半路上要放的地方没了，退回原处松手")
 

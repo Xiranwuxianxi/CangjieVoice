@@ -1471,6 +1471,8 @@ class VirtualCursor:
             self._record("move", x=target[0], y=target[1], steps=len(pts))
         return pts
 
+    _at: Optional[Tuple[int, int]] = None      # 画出来的光标这会儿在哪；还没动过是 None
+
     def in_the_way(self) -> Tuple[Tuple[int, int, int, int], ...]:
         """画出来的光标在截图里挡着哪一块。Windows、Mac 上它截不进去，挡不着；Linux 上截得到。"""
         at = self._at

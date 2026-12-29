@@ -241,6 +241,10 @@ class ArriveTests(unittest.TestCase):
         waits = sorted(self.click(s, "没变")[2] for s in range(7))
         self.assertLess(waits[2], 0.03)      # 截一条要 50 毫秒：到了才去截的话少不了这么久
 
+    def test_the_watching_starts_before_the_cursor_ever_moved(self):
+        """手还一步没动就开始看了：问画出来的光标在哪，不能出错。"""
+        self.assertEqual((), VirtualCursor(CursorConfig(), overlay=_OverlayBase()).in_the_way())
+
     def test_changes_at_any_moment_are_still_noticed(self):
         for kind, hit in [(k, True) for k in ("滚动", "横幅")] + [(k, False) for k in LEAVE[:-1]]:
             for after in (0.05, 0.17, 0.22):
@@ -283,23 +287,60 @@ class ArriveTests(unittest.TestCase):
 
 
 class DragTests(unittest.TestCase):
-    def drag(self, seed, kind, after=0.18):
+    def drag(self, seed, kind, after=0.18, slow=0.0):
+        """slow：截一次图、认一次各多花这么久。"""
         w, f, home, change = hw.drag_scene(seed, kind)
-        press, at = w._press, w.middle(home)
+        press, at, look = w._press, w.middle(home), hand.Mark.look
+        w.grab_s += slow
 
         def grabbed(x, y):
             w.later(after, change)
             return press(x, y)
         w._press = grabbed
+        if slow:
+            crawl = mock.patch.object(hand.Mark, "look", lambda *a, **k: (look(*a, **k), time.sleep(slow))[0])
+            crawl.start()
+            self.addCleanup(crawl.stop)
         r = runner(w, lambda req: 'done "放好了。"\n' if w.log else f"drag {hw.norm(w.middle(f))} {hw.norm(at)}\n")
         return w, f, home, at, r.run("把这个文件放进那个文件夹")
 
     def test_changes_course_when_the_folder_moves(self):
         for kind in ("半路滚动", "半路横幅", "半路连着滚"):
             for seed in (1, 2):
-                w, f, home, _, _ = self.drag(seed, kind)
-                with self.subTest(kind=kind, seed=seed):
+                w, f, home, _, rep = self.drag(seed, kind)
+                with self.subTest(kind=kind, seed=seed, took=[r.detail for r in rep.results]):
                     self.assertEqual([(d.hit, d.onto) for d in w.log], [(f.name, home.name)])
+
+    def test_a_slow_computer_still_puts_it_in_the_right_place(self):
+        """看一眼要零点几秒的电脑：等它看完再松手，不当成没动、松在挪走以前的地方。"""
+        for slow in (0.1, 0.2):
+            for kind, home_too in (("半路滚动", True), ("半路横幅", True), ("半路弹窗", False)):
+                w, f, home, _, rep = self.drag(2, kind, slow=slow)
+                with self.subTest(slow=slow, kind=kind):
+                    self.assertEqual([d.onto for d in w.log], [home.name if home_too else ""])
+                    if not home_too:
+                        self.assertLess(max(abs(f.x - 360), abs(f.y - 600)), 12)
+
+    def test_blind_on_arrival_goes_back(self):
+        """到了以后一眼也看不成（截图坏了、卡死了）：退回去，不凭印象松手。"""
+        w, f, home, _ = hw.drag_scene(2, "没变")
+        mark, steer = hand.Mark(w.paint(0), *(int(v) for v in w.middle(home))), None
+        shots = []
+
+        class Eye:
+            took, clock = 0.02, staticmethod(time.monotonic)
+
+            def raw(self, rows=None):
+                shots.append(1)
+                if steer.hand == (900, 500):      # 到了以后就截不下来了
+                    raise OSError("截不到")
+                return time.monotonic(), w.paint(0), False
+        steer, cmd = hand.Steer(Eye(), mark, (300, 500)), mock.Mock()
+        gone = []
+        for p in steer.along(cmd, [(500, 500), (900, 500)]):
+            gone.append(p)
+            time.sleep(0.05)
+        self.assertEqual((steer.stopped, gone[-1], (cmd.x2, cmd.y2)), ("blind", (300, 500), (300, 500)))
 
     def test_puts_it_back_when_a_window_pops_up(self):
         for after in (0.1, 0.3):
