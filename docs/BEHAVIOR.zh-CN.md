@@ -50,8 +50,8 @@
 测试：`test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works`
 
 ### 11. 收不回来的，先问一句
-关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。
-测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
+关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。关窗口、退软件、删除、清空、发出去的吩咐，说得清清楚楚就直接办；声音不像在用的人、电脑正放着别的声音（要关的就是在响的那个除外）、“关”“删”这个字没听准、旁边刚在聊天、是从长句里抠出来的，占一样就先问一句短的：“要关掉微信吗？”。答“对”“关吧”就办，答“不”就不动，不答也不动；问完旁边又聊起来了，光一声“对”不算。叫着它名字说的，听清了就办。
+测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes` `test_careful.Words.test_what_loses_something_gets_a_short_question` `test_careful.Words.test_clear_orders_are_plain` `test_careful.Words.test_nods` `test_careful.Heard.test_a_clear_order_goes_straight_through` `test_careful.Heard.test_right_after_people_talking_it_asks` `test_careful.Heard.test_with_the_computer_playing_it_asks` `test_careful.Heard.test_a_verb_it_did_not_catch_asks` `test_careful.Heard.test_only_a_verb_heard_badly_counts` `test_careful.Heard.test_a_nod_lost_in_other_talk_does_not_count` `test_careful.Asked.test_asks_then_does_it_on_a_nod` `test_careful.Asked.test_nothing_wrong_nothing_asked` `test_careful.Asked.test_a_doubtful_one_is_not_slipped_into_the_job_at_hand`
 
 ### 12. 密码、付款、验证码，人来
 看到就停下，说清楚轮到他了。
@@ -286,8 +286,8 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 测试：`test_heard.LearnTests.test_special_word_typed_once` `test_heard.SpeltTests.test_said_then_typed` `test_heard.SpeltTests.test_next_time_it_is_right` `test_heard.LearnTests.test_name_read_on_screen_is_kept` `test_personal.LearnTests.test_passing_things_are_not_facts` `test_sort_search.SearchHereTests.test_goods_here_questions_on_the_web` `test_heard.SpeltTests.test_an_address_read_aloud` `test_quick.OpenOnceTests.test_a_page_just_opened_is_not_opened_again`
 
 ### 69. 他给它起了名字，就叫那个名字
-说“以后你就叫小鱼”当场改好，用新名字应一句；“改回原来的名字”就改回去，设置页也能改、能清空。改完马上生效，不用重启，重启后还在。叫新名字跟叫“仓颉”一样管用，“仓颉”“电脑”照样答应。名字按读音认，听写成“小雨”“晓宇”也算；只认句首、像在叫它的那一声，句中的字不改。太短的、平常说话老会说到的、跟软件同名的，当场说明白，请他换一个。“以后叫我小鱼”是他自己的称呼，“把这个改名叫小鱼”是给文件改名，都不算。没起过名字，一切照旧。
-测试：`test_callname.Saying.test_ways_to_rename_it` `test_callname.Saying.test_other_things_called_that_are_left_alone` `test_callname.Saying.test_back_to_the_old_name` `test_callname.Calling.test_same_as_the_first_name` `test_callname.Calling.test_everywhere_the_name_counts` `test_callname.Calling.test_only_at_the_start_and_only_when_calling` `test_callname.Unnamed.test_nothing_changes_until_he_renames_it` `test_callname.Fitting.test_good_names_pass_and_bad_ones_say_why` `test_callname.Service.test_named_on_the_spot` `test_callname.Brain.test_the_other_process_follows_at_once`
+说“以后你就叫小鱼”当场改好，用新名字应一句；“改回原来的名字”就改回去，设置页也能改、能清空。改完马上生效，不用重启，重启后还在。叫新名字跟叫“仓颉”一样管用，“仓颉”“电脑”照样答应。名字按读音认，听写成“小雨”“晓宇”也算；只认句首、像在叫它的那一声，句中的字不改。太短的、平常说话老会说到的、跟软件同名的，当场说明白，请他换一个。“以后叫我小鱼”是他自己的称呼，“把这个改名叫小鱼”是给文件改名，都不算。没起过名字，一切照旧。旁边正聊着、电脑放着声音、声音不像在用的人时听到“以后你就叫……”，先问一句再改；叫着它说的、平常直接说的，照样当场改。
+测试：`test_callname.Saying.test_ways_to_rename_it` `test_callname.Saying.test_other_things_called_that_are_left_alone` `test_callname.Saying.test_back_to_the_old_name` `test_callname.Calling.test_same_as_the_first_name` `test_callname.Calling.test_everywhere_the_name_counts` `test_callname.Calling.test_only_at_the_start_and_only_when_calling` `test_callname.Unnamed.test_nothing_changes_until_he_renames_it` `test_callname.Fitting.test_good_names_pass_and_bad_ones_say_why` `test_callname.Service.test_named_on_the_spot` `test_callname.Brain.test_the_other_process_follows_at_once` `test_careful.Heard.test_a_new_name_from_the_side_is_asked_first` `test_careful.Heard.test_a_clear_new_name_is_taken_at_once`
 
 ### 70. 常做的活记得住，说半句也接得上
 常打开什么、常发消息给谁、搜东西常去哪、看视频要不要全屏，从真办成的事里数出来，全在本机，不问模型。没做成的、被打断的、他说“不对”的、旁边飘来的话、长活和考试，都不算；改正了就以改正后的为准。次数够、不止一天、最近还在做，才算习惯，久了不做会淡掉。说“老样子”“打开平时那个”“老样子搜一下猫”，就照最常做的办，开口先说是照老样子；不止一个像的，给两三个让他挑；还没摸清就直说。他说不对，下回同一个时段就不再这么猜。只记名字、时间和当时最前面的软件，不记密码证件，也不记消息、搜的词和表里填的。收信人是猜的，一定先问；正等他点头的事，“老样子”不算答应；他没开口，绝不自己动手。设置页看得到、改得了、删得掉；说“忘掉我的习惯”就清空；关了“边用边记”就不记也不用。

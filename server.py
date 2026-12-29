@@ -73,6 +73,7 @@ import sounddevice as sd
 
 import attention
 import callname
+import careful
 import dictation
 import asr_context
 import engine
@@ -102,6 +103,7 @@ from talk import Player, open_voice, wav_source
 DIRECT_AGENT = "CangjieVoice"
 MAX_PENDING = 5  # 最多缓存几句话
 ACTIVE_WINDOW = 60  # agent 最近一次来听之后多少秒内，算“对话进行中”，用户的话才排队
+UNCLEAR = -2.0  # “关、退、删、发”这个字的把握（对数概率）低过它，就当没听准。合成的 900 句里：说清楚的 0/155，很吵的 1/69
 MAX_AGE = 90  # 排队超过多少秒的话直接丢弃（长任务执行期间不轻易丢用户追问）
 UNFINISHED_WAIT_S = 1.6  # 话明显没说完（“帮我把这个”“然后”）时，最多再等多少秒的下半句
 COALESCE_GAP = 12.0  # 队列里连续多条短停顿切碎的用户话合并为一句完整指令（秒）
@@ -525,6 +527,9 @@ class VoiceService:
         self.hold_until = 0.0        # 收不回来的操作正在倒数，到什么时候为止
         self.used_at = time.monotonic()      # 上次有人用它：说话、打字、办事、回话
         self.muted = self.quiet_turn = False
+        self.doubts: dict[str, str] = {}      # 刚收下、会让他丢东西的那几句有哪儿不对劲：交给大脑时一起带过去，它先问一句再做
+        self._clear, self._rename, self.judged = ("", True), (-1e9, ""), ("", False)
+        self._levels = careful.levels if realtime else dict      # 电脑此刻谁在出声：只在有人叫它关、删、发的时候看一眼
         self.mic_lock = threading.Lock()
         self.gate = attention.Gate(in_chat=attention.chat_in_front, own=parse_voice_volume_cmd, seen=lambda: self.seen,
                                    talking=lambda: bool(self.speaking_agent))      # 听到的话是不是对电脑说的
@@ -1354,10 +1359,39 @@ class VoiceService:
                 if fresh and self._direct_routing_active():
                     self.emit("hear", stage="guess", text=heard)      # 多半就是这句了：大脑可以先算着
                 self.voices.ahead(job[1], job[2]["text"], fresh, self.gate)      # 趁还没断句，先听是谁说的
+                if fresh and careful.ask(heard):
+                    self._clear = (job[2]["text"], self.heard_well(job[1]))
         else:
             early = job[4] if len(job) > 4 else None
             ready = early["text"] if early is not None and early["done"].is_set() else None
             self.got_speech(job[1], job[2], ended_at=job[3], ready=ready, sure=len(job) > 5 and job[5])
+
+    def heard_well(self, seg) -> bool:
+        """“关、退、删、发”那个字听准了没有。不带热词再听一遍（八九十毫秒，只有会丢东西的那几句才听）：旁人一句“管道了没”听成“关掉了没”，把握只有平常的几分之一。"""
+        if not hasattr(getattr(self, "rec", None), "_hear"):
+            return True
+        try:
+            with self.rec_lock:
+                r = self.rec._hear(np.asarray(seg, np.float32), engine.SR, "")
+            got = [p for c, p in asr_context.doubts(r.tokens, r.ys_log_probs) if c in "关退删清卸发"]
+        except Exception as e:  # noqa: BLE001 —— 看不出把握就照老样子办
+            print(f"没看出听得准不准：{type(e).__name__}", flush=True)
+            return True
+        return not got or min(got) > UNCLEAR
+
+    def computer_sounds(self) -> bool:
+        """电脑正在放别的声音（助手自己的不算）。对照着听的时候直接知道；没开的（Mac 平常不开）当场问一声系统，最多等 0.2 秒。"""
+        if getattr(self.aec, "live", False):
+            return self.aec.others > 0
+        return careful.playing(self._levels)
+
+    def odd(self, text: str, why: str, crowd: bool, seg=None, ready: str | None = None) -> str:
+        """这句有哪儿不对劲：不像在用的人说的、电脑正放着声音、关键的字没听准、刚有人在旁边聊天、是从长句里抠出来的。没有就是空串。"""
+        called = why == "called"
+        voice = self.voices.last.get("kind", "") if self.voices.on else ""
+        clear = True if seg is None else self._clear[1] if ready is not None and self._clear[0] == ready else self.heard_well(seg)
+        return careful.doubts(text, called=called, near=why in ("answer", "follow", "again", "rest", "name"), crowd=crowd, voice="stranger" if voice == "other" else voice,
+                              sound=not called and voice != "known" and self.computer_sounds(), heard=clear)
 
     def known_names(self, text: str) -> str:
         """登记过、学到过的名字：听错的写法换回来，字不一样但读音对得上的也换。"""
@@ -1574,8 +1608,15 @@ class VoiceService:
     def _take_name(self) -> None:
         callname.use(self.settings.get("preferences").get("own_name"))
 
-    def naming(self, text: str) -> str:
-        """“以后你就叫小鱼”“你叫什么”“改回原来的名字”：当场办好，返回要回他的话；不是说它的名字就返回空串。"""
+    def naming(self, text: str, odd=None) -> str:
+        """“以后你就叫小鱼”“你叫什么”“改回原来的名字”：当场办好，返回要回他的话；不是说它的名字就返回空串。
+        odd()：这句有哪儿不对劲（旁边的人、电视里说的也会是“以后你就叫小鱼”），有就先问一句，他点了头才改。"""
+        (at, before), self._rename = self._rename, (-1e9, "")
+        if before and time.monotonic() - at < careful.WAIT_S:
+            if careful.yes(text):
+                text, odd = before, None
+            elif careful.no(text):
+                return "好，不改。"
         said = text.strip()
         n = attention.called(said) or (m.end() if (m := attention._PC_CALL.match(said)) else 0)
         if not n and (self.taking_notes() or not self._direct_routing_active() and self._active_listener()):
@@ -1596,6 +1637,9 @@ class VoiceService:
             return f"我就叫{was}呀。"
         if name and (why := callname.trouble(name)):
             return why if callname.reserved(name) else why + callname.ASK
+        if odd is not None and not n and (name or was) and odd():
+            self._rename = (time.monotonic(), text)
+            return f"要给我改名叫{name}吗？" if name else "要改回仓颉这个名字吗？"
         try:
             self.apply_settings({"preferences": {"own_name": name or None}})
         except (SettingsError, OSError) as e:
@@ -1693,7 +1737,7 @@ class VoiceService:
 
     def for_me(self, text: str) -> str:
         """是对电脑说的就返回要办的话（去掉开头叫它的名字），不是就返回空串：不显示、不记录、不交给大脑。"""
-        self.sent_off = False
+        self.sent_off, self.judged = False, ("", False)      # judged：(门口凭什么放它进来的, 那会儿旁边是不是正聊着)
         if not self.selective():
             self.sent_off = self._sends_off(text) and self.gate.meant()
             return text
@@ -1703,7 +1747,9 @@ class VoiceService:
             self.gate.took(text)
             self.quiet_turn = False
             return text
+        crowd = self.gate.crowd(text)
         v = self.gate.judge(text)
+        self.judged = (v.why, crowd)
         if not v.ok and spell_word.about_words(text, self.settings.get("hotwords")):      # “记住，图鸭是图画的图、鸭子的鸭”“忘掉图鸭”
             v = attention.Verdict(True, "words", text)
         if not v.ok:
@@ -1831,6 +1877,7 @@ class VoiceService:
             self.quiet_turn, self.sent_off = False, self._sends_off(text)
             self.gate.took(text)
         elif not (quick and owner):
+            self.voices.last = {}
             if not self.voices.allows(seg, text, self.gate, ready, self.taking_notes() or not self.selective()):
                 self.emit("ignored", why="voice")      # 听得出不是该听的人
                 return
@@ -1840,7 +1887,10 @@ class VoiceService:
         if self.sent_off:
             self.be_quiet(text, asr_ms=asr_ms, rms=rms)
             return
-        known = self.voices.hello(seg, text) or self.naming(text)      # “记住我的声音，我是小王”“以后你就叫小鱼”
+        checks = not (sure or quick or not self.judged[0] or self.judged[0] == "answer" and (careful.yes(text) or careful.no(text)))      # 按着说的、给它刚问的点头摇头，不用再看
+        known = self.voices.hello(seg, text) or self.naming(text, (lambda: self.odd(text, "name", self.judged[1])) if checks else None)      # “记住我的声音，我是小王”“以后你就叫小鱼”
+        doubt = self.odd(text, *self.judged, seg, ready) if checks and not known and careful.ask(text) else ""
+        self.doubts = {**dict(list(self.doubts.items())[-7:]), text: doubt} if doubt else self.doubts
         if known:
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
             self.history.add("user", text, agent="CangjieVoice", asr_ms=asr_ms)
@@ -1864,7 +1914,7 @@ class VoiceService:
             return
         if owner and (not self._direct_routing_active() or owner == DIRECT_AGENT):
             where = self.deliver_interrupt_text(text)  # 打断窗口内：交给被打断的 agent，绝不丢
-            self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, interrupt=where)
+            self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, interrupt=where, **({"doubt": doubt} if doubt else {}))
             self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else owner, interrupted=True, asr_ms=asr_ms)
             return
         active = self._active_listener()
@@ -1884,7 +1934,7 @@ class VoiceService:
                 return
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=False)
             return  # 没有 agent 在对话：不排队，免得把环境里的说话声交给下一个 agent
-        self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, sure=sure or not self.quiet_turn)
+        self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, sure=sure or not self.quiet_turn, **({"doubt": doubt} if doubt else {}))
         self._cancel_think_ack()
         self.last_user_end = ended_at if ended_at is not None else t0 - waited; self.turn_at = self.last_user_end  # 只对真正交给 agent 的话计算“说完→开口”
         listeners = sorted(self.listeners)
@@ -2700,7 +2750,9 @@ def make_handler(svc: VoiceService):
             if path == "/listen":
                 text = svc.listen(agent, timeout)
                 typed, svc.typed = svc.typed, ""
-                return self._json({"text": text, "typed": bool(text) and text.strip() == typed, "sure": not svc.quiet_turn})
+                doubt = " ".join(d for said, d in svc.doubts.items() if text and said in text)
+                svc.doubts = {}
+                return self._json({"text": text, "typed": bool(text) and text.strip() == typed, "sure": not svc.quiet_turn, "doubt": doubt})
             if path == "/reply":
                 svc.wait_async_idle()
                 r = svc.say(agent, str(body.get("text", "")))

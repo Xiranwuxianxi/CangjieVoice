@@ -763,6 +763,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 |---|---|
 | `server.py` | Voice service (HTTP + SSE, microphone/speaker/interruption/queue) |
 | `attention.py`, `attention_data/` | Decides on this computer whether a sentence is a request for the computer: rules plus a small n-gram classifier. `attention_data/train.py` retrains it |
+| `careful.py` | Which orders lose something, whether they were said plainly, whether anything is off, and what counts as a yes. `server.py` uses it to decide whether to ask first, `fast_chat.py` to ask |
 | `mirrors.py`, `certs.py` | Where to download from: moves to a mirror by itself when the official address fails, and checks every file; on Windows, website certificates are checked by the system |
 | `first_run.py`, `where.py` | First launch: model download, permissions, picking a model for a pasted key; where models, logs and history live |
 | `engine.py` | Model loading, recognition, synthesis |

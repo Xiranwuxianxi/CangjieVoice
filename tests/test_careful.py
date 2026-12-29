@@ -161,5 +161,127 @@ class Words(unittest.TestCase):
         self.assertFalse(careful.yes("打开微信") or careful.no("打开微信"))
 
 
+class Heard(test_callname.Service):
+    """从服务收下一句话，到交给大脑：哪儿不对劲跟着一起过去。"""
+
+    def setUp(self):
+        super().setUp()
+        self.sounds = {}
+        self.s._levels = lambda: self.sounds
+        self.now = [1000.0]
+        self.s.gate.clock = lambda: self.now[0]
+
+    def odd(self, said, after=()):
+        self.s.doubts = {}
+        for line in after:
+            self.hear(line)
+            self.now[0] += 1.5
+        while self.handed() is not None:
+            pass
+        self.hear(said)
+        got = self.handed()
+        self.now[0] += 60
+        return None if got is None else self.s.doubts.get(got, "")
+
+    def test_a_clear_order_goes_straight_through(self):
+        for said in ("把微信关了", "关掉这个窗口", "把桌面上的草稿删掉"):
+            self.assertEqual(self.odd(said), "", said)
+
+    def test_right_after_people_talking_it_asks(self):
+        self.assertIn("chat", self.odd("把微信关了", CHAT))
+        self.assertEqual(self.odd("仓颉，把微信关了", CHAT), "")
+        self.assertEqual(self.odd("打开微信", CHAT), "")      # 不会丢东西的照做
+
+    def test_with_the_computer_playing_it_asks(self):
+        self.sounds = {"chrome": (True, 0.4)}
+        self.assertEqual(self.odd("把微信关了"), "sound")
+        self.assertEqual(self.odd("把这个视频关了"), "")      # 要关的正是在响的那个
+        self.assertEqual(self.odd("仓颉，把微信关了"), "")
+
+    def test_a_verb_it_did_not_catch_asks(self):
+        self.s.heard_well = lambda seg: False
+        self.assertEqual(self.odd("把微信关了"), "heard")
+
+    def test_only_a_verb_heard_badly_counts(self):
+        import types
+        for p, well in ((-0.3, True), (-2.6, False)):
+            self.s.rec = types.SimpleNamespace(_hear=lambda x, sr, hot: types.SimpleNamespace(tokens=["关", "掉", "微", "信"], ys_log_probs=[p, -0.1, -3.0, -3.0]))
+            self.assertIs(self.s.heard_well([0.0] * 16000), well)
+
+    def test_a_nod_lost_in_other_talk_does_not_count(self):
+        g = self.s.gate
+        g.took("把微信关了")
+        self.now[0] += 1
+        g.replied("要关掉微信吗？")
+        self.now[0] += 2
+        self.assertTrue(g.judge("对", peek=True).ok)
+        self.assertEqual(g.judge("对，关吧", peek=True).why, "answer")
+        g.judge("他说还行，就是预算超了一点")
+        self.now[0] += 2
+        self.assertNotEqual(g.judge("对", peek=True).why, "answer")
+        self.assertEqual(g.judge("关吧", peek=True).why, "answer")
+
+    def test_a_new_name_from_the_side_is_asked_first(self):
+        name = lambda: self.s.settings.get("preferences")["own_name"]  # noqa: E731
+        for line in CHAT:
+            self.hear(line)
+            self.now[0] += 1.5
+        self.assertEqual(self.hear("以后你就叫小鱼"), "要给我改名叫小鱼吗？")
+        self.assertIsNone(name())
+        self.now[0] += 2
+        self.assertEqual(self.hear("不要"), "好，不改。")
+        self.assertIsNone(name())
+        self.now[0] += 60
+        self.sounds = {"chrome": (True, 0.4)}
+        self.assertEqual(self.hear("从今天开始你就叫旺财"), "要给我改名叫旺财吗？")
+        self.now[0] += 2
+        self.assertIn("旺财", self.hear("对"))
+        self.assertEqual(name(), "旺财")
+
+    def test_a_clear_new_name_is_taken_at_once(self):
+        self.assertIn("小鱼", self.hear("以后你就叫小鱼"))
+        self.sounds = {"chrome": (True, 0.4)}
+        self.assertIn("旺财", self.hear("小鱼，以后你就叫旺财"))
+
+
+for _name in dir(test_callname.Service):      # 只借它的 setUp，不把那边的测试再跑一遍
+    if _name.startswith("test_"):
+        setattr(Heard, _name, None)
+
+
+class Asked(unittest.TestCase):
+    """有不对劲的才问；点了头就办原来那件，只办一次。"""
+
+    def brain(self):
+        b = brain('press cmd+q\n', 'done "关了。"\n', unsure=False)
+        return b
+
+    def test_asks_then_does_it_on_a_nod(self):
+        b = self.brain()
+        b.doubt = "chat"
+        b.turn("关掉微信")
+        self.assertEqual((b.said, b.did()), (["要关掉微信吗？"], []))
+        b.doubt, seen = "", []
+        b._turn = lambda text, *a: seen.append(text) or dict(fast_chat._HUSH)
+        b.turn("关吧")
+        self.assertEqual(seen, ["关掉微信"])
+        b.turn("关吧")      # 只算一次
+        self.assertNotEqual(seen, ["关掉微信", "关掉微信"])
+
+    def test_nothing_wrong_nothing_asked(self):
+        b, seen = self.brain(), []
+        b._turn = lambda text, *a: seen.append(text) or dict(fast_chat._HUSH)
+        b.turn("关掉微信")
+        b.doubt, b.typed = "chat", True      # 打字来的
+        b.turn("关掉微信")
+        self.assertEqual((seen, b.said), (["关掉微信"] * 2, []))
+
+    def test_a_doubtful_one_is_not_slipped_into_the_job_at_hand(self):
+        b = self.brain()
+        b._acting, b._hearing = True, "把表格做完"
+        b.interrupted("把微信关了", False, "chat")
+        self.assertEqual(b.asides.said, [])
+
+
 if __name__ == "__main__":
     unittest.main()

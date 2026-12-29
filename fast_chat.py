@@ -843,6 +843,7 @@ class FastVoiceBrain:
         self._exact = ""                                # 他刚打字写明的名字
         self.notes = dictation.Notes(self)              # 开了记事本，接着说的直接写进去
         self.unsure = False                             # 门口没把握这句是不是对我说的
+        self.doubt = ""                                 # 会让他丢东西的一句，服务那边觉得哪儿不对劲（careful.doubts）
         self._twice: Tuple[float, str] = (-1e9, "")     # 刚问了“要关掉微信吗？”“是要我搜……吗？”，等他点头：(时刻, 原来那句)
         self._in_chat = False                           # 告诉过语音服务“现在是在聊天”
         self.typed = False                              # 这句是打字来的：字是准的，拿来对照刚才听错的
@@ -1177,9 +1178,11 @@ class FastVoiceBrain:
         if one and one != "code" and self.steward is not None:
             self.steward.stop(one="" if one == "all" else one)
 
-    def interrupted(self, text: Optional[str] = None, settled: bool = False) -> None:
+    def interrupted(self, text: Optional[str] = None, settled: bool = False, doubt: str = "") -> None:
         """用户插话了（text 是他新说的话，None 表示刚打断还没听完）：正在说的、正在想的都停下。settled：这句服务自己已经办了，不会再交过来。"""
         if text is None or text.strip() not in self._hearing:  # 服务会把连着的几句合成一句交过来，那几句不算插话
+            if text and self._acting and doubt:      # 会丢东西、又不对劲的：别并进手上的活，办完再问他
+                return
             if text and self._acting and self._crumb(text):
                 self.asides.add(text).done = True
                 return
@@ -2729,12 +2732,16 @@ class FastVoiceBrain:
     def _nodded(self, text: str, say_fn, record_fn, t0: float) -> Tuple[str, Optional[dict]]:
         """刚问了“要……吗？”，这句是不是答应：是就换回原来那句，这回直接办。返回 (该办的话, 已经答完了的结果)。"""
         (at, before), self._twice = self._twice, (-1e9, "")
-        if not before or t0 - at > careful.WAIT_S:
-            return text, None
-        if careful.yes(text):
-            self.unsure = False
-            return before, None
-        return text, self._answered(text, "好，不动它。", say_fn, record_fn, t0) if careful.no(text) else None
+        if before and t0 - at <= careful.WAIT_S:
+            if careful.yes(text):
+                self.unsure, self.doubt = False, ""
+                return before, None
+            if careful.no(text):
+                return text, self._answered(text, "好，不动它。", say_fn, record_fn, t0)
+        if self.doubt and not self.typed and (asks := careful.ask(text)):      # 关、退、删、清空、发出去：声音不像他、电脑正响着、没听准、刚在聊天，先问一句短的
+            self._twice = (t0, text)
+            return text, self._answered(text, asks, say_fn, record_fn, t0)
+        return text, None
 
     def _held(self, text: str, report, say_fn, record_fn, t0: float) -> Optional[dict]:
         """没把握的一句，手停在打字、点击之前了：问一句是不是要它做这个。"""
@@ -3285,7 +3292,7 @@ class HeadStart:
                         elif line.startswith(b'data: {"type": "user"'):
                             ev = json.loads(line[6:])
                             if ev.get("queued"):
-                                self.brain.interrupted(str(ev.get("text") or ""), bool(ev.get("courtesy")))
+                                self.brain.interrupted(str(ev.get("text") or ""), bool(ev.get("courtesy")), str(ev.get("doubt") or ""))
                 finally:
                     conn.close()
             except (OSError, ValueError, http.client.HTTPException):
@@ -3499,7 +3506,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             print(f"你：{text}", flush=True)
             head.used()
             text = brain.answers_to(text)
-            brain.typed, brain.unsure = r.get("typed") is True, r.get("sure") is False
+            brain.typed, brain.unsure, brain.doubt = r.get("typed") is True, r.get("sure") is False, str(r.get("doubt") or "")
             if EXIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):
                 say_fn("好的，回头聊。", True, True)
                 break

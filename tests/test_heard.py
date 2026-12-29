@@ -328,7 +328,7 @@ class TypedFlagTests(unittest.TestCase):
         import json
         import urllib.request
         svc = mock.Mock()
-        svc.typed, svc.starting = "青茶山IF", False
+        svc.typed, svc.starting, svc.doubts = "青茶山IF", False, {}
         svc.listen.side_effect = ["青茶山IF", "青茶山爱抚"]
         make = getattr(server, "make_handler", None)
         if make is None:
