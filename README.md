@@ -241,7 +241,7 @@ Does it keep mishearing a name or a technical term? You can teach it, and it als
 - **Chat apps**: “给某某发消息” (message so-and-so) runs locally, and chat content is not sent to the model. If you ask it to “看看妈妈发了什么” (see what Mum sent), it has to look at the screen, so a screenshot is sent.
 - **What it remembers about you**: stored on your computer in `memory.json`. When you talk to it or have it do something, these entries are sent along to the model service you configured. What you usually do is kept next to it in `habits.json`: only names, times and which app was in front. The model is sent only the few names you open most, where you usually search and whether you watch videos full screen, never who you message.
 - **Tokens used**: only daily numbers are kept, on your computer in `tokens.json`, with none of your words. Say “今天花了多少 token” (how many tokens today) and it answers right away; 「花了多少」 (tokens used) on the settings page shows today, the last 7 days and this month, what they went on and which model, and lets you clear them. Work handed to agents such as Claude Code is not included.
-- **Conversation history**: stored on your computer in `history/`, for 30 days by default. Keys are stored in a local configuration file, and the settings page only shows them masked.
+- **Conversation history**: stored on your computer in `history/`, for 30 days by default. Passwords, codes, card numbers and ID numbers you say out loud are written as "…". Keys are stored in a local configuration file, and the settings page only shows them masked.
 
 ## What still needs work
 

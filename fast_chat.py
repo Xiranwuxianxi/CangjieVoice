@@ -60,7 +60,7 @@ import reword  # noqa: E402
 import steward  # noqa: E402
 import usage  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
-from desktop import everyday, longjob  # noqa: E402
+from desktop import everyday, hush, longjob  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
@@ -401,26 +401,32 @@ def _same_gist(a: str, b: str) -> bool:
     return all(c in it for c in a)
 
 
+_LOG = hush.Notes()      # 打印进 server.log 的话，密码、验证码、卡号先抹掉
+
+
 def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
     """每次桌面操作写一行执行轨迹（history/desktop-YYYY-MM-DD.jsonl，随对话记录一起按天清理）：
-    出了“说做了其实没做 / 点错了”能复盘到每一步。失败静默。"""
+    出了“说做了其实没做 / 点错了”能复盘到每一步。密码、号码抹掉。失败静默。"""
     try:
         import json as _json
         from history import env_dir
         d = env_dir()
         d.mkdir(parents=True, exist_ok=True)
-        rec = {"ts": round(time.time(), 3), "user": user_text, "reply": reply}
+        def safe(x, most: int = 400) -> str:
+            return hush.redact(str(x if x is not None else ""))[:most]
+
+        rec = {"ts": round(time.time(), 3), "user": _LOG.same(user_text), "reply": hush.redact(reply)}
         if target != user_text:
-            rec["target"] = target[:400]
+            rec["target"] = hush.redact(target)[:400]
         if report is not None:
             rec.update({
                 "route": getattr(report, "route", ""), "rounds": getattr(report, "rounds", 0),
-                "done": getattr(report, "done", None), "errors": list(getattr(report, "errors", []) or [])[:5],
-                "steps": [[r.command.to_dsl() + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, str(getattr(r, "detail", "") or "")[:160]]
+                "done": None if getattr(report, "done", None) is None else safe(report.done), "errors": [safe(e) for e in list(getattr(report, "errors", []) or [])[:5]],
+                "steps": [[safe(r.command.to_dsl()) + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, safe(getattr(r, "detail", "") or "", 160)]
                           for r in (getattr(report, "results", None) or [])][:30],
-                "unread": [[str(a)[:200], str(b)[:80]] for a, b in (getattr(report, "parse_errors", None) or [])][:6]
-                + [[str(x)[:200], "没写完"] for x in (getattr(report, "dropped", None) or [])][:2],      # 模型写了、但没认出来的：没执行时全靠它查原因
-                "thought": next((r.command.text for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
+                "unread": [[safe(a, 200), safe(b, 80)] for a, b in (getattr(report, "parse_errors", None) or [])][:6]
+                + [[safe(x, 200), "没写完"] for x in (getattr(report, "dropped", None) or [])][:2],      # 模型写了、但没认出来的：没执行时全靠它查原因
+                "thought": next((safe(r.command.text) for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
                 "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint", "aimed")},
                 "timing": {k: v for k, v in (getattr(report, "timing", {}) or {}).items()
                            if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "button_ms", "media_verified", "media_fallback")},
@@ -1719,7 +1725,7 @@ class FastVoiceBrain:
         if kind == "do" and _GONE.search(line) and not _GONE_SAID.search(said):      # 没听准、靠猜的：关窗口、退软件这种先问，猜错了他的东西就没了
             kind, line = "ask", f"刚才那句没听准，是要「{line}」吗？"
         if self.trace:
-            print(f"（模型听成：{'问他' if kind == 'ask' else '做'}「{line}」）", flush=True)
+            print(f"（模型听成：{'问他' if kind == 'ask' else '做'}「{hush.redact(line)}」）", flush=True)
         if kind == "ask":
             return self._answered(said, line, say_fn, record_fn, t0)
         runner = self._get_desktop_runner()
@@ -3448,7 +3454,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             text = (r.get("text") or "").strip()
             if not text:
                 continue
-            print(f"你：{text}", flush=True)
+            print(f"你：{_LOG.clean(text)}", flush=True)
             head.used()
             text = brain.answers_to(text)
             brain.typed, brain.unsure = r.get("typed") is True, r.get("sure") is False
@@ -3465,7 +3471,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                     with tidy():
                         res = brain.handle_turn(one, say_fn=say_fn, record_fn=record_fn)
                     tag = "秒通道" if res["instant"] else f"首句 {res['first_clause_ms']:.0f}ms / 总 {res['total_ms']:.0f}ms"
-                    print(f"我（{tag}）：{res['reply']}", flush=True)
+                    print(f"我（{tag}）：{_LOG.clean(res['reply'], False)}", flush=True)
             except Exception as e:
                 print(f"回复失败：{e!r}", flush=True)
                 say_fn(_friendly_error(e), False, True)

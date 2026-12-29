@@ -18,6 +18,7 @@ from collections import deque
 from pathlib import Path
 
 import where
+from desktop import hush
 
 DEFAULT_DIR = where.HISTORY
 MAX_ITEMS = 300  # 内存里最多留几条
@@ -109,6 +110,7 @@ class HistoryStore:
         self.lock = threading.Lock()
         self.on_change = on_change  # 回调 (kind, payload)：kind = "add" | "reset"
         self.seq = 0
+        self._hush = hush.Notes()      # 密码、验证码、卡号这些不留底：文件里、内存里都是抹过的
         self._md_sections: set = set()  # 已在 Markdown 文件里写过标题的 (日期, 会话)
         self.session_id = ""
         if persist:
@@ -156,6 +158,7 @@ class HistoryStore:
             return None
         ts = time.time() if ts is None else float(ts)
         with self.lock:
+            text = self._hush.clean(text, role == "user")
             self.seq += 1
             it = {"id": self.seq, "ts": round(ts, 3), "date": day_of(ts), "time": clock_of(ts), "role": role,
                   "agent": agent or "agent", "text": text, "session_id": self.session_id,
