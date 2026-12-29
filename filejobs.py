@@ -165,6 +165,9 @@ def parse(text: str) -> Optional[Tuple[str, tuple]]:
         return "undo", ()
     if _undo and time.monotonic() - _undo[-1][0] < 120 and full(r"(?:放|移|挪)回去|(?:不对[，,]?)?恢复"):      # 刚动过文件才算；刚挪的是窗口就不归这儿
         return "undo", ()
+    if re.search(r"然后|接着|再(?:放|挪|移|搬|把|改)", s):      # 一句两件事：别把“然后……”当成名字的一部分
+        import filetalk
+        return filetalk.parse(text)
     # 建文件夹、建文件
     w = _WHERE.format("at")
     m = full(rf"(?:在)?(?:{w}{_IN}|这里|这儿)?(?:给我|帮我)?(?:新建|创建|建|新增)(?:一?个)?(?:新的?)?(?:空)?文件夹(?:吧)?(?:，|,)?(?:名字)?(?:叫做?|名为|名字叫|起名叫?|命名为?|取名叫?)(?:做)?{_NAME}") \
@@ -232,7 +235,8 @@ def parse(text: str) -> Optional[Tuple[str, tuple]]:
     m = full(r"(?P<v>显示|打开|看看?|隐藏|藏起来?|关掉)(?:一下)?(?:电脑里?的?)?隐藏(?:的)?文件|隐藏文件(?:给我)?(?P<v2>显示|隐藏|藏起来)(?:出来)?")
     if m:
         return "hidden", (not re.search("^(?:隐藏|藏|关)", m["v"] or m["v2"]),)
-    return None
+    import filetalk
+    return filetalk.parse(text)      # 语序随便、点着名字、一句两件事的
 
 
 def _at(raw: Optional[str]) -> str:
@@ -496,7 +500,7 @@ def _kinds(folder_: Path, kind: str) -> List[Path]:
 
 
 def question(name: str, v: tuple) -> str:
-    """要先问的那几样；返回空串表示不用问。"""
+    """要先问的那几样；返回空串表示不用问。没有那个文件的在这里就抛 NotMine。"""
     if name == "trash":
         ps = picked(v[0])
         return f"选中了 {len(ps)} 个，都放进{BIN}吗？" if len(ps) > 2 else ""
@@ -507,11 +511,14 @@ def question(name: str, v: tuple) -> str:
         by = _sorted_out(place(v[0]))
         n = sum(map(len, by.values()))
         return f"{v[0]}上有 {n} 个文件，按{'、'.join(by)}分到 {len(by)} 个文件夹里，要整理吗？文件夹不动，也能撤回来。" if n else ""
+    if name == "files":
+        import filetalk
+        return filetalk.question(v)
     return ""
 
 
-RISKY = ("trash", "trash-kind", "tidy")
-JOBS = frozenset("undo mkdir newfile open move copy rename trash trash-kind move-kind copy-kind tidy size path unzip zip reveal list biggest same hidden".split())
+RISKY = ("trash", "trash-kind", "tidy", "files")
+JOBS = frozenset("files undo-last undo mkdir newfile open move copy rename trash trash-kind move-kind copy-kind tidy size path unzip zip reveal list biggest same hidden".split())
 
 
 def _sorted_out(at: Path) -> Dict[str, List[Path]]:
@@ -529,11 +536,16 @@ def run(name: str, v: tuple) -> str:
 
 
 def _run(name: str, v: tuple) -> str:
+    if name in ("files", "undo-last"):
+        import filetalk
+        return filetalk.run(v) if name == "files" else filetalk.undo_last()
     if name == "undo":
         return undo()
     if name == "mkdir":
         at = free_name(folder(v[0]) / safe_name(v[1]))
         at.mkdir()
+        import filetalk
+        filetalk._made.append((time.monotonic(), at))
         return f"{v[0] or ('这里' if front()[0] else '桌面')}{'上' if v[0] == '桌面' else ''}建好了「{at.name}」。"
     if name == "newfile":
         n = safe_name(v[1])

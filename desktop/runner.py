@@ -1054,6 +1054,12 @@ class DesktopRunner:
     def _roll_part(self, ctx: "_Ctx", m) -> bool:
         """“把那个系列往下拉一下”：在本机认着字找到那一块，只滚一次，滚动了就算办完。找不到、滚不动返回 False，交给模型指位置。"""
         frame, name, t0 = ctx.frame, m.side + m.where, time.perf_counter()
+        if m.side == "另":      # “另一边也往下”：刚才滚的是左边，就是右边
+            was, box = self._last_spot(frame), self.backend.front_box() or (0, 0, frame.width, frame.height)
+            if was is None:
+                return False
+            m.side = "左" if was[0] > (box[0] + box[2]) / 2 else "右"
+            name = m.side + m.where
         at = self._last_spot(frame, name=name)
         spot, sure = at, at is not None
         if spot is None:
@@ -1082,6 +1088,12 @@ class DesktopRunner:
         if moved is False:
             ctx.rep.done = "已经到底了。" if cmd.direction == "down" else "已经到顶了。" if cmd.direction == "up" else "到头了，滚不动了。"
         ctx.rep.route, ctx.rep.rounds, ctx.rep.timing["instant"], ctx.finished = "instant", 1, m.label, True
+        for one in m.more:      # “左边往下，右边往上”
+            ctx.finished = self.cancel.is_set()
+            if ctx.finished or not self._roll_part(ctx, one):
+                ctx.rep.done = "只滚了一边，另一边没找准。"
+                break
+        ctx.finished = True
         return True
 
     def _rolled(self, ctx: "_Ctx", cmd: ActionCommand, most_s: float = 0.8) -> Optional[bool]:
@@ -1217,7 +1229,7 @@ class DesktopRunner:
         if tab_query(text) is not None and mode.executes:
             use_instant = False  # 说的是浏览器里的某个页面：快通道会把它当应用名去 open，交给规划器看图
         quick, said = self.router if use_instant is not False else None, text
-        if mode.executes and (self.router or self._router) is not None and (way := rolling.roll(_said_now(text))) is not None and not (self.retry and (way.where or way.side)):
+        if mode.executes and (self.router or self._router) is not None and (way := rolling.roll(_said_now(text)) or next(iter(rolling.loose(_said_now(text))), None)) is not None and not (self.retry and (way.where or way.side)):
             quick, said = self.router or self._router, _said_now(text)      # 接着上一件事说、又说了一遍：滚动就是再滚一下，不用想
         if quick is not None:
             fg = self._foreground_fast()

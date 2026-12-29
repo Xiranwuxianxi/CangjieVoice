@@ -61,7 +61,7 @@ import reword  # noqa: E402
 import steward  # noqa: E402
 import usage  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
-from desktop import everyday, guard, longjob  # noqa: E402
+from desktop import everyday, guard, longjob, roll as rolling  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
@@ -108,6 +108,9 @@ _CHANGE = re.compile(r"^(?:啊|哦|诶|哎|嗯|，|,|\s)*(?:不对|不是|错了
 _NOT_THERE = re.compile(r"没(?:有)?(?:给我)?(?:打开|开|看[到见]|出来|反应|动静|弹出来)|哪儿?呢|在哪[里儿]?[啊呀]?$|看不[到见]")
 _YES_DO = re.compile(r"^(?:对|是|是的|嗯+|好|好的|确定|确认|可以|行|没错|关|关吧|关机|重启吧?|清空?|结束|要|要的|保存(?:好)?了)[吧啊呀的了，,。.!！\s]*(?:关吧?|关机|重启)?[吧。.!！\s]*$")
 _YES_MORE = re.compile(r"^(?!没事|没关系)(?:(?:对|是的?|嗯+|好的?|可以|行|确定|确认|没错|要)[吧啊呀的，,\s]*)*(?:(?:清空?|删掉?|删了|删除|整理|关机?|关掉?|重启|结束)(?:吧|了|啊|一下)*)?[，,\s]*(?:没事|没关系)?[。.!！\s]*$")
+# 撤得回来的（整理、挪文件），答应的话可以随便点：“对，弄吧”“好嘞，都放过去”；删东西得把“删”说出来
+_YES_LOOSE = re.compile(r"^(?:(?:对|是的?|好|行|可以|嗯+|没错|要|来|中|成)[吧啊呀的了嘞嘛呗，,。.!！\s]*)*(?:就|都|全部?|给我|帮我|你|快|赶紧|这么|这样|那么|照|按照?|种类|类型|类别?|分|整理|收拾|归|弄|整|搞|做|办|干|来|放|挪|移|搬|过去|进去|回去|到|在|那里?|里面?|去|[一两二三四五六七八九十\d]+[个张份]|桌面|下载|文档|图片|视频|音乐|文件夹|文件|东西|动手|开始|吧|啊|呀|了|的|好|嘞|呗|[，,。.!！\s])*$")
+_YES_BIN = re.compile(r"^(?:(?:对|是的?|好|行|可以|嗯+|没错|确定|要)[吧啊呀的了嘞，,\s]*)+(?:就|都|全部?|给我|帮我|把|它们?|这些|那些)*(?:删|扔|丢|清)(?:掉|了|除|吧|啊|呀)*[。.!！\s]*$")
 _NOT_THAT = re.compile(r"^(?:不是|不对)[，,\s]*(?:我(?:是)?(?:说|要)的?是?|是(?:要)?)[，,\s]*(?=\S{2})")      # “不是，我是说重启”：不要刚才那个，要这个
 # 我刚问了“要点它吗”“是想打开它吧”，他这样答就是让我去做（“分点呀”是“快点呀”听错了）
 _AGREE = re.compile(r"^(?:(?:对|是|嗯+|好|行|可以|要|没错|当然|确定|来|就是|就这个|就是它|就是这个|一样|都一样|随便|都行|弄|做|开|打开|点开?|点它|播放?|放|.?点|去|那你?|你|快|赶紧|直接|给我|帮我)"
@@ -1430,7 +1433,7 @@ class FastVoiceBrain:
         tell = lambda reply: self._answered(text, reply, say_fn, record_fn, t0)
         do = None
         if sure is not None and self.clock() - sure[0] < 20:
-            if (_YES_DO.match(text.strip()) or _YES_MORE.match(text.strip())) and (power.parse(text) not in power.NAMES or sure[1].name == "later"):      # 问“要清空吗”，他说“重启”：不是答应
+            if (_YES_DO.match(text.strip()) or _YES_MORE.match(text.strip()) or self._goes_along(sure[1], text.strip())) and (power.parse(text) not in power.NAMES or sure[1].name == "later"):      # 问“要清空吗”，他说“重启”：不是答应
                 do = sure[1]
             elif sure[1].name == "eject-which" and (got := pc.osjobs.pick_disk(text, sure[1].value)) is not None:
                 do = pc.Do("eject", got)
@@ -1478,6 +1481,14 @@ class FastVoiceBrain:
             if isinstance(e, FileNotFoundError):
                 why = "这台电脑上没装能办这件事的工具"
             return tell(f"没弄成：{why}。" if why else "这个没弄成，系统没让改。")
+
+    @staticmethod
+    def _goes_along(do, said: str) -> bool:
+        """问“要整理吗”，他答“对，弄吧”：算答应。撤得回来的才听得这么宽。"""
+        if do.name not in filejobs.JOBS or not said or len(said) > 16:
+            return False
+        bins = do.name.startswith("trash") or do.name == "files" and any(x[0] == "trash" for x in do.value)
+        return bool((_YES_BIN if bins else _YES_LOOSE).match(said))
 
     def _front_mutes(self) -> bool:
         """最前面的是会议或网页视频：它们自己有静音。"""
@@ -2981,7 +2992,7 @@ class FastVoiceBrain:
         self._instant_report = None
         chat_ok = self.config.desktop_always and bool(self.config.base_url and self.config.api_key)
         kind = converse.route(user_text, t0 - self._talked[0], self._talked[1]) if chat_ok and not retry else ""
-        if agreed or messaging:
+        if agreed or messaging or kind == "talk" and rolling.loose(user_text):      # “后面还有哪些集，列表往下划划”：问的是话头，要的是滚动
             kind, follow = "act", False
         if kind == "talk":
             instant = self._try_volume(user_text) or _fast_courtesy(user_text) or self._about_me(user_text) or self._what_i_did(user_text) or None
