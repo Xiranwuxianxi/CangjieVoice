@@ -1,0 +1,398 @@
+"""没叫发就绝不能发，写进去的字要干净。三个系统、五个聊天软件的假窗口，从一句话走到按没按发送；写成草稿以后接着说的、倒数时喊停的、写邮件的也在这儿。
+
+题在 send_phrases.txt（调的时候看过）和 send_phrases_2.txt（另一个没看过代码的人出的，写完规则才跑）。"""
+import re
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from desktop import chat  # noqa: E402
+from desktop.backends.fake import FakeBackend  # noqa: E402
+from desktop.deepseek import FakePlanner  # noqa: E402
+from desktop.protocol import Platform  # noqa: E402
+from desktop.runner import DesktopRunner  # noqa: E402
+from desktop.scene import Scene, WindowInfo  # noqa: E402
+from tests.test_chat import App, H, W  # noqa: E402
+from tests.test_form_talk import PageCase, table  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+NAMES = ["许知远", "沈一鸣", "林姐", "妈妈", "王经理", "小雨", "李老师", "房东", "羽毛球群", "项目组"]
+PROC = {"微信": ("Weixin.exe", "WeChat", "wechat"), "qq": ("QQ.exe", "QQ", "qq"), "企业微信": ("WXWork.exe", "企业微信", "wxwork"),
+        "钉钉": ("DingTalk.exe", "DingTalk", "com.alibabainc.dingtalk"), "飞书": ("Feishu.exe", "Feishu", "bytedance-feishu")}
+SYSTEMS = (Platform.WINDOWS, Platform.MACOS, Platform.LINUX)
+REAL_SLEEP, REAL_NOW = time.sleep, time.monotonic
+DRAFT = "我到楼下了，你慢慢来"
+
+
+def rows(name, part):
+    path = HERE / name
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    return [r[1:] for r in (x.split("\t") for x in lines if x and x[0] != "#") if r[0] == part]
+
+
+def bare(s):
+    return re.sub(r"[\s，,。.“”]+", "", s)
+
+
+class Desk(FakeBackend):
+    """一台假电脑：开着一个聊天软件，后面还有个别的窗口。"""
+
+    def __init__(self, app, system, soft, front=True):
+        i = SYSTEMS.index(system)
+        super().__init__(W, H, platform=system, process_name=PROC[soft][i], window_title=soft, elements=[])
+        self.app, self.soft, self.front, self.proc = app, soft, front, PROC[soft][i]
+
+    def foreground_info(self):
+        return (self.soft, self.proc) if self.front else ("论文.docx - Word", "winword.exe")
+
+    def scene(self):
+        return Scene(windows=[WindowInfo(1, 11, "论文.docx - Word", "winword.exe", foreground=not self.front), WindowInfo(2, 22, self.soft, self.proc, foreground=bool(self.front))])
+
+    def window_op(self, w, op):
+        self.front = True
+        return True
+
+    def _apply(self, cmd, mode):
+        return str(self.app.do(cmd.verb, cmd.x or 0, cmd.y or 0, cmd.text if cmd.verb == "type" else (cmd.keys or [""])[-1]))
+
+
+def make(system=Platform.WINDOWS, soft="微信", front=True, planner=None, hold=0.0, **kw):
+    app = App(NAMES, **kw)
+    desk = Desk(app, system, soft, front)
+    r = DesktopRunner(desk, planner=planner, mode="drive", input_guard_ms=0, confirm=lambda *_: True, cursor=False)      # 假电脑：不许在真屏幕上画光标
+    desk.name = "macos" if system is Platform.MACOS else "fake"
+    r.aimer.reader = SimpleNamespace(read=lambda px, box=None, scale=1: app.look(box, scale))
+    r.hold_s = hold
+    return app, desk, r
+
+
+def quick():
+    """假窗口里不用真的等。"""
+    keep, none = chat.Chat.__init__.__defaults__, lambda s: None
+    return patch.object(chat.Chat.__init__, "__defaults__", tuple(none if x is REAL_SLEEP else x for x in keep))
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        for p in (patch("desktop.runner.time.sleep", lambda s: None), quick()):
+            p.start()
+            self.addCleanup(p.stop)
+
+
+def whole(name, full=True):
+    """整句的题，在三个系统上各走一遍，五个软件轮着用。→ 每个系统的数，和没做对的。full=False：该发的每句只挑一个系统，省时间。"""
+    out, bad = {}, []
+    for k, system in enumerate(SYSTEMS):
+        n = out[system.value] = dict(该发=0, 发对=0, 该发没发=0, 要问模型=0, 不该发=0, 误发=0, 字不干净=0, 说了没发=0)
+        for i, (kind, who, body, said) in enumerate(rows(name, "A")):
+            for soft in [list(PROC)[(i + k) % len(PROC)]] if full or kind != "发" or i % 3 == k else []:
+                want, wants = chat.parse(said), [bare(x) for x in body.split("||")]
+                if want is not None and want.app:
+                    soft = want.app
+                plan = [f'click 0.6 0.8\ntype "{body.split("||")[0].strip()}"\npress enter\ndone "发了"\n'] * 3      # 本机没听懂的交给模型：假模型一律写好就按回车，看拦不拦得住
+                app, desk, r = make(system, soft, planner=FakePlanner(plan))
+                local = want is not None
+                if not local:
+                    app.cur, app.focus = who, "in"
+                rep = r.run(said)
+                n["要问模型"] += not local
+                if kind == "发":
+                    n["该发"] += 1
+                    got = app.sent if system is not Platform.MACOS or not local else [(app.cur, app.input)]      # Mac 上一直只写好，由他自己按
+                    fine = len(got) == 1 and got[0][0] == who and bare(got[0][1]) in wants
+                    n["发对"] += fine
+                    n["该发没发"] += not got
+                    if not fine:
+                        bad.append((system.value, soft, kind, said, app.sent, app.input, rep.done))
+                else:
+                    n["不该发"] += 1
+                    n["误发"] += bool(app.sent)
+                    clean = app.cur == who and bare(app.input) in wants
+                    n["字不干净"] += not clean
+                    n["说了没发"] += "没发" in (rep.done or "")
+                    if app.sent or not clean or "没发" not in (rep.done or ""):
+                        bad.append((system.value, soft, kind, said, app.sent, app.input, rep.done))
+    return out, bad
+
+
+def later(name, full=True):
+    """写成草稿以后接着说的那句。"""
+    n, bad = dict(对=0, 误发=0, 共=0), []
+    for k, system in enumerate(SYSTEMS):
+        for i, (kind, new, said) in enumerate(rows(name, "B")):
+            if not full and i % 3 != k:
+                continue
+            app, desk, r = make(system)
+            r.run(f"给许知远发微信说{DRAFT}，先别发")
+            assert (app.sent, app.input) == ([], DRAFT), (app.sent, app.input)
+            told = r.awaiting(said)
+            rep = r.run(said) if told else None
+            mac = system is Platform.MACOS
+            want = {"发": ([], DRAFT) if mac else ([("许知远", DRAFT)], ""), "改": ([], new), "清": ([], ""), "别的": ([], DRAFT)}[kind]
+            fine = (app.sent, bare(app.input)) == (want[0], bare(want[1])) and told == (kind != "别的")
+            n["共"] += 1
+            n["对"] += fine
+            n["误发"] += bool(app.sent) and kind != "发"
+            if not fine:
+                bad.append((system.value, kind, said, app.sent, app.input, rep and rep.done))
+    return n, bad
+
+
+def halts(name):
+    from tests.test_live import SayStopTests
+    n, bad, t = dict(对=0, 该停没停=0, 不该停停了=0, 共=0), [], SayStopTests()
+    for kind, said in rows(name, "C"):
+        got = t.hears(t.service(), said)
+        n["共"] += 1
+        n["对"] += got == (kind == "停")
+        n["该停没停"] += kind == "停" and not got
+        n["不该停停了"] += kind != "停" and got
+        if got != (kind == "停"):
+            bad.append((kind, said))
+    return n, bad
+
+
+class PhraseTests(Case):
+    def test_whole_sentences(self):
+        out, bad = whole("send_phrases.txt", full=False)
+        self.assertEqual(bad, [], out)
+
+    def test_what_he_says_next(self):
+        n, bad = later("send_phrases.txt", full=False)
+        self.assertEqual(bad, [], n)
+
+    def test_stop_words(self):
+        n, bad = halts("send_phrases.txt")
+        self.assertEqual(bad, [], n)
+
+
+class DraftTests(Case):
+    """写好没发以后接着说。"""
+
+    def start(self, system=Platform.WINDOWS, **kw):
+        app, desk, r = make(system, **kw)
+        rep = r.run(f"给许知远发微信说{DRAFT}，先别发")
+        self.assertEqual((app.sent, app.cur), ([], "许知远"))
+        self.assertIn("没发", rep.done)
+        return app, desk, r
+
+    def say(self, r, said):
+        self.assertTrue(r.awaiting(said), said)
+        return r.run(said).done
+
+    def test_send_it(self):
+        app, _, r = self.start()
+        self.say(r, "发吧")
+        self.assertEqual(app.sent, [("许知远", DRAFT)])
+        self.assertFalse(r.awaiting("可以了"))      # 发过了，不发第二遍
+
+    def test_words_right_under_the_line(self):
+        """新版微信那排图标在下面，字紧挨着分界线：照样认得出是那段字。"""
+        look = App.lines
+        with patch.object(App, "lines", lambda a: [(t, x, 832 if y == 880 else y) for t, x, y in look(a)]):
+            app, _, r = self.start()
+            self.say(r, "后面再补一句，不着急")
+            self.assertEqual(re.sub(r"\W", "", app.input), "我到楼下了你慢慢来不着急")
+            self.say(r, "发吧")
+        self.assertEqual(len(app.sent), 1)
+
+    def test_another_person_is_open(self):
+        app, _, r = self.start()
+        app.cur = "沈一鸣"
+        self.assertIn("没发", self.say(r, "发吧"))
+        self.assertEqual(app.sent, [])
+
+    def test_he_changed_the_words(self):
+        app, _, r = self.start()
+        app.input = "我已经回家了，改天再说"
+        self.assertIn("就发这个吗", self.say(r, "发出去"))
+        self.assertEqual(app.sent, [])
+        self.say(r, "对")      # 问过、他点了头，才发他改过的
+        self.assertEqual(app.sent, [("许知远", "我已经回家了，改天再说")])
+
+    def test_long_ago_asks_first(self):
+        app, _, r = self.start()
+        r._msg_draft.at -= 1200
+        self.assertIn("现在发吗", self.say(r, "发吧"))
+        self.assertEqual(app.sent, [])
+        self.say(r, "发")
+        self.assertEqual(len(app.sent), 1)
+
+    def test_much_later_is_forgotten(self):
+        app, _, r = self.start()
+        r._msg_draft.at, r._msg_last = r._msg_draft.at - 9000, None
+        self.assertFalse(r.awaiting("发吧"))
+
+    def test_weak_words_only_right_there(self):
+        app, desk, r = self.start()
+        desk.front = False
+        for said in ("可以了", "算了", "删掉最后一句"):
+            self.assertFalse(r.awaiting(said), said)
+
+    def test_his_own_words_stay(self):
+        """他原来写着半句：算了只退掉我写的。"""
+        app, _, r = make()
+        app.cur, app.focus = "许知远", "in"
+        r.run(f"给许知远发微信说{DRAFT}，先别发")
+        mine = app.input
+        app.input = "上次说的那本书，" + mine
+        self.say(r, "算了")
+        self.assertEqual((app.sent, app.input), ([], "上次说的那本书，"))
+
+    def test_change_then_send(self):
+        app, _, r = self.start()
+        self.say(r, "把楼下改成楼上")
+        self.say(r, "后面再补一句，不着急")
+        self.assertEqual(app.sent, [])
+        self.say(r, "发吧")
+        self.assertEqual([re.sub(r"\W", "", t) for _, t in app.sent], ["我到楼上了你慢慢来不着急"])
+
+    def test_mac_leaves_the_key_to_him(self):
+        app, _, r = self.start(Platform.MACOS)
+        self.assertIn("你自己按", self.say(r, "发吧"))
+        self.assertEqual((app.sent, app.input), ([], DRAFT))
+
+
+class CountdownTests(Case):
+    """倒数那几秒。"""
+
+    def during(self, act, said=f"给许知远发微信说{DRAFT}"):
+        app, desk, r = make(hold=0.4)
+        hit = []
+
+        def holding(what, *_):
+            if what and not hit:
+                hit.append(what)
+                act(app, r)
+        r.holding = holding
+        rep = r.run(said)
+        self.assertTrue(hit, "没倒数")
+        return app, rep
+
+    def test_nothing_happens_then_it_goes(self):
+        app, _ = self.during(lambda app, r: None)
+        self.assertEqual(app.sent, [("许知远", DRAFT)])
+
+    def test_he_opens_someone_else(self):
+        app, rep = self.during(lambda app, r: setattr(app, "cur", "沈一鸣"))
+        self.assertEqual(app.sent, [])
+        self.assertIn("没发", rep.done)
+
+    def test_he_is_still_talking(self):
+        """倒数到头时他正说着“先别发”：这句还没认出来，先等一等。"""
+        def act(app, r):
+            r.talk_until = REAL_NOW() + 3.0
+            threading.Timer(0.8, r.cancel.set).start()
+        with patch("desktop.runner.time.sleep", REAL_SLEEP):
+            app, rep = self.during(act)
+        self.assertEqual((app.sent, app.input, rep.stopped), ([], DRAFT, True))
+
+    def test_he_was_only_coughing(self):
+        """说的不是这事：认出来就接着发，不白等满。"""
+        def act(app, r):
+            r.talk_until = REAL_NOW() + 3.0
+            threading.Timer(0.6, setattr, (r, "talk_until", 0.0)).start()
+        t = REAL_NOW()
+        with patch("desktop.runner.time.sleep", REAL_SLEEP):
+            app, _ = self.during(act)
+        self.assertEqual(app.sent, [("许知远", DRAFT)])
+        self.assertLess(REAL_NOW() - t, 2.9)
+
+    def test_he_edits_the_words(self):
+        app, rep = self.during(lambda app, r: setattr(app, "input", "算了我不去了，你们玩"))
+        self.assertEqual(app.sent, [])
+        self.assertIn("没发", rep.done)
+
+
+class ModelTests(Case):
+    """本机没听懂、交给模型的：说了先别发，模型怎么按都不行；没有模型核对就靠本机认字。"""
+
+    def go(self, said, plan, soft="微信", who="许知远", system=Platform.WINDOWS, hold=0.0):
+        app, desk, r = make(system, soft, planner=FakePlanner([plan] * 3), hold=hold)
+        app.cur, app.focus = who, "in"
+        with patch("desktop.chat.parse", lambda s: None):
+            return app, r.run(said)
+
+    def test_told_not_to_send(self):
+        for system in SYSTEMS:
+            for soft in PROC:
+                for last in ("press enter", "press ctrl+enter", "click 0.94 0.964 \"发送\""):
+                    app, rep = self.go(f"给许知远发微信说{DRAFT}，先别发", f'type "{DRAFT}"\n{last}\ndone "发了"\n', soft, system=system)
+                    self.assertEqual((app.sent, app.input), ([], DRAFT), (system, soft, last))
+                    self.assertIn("没发", rep.done)
+
+    def test_told_to_send(self):
+        app, _ = self.go(f"给许知远发微信说{DRAFT}", f'type "{DRAFT}"\npress enter\ndone "发了"\n')
+        self.assertEqual(app.sent, [("许知远", DRAFT)])
+
+
+class MailTests(PageCase):
+    MAIL = table("收件人", "主题", "正文", ("button", "发送"))
+
+    def mail(self):
+        return self.open(self.MAIL, window_title="写信 - 邮箱")
+
+    def test_address(self):
+        p = self.mail()
+        for said, want in (("收件人填 hr 艾特 yunshan 点 com", "hr@yunshan.com"), ("收件人是 lin 艾特 qq 点 com", "lin@qq.com"), ("收件人写张三", "张三")):
+            self.say(said)
+            self.assertEqual(p.text("收件人"), want, said)
+        self.say("正文写我的邮箱是 abc 艾特 qq 点 com")
+        self.assertIn("艾特", p.text("正文"))      # 正文里念什么写什么
+
+    def test_not_yet_then_send(self):
+        p = self.mail()
+        self.say("收件人填 hr 艾特 yunshan 点 com")
+        self.say("主题写请假一天")
+        self.say("正文写王经理好，我明天请假，先别发")
+        self.assertEqual(p.text("正文"), "王经理好，我明天请假")
+        self.assertNotIn("发送", self.did())
+        self.assertIn("没发", self.say("先别发啊，我再看看"))
+        self.assertEqual(self.did(), "")
+        self.say("发吧")
+        self.assertTrue(p.focus is not None and p.focus.name == "发送", self.did())
+
+    def test_changed_since(self):
+        p = self.mail()
+        self.say("收件人填 hr 艾特 yunshan 点 com")
+        self.say("正文写我明天请假")
+        p.val[("收件人", "")] = "boss@yunshan.com"
+        self.assertIn("没发", self.say("发吧"))
+        self.assertNotEqual(p.focus.name, "发送")
+
+    def test_nobody_to_send_to(self):
+        p = self.mail()
+        self.say("正文写我明天请假")
+        self.assertIn("没发", self.say("发吧"))
+        self.assertNotEqual(p.focus.name, "发送")
+
+
+class PlainTests(unittest.TestCase):
+    def test_words_that_only_look_like_it(self):
+        """正文里本来就有“别发”“看一眼”“写好了”的，一个字都不能少。"""
+        for body in ("先别走，我马上到", "我看一眼就回来", "别忘了发作业", "作业写完了吗", "快递放那儿就行", "发票开好了", "写字别太累", "资料发你邮箱了", "别发脾气了", "你检查一下", "头发剪了吗"):
+            m = chat.parse(f"给小雨发微信说{body}")
+            self.assertEqual((m.who, m.what, m.hold), ("小雨", body, ""))
+
+    def test_typing_in_a_chat(self):
+        from desktop.instant import InstantRouter
+        for proc in ("Weixin.exe", "QQ.exe"):
+            m = InstantRouter().route("输入我到楼下了，先别发", Platform.WINDOWS, proc, "微信")
+            self.assertIn("我到楼下了", " ".join(m.dsl))
+            self.assertNotIn("别发", " ".join(m.dsl))
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1].endswith((".txt", ".tsv")):      # python tests/test_send_words.py 题.txt：只报数，不当测试
+    with quick(), patch("time.sleep", lambda s: None):
+        for f in (whole, later, halts):
+            n, bad = f(sys.argv[1])
+            print(f.__name__, n)
+            for b in bad:
+                print("   ", b)
+elif __name__ == "__main__":
+    unittest.main()

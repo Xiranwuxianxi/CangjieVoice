@@ -1809,10 +1809,16 @@ class VoiceService:
 
     def stops_hold(self, text: str) -> bool:
         """倒数的时候喊停：不管是不是像回声、是不是在跟电脑说话，先停下来再说。"""
-        if time.monotonic() >= self.hold_until or len(re.sub(r"\W", "", text)) > 12 or not HOLD_STOP.match(text.strip()):
+        if time.monotonic() >= self.hold_until:
+            return False
+        from desktop import draft
+        if not draft.stops(text) and (len(re.sub(r"\W", "", text)) > 12 or not HOLD_STOP.match(text.strip())):
             return False
         self.hold_until = 0.0
         self.trigger_interrupt(text, grace=0.0)
+        if draft.more(text):      # 停下来，后半句照样当吩咐听
+            self.emit("halt")
+            return False
         self.emit("user", text=text, queued=False)
         self.emit("halt")
         self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (self.last_agent or "agent"))

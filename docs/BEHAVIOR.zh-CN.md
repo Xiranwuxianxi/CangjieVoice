@@ -43,7 +43,8 @@
 
 ### 9. 消息只发一次，只发给对的人
 收信人对不上就不打字；已经发出去的，不再发第二遍。
-测试：`test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
+没叫发就不发：他说了“先别发”“写好就行”“我看一眼再说”，三个系统都只写好放着，这几个字也不写进去；分不清是不是正文的，留着不发，说一声。写好以后，“发吧”先核对还是不是那个人、那段字；“算了”只清自己写的。倒数的时候说“别发”“等一下”“我再看看”马上停；倒数完再核对一遍，人和字变了就不按。
+测试：`test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice` `test_send_words.PhraseTests.test_whole_sentences` `test_send_words.PhraseTests.test_what_he_says_next` `test_send_words.PhraseTests.test_stop_words` `test_send_words.DraftTests.test_another_person_is_open` `test_send_words.CountdownTests.test_he_edits_the_words` `test_send_words.ModelTests.test_told_not_to_send` `test_send_words.MailTests.test_not_yet_then_send`
 
 ### 10. 不毁用户的东西
 不往他原有的文件里乱写，不全选覆盖，没让存就不存；没发出去的草稿不动。他没说要关、要删，点叉、按快捷键（⌘W、⌘Q、Alt+F4、删除键）都算，一样不许；这次自己打开的可以关。

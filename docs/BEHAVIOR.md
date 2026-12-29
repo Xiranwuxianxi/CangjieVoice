@@ -43,7 +43,8 @@ Tests: `test_finder.Honest.test_does_not_type_blind_after_opening` `test_desktop
 
 ### 9. Messages go once, to the right person
 If the recipient does not match, type nothing. What was sent is never sent again.
-Tests: `test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
+Not told to send means not sent. After “先别发” ("don't send yet"), “写好就行” ("just write it") or “我看一眼再说” ("let me look first"), all three systems only write the text and leave it there, without those words in it. If it is unclear whether they belong to the message, they stay, nothing is sent, and it says so. Later, “发吧” ("send it") first checks that it is still the same person and the same text; “算了” ("never mind") clears only what it wrote itself. During the countdown, “别发”, “等一下” or “我再看看” stops it at once. When the countdown ends it checks again, and does not press send if the person or the text has changed.
+Tests: `test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice` `test_send_words.PhraseTests.test_whole_sentences` `test_send_words.PhraseTests.test_what_he_says_next` `test_send_words.PhraseTests.test_stop_words` `test_send_words.DraftTests.test_another_person_is_open` `test_send_words.CountdownTests.test_he_edits_the_words` `test_send_words.ModelTests.test_told_not_to_send` `test_send_words.MailTests.test_not_yet_then_send`
 
 ### 10. Never damage the user's work
 Do not write into existing files, do not select all and overwrite, do not save unasked, leave unsent drafts alone. If the user did not ask to close or delete, a shortcut (Cmd+W, Cmd+Q, Alt+F4, the delete key) counts the same as clicking the cross: not allowed. What it opened itself for this task may be closed.

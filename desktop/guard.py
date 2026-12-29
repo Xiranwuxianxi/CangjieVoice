@@ -3,7 +3,8 @@
   第一层 sensitive()：本机规则，不到 1 毫秒，挑出“发出去、付钱、彻底删掉、跑危险命令”这几类；其余的照常做，不多花时间。
   第二层 Judge：把“用户说了什么、马上要做什么”发给模型，问该不该放行。和倒数同时进行，一般不多等。
 
-删东西、付钱、跑命令：第二层没答上来也不做（宁可问一句）；发消息、发布：没答上来就按倒数结束放行。"""
+删东西、付钱、跑命令：第二层没答上来也不做（宁可问一句）；发消息：没答上来，就靠本机认字核对收件人和要发的字，对不上就停下；发布：没答上来就按倒数结束放行。
+他说了“先别发”“写好就行”（见 draft.py），哪一层都不用问，一律不发。"""
 from __future__ import annotations
 
 import re
@@ -19,6 +20,7 @@ JUDGE_S = 5.0           # 第二层最多等多久
 
 _CHAT_APP = re.compile(r"weixin|wechat|微信|wxwork|^qq(?:\.exe)?$|企业微信|^tim\.|dingtalk|钉钉|feishu|飞书|lark|telegram|slack|messages|^信息$|discord|whatsapp", re.I)
 _MAIL_APP = re.compile(r"outlook|^mail$|^邮件$|foxmail|thunderbird", re.I)
+_WEB_CHAT = re.compile(r"whatsapp|telegram|messenger|discord|slack|gmail|outlook|微信|钉钉|飞书|邮箱|写邮件|写信|私信|聊天", re.I)
 _TERMINAL = re.compile(r"^(?:terminal|终端|iterm2?|cmd|powershell|pwsh|windowsterminal|wt|conhost|warp|ghostty|alacritty|kitty|konsole|xterm|gnome-terminal[\w-]*)(?:\.exe)?$", re.I)
 _FILES_APP = re.compile(r"^(?:finder|访达|explorer(?:\.exe)?|nautilus|dolphin|thunar|nemo)$", re.I)
 
@@ -85,6 +87,11 @@ def sensitive(cmd: ActionCommand, name: str, platform: Platform, process: str, t
         if _CHAT_APP.search(proc) and re.search(r"[\r\n]\s*$", cmd.text or ""):
             return Sensitive("send", f"发送「{_short(cmd.text, 12)}」", f"发出这段话：{_short(cmd.text, 300)}")
     return None
+
+
+def messaging(process: str, title: str = "") -> bool:
+    """眼前是不是聊天、写邮件的地方：网页版也算。"""
+    return _CHAT_APP.search(process or "") is not None or _MAIL_APP.search(process or "") is not None or _WEB_CHAT.search(title or "") is not None
 
 
 def _command(text: str) -> Optional[Sensitive]:

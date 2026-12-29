@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from . import draft
 from .forms import EDITABLE_ROLES, is_sensitive_field
 from .protocol import ElementTable, UIElement
 
@@ -491,6 +492,8 @@ def tidy(kind: str, raw: str, hint: str = "") -> Tuple[str, str]:
     s = str(raw or "").strip().strip(_QUOTES)
     if kind in _PROSE:
         return s.strip(" ，,"), ""
+    if kind == "to" and re.search(r"艾特|爱特|小老鼠|圈[aA]|[@＠]|\bat\b", s):      # 收件人念的是邮箱地址
+        kind = "email"
     s = _TAIL.sub("", s).strip().strip(_QUOTES).strip(" ，,：:")
     if not s:
         return "", ""
@@ -720,6 +723,7 @@ class Talk:
     choose: tuple = ()                # 分不清是哪一栏：（候选的几栏, 要写的）
     doubt: bool = False               # 光说了几个字，不太像这一栏的内容：先问清楚再写
     send: str = ""                    # 要按的按钮：“提交”“下一步”
+    held: bool = False                # 写着邮件，他说“先别发，我再看看”
 
 
 _MISHEARD = tuple((re.compile(a), b) for a, b in (
@@ -876,7 +880,7 @@ def _cut(s: str, boxes: Sequence[Box], strong: bool, points: bool = True) -> Tup
     for i, h in enumerate(hits):
         if keep and h.start < begin:
             continue
-        if keep and keep[-1].kind in ("email", "website") and h.kind in ("qq", "email", "website", "user") and not re.search(r"[，,。；;]\s*(?:%s)*$" % _FILLER, s[:h.start]):
+        if keep and (keep[-1].kind in ("email", "website") or keep[-1].kind == "to" and re.search(r"艾特|爱特|[@＠]", s[keep[-1].end:h.start])) and h.kind in ("qq", "email", "website", "user") and not re.search(r"[，,。；;]\s*(?:%s)*$" % _FILLER, s[:h.start]):
             continue      # “abc 艾特 qq 点 com”里的 qq
         link = _LINK.match(s, h.end)
         value_at, linked = link.end(), bool(link["v"] or link["at"] or link["wrong"]) or h.linked
@@ -1277,6 +1281,11 @@ def _split_name(value: str, boxes: Sequence[Box], word: str) -> List[Step]:
     return [Step(b, "write", v, b.say) for b, v in ((one, last), (two, first))]
 
 
+def mail(boxes: Sequence[Box]) -> bool:
+    """眼前是在写邮件：收件人和主题都有。"""
+    return any("to" in b.kinds for b in boxes) and any("title" in b.kinds for b in boxes)
+
+
 def elsewhere(s: str, known: Optional[Callable[[str], bool]] = None) -> bool:
     """这句是在说别的事：开软件、提问、闲聊。"""
     s = s.strip(" 。.!！")
@@ -1290,6 +1299,13 @@ def understand(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now
     s = _fold(text).strip(" ，,。.!！~～")
     if not s or not boxes or len(s) > MAX_SAID or _OTHER_PLACE.search(s) or not any(b.type != "check" or b.name for b in boxes):
         return None
+    if mail(boxes):      # 写邮件：“先别发”是在交代我，不写进正文；“发吧”就是按发送
+        if memo is not None and (go := draft.follow(s, "")) is not None and go.do == "go" and not go.weak:
+            return Talk(send="发送", sure=True)
+        body, hold, kept = draft.split(s)
+        if hold and (kept == s or not body.strip()):
+            return Talk(held=True, sure=True) if memo is not None else None
+        s = body.strip(" ，,。.!！~～") if hold else s
     if word := send_word(s):      # “提交”“下一步”：有没有那个按钮，动手的那边再看
         return Talk(send=word, sure=True) if (memo is not None or word in COLD_SEND) and any(b.type in ("text", "secret", "pick", "radio") for b in boxes) else None
     s = _true_labels(s, boxes)

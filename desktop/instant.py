@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
-from . import apps, editing, everyday, explorer, sites
+from . import apps, draft, editing, everyday, explorer, sites
 from .roll import HERE, PAGE, roll
 from .protocol import Platform
 
@@ -163,6 +163,9 @@ class InstantRouter:
             val = tm.group(1).strip().strip("“”\"'「」")
             if re.fullmatch(r"我的?(?:邮箱|邮箱地址|手机号?|手机号码|电话|电话号码|地址|名字|姓名|学校|公司)[。.]?", val):
                 return None      # 要的是记着的那个，不是这几个字
+            if val and (_CHAT.search(proc or "") or re.search(r"邮箱|邮件|mail|outlook", f"{proc} {title}", re.I)):      # “输入我到楼下了，先别发”：后半句是交代，不是要打的字
+                body, hold, _ = draft.split(val)
+                val = body.strip() if hold and body.strip() else val
             if val:
                 self.state.last_type_at = self.clock()
                 return InstantMatch("type-text", [f"type {_q(val)}"])

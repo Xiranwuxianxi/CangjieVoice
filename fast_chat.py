@@ -61,7 +61,7 @@ import reword  # noqa: E402
 import steward  # noqa: E402
 import usage  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
-from desktop import everyday, guard, longjob  # noqa: E402
+from desktop import draft, everyday, guard, longjob  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
@@ -1240,7 +1240,7 @@ class FastVoiceBrain:
             if not text or not self._acting:
                 return
             lasting = getattr(self._desktop_runner, "lasting", False) is True
-            halt = bool(_HALT.fullmatch(text.strip()) or not lasting and _CHANGE.search(text))
+            halt = bool(_HALT.fullmatch(text.strip()) or not lasting and (_CHANGE.search(text) or chatting.parse(self._hearing or "") is not None and draft.stops(text)))      # 正替他发消息：“我再看看”也是叫停
             # 上一句卡在网络上等回应，他又说了件明确的事：别让新的这句排队干等，马上换它
             stuck = not halt and not lasting and self.transport.waiting_s() >= STUCK_S and converse.route(text) == "act"
             cancel = getattr(self._desktop_runner, "cancel", None)
@@ -2164,6 +2164,11 @@ class FastVoiceBrain:
                     "页面": f"页面{'放大' if up else '缩小'}一点"}[what]
         return f"{'电脑音量' if what == '音量' else '屏幕亮度'}调到{n[1]}" if n and what in ("音量", "亮度") else text
 
+    def _drafting(self, text: str) -> bool:
+        """有一条写好没发的，这句说的就是它。"""
+        r = getattr(self, "_desktop_runner", None) or getattr(self, "_runner", None)
+        return getattr(r, "_msg_draft", None) is not None and self._ask is None and self._sure is None and self._sure_pc is None and r.awaiting(text) is True
+
     def _messaging(self, text: str) -> bool:
         """这句是要发消息，或者在补全 / 追问刚才那条消息：直接去办，不聊、不猜。"""
         if not self.config.desktop_enabled:
@@ -2638,6 +2643,8 @@ class FastVoiceBrain:
         s, now = text.strip(), t0
         say = lambda line: self._answered(text, line, say_fn, record_fn, t0)
         live = lambda x, ttl=60.0: x is not None and now - x[0] <= ttl
+        if self._drafting(text):
+            return text      # “把楼下改成楼上”“算了”说的是框里还没发的那条，不是把整句要求换个词重做
         if quota.AGAIN.fullmatch(s) and (quota.now_out() is not None or live(self._starved, STARVED_S)):
             return self._try_again(say, _speaks_english(s))
         pick, self._pick, self._certain = self._pick, None, ""
@@ -2825,7 +2832,7 @@ class FastVoiceBrain:
             return None      # 有别的话等着他答
         try:
             runner = self._get_desktop_runner()
-            if getattr(type(runner), "form_talk", None) is None or getattr(runner, "_msg_ask", None) is not None and runner.awaiting(text) or not runner.form_wants(text, self._an_order):
+            if getattr(type(runner), "form_talk", None) is None or (getattr(runner, "_msg_ask", None) is not None or getattr(runner, "_msg_draft", None) is not None) and runner.awaiting(text) or not runner.form_wants(text, self._an_order):
                 return None
         except Exception as e:  # noqa: BLE001 —— 看不出来就照平常办
             print(f"没看出是不是填表：{type(e).__name__}", flush=True)
@@ -3346,6 +3353,8 @@ class HeadStart:
                         if line.startswith(b'data: {"type": "hear"'):
                             ev = json.loads(line[6:])
                             self.on(ev.get("stage", ""), str(ev.get("text") or ""))
+                        elif line.startswith((b'data: {"type": "ignored"', b'data: {"type": "echo"')):
+                            self.talking(0.0)
                         elif line.startswith(b'data: {"type": "halt"'):
                             self.brain.halt()
                         elif line.startswith(b'data: {"type": "cloud_ok"'):      # 设置页上测通了：不用等到下回放行
@@ -3356,6 +3365,7 @@ class HeadStart:
                             self.brain.interrupted()
                         elif line.startswith(b'data: {"type": "user"'):
                             ev = json.loads(line[6:])
+                            self.talking(0.3)      # 叫停的话，halt 紧跟着就到
                             if ev.get("queued"):
                                 self.brain.interrupted(str(ev.get("text") or ""), bool(ev.get("courtesy")))
                 finally:
@@ -3373,7 +3383,15 @@ class HeadStart:
             apps.default_index().warm()      # 先把装了哪些软件认一遍，第一次说“打开……”就不用等；商店应用那份慢，它自己在后台读
         self.brain.warm()
 
+    def talking(self, until: float) -> None:
+        """他开口了 / 这句认出来了：正倒数着的，先等他说完再决定发不发。"""
+        r = getattr(self.brain, "_desktop_runner", None)
+        if r is not None:
+            r.talk_until = time.monotonic() + until
+
     def on(self, stage: str, text: str = "") -> None:
+        if stage == "speech":
+            self.talking(6.0)
         if self.brain.busy:
             return
         if stage == "guess" and text:

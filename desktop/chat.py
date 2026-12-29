@@ -17,11 +17,11 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from . import ocr, phonetic, spoken
+from . import draft, ocr, phonetic, spoken
 from .page import Seg, split
 
 Box = Tuple[int, int, int, int]
-APPS = {"qq": ("qq",), "微信": ("weixin", "wechat")}
+APPS = {"qq": ("qq",), "微信": ("weixin", "wechat"), "企业微信": ("wxwork", "wecom", "企业微信"), "钉钉": ("dingtalk", "钉钉", "com.alibabainc.dingtalk"), "飞书": ("feishu", "lark", "飞书", "bytedance-feishu")}
 SURE, MAYBE = 0.86, 0.5      # 名字读音对得上多少算就是他 / 可能是他
 
 
@@ -33,6 +33,8 @@ class Msg:
     nth: int = 0             # 列表里的第几个
     exact: bool = False      # 名字是从屏幕上挑出来的（不是听来的），一字不差才算
     only: bool = False       # 只是要打开聊天，没说要发
+    hold: str = ""           # 只写不发：draft 他说了先别发；unsure 分不清那几个字是正文还是交代
+    kept: str = ""           # 分不清、留在正文里的那几个字
 
 
 @dataclass
@@ -48,21 +50,34 @@ class Sent:
     name: str = ""
     want: Optional[Msg] = None               # 还差什么：等用户补一句
     options: Sequence[str] = ()              # 问他是哪一个时的候选
+    draft: bool = False                      # 字写进输入框了，没发
+
+
+@dataclass
+class Drafted:
+    """写在输入框里、还没发出去的那条：接着说“发吧”“把……改成……”时，先核对还是不是这个人、这段字。"""
+    at: float
+    app: str
+    who: str
+    text: str
+    asked: float = 0.0       # 问过“就发这个吗”的时刻
 
 
 # ---------------------------------------------------------------- 听懂
 
 _LEAD = re.compile(r"^(?:你|把|请|麻烦|帮我|替我|给我(?=给|跟|发)|我(?:想|要)(?=给|跟|向|对|和|发|回)|直接|现在|然后|接着|那|就|再(?!见)|嗯+|呃+|啊|好的?(?=[，,\s])|[，,。\s])+")
-_APP = r"(?:(?:打开|在|用|去|到)?(?P<app>qq|微信)(?:里面?|上|中)?(?:的)?[，,\s]*)?"
+_APP = r"(?:(?:打开|在|用|去|到)?(?P<app>企业微信|微信|qq|钉钉|飞书)(?:里面?|上|中)?(?:的)?[，,\s]*)?"
 _WHO = r"(?P<who>[^，,。！？!?：:“”\"]{1,18}?)"
-_SAY = r"(?:发(?:送)?(?:一?[条个句])?(?:消息|信息|微信|qq|短信)(?:过去)?|(?:说话|说一?[声句下]|聊天|打个?招呼|留个?言|回个?话|回复|说|讲|发(?=[，,：:\s“\"])))"
-_BODY = r"[，,：:\s]*(?:(?:就|内容是?|内容为|告诉[他她]|跟[他她])*(?:说|写|发|讲)?(?:一?[声句](?!话))?)[，,：:\s“\"]*(?P<what>.*?)[”\"]?"
+_SAY = r"(?:发(?:送)?(?:一?[条个句])?(?:消息|信息|企业微信|微信|qq|短信|钉钉|飞书)(?:过去)?|(?:说话|说一?[声句下]|聊天|打个?招呼|留个?言|回个?话|回复|说|讲|发(?=[，,：:\s“\"])))"
+_BODY = r"[，,：:\s]*(?:(?:就|内容是?|内容为|(?<!说)(?:告诉|跟)[他她])*(?:说|写(?!字|好|完|作|的|得|了|不|在|到)|发(?=[，,：:\s“\"])|讲(?!得|的|了|完|好|课|话|不|义))?(?:一?[声句](?!话))?)[，,：:\s“\"]*(?P<what>.*?)[”\"]?"
 _FORMS = [re.compile(p, re.I | re.S) for p in (
     rf"{_APP}(?:给|跟|和|向|对){_WHO}{_SAY}{_BODY}",
     rf"{_APP}发(?:送)?(?:一?[条个句])?(?:消息|信息|微信|qq)?给{_WHO}(?:[，,：:\s]+(?:就|内容是?)?(?:说|写)?|说)[，,：:\s“\"]*(?P<what>.+?)[”\"]?",
     rf"{_APP}(?:给|跟|向|对)(?P<who>[^，,。]{{0,10}}(?:第[一二两三四五\d][个位]|最上面|最前面|置顶)[^，,。发]{{0,4}}|他们?|她们?|对方)发(?:一?[条句])?(?P<what>.+?)",
     rf"{_APP}(?:打开|点开|进入?|找到?|切到)?(?:跟|和|与)?(?P<who>(?:对话|会话|好友|消息|聊天)列表(?:里面?|中|上)?(?:的)?第[一二两三四五六七八九\d][个位]|第[一二两三四五六七八九\d][个位](?:好友|联系人|会话|对话|聊天)|(?<=[跟和与])[^，,。]{{1,12}}?)(?:的)?(?:聊天|对话|会话|对话框|聊天框|聊天窗口|(?<=[个位])|(?<=[友人话天]))(?P<what>)",
     rf"{_APP}(?:回复|回)(?:一下)?(?P<who>他们?|她们?|对方){_BODY}",
+    rf"{_APP}(?:告诉|转告|通知|回复)(?:一下|一声)?{_WHO}(?:一?[声下])?(?:[，,：:]+\s*(?:就?说)?|就?说(?!的|过|了|明))[，,：:\s“\"]*(?P<what>.+?)[”\"]?",
+    rf"{_APP}(?:告诉|转告|通知)(?:一下|一声)?(?P<who>他们?|她们?|对方)(?:一?[声下])?(?P<what>.+?)[”\"]?",
 )]
 _OPEN = _FORMS[3]
 _NTH = re.compile(r"(?:(?:qq|微信)(?:的)?)?(?:对话|会话|消息|聊天|好友|联系人)*(?:列表)?(?:里面?|中|上)?(?:的)?(?:第(?P<n>[一二两三四五六七八九十\d]{1,2})[个位]|(?P<top>最上面|最前面|置顶)(?:的)?(?:那?一?[个位])?)"
@@ -70,6 +85,7 @@ _NTH = re.compile(r"(?:(?:qq|微信)(?:的)?)?(?:对话|会话|消息|聊天|好
 _HERE = re.compile(r"他们?|她们?|它|对方|这个人|这个群|这里|当前(?:聊天|对话)?|[他她]那边")
 _NOT_WHO = re.compile(r"我|自己|你|你自己|大家|别人|谁|什么人|哪个.*|.*(?:文件|视频|网页|怎么|为什么).*")
 _NOT_TEXT = re.compile(r"^(?:了|过|的|完|什么|啥|吧|话|得|到|出去|没有?|吗|不)|^(?:一?[张个份段些])?(?:文件|图片|照片|红包|语音|表情包?|截图|位置|链接|视频|定位|名片)(?!(?:我|都|也|已经)?(?:收到|看[过完了]|改[好完了]|做[好完]|弄好|没问题|有问题))")
+_SAID_TEXT = r"到了(?![这那])|不(?:发|用|去|行|好意思|是|要|想|着急|急|客气)|(?:文件|图片|照片|红包|视频|截图|链接|语音|位置)(?!$|[，,。])"      # “说到了”“说不用”“说照片存好了”：话已经开头了
 _HOW = re.compile(r"^(?:这件事|这个|请假|.{0,8})(?:该|应该|要)?(?:怎么|咋|如何)(?:说|写|讲|开口|回|发)|合适[吗么不]|妥不妥|(?:但是?|可是?|又|就是)我?(?:不敢|没敢|怕|不好意思|说不出口)")      # “跟老师说请假怎么说”：在请教，不是要发
 _ORDER = re.compile(r"^(?:帮我|你?(?:去|先|再)|把|打开|关[掉闭了]|搜索?|播放|暂停|切换?到|点击?|最[小大]化|往[上下]|返回|停|截图|音量|声音)")     # 问他要说什么，他却另外吩咐了一件事
 _YES = re.compile(r"(?:对|是|嗯+|好|行|可以|没错|就是|就(?:他|她|这个|是他|是她)|发(?:吧|呀|啊)?|确认|确定)[的啊呀吧了，,。!！\s他她]*(?:发(?:吧|呀|啊)?)?")
@@ -81,26 +97,33 @@ _GO_ON = re.compile(r"(?:那|就|你|快|赶紧|倒是|再|[，,\s])*(?:发(?:�
 def parse(text: str) -> Optional[Msg]:
     """“给小雨发消息，你好呀”→ 发给谁、发什么。说的不是发文字消息就返回 None。"""
     s = _LEAD.sub("", str(text or "").rsplit("当前用户要求：", 1)[-1].strip())
-    s = re.sub(r"\s*[。.]\s*$", "", s)
+    s, hold = draft.before(re.sub(r"\s*[。.]\s*$", "", s))
+    s = _LEAD.sub("", s)
     if len(s) > 400 or re.search(r"[?？]$", s) and re.search(r"了什么|说什么|发没发|没有", s):
         return None
     for pat in _FORMS:
         m = pat.fullmatch(s)
         if m is None:
             continue
-        who, what = re.sub(r"^那个(?=.{2})", "", m["who"].strip()), tidy(m["what"] or "")
+        what, told = m["what"] or "", re.search(r"(?:说|写|讲|声|句|内容[是为]?|告诉.{1,18}|通知.{1,18}|回复.{1,18})[，,：:\s“\"]*$", s[:m.start("what")]) is not None
+        written = re.search(r"(?:消息|信息|微信|qq|短信|钉钉|飞书)[，,：:\s]*(?:就)?说[，,：:\s“\"]*$", s[:m.start("what")], re.I) is not None or told and re.match(_SAID_TEXT, what) is not None
+        what, held, kept = draft.split(what, told)
+        hold = hold or held
+        who, what = re.sub(r"^那个(?=.{2})|(?<=.{2})那个$", "", m["who"].strip()), tidy(what)
         if not what and "招呼" in s:
             what = "你好呀"
         app = (m["app"] or "").lower()
-        k = re.match(r"(qq|微信)(?:里面?|上|中)?(?:的)?(.+)", who, re.I)
+        k = re.match(r"(企业微信|微信|qq|钉钉|飞书)(?:里面?|上|中)?(?:的)?(.+)", who, re.I)
         if k and not app:
             app, who = k[1].lower(), k[2]
-        if _NOT_WHO.fullmatch(who) or _NOT_TEXT.match(what) or re.search(r"[的了过]$", who) or _HOW.search(what):
+        if not app and (k := re.search(r"发(?:送)?(?:一?[条个句段])?(企业微信|微信|qq|钉钉|飞书)(?:过去)?[，,：:\s“\"]*(?:就?说|内容[是为]?)?[，,：:\s“\"]*$", s[:m.start("what")], re.I)):
+            app = k[1].lower()      # “发个钉钉”：说的就是用哪个
+        if re.search(r"邮件|邮箱|email", who, re.I) or _NOT_WHO.fullmatch(who) or not written and _NOT_TEXT.match(what) or re.search(r"[的了过]$", who) or _HOW.search(what):
             return None
         n = _NTH.fullmatch(who)
         if n:
-            return Msg("", what, app, int(spoken.number(n["n"]) or 1) if n["n"] else 1, only=pat is _OPEN)
-        return Msg("" if _HERE.fullmatch(who) else who, what, app, only=pat is _OPEN)
+            return Msg("", what, app, int(spoken.number(n["n"]) or 1) if n["n"] else 1, only=pat is _OPEN, hold=hold, kept=kept)
+        return Msg("" if _HERE.fullmatch(who) else who, what, app, only=pat is _OPEN, hold=hold, kept=kept)
     return None
 
 
@@ -108,6 +131,16 @@ def tidy(what: str) -> str:
     """听写在汉字之间留下的空格去掉，句末的句号也不要（人发消息不打）。"""
     s = re.sub(r"(?<=[\u4e00-\u9fff，。！？、：；])\s+|\s+(?=[\u4e00-\u9fff，。！？、：；])", "", str(what or "").strip())
     return re.sub(r"[。.\s]+$", "", s)
+
+
+def same(shown: str, text: str, need: float = 0.75) -> bool:
+    """输入框里认出来的字是不是就是要发的这段：缺了、多了都不算（认字会错一两个）。太长的框里只露着后面几行，露着的都对得上就算。"""
+    a, b = _bare(text), _bare(shown)
+    if not a:
+        return text.strip() in shown
+    if len(a) > 40 and 20 <= len(b) < len(a):
+        return seen(text, shown) >= need and seen(shown[-60:], text[-15:]) >= need
+    return seen(shown, text) >= need and len(b) - len(a) <= max(1, len(a) // 6) and (len(a) <= 40 or seen(shown[-60:], text[-15:]) >= need)
 
 
 def complains(text: str) -> bool:
@@ -122,9 +155,12 @@ def answer(want: Msg, options: Sequence[str], text: str) -> Optional[Msg]:
     s = re.sub(r"[。.\s]+$", "", s)
     fresh = parse(text)
     if fresh is not None:
-        return replace(fresh, what=fresh.what or want.what, app=fresh.app or want.app)
+        return replace(fresh, what=fresh.what or want.what, app=fresh.app or want.app, hold=fresh.hold or want.hold, kept=fresh.kept or want.kept)
     if _NO.fullmatch(s):
         return replace(want, who="-")
+    said, hold, kept = draft.split(s)
+    if hold and said.strip():         # “第二个，先别发”“说我晚点到，写好放着”
+        s, want = said.strip(), replace(want, hold=want.hold or hold, kept=want.kept or kept)
     opts = [o for o in options if o]
     if not options:                   # 问的是“要说什么”
         if _ORDER.search(s) or not re.search(r"[\u4e00-\u9fff\d]", s) and len(s.split()) < 5:      # 旁边冒出来的英文也别替他发出去
@@ -191,6 +227,7 @@ def seen(shown: str, text: str) -> float:
 
 _TIME = re.compile(r"(?:(?:昨天|前天|今天|上午|下午|凌晨|晚上|中午)?\d{1,2}[:：]\d{2}|昨天|前天|刚刚|(?:星期|周)[一二三四五六日天]|\d{1,2}[/-]\d{1,2}|\d{2,4}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}月\d{1,2}日|\d+分钟前|\d+小时前)")
 _ENDS = re.compile(r"聊天记录|搜索网络|网络查找|综合搜索|搜一搜|查找(?:QQ|微信)|相关聊天|更多|功能|小程序|公众号|频道")
+_HINT = re.compile(r"\W*(?:按?\W*(?:ctrl|shift|⌘|⌃)?\W*(?:enter|回车键?)\W*(?:键)?(?:发送|换行).*|说点什么.*|按住.{0,8}说话.*|发送给.{0,24}|(?:请)?(?:在此)?输入(?:消息|内容|文字)?\W*)", re.I)      # 输入框里灰色的提示
 _SEND = re.compile(r"发送\s*(?:[(（]?\s*S\s*[)）]?)?", re.I)
 
 
@@ -263,6 +300,11 @@ class Chat:
         self.edge = 0
         self.draft_only = False              # 只把字写进输入框，发送由用户自己按（macOS 版这样做）
         self.others: List[str] = []          # 列表里其他人的名字
+        self.guarded = False                 # 按发送之前有倒数：倒数完由那边来叫 check，这边不用先看
+        self.check: Callable[[], str] = lambda: ""      # 临按发送再核对一遍：对得上回空串，对不上回要说的话
+        self.why = ""                        # check 上一回说了什么
+        self.wrote: Optional[Tuple[str, str]] = None    # 写进输入框、还没发出去的：(给谁, 什么字)
+        self.end_key = "ctrl+end"            # 光标到最后
 
     def see(self, box: Optional[Box] = None, scale: int = 2) -> List[Seg]:
         return split(self._look(box or self.box, scale) or [])
@@ -321,24 +363,28 @@ class Chat:
             return Sent(False, f"{'跟' + short(name) + '的聊天打开了，' if name else ''}要说什么？", name, want=replace(msg, who="", nth=0) if name else msg)
         if again and self.already(msg.what):
             return Sent(True, f"聊天记录里已经有这句了，{'给' + short(name) if name else ''}发出去了，没再发第二遍。", name)
-        return self.write(msg.what, name)
+        return self.write(msg.what, name, msg.hold, msg.kept)
 
-    def title(self) -> str:
+    def heading(self) -> str:
+        """没说给谁、就在眼前这个聊天里写：记下顶上写的是谁，按发送前再对一遍。"""
+        return self.title(0.0)
+
+    def title(self, wait: float = 0.4) -> str:
         l, t, r, b = self.box
-        self.sleep(0.4)
+        self.sleep(wait)
         for deep in (0.32, 0.13, 0.55):
             top = [s for s in self.see((self.left, t, r, t + int(deep * (b - t)))) if s.center[1] < t + 0.09 * (b - t) and s.box[0] < self.left + 0.4 * (r - self.left) and len(_bare(s.text)) >= 2]
             if top:
                 return min(top, key=lambda s: s.box[0]).text.strip()
         return ""
 
-    def is_open(self, name: str) -> bool:
+    def is_open(self, name: str, wait: float = 0.15) -> bool:
         """右边聊天区顶上写的是不是他。"""
         l, t, r, b = self.box
         want = short(name)
         others = [n for n in self.others if _bare(n) != _bare(want)]
         for deep in (0.13, 0.32, 0.1, 0.55, 0.2):        # 顶上孤零零一个名字有时认不出来，换个大小再看
-            self.sleep(0.15)
+            self.sleep(wait)
             for s in self.see((self.left, t, r, t + int(max(100, deep * (b - t))))):
                 if s.center[1] > t + max(110, 0.13 * (b - t)):
                     continue
@@ -412,7 +458,70 @@ class Chat:
         self.do("press", 0, 0, "esc")        # 把搜索收起来，别晾在那儿
         return None, near
 
-    def write(self, what: str, name: str) -> Sent:
+    def in_box(self, scale: int = 2) -> str:
+        """输入框里现在写着什么。上面那排小图标、灰色的提示不算。"""
+        l, t, r, b = self.box
+        line, h = self.floor(), max(18, (b - t) // 45)
+        segs = [s for s in self.see((self.left, line, r, b), scale) if (s.center[1] > line + 2.2 * h or len(_bare(s.text)) > 1) and not _SEND.fullmatch(s.text.strip())]      # 图标认出来是一两个怪符号；有的软件没那排图标，字就在最上头
+        return "".join(s.text for s in sorted(segs, key=lambda s: (round(s.center[1] / h), s.box[0])) if not _HINT.fullmatch(s.text.strip()))
+
+    def unlike(self, what: str, name: str, spot: Optional[Seg] = None) -> str:
+        """按发送之前再看一眼：顶上还是不是他，框里还是不是这几个字。对得上回空串。"""
+        self.why = ""
+        if name and not self.is_open(name, 0.0):
+            self.why = f"现在开着的好像不是{short(name)}，没发。"
+        elif spot is not None and not spot.text:      # 一两个字，认不出来，靠画面认的：看它还在不在
+            self.why = "框里的字没看清，没发。你看一眼，对的话按一下发送。" if self.gone(what, (), spot) else ""
+        elif not any(same(self.in_box(k), what) for k in (2, 3, 1)):
+            self.why = "框里的字跟要发的对不上，没发。你看一眼。"
+        return self.why
+
+    def finish(self, what: str, name: str) -> Sent:
+        """他说“发吧”：核对还是那个人、那段字，才发。"""
+        self.scan()
+        if name and not self.is_open(name):
+            return Sent(False, f"现在开着的不是{short(name)}，那段没发。点回{short(name)}，再说“发吧”。", name, draft=True)
+        shown = self.in_box()
+        if not any(same(x, what) for x in (shown, self.in_box(3))):
+            if len(_bare(shown)) < 2 and len(_bare(what)) > 2:
+                return Sent(False, "框里没有那段字了，没发。", name)
+            return Sent(False, f"框里现在是“{shown[:30]}”，跟我写的不一样。就发这个吗？", name, options=(shown,), draft=True)
+        if self.draft_only:
+            return Sent(True, f"核对过了，是{'给' + short(name) + '的' if name else '这段'}。这台电脑上发送由你自己按，按一下回车就行。", name, draft=True)
+        return self.write(what, name)
+
+    def rewrite(self, old: str, new: str, name: str) -> Sent:
+        """改自己写的那段草稿：只退掉要改的那几个字，他原来写的不碰。new 是空串就是清掉。"""
+        self.scan()
+        if name and not self.is_open(name):
+            return Sent(False, f"现在开着的不是{short(name)}，我没动。", name, draft=True)
+        l, t, r, b = self.box
+        shown, line = self.in_box(), self.floor()
+        if not same(shown, old):
+            before = _bare(shown)[:-len(_bare(old))] if len(_bare(shown)) > len(_bare(old)) else ""
+            if new.startswith(old) and _bare(shown):
+                new, old = shown + new[len(old):], shown      # 他自己改过几个字，再补一句：接在后面就行
+            elif not before or not same(_bare(shown)[len(before):], old):
+                return Sent(False, "框里的字你动过了，我怕改错，没动。", name, draft=True)
+        keep = next((i for i, (x, y) in enumerate(zip(old, new)) if x != y), min(len(old), len(new)))
+        if self.stop() or not self.do("click", self.left + int(0.3 * (r - self.left)), line + int(0.55 * (b - line))) or not self.do("press", 0, 0, self.end_key):
+            return Sent(False, "没点进输入框，没改成。", name, draft=True)
+        for _ in range(len(old) - keep):
+            if self.stop() or not self.do("press", 0, 0, "backspace"):
+                return Sent(False, "改到一半停了，没发，你看一眼框里。", name, draft=True)
+        if new[keep:] and not self.do("type", 0, 0, new[keep:]):
+            return Sent(False, "改到一半没打上字，没发，你看一眼框里。", name, draft=True)
+        self.wrote = (name, new) if new else None
+        for k in (2, 3, 2):
+            self.sleep(0.15)
+            left = self.in_box(k)
+            if new and (same(left, new) or same(left[-len(new) - 2:], new)):
+                return Sent(True, f"改好了，没发。现在是“{new if len(new) <= 40 else new[:40] + '……'}”。", name, draft=True, options=(new,))
+            if not new and seen(left, old) < 0.5:
+                return Sent(True, "我写的清掉了，你原来的字没动。" if len(_bare(left)) > 1 else "清掉了，没发。", name)
+        return Sent(False, "改了，但没看清改成什么样，没发，你看一眼。" if new else "没清干净，你看一眼框里。", name, draft=True, options=(new,) if new else ())
+
+    def write(self, what: str, name: str, hold: str = "", kept: str = "") -> Sent:
         l, t, r, b = self.box
         left, line = self.left, self.floor()
         low = (left, line, r, b)
@@ -421,11 +530,12 @@ class Chat:
         button = next((s for s in segs if _SEND.fullmatch(s.text.strip()) and s.center[0] > left + 0.5 * (r - left)), None)
         h = max(18, (b - t) // 45)
         rest = [s for s in segs if not _SEND.fullmatch(s.text.strip())]
-        draft = "".join(s.text for s in rest if s.center[1] > line + 2.2 * h)
+        typed = [s for s in rest if (s.center[1] > line + 2.2 * h or len(_bare(s.text)) > 1) and not _HINT.fullmatch(s.text.strip())]
+        draft = "".join(s.text for s in typed)
         if len(_bare(draft)) >= 2 and not re.search(r"输入|Enter|换行|说点什么|按住", draft, re.I):
-            if seen(draft, what) < 0.7:
+            if seen(draft, what) < 0.7 or not same(self.in_box(), what):      # 比要发的多几个字也不行：那是他自己写的
                 return Sent(False, f"输入框里还有没发的字：“{draft[:16]}”。你先处理一下，我怕把它弄没了。", name)
-            spot = next((s for s in rest if s.center[1] > line + 2.2 * h), rest[-1])          # 上回打好了没发出去
+            spot = typed[0]          # 上回打好了没发出去
         else:
             spot = None
             for y in (line + int(0.55 * (b - line)), line + int(0.4 * (b - line))):
@@ -445,22 +555,28 @@ class Chat:
                     self.do("press", 0, 0, "backspace")
                 return Sent(False, f"输入框里还有没发的字：“{spot.text[:max(4, extra)]}”。你先处理一下，我怕把它弄没了。", name)
         self.note("打字")
-        if self.draft_only:
-            return Sent(True, f"写好了，{'在' + short(name) + '的' if name else '在'}输入框里，你看一眼再发。", name)
+        self.wrote = (name or self.heading(), what)
+        if self.draft_only or hold:
+            tail = "，你看一眼再发。" if self.draft_only else f"。“{kept[:16]}”我当成正文留着了，不要就说“删掉最后一句”。" if kept else "，说“发吧”我就发。"
+            return Sent(True, f"写好了{'，没发' if hold else ''}，在{short(name) + '的' if name else ''}输入框里{tail}", name, draft=True)
+        self.check = lambda: self.unlike(what, self.wrote[0] if self.wrote else name, spot)
         for how in ("enter", "button"):
+            if (how == "button" or not self.guarded) and self.check():
+                return Sent(False, self.why, name, draft=True)
             if how == "button":
                 at = button.center if button is not None else self.send_button(low)
                 if at is None or not self.do("click", *at):
                     break
             elif not self.do("press", 0, 0, "enter"):
-                return Sent(False, "字打好了，没按上发送。", name)
+                return Sent(False, self.why or "字打好了，没按上发送。", name, draft=True)
             for _ in range(4):
                 self.sleep(0.2)
                 still = [s for s in self.see(low) if abs(s.center[1] - spot.center[1]) <= 1.5 * h and not _SEND.fullmatch(s.text.strip())]
                 if self.gone(what, still, spot):
                     self.note("已送出")
+                    self.wrote = None
                     return Sent(True, f"{to}发了：{what}。" if to else f"发了：{what}。", name)
-        return Sent(False, "字打进去了，但没发出去，你看看是不是要按别的键发送。", name)
+        return Sent(False, "字打进去了，但没发出去，你看看是不是要按别的键发送。", name, draft=True)
 
     def send_button(self, low: Box) -> Optional[Tuple[int, int]]:
         """“发送”两个字没认出来：右下角那个实心的彩色按钮就是。"""
