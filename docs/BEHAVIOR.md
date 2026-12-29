@@ -8,8 +8,8 @@ When something new goes wrong on a real machine, add a rule here with a test fir
 ## Listening
 
 ### 1. Say it once
-A request should only need saying once. Stopping the previous job must not stop this one. If a known app is asked for again, do it again right away instead of pondering.
-Tests: `test_notes.StopFlag.test_a_stop_is_for_the_last_job_only` `test_behavior.InFront.test_same_open_again_is_done_again_not_pondered`
+A request should only need saying once. Stopping the previous job must not stop this one. If a known app is asked for again, do it again right away instead of pondering. A single "yes" or "stop" after a long silence is heard too; clearing a throat or moving a chair is not taken for words; a word that would lose something, when too short to be sure of, waits for the user to say it again.
+Tests: `test_notes.StopFlag.test_a_stop_is_for_the_last_job_only` `test_behavior.InFront.test_same_open_again_is_done_again_not_pondered` `test_short_words.FreshTests.test_hears_a_word_after_a_long_silence` `test_short_words.ShortTests.test_a_short_word_is_taken` `test_short_words.ShortTests.test_noises_are_not` `test_short_words.ShortTests.test_nothing_is_lost_over_so_short_a_sound`
 
 ### 2. Its own voice is not the user
 The microphone picks up the speaker. Drop a sentence that is entirely its own; if the first half is its own and the rest is the user's, keep the rest.

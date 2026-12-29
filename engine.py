@@ -9,6 +9,7 @@ import os
 import re
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import sherpa_onnx
@@ -101,6 +102,48 @@ def make_vad(min_silence: float = MIN_SILENCE, min_speech: float = 0.25, thresho
     cfg.sample_rate = SR
     cfg.num_threads = 1
     return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=60)
+
+
+REFRESH_S, REPLAY_S = 2.0, 0.5      # 一直安静的话，隔多久清一次断句器的记性；清完把最近多长的声音补给它
+
+
+class FreshVad:
+    """断句器听久了安静会变迟钝：它带着记性，十几秒没人说话以后，同样一声“外观”给的把握能从九成掉到三成，短词就漏了。
+    所以没人说话时隔一会儿清一次记性，再把刚才那半秒补听一遍，正好在这时开口也不丢。位置照样从头算，用法不变。"""
+
+    hold = False      # 自己正在出声时先别清：漏回来的那点声音，不能因此更像人说话
+
+    def __init__(self, vad, every: float = REFRESH_S, replay: float = REPLAY_S):
+        self.vad, self.every, self.replay = vad, int(every * SR), int(replay * SR)
+        self.fed = self.base = self.quiet = 0      # 一共听了多少；清过以后它的 0 是哪儿；从哪儿起没有人声
+        self.old = np.zeros(0, np.float32)
+
+    def accept_waveform(self, x) -> None:
+        x = np.asarray(x, np.float32)
+        if self.vad.is_speech_detected() or not self.vad.empty():
+            self.quiet = self.fed
+        elif not self.hold and self.fed - self.quiet >= self.every:
+            self.vad.reset()
+            self.base, self.quiet = self.fed - len(self.old), self.fed
+            for i in range(0, len(self.old), 512):      # 一次给太多，它会把起点算错
+                self.vad.accept_waveform(self.old[i:i + 512])
+        self.vad.accept_waveform(x)
+        self.fed += len(x)
+        self.old = np.concatenate([self.old, x])[-self.replay:]
+
+    def is_speech_detected(self) -> bool:
+        return self.vad.is_speech_detected()
+
+    def empty(self) -> bool:
+        return self.vad.empty()
+
+    @property
+    def front(self):
+        f = self.vad.front
+        return SimpleNamespace(start=self.base + f.start, samples=f.samples)
+
+    def pop(self) -> None:
+        self.vad.pop()
 
 
 # ---------------- ASR：可插拔后端 + 后处理 ----------------

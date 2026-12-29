@@ -8,8 +8,8 @@
 ## 听
 
 ### 1. 说一遍就办
-一句话只许说一次。上一件事被叫停，不能连累这一句；认得的软件又说了一遍，就马上再做一次，不去琢磨半天。
-测试：`test_notes.StopFlag.test_a_stop_is_for_the_last_job_only` `test_behavior.InFront.test_same_open_again_is_done_again_not_pondered`
+一句话只许说一次。上一件事被叫停，不能连累这一句；认得的软件又说了一遍，就马上再做一次，不去琢磨半天。安静了半天再说一个“对”“停”，也听得见；清一下嗓子、椅子响一声，不当成话；会丢东西的词要是短得听不准，宁可等他再说一遍。
+测试：`test_notes.StopFlag.test_a_stop_is_for_the_last_job_only` `test_behavior.InFront.test_same_open_again_is_done_again_not_pondered` `test_short_words.FreshTests.test_hears_a_word_after_a_long_silence` `test_short_words.ShortTests.test_a_short_word_is_taken` `test_short_words.ShortTests.test_noises_are_not` `test_short_words.ShortTests.test_nothing_is_lost_over_so_short_a_sound`
 
 ### 2. 自己说的话不算用户说的
 喇叭里放出来的声音会被话筒收回来：整句是自己说的就扔掉；前半句是自己的、后半句是用户的，只留后半句。
