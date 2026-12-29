@@ -463,6 +463,13 @@ class WindowsInstallerTests(unittest.TestCase):
         used = set(re.findall(r'"\$\((\w+)\)"', self.TEXT))
         self.assertLessEqual(used, said["ENGLISH"])
 
+    def test_it_does_not_open_behind_the_browser(self):
+        """真实走到的：浏览器铺满时点了“仍要运行”，安装窗口开在后面，像没反应。"""
+        self.assertIn("!define MUI_CUSTOMFUNCTION_GUIINIT InFront", self.TEXT)
+        self.assertLess(self.TEXT.index("MUI_CUSTOMFUNCTION_GUIINIT"), self.TEXT.index("!insertmacro MUI_LANGUAGE"))      # 晚了就不算数
+        up, down = (self.TEXT.index(f"SetWindowPos(p $HWNDPARENT, p {n},") for n in (-1, -2))
+        self.assertLess(up, down)      # 放上去就放开，不一直压着别的窗口
+
     def test_settings_go_only_when_someone_says_yes(self):
         ask, wipe = self.TEXT.index("$(Wipe)\" /SD IDNO IDNO keep"), self.TEXT.index('RMDir /r "$LOCALAPPDATA\\AgentVoice"')
         self.assertLess(ask, wipe)

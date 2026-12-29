@@ -16,6 +16,7 @@ BrandingText "CangjieVoice ${VERSION}"
 
 !define MUI_ICON "${SRC}\icon.ico"
 !define MUI_UNICON "${SRC}\icon.ico"
+!define MUI_CUSTOMFUNCTION_GUIINIT InFront
 !define MUI_WELCOMEPAGE_TEXT "$(Welcome)"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\CangjieVoice.exe"
 !define MUI_FINISHPAGE_TITLE "$(DoneTitle)"
@@ -52,6 +53,13 @@ LangString Wipe ${LANG_ENGLISH} "The program was removed.$\r$\n$\r$\nAlso delete
   Pop $0
   Sleep 800
 !macroend
+
+; 点过“仍要运行”以后，系统不让新窗口抢到前面：它会藏在铺满的浏览器后面，看着像没反应。先放到最上层，再放开（不一直压着别的窗口）
+Function InFront
+  System::Call 'user32::SetWindowPos(p $HWNDPARENT, p -1, i 0, i 0, i 0, i 0, i 0x43)'
+  System::Call 'user32::SetWindowPos(p $HWNDPARENT, p -2, i 0, i 0, i 0, i 0, i 0x43)'
+  BringToFront
+FunctionEnd
 
 ; 窗口靠微软的 WebView2 画。Windows 11 自带，有的 Windows 10 没有：用微软自己的安装程序补上。没装成也不拦着，软件打开时会再说一次
 Function WebView
