@@ -1548,6 +1548,9 @@ class VoiceService:
             patch = {**patch, "preferences": {**patch["preferences"], "own_name": None}}
         elif name and name != callname.current() and (why := callname.trouble(name)):
             raise SettingsError(why + "换一个吧。")
+        hk, sent = self.housekeeper, patch.get("preferences")
+        if hk is not None and not hk.said_so and isinstance(sent, dict) and str(sent.get("history_keep_days")) == str(hk.history_keep_days):
+            patch = {**patch, "preferences": {k: v for k, v in sent.items() if k != "history_keep_days"}}      # 页面上填的那个默认天数原样带了回来：他改的是别的，不算他定过
         self.settings.update(patch)
         self._take_name()
         if before != [self.settings.get(k) for k in settings_store.ENDPOINT_SECTIONS]:
