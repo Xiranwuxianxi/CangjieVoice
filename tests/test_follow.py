@@ -288,7 +288,7 @@ class InTheJob(unittest.TestCase):
         self.addCleanup(me.stop)
         run = me._desktop_runner
         run.ears = SimpleNamespace(fresh=lambda: True)
-        ctx = SimpleNamespace(frame=SimpleNamespace(pixels=None), pace="off", idle=0)
+        ctx = SimpleNamespace(frame=SimpleNamespace(pixels=None), pace="off", idle=0, sentry=None)
         t = time.perf_counter()
         self.assertTrue(run._until_moves(ctx, 5.0))
         self.assertLess(time.perf_counter() - t, 1.0)
