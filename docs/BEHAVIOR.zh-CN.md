@@ -62,8 +62,8 @@
 测试：`test_live.YieldTests.test_waits_while_he_uses_the_mouse`
 
 ### 14. 说停就停
-不管正在说话还是正在动手，听到“停”马上停。
-测试：`test_finder.FakeConfigBrain.test_halt_stops_the_run` `test_barge_in.HeardTests.test_understood_words_stop_it`
+不管正在说话还是正在动手，听到“停”马上停。发送、删除、付款前倒数的那几秒，说“不发了”和打字“不发了”一样，当场停，不用等模型认。
+测试：`test_finder.FakeConfigBrain.test_halt_stops_the_run` `test_barge_in.HeardTests.test_understood_words_stop_it` `test_live.SayStopTests.test_typing_it_counts_the_same` `test_live.HaltTests.test_these_words_stop_it_without_asking_the_model`
 
 ### 15. 快捷键只按该按的
 每个键、每次点击都写明带着哪些修饰键，上一次按的不许带到下一次。

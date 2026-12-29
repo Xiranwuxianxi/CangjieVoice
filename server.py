@@ -1771,15 +1771,15 @@ class VoiceService:
             return self.interrupt_agent
         return ""
 
-    def stops_hold(self, text: str) -> bool:
+    def stops_hold(self, text: str, **how) -> bool:
         """倒数的时候喊停：不管是不是像回声、是不是在跟电脑说话，先停下来再说。"""
         if time.monotonic() >= self.hold_until or len(re.sub(r"\W", "", text)) > 12 or not HOLD_STOP.match(text.strip()):
             return False
         self.hold_until = 0.0
         self.trigger_interrupt(text, grace=0.0)
-        self.emit("user", text=text, queued=False)
+        self.emit("user", text=text, queued=False, **how)
         self.emit("halt")
-        self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (self.last_agent or "agent"))
+        self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (self.last_agent or "agent"), **how)
         return True
 
     def quick_stop_hit(self, text: str) -> bool:
@@ -1919,6 +1919,8 @@ class VoiceService:
         text = (text or "").strip()
         if not text:
             return {"ok": False, "error": "text 不能为空"}
+        if self.stops_hold(text, source="text"):      # 倒数时打字喊停，跟说的一样当场停
+            return {"ok": True, "queued": False, "interrupted": True}
         self.quiet_turn = False
         if self.talk:
             self.talk.note(text, time.monotonic())

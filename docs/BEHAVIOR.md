@@ -62,8 +62,8 @@ Wait while the user is using the mouse or keyboard.
 Tests: `test_live.YieldTests.test_waits_while_he_uses_the_mouse`
 
 ### 14. Stop means stop
-Whether it is talking or acting, "stop" takes effect at once.
-Tests: `test_finder.FakeConfigBrain.test_halt_stops_the_run` `test_barge_in.HeardTests.test_understood_words_stop_it`
+Whether it is talking or acting, "stop" takes effect at once. During the countdown before sending, deleting or paying, typing "don't send it" stops it on the spot just like saying it, without waiting for the model.
+Tests: `test_finder.FakeConfigBrain.test_halt_stops_the_run` `test_barge_in.HeardTests.test_understood_words_stop_it` `test_live.SayStopTests.test_typing_it_counts_the_same` `test_live.HaltTests.test_these_words_stop_it_without_asking_the_model`
 
 ### 15. Press only the keys that were meant
 Every key and click states its modifiers. Nothing carries over from the previous one.
