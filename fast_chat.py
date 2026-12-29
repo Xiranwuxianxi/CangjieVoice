@@ -53,6 +53,7 @@ import filejobs  # noqa: E402
 import finder  # noqa: E402
 import habits  # noqa: E402
 import interject  # noqa: E402
+import kept  # noqa: E402
 import manners  # noqa: E402
 import pc  # noqa: E402
 import power  # noqa: E402
@@ -1897,6 +1898,12 @@ class FastVoiceBrain:
         """“记住…”“忘掉…”先真的办了，再让它说。返回 (直接要说的话, 给模型的说明)。"""
         if self.memory is None:
             return "", ""
+        try:
+            return self._change_memory(text)
+        except kept.NotSaved:
+            return "存记忆的文件这会儿动不了，没改成，过一会儿再跟我说一遍。", ""
+
+    def _change_memory(self, text: str) -> Tuple[str, str]:
         if mem.wants_wipe(text):
             n = self.memory.wipe()
             self._to_learn, self._acted, self._deed, self._counted = [], [], None, []
@@ -1908,6 +1915,8 @@ class FastVoiceBrain:
             return "", f"程序已记下：{what}" if self.memory.add([what], mem.kind_of(what)) else "这条早就记着了。"
         what = mem.wants_forget(text)
         if what:
+            with self.memory.changing():      # 读不出来就直说，不能说成“没找到”
+                pass
             gone = self._learn(forget=what)
             return "", f"程序已删除：{'；'.join(gone)}" if gone else "程序没找到相关的记忆，什么都没删。"
         return "", ""
@@ -1941,7 +1950,10 @@ class FastVoiceBrain:
         """聊完安静一会儿再整理记忆，不占用正在进行的对话。"""
         if self.memory is None:
             return
-        wiped, self._wiped = self._wiped, self.memory.sync().wiped
+        now = self.memory.sync()
+        if now.unread:      # 这会儿读不出来：先留着，能读了再整理
+            return
+        wiped, self._wiped = self._wiped, now.wiped
         if wiped is not None and wiped != self._wiped:      # 刚在设置页清空过：清空之前说的不再记回来
             self._to_learn, self._acted = [], []
         if self.busy or self.clock() - max(self._talked[0], self._last_turn) < idle_s or self._dry():      # 没额度就先留着，有了再整理

@@ -779,6 +779,7 @@ python bench/words.py 型号一 型号二
 | `talk.py` | 早期单机原型；`Player`/`Voice` 被服务复用 |
 | `av.py` / `av` / `av.cmd` | 命令行与 stdio MCP 服务器（仅标准库）；`av` 给 macOS / Linux / Git Bash，`av.cmd` 给 Windows |
 | `converse.py` | 对话通道：分流规则、性格和说话方式、准备资料、整理记忆的提示词 |
+| `kept.py` | 存他的东西的小文件怎么读写：读不出来不当成空的，坏了先留一份，几个进程排队写；记忆、习惯、提醒、设置、用量共用 |
 | `memory.py` | 长期记忆（本机 JSON）和翻旧对话 |
 | `habits.py` | 他常做的事：从真办成的里头数出来，“老样子”照它补全（本机 JSON） |
 | `spell_word.py` | 说一遍就教会一个词，没听准就请他打字 |
@@ -788,7 +789,7 @@ python bench/words.py 型号一 型号二
 | `power.py` | 锁屏、睡眠、关机、重启 |
 | `pc.py` | 音量、亮度、蓝牙、WiFi、深色模式、回收站、电量时间硬盘；其余的交给下面几个 |
 | `osjobs.py` | 静音、别睡、定时关机、勿扰、换音箱、连耳机、各个设置页、剪贴板 |
-| `filejobs.py` | 建、移、改名、删到回收站、压缩、整理、撤销；从不覆盖 |
+| `filejobs.py` | 建、移、改名、删到回收站、压缩、整理、撤销；从不覆盖；Windows 上放不放得进回收站问 `desktop/backends/winbin.py` |
 | `calc.py` | 算数、换算、节日、农历、秒表 |
 | `quota.py` | 云端额度用光了：从报错正文里认出来、怎么说、停着不白问、隔一阵或他说“再试试”时放行；只在内存里 |
 | `usage.py` | 花了多少 token：每问一次模型记几个数，按天存在本机；设置页和“今天花了多少 token”都读它 |

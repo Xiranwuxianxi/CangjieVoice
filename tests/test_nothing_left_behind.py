@@ -180,7 +180,7 @@ class Files(unittest.TestCase):
 
         done = {"reply": "密码是 hunter2abc，记下了", "metrics": {}, "instant": True, "first_clause_ms": 0, "total_ms": 0}
         out, brain = io.StringIO(), fast_chat.FastVoiceBrain
-        with mock.patch.object(fast_chat, "LocalAVClient", Client), mock.patch.object(fast_chat.HeadStart, "start", lambda s: s), mock.patch.object(fast_chat.usage, "start", lambda *a, **k: None), \
+        with mock.patch.dict(os.environ, {"AV_CHILD": "1"}), mock.patch.object(fast_chat, "LocalAVClient", Client), mock.patch.object(fast_chat.HeadStart, "start", lambda s: s), mock.patch.object(fast_chat.usage, "start", lambda *a, **k: None), \
                 mock.patch.object(brain, "handle_turn", lambda *a, **k: dict(done)), mock.patch.object(brain, "learn_when_idle", lambda *a: None), contextlib.redirect_stdout(out):
             fast_chat.run_loop(fast_chat.FastChatConfig(model="m", base_url="http://127.0.0.1:9/v1", api_key="", desktop_enabled=False))
         self.assertIn("你：名字叫夕阳", out.getvalue())

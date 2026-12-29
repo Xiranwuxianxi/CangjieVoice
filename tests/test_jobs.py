@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import io
+import os
 import random
 import sys
 import tempfile
@@ -13,7 +14,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 
 import calc  # noqa: E402
 import fast_chat  # noqa: E402
@@ -232,6 +233,21 @@ class Files(unittest.TestCase):
         self.chosen = [self.at["下载"] / "2.docx"]
         self.assertIn("已经有", self.do("把这个文件改名叫总结")[1])
 
+    def test_only_the_case_changes(self):
+        """分大小写的盘上，a.txt 和 A.txt 是两个文件：不许盖。不分的，改得过去，也撤得回来、不多个 2。"""
+        self.chosen = [self.put("下载", "ab.txt", "小写的")]
+        (self.at["下载"] / "AB.txt").write_text("大写的", "utf-8")
+        apart = len(list(self.at["下载"].iterdir())) == 2
+        said = self.do("把这个文件改名叫AB")[1]
+        if apart:
+            self.assertIn("已经有", said)
+            self.assertEqual({p.name: p.read_text("utf-8") for p in self.at["下载"].iterdir()}, {"ab.txt": "小写的", "AB.txt": "大写的"})
+            (self.at["下载"] / "AB.txt").unlink()
+            self.do("把这个文件改名叫AB")
+        self.assertEqual([p.name for p in self.at["下载"].iterdir()], ["AB.txt"])
+        self.do("撤销改名")
+        self.assertEqual([p.name for p in self.at["下载"].iterdir()], ["ab.txt"])
+
     def test_zip_there_and_back(self):
         self.chosen = [self.put("下载", "报告.txt", "内容")]
         self.do("压缩这个文件")
@@ -404,6 +420,218 @@ class HalfWay(unittest.TestCase):
         self.assertIn("「2.txt」没动，正被别的软件用着", filejobs._left(stuck))
 
 
+class NoBin(unittest.TestCase):
+    """U 盘、网络盘没有回收站，太大的放不进：先说清找不回来，答应了才删；不吭声、换了一个、直接叫它删，都不删。"""
+
+    def setUp(self):
+        Files.setUp(self)
+        from desktop.backends import winbin
+        self.no_bin, self.limit, self.calls = {"U盘"}, 10 ** 9, []
+        (self.home / "U盘").mkdir()
+        self.at["U盘"] = self.home / "U盘"
+
+        def remove(ps, sure=False):
+            out = []
+            for p in ps:
+                self.calls.append((p.name, sure))
+                if p.parent.name in self.no_bin and not sure:
+                    out.append(winbin.KEPT)
+                elif p.parent.name in self.no_bin or p.stat().st_size > self.limit:
+                    p.unlink()
+                    out.append(winbin.GONE)
+                else:
+                    p.rename(self.home / "bin" / p.name)
+                    out.append(winbin.BIN)
+            return out
+        for mod, name, fake in ((filejobs, "WIN", True), (winbin, "takes", lambda p: p.parent.name not in self.no_bin), (winbin, "room", lambda p: self.limit), (winbin, "remove", remove)):
+            p = mock.patch.object(mod, name, fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    put, do = Files.put, Files.do
+
+    def ask(self, said):
+        return pc.question(pc.parse(said))
+
+    def names(self, where="U盘"):
+        return sorted(p.name for p in self.at[where].iterdir())
+
+    def test_a_failed_undo_can_be_tried_again(self):
+        """撤销时系统没回话：东西还在回收站里，别把“删过什么”忘了，再说一次还能撤。"""
+        a = self.put("桌面", "合同.txt")
+        self.chosen = [a]
+        self.do("删除这个文件")
+        import subprocess
+        for e in (OSError("命令太长"), subprocess.TimeoutExpired("powershell", 20)):
+            with mock.patch.object(filejobs, "_win_back", side_effect=e), self.assertRaises((OSError, subprocess.SubprocessError)):
+                filejobs.undo("删除")
+        with mock.patch.object(filejobs, "_win_back", side_effect=lambda ps: len(ps)) as back:
+            self.assertIn("找回来了", filejobs.undo("删除"))
+        self.assertEqual([[a]], [c.args[0] for c in back.call_args_list])
+
+    def test_asks_first_and_says_it_is_for_good(self):
+        a = self.put("U盘", "合同.txt")
+        self.chosen = [a]
+        q, said = self.do("删除这个文件")
+        for words in ("没有回收站", "找不回来", "合同.txt"):
+            self.assertIn(words, q)
+        self.assertEqual((a.exists(), "找不回来" in said, "撤销删除" in said), (False, True, False))
+        self.chosen = [self.put("U盘", f"{i}.txt") for i in range(4)]
+        self.assertIn("这 4 个", self.ask("删除这几个文件"))
+
+    def test_nothing_goes_without_a_yes(self):
+        a, b = self.put("U盘", "合同.txt"), self.put("U盘", "账本.txt")
+        self.chosen = [a]
+        said = pc.run(pc.parse("删除这个文件"))      # 没问过
+        self.assertIn("「合同.txt」没动，这里没有回收站，删了找不回来", said)
+        self.assertTrue(self.ask("删除这个文件"))
+        self.chosen = [b]      # 问的是合同，答应的时候选中的已经是账本
+        pc.run(pc.parse("删除这个文件"))
+        self.assertEqual(self.names(), ["合同.txt", "账本.txt"])
+        self.chosen = [a]
+        with mock.patch.object(filejobs.time, "monotonic", lambda t=time.monotonic(): t):
+            self.ask("删除这个文件")
+        with mock.patch.object(filejobs.time, "monotonic", lambda t=time.monotonic() + 90: t):      # 问过太久了
+            pc.run(pc.parse("删除这个文件"))
+        self.assertEqual(self.names(), ["合同.txt", "账本.txt"])
+
+    def test_through_the_brain(self):
+        import test_everyday
+        t = test_everyday.BrainTests()
+        a = self.put("U盘", "合同.txt")
+        self.chosen = [a]
+        b = t.brain(mock.Mock())
+        b.pc = pc
+        self.assertIn("找不回来", t.turn(b, "删除这个文件")["reply"])
+        self.assertTrue(a.exists())
+        self.assertEqual(t.turn(b, "算了")["reply"], "好，不动它。")
+        self.assertTrue(a.exists())
+        t.turn(b, "删除这个文件")
+        self.assertIn("找不回来了", t.turn(b, "删吧")["reply"])
+        self.assertFalse(a.exists())
+
+    def test_too_big_for_the_bin(self):
+        self.limit = 5
+        self.chosen = [self.put("下载", "大片.mkv", "x" * 9)]
+        self.assertRegex(self.ask("删除这个文件"), "太大，放不进回收站，删了找不回来")
+        self.chosen = [*self.chosen, self.put("下载", "a.txt")]
+        q, said = self.do("删除这几个文件")
+        self.assertIn("1 个放不进回收站", q)
+        self.assertEqual(said, f"1 个放进{filejobs.BIN}了，要找回来就说撤销删除；另外 1 个没进{filejobs.BIN}，找不回来了。")
+        self.chosen = []
+        self.put("下载", "a.png", "x" * 9)
+        self.assertIn("找不回来", self.ask("把下载里的图片都删掉"))
+
+    def test_each_fits_but_not_all_together(self):
+        self.limit = 5
+        self.chosen = [self.put("下载", f"{i}.txt", "x" * 3) for i in range(2)]
+        self.assertEqual(self.ask("删除这几个文件"), "这 2 个加起来太大，放不进回收站，删了找不回来，要删吗？")
+        filejobs._agreed = (-1e9, {})
+        self.assertIn("没动，加起来太大", pc.run(pc.parse("删除这几个文件")))
+        self.assertEqual((self.names("下载"), self.calls), (["0.txt", "1.txt"], []))
+
+    def test_a_folder_too_full_to_count_is_asked_about(self):
+        d = self.at["下载"] / "资料"
+        d.mkdir()
+        (d / "a.txt").write_text("x")
+        self.chosen = [d]
+        with mock.patch.object(filejobs, "_tree_size", lambda p, end: time.sleep(max(0, end - time.monotonic()) + 0.01) or 1):
+            self.assertIn("可能放不进回收站，删了找不回来，要删吗", self.ask("删除这个文件"))
+
+    def test_with_a_bin_nothing_changes(self):
+        self.chosen = [self.put("下载", "a.txt")]
+        self.assertEqual(self.do("删除这个文件"), ("", f"「a.txt」放进{filejobs.BIN}了，要找回来就说撤销删除。"))
+        self.assertEqual(self.calls, [("a.txt", False)])
+
+
+class WhichUndo(unittest.TestCase):
+    """说了撤哪一种，就撤那一种最近的一次。"""
+    setUp, put, do = Files.setUp, Files.put, Files.do
+
+    def where(self, name):
+        return [k for k, d in self.at.items() if (d / name).exists()]
+
+    def both(self):
+        """先移走甲，再删了乙，又改了丙的名。"""
+        for name, said in (("甲.txt", "把这个文件移到桌面"), ("乙.txt", "删除这个文件"), ("丙.txt", "把这个文件改名叫丁")):
+            self.chosen = [self.put("下载", name)]
+            self.do(said)
+
+    def test_the_kind_he_named(self):
+        self.both()
+        said = self.do("撤销移动")[1]
+        self.assertEqual((self.where("甲.txt"), self.where("乙.txt"), self.where("丁.txt")), (["下载"], [], ["下载"]))
+        for words in ("前面那次移动", "甲.txt", "后来的删除、改名没动"):
+            self.assertIn(words, said)
+        self.assertRegex(self.do("把刚才删的文件找回来")[1], "前面那次删除.*乙.txt.*后来的改名没动")
+        self.assertEqual(self.where("乙.txt"), ["下载"])
+        self.assertEqual(self.do("撤销改名")[1], "还原了，「丙.txt」放回原来的地方了。")      # 就是最近一件：照旧说
+
+    def test_without_a_kind_it_is_the_last_one(self):
+        self.both()
+        self.do("放回去")
+        self.assertEqual((self.where("丙.txt"), self.where("甲.txt"), self.where("乙.txt")), (["下载"], ["桌面"], []))
+
+    def test_none_of_that_kind(self):
+        self.chosen = [self.put("下载", "甲.txt")]
+        self.do("把这个文件移到桌面")
+        with self.assertRaises(filejobs.NotMine):
+            self.do("撤销删除")
+        self.assertEqual(self.where("甲.txt"), ["桌面"])
+        self.put("桌面", "乙.png")
+        filejobs._undo.clear()
+        self.do("把桌面整理一下")
+        self.assertNotIn("前面那次", self.do("撤销移动")[1])      # 没移动过，刚整理过：说的就是整理
+
+    def test_gone_for_good_is_said_and_nothing_else_comes_back(self):
+        self.chosen = [self.put("下载", "甲.txt")]
+        self.do("删除这个文件")
+        filejobs._went(filejobs.LOST, [(self.at["下载"] / "乙.txt", filejobs.GONE)])
+        self.assertIn("「乙.txt」没进", self.do("撤销删除")[1])
+        self.assertEqual(self.where("甲.txt"), [])
+        self.do("撤销删除")
+        self.assertEqual(self.where("甲.txt"), ["下载"])
+
+    def test_stuck_keeps_its_place(self):
+        self.both()
+        real = filejobs._shift
+        with mock.patch.object(filejobs, "_shift", side_effect=PermissionError(13, "正在使用")):
+            self.assertIn("没放回去", self.do("撤销移动")[1])
+        self.assertIs(filejobs._shift, real)
+        self.do("撤销移动")
+        self.assertEqual((self.where("甲.txt"), self.where("乙.txt")), (["下载"], []))
+
+
+@unittest.skipUnless(sys.platform.startswith("win"), "真的 Windows")
+class WindowsNoBin(unittest.TestCase):
+    """真的没有回收站的盘（subst 出来的，跟 U 盘、网络盘一样一删就没）。"""
+
+    def setUp(self):
+        import subprocess
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        letter = next(c for c in "QRSTUVWXY" if not Path(f"{c}:/").exists())
+        subprocess.run(["subst", f"{letter}:", d.name], check=True)
+        self.addCleanup(subprocess.run, ["subst", f"{letter}:", "/d"])
+        self.at, self.here = Path(f"{letter}:/"), Path(d.name).resolve()
+        filejobs._undo.clear()
+
+    def test_real(self):
+        from desktop.backends import winbin
+        a, d = self.at / "合同.txt", self.at / "夹"
+        a.write_text("x")
+        d.mkdir()
+        (d / "里面.txt").write_text("x")
+        self.assertEqual((winbin.takes(a), winbin.takes(self.here / a.name)), (False, True))
+        self.assertGreater(winbin.room(self.here / a.name), 1 << 20)
+        with mock.patch.object(filejobs, "front", lambda: (self.at, [a, d])):
+            self.assertIn("没动，这里没有回收站", pc.run(pc.parse("删除这几个文件")))
+            self.assertTrue(a.exists() and (d / "里面.txt").exists())
+            self.assertIn("找不回来", pc.question(pc.parse("删除这几个文件")))
+            self.assertIn("找不回来了", pc.run(pc.parse("删除这几个文件")))
+        self.assertEqual(list(self.at.iterdir()), [])
+
+
 @unittest.skipUnless(sys.platform.startswith("win"), "真的 Windows")
 class WindowsHalfWay(unittest.TestCase):
     """真的开着一个文件、真的回收站。"""
@@ -560,6 +788,23 @@ class Windows(unittest.TestCase):
     def test_linux_list(self):
         raw = ("0x01e00003 -1 desktop.Desktop        box Desktop\n0x02600007  0 gedit.Gedit           box 草稿.txt - gedit\n0x03000002  1 gnome-calculator.Gnome-calculator  box Calculator\n")
         self.assertEqual(linux.parse_wmctrl(raw), [(0x2600007, "Gedit", "草稿.txt - gedit"), (0x3000002, "Gnome-calculator", "Calculator")])
+
+
+@unittest.skipUnless(sys.platform == "win32", "只在真的 Windows 上试")
+class RealBinTests(unittest.TestCase):
+    def test_hundreds_come_back(self):
+        """一次删几百个再撤销：名字又长又带中文，加起来比一条命令能写的长得多。同名不同后缀的，各回各的。"""
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="cangjie-bin-") as d:
+            ps = [Path(d).resolve() / f"季度汇总表 it's [{i}] 终稿终稿终稿终稿终稿终稿.{x}" for i in range(200) for x in ("txt", "md")]
+            for p in ps:
+                p.write_text(p.name, encoding="utf-8")
+            done, stuck = [], []
+            filejobs._bin(ps, done, stuck)
+            self.assertEqual(([], 400), (stuck, len(done)))
+            self.assertEqual([], os.listdir(d))
+            self.assertEqual(400, filejobs._win_back(ps))
+            self.assertEqual([], [p.name for p in ps if not p.exists() or p.read_text(encoding="utf-8") != p.name])
 
 
 if __name__ == "__main__":

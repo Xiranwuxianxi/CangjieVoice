@@ -5,23 +5,22 @@
   记的只有名字、几点、当时最前面是哪个软件；消息写了什么、搜了什么、表里填了什么，一概不记。
 - 会淡：两周减一半，两个月没做就没了。够次数、不止一天、最近还在做，才算习惯。
 - 他说“不对”的那次不算；照习惯办错了，同一个时段不再拿它猜；他改成的那个马上记住。
-- 大脑和语音服务是两个进程，都会写：读写前先看文件变没变，以文件为准（跟 memory.py 一样）。坏了、没有，都当没有习惯。
+- 大脑和语音服务是两个进程，都会写：以文件为准，写法见 kept.py。坏了、没有，都当没有习惯。
 - 只帮忙猜他说的是哪个：发送、付款、删除前该问的照问，收信人猜出来也要先问一声。
 """
 from __future__ import annotations
 
 import contextlib
-import errno
 import json
 import os
 import re
-import threading
 import time
 from pathlib import Path
 from typing import List, NamedTuple, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 import heard
+import kept
 import memory as mem
 
 KINDS = ("open", "msg", "search", "full")
@@ -216,73 +215,24 @@ def _row(d) -> Optional[dict]:
     return got if got["kind"] in KINDS and got["name"] else None
 
 
-_TRIES = 6 if os.name == "nt" else 2
-
-
-def _patient(do):
-    """Windows 上别的进程正好开着这个文件，会说“拒绝访问”：等一下再试，前后不到半秒。"""
-    for i in range(_TRIES):
-        try:
-            return do()
-        except PermissionError:
-            if i == _TRIES - 1:
-                raise
-            time.sleep(0.03 * (i + 1))
-
-
-class Habits:
+class Habits(kept.Kept):
     def __init__(self, path: Optional[os.PathLike] = None, clock=time.time):
-        self.path, self.clock = Path(path) if path else default_path(), clock
-        self._lock = threading.RLock()
+        self.clock = clock
         self.rows: List[dict] = []
         self._next, self.wiped = 1, 0      # wiped：清空过几次。清空之前办的、还没来得及写下的，不再写进来
-        self._seen: Optional[tuple] = None
-        self._unread = False      # 文件在、可这会儿读不出来（正被别的进程占着）：不知道里面有什么，就不往里写
-        self._broken = False      # 内容坏了：当没有习惯用，写新的之前先把坏的那份留下
         self._line: Tuple[object, str] = (None, "")      # 给模型看的那行：文件没变、还是这个钟点，就不重算
-        self.sync()
+        super().__init__(path or default_path())
 
-    def _stamp(self) -> Optional[tuple]:
-        try:
-            st = self.path.stat()
-            return st.st_mtime_ns, st.st_size, st.st_ino
-        except OSError:
-            return None
+    def _take(self, data) -> None:
+        rows = [r for r in map(_row, data["habits"]) if r is not None]
+        self._next, self.wiped = max([int(data.get("next") or 1), *(r["id"] + 1 for r in rows)]), int(data.get("wiped") or 0)
+        self.rows = rows
 
-    def sync(self) -> "Habits":
-        with self._lock:
-            now = self._stamp()
-            if now != self._seen or now is None:
-                self._load()
-                self._seen = () if self._unread else now      # 没读出来：下回再看
-        return self
+    def _none(self) -> None:
+        self.rows = []
 
-    def _to_write(self) -> None:
-        """要改之前：先看文件里现在是什么。读不出来就不改，不然会拿空的盖掉他攒下的。"""
-        def look():
-            if self.sync()._unread:
-                raise PermissionError(errno.EACCES, "习惯文件这会儿读不出来")
-        _patient(look)      # 只在要改时等：平常说话读不出来就用手上的，不耽误他
-
-    def _load(self) -> None:
-        self._unread = self._broken = False
-        try:
-            text = self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            self.rows = []
-            return
-        except OSError:
-            self._unread = True      # 手上原来有的照用
-            return
-        except ValueError:
-            text = ""
-        try:
-            data = json.loads(text)
-            self.rows = [r for r in map(_row, data["habits"]) if r is not None]
-            self._next = max([int(data.get("next") or 1), *(r["id"] + 1 for r in self.rows)])
-            self.wiped = int(data.get("wiped") or 0)
-        except (ValueError, TypeError, KeyError, AttributeError):
-            self.rows, self._broken = [], True
+    def _give(self) -> str:      # 不留 .bak：说了忘掉就真没了
+        return json.dumps({"version": 1, "next": self._next, "wiped": self.wiped, "habits": self.rows}, ensure_ascii=False)
 
     def _save(self) -> None:
         now = self.clock()
@@ -291,23 +241,7 @@ class Habits:
         rows = [r for r in self.rows if r["hits"] or any(now - t < TAUGHT_DAYS * DAY for t in r["yes"].values())]
         keep = {r["id"] for r in sorted(rows, key=lambda r: (bool(r["yes"]), self._score(r, now)), reverse=True)[:MAX_KEPT]}
         self.rows = [r for r in rows if r["id"] in keep]
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")      # 大脑和语音服务会同时写：各用各的
-        try:
-            if self._broken:
-                _patient(lambda: os.replace(self.path, self._spoilt()))
-                self._broken = False
-            tmp.write_text(json.dumps({"version": 1, "next": self._next, "wiped": self.wiped, "habits": self.rows}, ensure_ascii=False), encoding="utf-8")
-            _patient(lambda: os.replace(tmp, self.path))      # 不留 .bak：说了忘掉就真没了
-        except OSError:
-            self._seen = ()      # 没写成：手上改过的不算，下回照文件里的重来
-            with contextlib.suppress(OSError):
-                tmp.unlink(missing_ok=True)
-            raise
-        self._seen = self._stamp()
-
-    def _spoilt(self) -> Path:
-        return self.path.with_name(self.path.name + ".bad")
+        super()._save()
 
     def _find(self, kind: str, name: str) -> Optional[dict]:
         k = heard.plain(_named(name))      # “B站”和“哔哩哔哩”是一个
@@ -315,8 +249,7 @@ class Habits:
 
     def saw(self, done: Sequence[Tuple[Deed, float, str]], taught: str = "") -> None:
         """真办成了的：(什么事, 什么时候, 当时最前面的软件)。taught：他刚把猜错的改成了这个，记在哪个时段。"""
-        with self._lock:
-            self._to_write()
+        with self.changing():
             for d, at, front in done:
                 name = fit(d.name)
                 if d.kind not in KINDS or not name:
@@ -338,8 +271,7 @@ class Habits:
 
     def judged(self, id: int, part: str, right: bool) -> None:
         """照习惯办的（或者问他挑的）对不对：同一个时段下回照着来。"""
-        with self._lock:
-            self._to_write()
+        with self.changing():
             r = next((r for r in self.rows if r["id"] == id), None)
             if r is not None:
                 r["yes" if right else "no"][part] = round(self.clock())
@@ -395,8 +327,7 @@ class Habits:
 
     # ---- 改、删
     def edit(self, id: int, name: str) -> bool:
-        with self._lock:
-            self._to_write()
+        with self.changing():
             r = next((r for r in self.rows if r["id"] == id), None)
             new = fit(name)
             if r is None or not new or r["kind"] == "full":
@@ -411,8 +342,7 @@ class Habits:
         return True
 
     def remove(self, ids: Sequence[int]) -> int:
-        with self._lock:
-            self._to_write()
+        with self.changing():
             want = {int(i) for i in ids if str(i).strip().isdigit()}
             n = sum(r["id"] in want for r in self.rows)
             if n:
@@ -423,8 +353,7 @@ class Habits:
     def forget(self, what: str) -> List[str]:
         """“打开微信” → 只删打开微信这一条。先找一字不差的；没有再从长的找起（“微信读书”不会连“微信”一起删），剩下还有没对上的字就不删。"""
         kind = next((k for k, said in (("search", "搜|查"), ("msg", "发(?:消息|信息|微信)|联系"), ("full", "全屏"), ("open", "打开|^开")) if re.search(said, what)), "")
-        with self._lock:
-            self._to_write()
+        with self.changing():
             rest = heard.plain(re.sub(rf"^(?:{_NOT_NAME})+|(?:{_NOT_NAME})+$", "", what))
             name = lambda r: heard.plain(r["name"])      # noqa: E731
             hit = [r for r in self.rows if name(r) == rest or heard.plain(_named(r["name"])) == heard.plain(_named(rest))]
@@ -441,11 +370,10 @@ class Habits:
         return list(dict.fromkeys(r["name"] for r in hit))
 
     def wipe(self) -> int:
-        with self._lock:
-            self._to_write()
+        with self.changing():
             n = len(self.rows)
             self.rows, self.wiped = [], self.wiped + 1
             self._save()
             with contextlib.suppress(OSError):      # 要清就清干净：坏了留下的那份也不留
-                self._spoilt().unlink(missing_ok=True)
+                kept.bad(self.path).unlink(missing_ok=True)
         return n

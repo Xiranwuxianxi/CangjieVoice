@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import os
@@ -27,9 +28,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Mapping, Optional, Tuple
 
 import callname
+import kept
 import mirrors
 import quota
 from desktop.samehost import open_url, same_place
@@ -518,6 +520,13 @@ def _normalize(data: Any) -> Dict[str, Any]:
 
 # ======================================================================== 存储
 
+def _object(path: Path) -> Dict[str, Any]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("不是配置文件")
+    return raw
+
+
 class SettingsStore:
     """线程安全的持久化配置。path=None 或 persist=False 时只在内存里（测试 / 隔离运行）。"""
 
@@ -527,9 +536,11 @@ class SettingsStore:
         self.persist = bool(persist and self.path)
         self.on_change = on_change
         self.load_error = ""
+        self._seen: Optional[tuple] = None      # 上回读、写完时文件的样子：变了就是别的进程改过
+        self._unread = self._broken = False
         self._lock = threading.RLock()
         self._data = default_settings()
-        self.reload()
+        self.reload(wait=True)
 
     @classmethod
     def default(cls, env: Optional[Mapping[str, str]] = None) -> "SettingsStore":
@@ -543,36 +554,70 @@ class SettingsStore:
         return st
 
     # -- 读
-    def reload(self) -> None:
+    def reload(self, wait: bool = False) -> None:
+        """wait：读不出来等半秒再试（启动、要改的时候）；平常读不出来就用手上的，不耽误他。"""
         with self._lock:
-            self.load_error = ""
+            self.load_error, self._unread, self._broken = "", False, False
             if not (self.path and self.path.is_file()):
                 return
+            self._seen = kept.stamp(self.path)
             try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
+                raw = kept.patient(lambda: _object(self.path)) if wait else _object(self.path)
             except (OSError, ValueError) as e:
                 self.load_error = f"配置文件读取失败，已使用默认值：{type(e).__name__}"
-                try:      # 坏的那份留着，下次保存别把它盖没了；上次存好的还有一份
-                    if isinstance(e, ValueError):
-                        os.replace(self.path, self.path.with_name(self.path.name + ".bad"))
-                    raw = json.loads(self.path.with_name(self.path.name + ".bak").read_text(encoding="utf-8"))
-                except (OSError, ValueError):
+                self._unread, self._broken = isinstance(e, OSError), isinstance(e, ValueError)
+                try:      # 上次存好的还有一份
+                    raw = _object(self.path.with_name(self.path.name + ".bak"))
+                except (FileNotFoundError, ValueError):
+                    return
+                except OSError:      # 两份都读不出来：手上的不作数，先不许写
+                    self._unread = True
                     return
                 self.load_error = ""
             self._data = _normalize(raw)
 
+    def catch_up(self, wait: bool = False) -> None:
+        """别的进程改过，或者上回没读出来：重新读。没变只看一眼时间。"""
+        with self._lock:
+            if self.persist and (self._unread or kept.stamp(self.path) not in (self._seen, None)):
+                self.reload(wait)
+
+    @contextlib.contextmanager
+    def _changing(self) -> Iterator[None]:
+        """要改之前：跟别的进程排队，接着文件里现在的改；读不出来就不改，不然会拿空的盖掉他的密钥和词。"""
+        with self._lock:
+            if not self.persist:
+                yield
+                return
+            line = kept.alone(self.path)
+            self._try(line.__enter__)
+            try:
+                self.catch_up(wait=True)
+                if self._unread:
+                    raise SettingsError("配置文件这会儿读不出来，没改，过一会儿再试")
+                yield
+            finally:
+                line.__exit__(None, None, None)
+
+    def _look(self) -> None:
+        if self._unread:      # 启动时正好没读出来：能读了就接上，不能一直当他没设置过
+            self.catch_up()
+
     def snapshot(self) -> Dict[str, Any]:
         """内部完整数据（含明文密钥）的副本：只给进程内逻辑用，绝不能直接返回给 HTTP。"""
         with self._lock:
+            self._look()
             return copy.deepcopy(self._data)
 
     def get(self, section: str) -> Dict[str, Any]:
         with self._lock:
+            self._look()
             return copy.deepcopy(self._data[section])
 
     def desktop_effective(self) -> Dict[str, Any]:
         """桌面操控实际要用的接入段：reuse_chat 时复用 chat（坐标/动作协议仍取 desktop 段）。"""
         with self._lock:
+            self._look()
             d = copy.deepcopy(self._data["desktop"])
             if d.get("reuse_chat"):
                 c = self._data["chat"]
@@ -587,6 +632,7 @@ class SettingsStore:
 
     def public_dict(self) -> Dict[str, Any]:
         with self._lock:
+            self._look()
             d = copy.deepcopy(self._data)
         d["chat"] = _public_section(d["chat"])
         d["desktop"] = _public_section(d["desktop"])
@@ -606,7 +652,7 @@ class SettingsStore:
                                        "profiles"})
         if unknown:
             raise SettingsError(f"未知配置项：{', '.join(unknown)}")
-        with self._lock:
+        with self._changing():
             new = copy.deepcopy(self._data)
             if "brain_mode" in patch:
                 if patch["brain_mode"] not in ("direct", "external"):
@@ -652,7 +698,7 @@ class SettingsStore:
         name = str(name or "").strip()
         if not PROFILE_NAME_RE.match(name):
             raise SettingsError("方案名 1–40 个字符，只能含中英文、数字、空格、点、下划线和短横线")
-        with self._lock:
+        with self._changing():
             new = copy.deepcopy(self._data)
             if data:
                 data = _as_dict(data, "profile")
@@ -671,7 +717,7 @@ class SettingsStore:
         return self.public_dict()
 
     def switch_profile(self, name: str) -> Dict[str, Any]:
-        with self._lock:
+        with self._changing():
             prof = self._data["profiles"].get(str(name or ""))
             if prof is None:
                 raise SettingsError(f"没有名为 {name!r} 的配置方案")
@@ -683,7 +729,7 @@ class SettingsStore:
         return self.public_dict()
 
     def delete_profile(self, name: str) -> Dict[str, Any]:
-        with self._lock:
+        with self._changing():
             if str(name or "") not in self._data["profiles"]:
                 raise SettingsError(f"没有名为 {name!r} 的配置方案")
             new = copy.deepcopy(self._data)
@@ -709,29 +755,20 @@ class SettingsStore:
         assert self.path is not None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-        self._put(self.path, payload)
+        if self._broken:      # 坏的那份留着，别盖没了
+            self._try(lambda: kept.aside(self.path))
+        self._try(lambda: kept.put(self.path, payload))
+        self._broken, self._seen = False, kept.stamp(self.path)
         try:      # 一模一样再存一份：正本坏了还有它（删掉的密钥，两份里都没有）
-            self._put(self.path.with_name(self.path.name + ".bak"), payload)
+            self._try(lambda: kept.put(self.path.with_name(self.path.name + ".bak"), payload))
         except SettingsError:
             pass
 
     @staticmethod
-    def _put(path: Path, payload: bytes) -> None:
-        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+    def _try(do: Callable[[], None]) -> None:
         try:
-            with os.fdopen(os.open(str(tmp), flags, 0o600), "wb") as f:      # 磁盘满时 os.write 只写一半也不报错
-                f.write(payload)
-                f.flush()
-                os.fsync(f.fileno())
-            if os.name == "posix":
-                os.chmod(str(tmp), 0o600)
-            os.replace(str(tmp), str(path))
+            do()
         except OSError as e:
-            try:
-                tmp.unlink()
-            except OSError:
-                pass
             raise SettingsError(f"配置保存失败：{type(e).__name__}: {e.strerror or e}") from None
 
 
