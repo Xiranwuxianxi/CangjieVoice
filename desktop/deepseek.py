@@ -43,6 +43,7 @@ import numpy as np
 
 from . import longjob, office
 from .protocol import ElementTable, ExecutionMode, Platform, ScreenFrame, image_dims
+from .samehost import open_url
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-flash"
@@ -995,7 +996,7 @@ class DeepSeekFlashPlanner:
                  transport: Optional[KeepAliveTransport] = None):
         self.config = config or DeepSeekConfig.from_env()
         # 显式注入 urlopen（测试/自定义）时完全沿用旧路径；否则走 Keep-Alive 连接池
-        self._urlopen = urlopen or urllib.request.urlopen
+        self._urlopen = urlopen or open_url
         self._custom_urlopen = urlopen is not None
         self.transport = transport or KeepAliveTransport()
         self._log = log

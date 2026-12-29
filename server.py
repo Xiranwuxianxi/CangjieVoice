@@ -1618,6 +1618,7 @@ class VoiceService:
         key = body.get("api_key")
         if isinstance(key, str) and key.strip() and settings_store.MASK not in key:
             cfg["api_key"] = key.strip()
+        settings_store.leave_secrets(saved, cfg, key)
         if body.get("use_resolved") and not cfg.get("base_url"):
             ep = self.smart_ack.endpoint()
             if ep:

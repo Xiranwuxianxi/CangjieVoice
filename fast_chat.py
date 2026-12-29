@@ -64,6 +64,7 @@ from desktop import everyday, longjob  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
+from desktop.samehost import open_url  # noqa: E402
 
 DEFAULT_SYSTEM_PROMPT = (
     "你正在和用户实时通电话。像真人朋友一样自然干脆地回应：\n"
@@ -1117,7 +1118,7 @@ class FastVoiceBrain:
         try:
             if KeepAliveTransport.proxied(c.endpoint):
                 req = urllib.request.Request(c.endpoint, data=body, headers=headers)
-                stream = urllib.request.urlopen(req, timeout=c.timeout)
+                stream = open_url(req, timeout=c.timeout)
                 pooled = False
             else:
                 stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
@@ -1612,7 +1613,7 @@ class FastVoiceBrain:
                    **{str(k): str(v) for k, v in (c.extra_headers or {}).items()}}
         try:
             if KeepAliveTransport.proxied(c.endpoint):
-                stream = urllib.request.urlopen(urllib.request.Request(c.endpoint, data=body, headers=headers), timeout=c.timeout)
+                stream = open_url(urllib.request.Request(c.endpoint, data=body, headers=headers), timeout=c.timeout)
             else:
                 stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
         except Exception as e:

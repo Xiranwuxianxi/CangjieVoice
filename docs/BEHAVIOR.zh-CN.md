@@ -54,8 +54,8 @@
 测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
 
 ### 12. 密码、付款、验证码，人来
-看到就停下，说清楚轮到他了。
-测试：`test_desktop.TestProtocol.test_element_table_masks_sensitive` `test_phase_b.TestClickElement.test_retry_by_id_and_sensitive_id_refused` `test_live.AllNextTests.test_stops_where_he_has_to_decide`
+看到就停下，说清楚轮到他了。存着的模型密钥只发给存它时的那一家：接口地址换了主机、换了端口、从 https 退回 http，或者对方叫它转去别处，都不带过去，请他重新填；同一家只改路径的照用。
+测试：`test_desktop.TestProtocol.test_element_table_masks_sensitive` `test_phase_b.TestClickElement.test_retry_by_id_and_sensitive_id_refused` `test_live.AllNextTests.test_stops_where_he_has_to_decide` `test_key_stays_home.Saved.test_checking_another_address_never_carries_the_saved_key` `test_key_stays_home.Saved.test_saving_another_address_does_not_carry_it_either` `test_key_stays_home.Saved.test_the_same_house_still_uses_it` `test_key_stays_home.Elsewhere.test_the_key_does_not_follow_a_redirect_to_someone_else`
 
 ### 13. 他在用鼠标，就让他先用
 他动鼠标、敲键盘时先等着，不跟他抢。

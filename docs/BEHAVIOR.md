@@ -54,8 +54,8 @@ Shut down, empty the trash, force quit, go offline: ask first. Silence is not a 
 Tests: `test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
 
 ### 12. Passwords, payments and codes are for people
-Stop there and say it is the user's turn.
-Tests: `test_desktop.TestProtocol.test_element_table_masks_sensitive` `test_phase_b.TestClickElement.test_retry_by_id_and_sensitive_id_refused` `test_live.AllNextTests.test_stops_where_he_has_to_decide`
+Stop there and say it is the user's turn. A saved model key goes only to the service it was saved with. If the address moves to another host or port, drops from https to http, or the service redirects somewhere else, the key stays behind and the user is asked to enter it again. Changing only the path on the same service keeps it.
+Tests: `test_desktop.TestProtocol.test_element_table_masks_sensitive` `test_phase_b.TestClickElement.test_retry_by_id_and_sensitive_id_refused` `test_live.AllNextTests.test_stops_where_he_has_to_decide` `test_key_stays_home.Saved.test_checking_another_address_never_carries_the_saved_key` `test_key_stays_home.Saved.test_saving_another_address_does_not_carry_it_either` `test_key_stays_home.Saved.test_the_same_house_still_uses_it` `test_key_stays_home.Elsewhere.test_the_key_does_not_follow_a_redirect_to_someone_else`
 
 ### 13. The user's mouse comes first
 Wait while the user is using the mouse or keyboard.

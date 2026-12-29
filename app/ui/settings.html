@@ -692,9 +692,16 @@ function fillSelect(sel, items, cur) {
   if (cur !== undefined) sel.value = cur;
 }
 
+const whose = (u) => { try { return new URL(u.trim()).origin; } catch (_) { return u.trim(); } };
+// 存着的密钥只跟原来那一家走：地址换了主机，服务那边也不会沿用它
+function keyLeft(which, sec) {
+  const p = which === "chat" ? "c" : "d", auth = $(p + "Auth");
+  return !(auth && auth.value.trim() === "none") && whose($(p + "Base").value) !== whose(sec.base_url || "");
+}
 function keyBadge(badgeId, hintId, sec, which) {
   const b = $(badgeId);
   if (clearKey[which]) { b.textContent = "保存时清除"; b.className = "badge"; return; }
+  if (sec.api_key_set && keyLeft(which, sec)) { b.textContent = "换了地址，要重新填这一家的密钥"; b.className = "badge"; return; }
   if (sec.api_key_set) { b.textContent = "已配置 " + sec.api_key_masked; b.className = "badge ok"; }
   else { b.textContent = "未配置"; b.className = "badge"; }
 }
@@ -725,7 +732,7 @@ function applyPreset(id) {
   $("cWire").value = p.wire_format || "openai_chat";
   $("cAuth").value = id === "ollama" ? "none" : "";
   invalidateModelCache("chat");
-  renderPresets();
+  renderPresets(); keyBadge("cKeyBadge", null, data.settings.chat, "chat");
   $("cKey").focus();
 }
 
@@ -1677,16 +1684,16 @@ function eye(inputId, btnId) {
 eye("cKey", "cKeyEye"); eye("dKey", "dKeyEye");
 $("cKeyClear").onclick = () => { clearKey.chat = !clearKey.chat; $("cKey").value = ""; keyBadge("cKeyBadge", null, data.settings.chat, "chat"); };
 $("dKeyClear").onclick = () => { clearKey.desktop = !clearKey.desktop; $("dKey").value = ""; keyBadge("dKeyBadge", null, data.settings.desktop, "desktop"); };
-$("cBase").addEventListener("input", () => { if (chatPreset !== "custom") { chatPreset = "custom"; renderPresets(); } invalidateModelCache("chat"); });
+$("cBase").addEventListener("input", () => { if (chatPreset !== "custom") { chatPreset = "custom"; renderPresets(); } invalidateModelCache("chat"); keyBadge("cKeyBadge", null, data.settings.chat, "chat"); });
 $("cWire").addEventListener("change", () => invalidateModelCache("chat"));
 $("cAuth").addEventListener("input", () => invalidateModelCache("chat"));
-$("dBase").addEventListener("input", () => invalidateModelCache("desktop"));
+$("dBase").addEventListener("input", () => { invalidateModelCache("desktop"); keyBadge("dKeyBadge", null, data.settings.desktop, "desktop"); });
 $("dWire").addEventListener("change", () => invalidateModelCache("desktop"));
 $("dReuse").onchange = () => { $("dOwn").classList.toggle("hidden", $("dReuse").checked); invalidateModelCache("desktop"); };
 $("dPreset").onchange = () => {
   const p = data.presets[$("dPreset").value];
   if (p && $("dPreset").value !== "custom") { $("dBase").value = p.base_url; $("dModel").value = p.model; $("dWire").value = p.wire_format; }
-  invalidateModelCache("desktop");
+  invalidateModelCache("desktop"); keyBadge("dKeyBadge", null, data.settings.desktop, "desktop");
 };
 ["chat", "desktop"].forEach((which) => {
   const p = modelPrefix(which);
