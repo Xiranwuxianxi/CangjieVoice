@@ -2,11 +2,13 @@
 
 三条规矩：
 - 删掉只是放进回收站，说“撤销删除”就回来；移动、改名、整理也都能撤回来。
-- 从不覆盖：目标那儿有同名的，新来的自动加个数字。
+- 从不覆盖：目标那儿有同名的，新来的自动加个数字。动一个记一个：做到一半出了错，动过的照样撤得回来；哪个没动、为什么，照实说。
 - 一次要删好几个、要整理一堆，先说清有多少，答应了才动（`question`）。
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import hashlib
 import os
 import re
@@ -252,6 +254,49 @@ def _went(what: str, pairs: List[Tuple[Path, Path]]) -> None:
     del _undo[:-8]
 
 
+@contextlib.contextmanager
+def _noting(what: str):
+    """动一个往里记一个；不管后面出什么错，已经动了的都在“撤销”里。"""
+    done: List[Tuple[Path, Path]] = []
+    try:
+        yield done
+    finally:
+        if done:
+            _went(what, done)
+
+
+Stuck = List[Tuple[Path, OSError]]      # 没动成的：(哪个, 为什么)
+
+
+def _in_use(e: OSError) -> bool:
+    return getattr(e, "winerror", None) in (32, 33) or e.errno in (errno.EBUSY, errno.ETXTBSY) or bool(re.search(r"正在使用|正被|占用|being used|in use", str(e)))
+
+
+def _why(e: OSError) -> str:
+    if _in_use(e):
+        return "正被别的软件用着"
+    if e.errno == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112):
+        return "那边的盘满了"
+    if isinstance(e, FileNotFoundError):
+        return "已经不在那儿了"
+    if e.errno == errno.EROFS or getattr(e, "winerror", None) == 19:
+        return "那个盘只能读"
+    return "系统没让动"
+
+
+def _left(stuck: Stuck) -> str:
+    """“「报表.xlsx」没动，正被别的软件用着”。"""
+    names = "".join(f"「{p.name if len(p.name) <= 24 else p.name[:23] + '…'}」" for p, _ in stuck[:2]) + (f"等 {len(stuck)} 个" if len(stuck) > 2 else "")
+    return f"{names}没动，{'，'.join(list(dict.fromkeys(_why(e) for _, e in stuck))[:2])}"
+
+
+def _none(stuck: Stuck) -> str:
+    """一个都没动成。系统不许碰这个文件夹的，交给 run 去说怎么开权限。"""
+    if all(isinstance(e, PermissionError) and not _in_use(e) for _, e in stuck):
+        raise stuck[0][1]
+    return _left(stuck) + "。"
+
+
 def folder(name: str) -> Path:
     if not name:      # 没说在哪：眼前开着的文件夹，没有就是桌面
         return front()[0] or place("桌面")
@@ -293,19 +338,74 @@ def _call(ps: List[Path]) -> str:
     return f"「{ps[0].name}」" if len(ps) == 1 else f"这 {len(ps)} 个"
 
 
-def _send(ps: Iterable[Path], to: Path, copy: bool = False) -> List[Tuple[Path, Path]]:
-    to.mkdir(parents=True, exist_ok=True)
-    out = []
+def _drop(p: Path) -> None:
+    """清掉自己刚写了一半的。"""
+    with contextlib.suppress(OSError):
+        shutil.rmtree(p, ignore_errors=True) if p.is_dir() and not p.is_symlink() else p.unlink()
+
+
+def _shift(p: Path, at: Path) -> None:
+    """挪一个，挪不成就原样不动。shutil.move 改名不成会改成先抄一份再删：文件正开着时，抄得成、删不掉，就变成两份。"""
+    if p.lstat().st_dev == at.parent.stat().st_dev:
+        try:
+            os.rename(p, at)
+            return
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+    try:
+        shutil.move(str(p), str(at))
+    except OSError:
+        if os.path.lexists(p) and os.path.lexists(at):
+            inside = lambda d: {x.relative_to(d) for x in d.rglob("*")} if d.is_dir() and not d.is_symlink() else set()      # noqa: E731
+            if not inside(at) <= inside(p):      # 抄全了，原来那份只删掉一些：新的那份才是全的，算挪过去了
+                return
+            _drop(at)
+        raise
+
+
+def _send(ps: Iterable[Path], to: Path, copy: bool = False, done: Optional[List[Tuple[Path, Path]]] = None, stuck: Optional[Stuck] = None) -> List[Tuple[Path, Path]]:
+    """一个一个来：成了的当场记进 done，不成的记进 stuck，接着弄下一个。"""
+    done, stuck = [] if done is None else done, [] if stuck is None else stuck
+    new = not to.exists()
     for p in ps:
         if p.parent == to and not copy or to == p or p in to.parents:
             continue
-        at = free_name(to / p.name)
-        if copy:
-            shutil.copytree(p, at, symlinks=True) if p.is_dir() else shutil.copy2(p, at)
+        at = None
+        try:
+            to.mkdir(parents=True, exist_ok=True)
+            at = free_name(to / p.name)
+            if copy:
+                shutil.copytree(p, at, symlinks=True) if p.is_dir() else shutil.copy2(p, at)
+            else:
+                _shift(p, at)
+        except OSError as e:
+            if copy and at is not None:
+                _drop(at)
+            stuck.append((p, e))
         else:
-            shutil.move(str(p), str(at))
-        out.append((p, at))
-    return out
+            done.append((p, at))
+    if new and stuck:
+        with contextlib.suppress(OSError):      # 专门建的文件夹，一个都没放进去：别留个空的
+            to.rmdir()
+    return done
+
+
+def _bin(ps: List[Path], done: List[Tuple[Path, Path]], stuck: Stuck) -> None:
+    """放进回收站，规矩同 _send。Windows 一次交给系统一批快得多；没全成，再把剩下的一个个来。"""
+    if WIN and len(ps) > 1:
+        ps = [p for p in ps if os.path.lexists(p)]
+        try:
+            done += trash(ps)
+            return
+        except OSError:
+            done += [(p, Path()) for p in ps if not os.path.lexists(p)]
+            ps = [p for p in ps if os.path.lexists(p)]
+    for p in ps:
+        try:
+            done += trash([p])
+        except OSError as e:
+            stuck.append((p, e))
 
 
 def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
@@ -342,7 +442,7 @@ def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
         info = root / "info" / (at.name + ".trashinfo")
         info.write_text(f"[Trash Info]\nPath={quote(str(p))}\nDeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n", encoding="utf-8")
         try:
-            shutil.move(str(p), str(at))
+            _shift(p, at)
         except OSError:
             info.unlink(missing_ok=True)
             raise
@@ -361,25 +461,38 @@ $n"""
 def undo() -> str:
     if not _undo or time.monotonic() - _undo[-1][0] > UNDO_S:
         raise NotMine("没有能撤的")
-    _, what, pairs = _undo.pop()
-    back = 0
-    if what == "删除" and WIN:
-        import pc
-        back = int(pc._ps(_WIN_BACK.replace("WANT", ",".join("'" + str(a).replace("'", "''") + "'" for a, _ in pairs)), 20.0) or 0)
-    else:
-        for was, now in reversed(pairs):
-            if os.path.lexists(now):
-                was.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(now), str(free_name(was)))
-                back += 1
-        for d in {b.parent for _, b in pairs} if what == "整理" else ():      # 整理时建的、现在空了的文件夹
-            try:
-                d.rmdir()
-            except OSError:
-                pass
+    at, what, pairs = _undo.pop()
+    back, stuck, left = 0, [], []
+    try:
+        if what == "删除" and WIN:
+            import pc
+            back = int(pc._ps(_WIN_BACK.replace("WANT", ",".join("'" + str(a).replace("'", "''") + "'" for a, _ in pairs)), 20.0) or 0)
+        else:
+            for was, now in reversed(pairs):
+                if not os.path.lexists(now):
+                    continue
+                try:
+                    was.parent.mkdir(parents=True, exist_ok=True)
+                    _shift(now, free_name(was))
+                    back += 1
+                except OSError as e:
+                    stuck.append((now, e))
+                    left.insert(0, (was, now))
+            for d in {b.parent for _, b in pairs} if what == "整理" else ():      # 整理时建的、现在空了的文件夹
+                try:
+                    d.rmdir()
+                except OSError:
+                    pass
+    finally:
+        if left:      # 没放回去的还记着，再说一次撤销接着放
+            _undo.append((at, what, left))
+    lost = len(pairs) - back - len(stuck)
     if not back:
+        if stuck:
+            return f"没放回去：{_left(stuck)}。"
         raise OSError("没找回来")
-    return f"{'找回来了' if what == '删除' else '还原了'}，{f'「{pairs[0][0].name}」' if back == 1 else f'{back} 个都'}放回原来的地方了。"
+    said = f"{'找回来了' if what == '删除' else '还原了'}，{f'「{pairs[0][0].name}」' if len(pairs) == 1 else f'{back} 个' + ('' if stuck or lost else '都')}放回原来的地方了"
+    return said + (f"；{_left(stuck)}，再说一次撤销我接着放" if stuck else "") + (f"；还有 {lost} 个没找到" if lost else "") + "。"
 
 
 def _tree_size(p: Path, t_end: float) -> int:
@@ -546,13 +659,13 @@ def _run(name: str, v: tuple) -> str:
         show(p, reveal=p.suffix.lower() in KINDS["安装包"] and p.suffix.lower() not in (".dmg", ".iso"))      # 安装程序不替他点开，指给他看
         return f"「{p.name}」" + ("找到了，是个安装程序，你看清楚再点开。" if p.suffix.lower() in KINDS["安装包"] and p.suffix.lower() not in (".dmg", ".iso") else "打开了。")
     if name in ("move", "copy"):
-        ps, to = picked(v[0]), folder(v[1])
-        done = _send(ps, to, name == "copy")
+        ps, to, stuck = picked(v[0]), folder(v[1]), []
+        with _noting("移动") if name == "move" else contextlib.nullcontext([]) as done:
+            _send(ps, to, name == "copy", done, stuck)
         if not done:
-            return f"本来就在{v[1]}里。"
-        if name == "move":
-            _went("移动", done)
-        return f"{_call(ps)}{'复制' if name == 'copy' else '移'}到{v[1]}了。"
+            return _none(stuck) if stuck else f"本来就在{v[1]}里。"
+        what = f"{'复制' if name == 'copy' else '移'}到{v[1]}了"
+        return f"{len(done)} 个{what}；{_left(stuck)}。" if stuck else f"{_call(ps)}{what}。"
     if name == "rename":
         ps = picked(v[0])
         if len(ps) != 1:
@@ -561,33 +674,47 @@ def _run(name: str, v: tuple) -> str:
         at = p.with_name(n if p.is_dir() or n.lower().endswith(p.suffix.lower()) else n + p.suffix)
         if os.path.lexists(at) and at.name.lower() != p.name.lower():
             return f"这里已经有一个「{at.name}」了，换个名字。"
-        p.rename(at)
+        try:
+            p.rename(at)
+        except OSError as e:
+            return _none([(p, e)])
         _went("改名", [(p, at)])
         return f"改成「{at.name}」了。"
     if name == "trash":
-        ps = picked(v[0])
-        _went("删除", trash(ps))
-        return f"{_call(ps)}放进{BIN}了，要找回来就说撤销删除。"
+        ps, stuck = picked(v[0]), []
+        with _noting("删除") as done:
+            _bin(ps, done, stuck)
+        if not done:
+            return _none(stuck)
+        return f"{f'{len(done)} 个' if stuck else _call(ps)}放进{BIN}了{f'；{_left(stuck)}。' if stuck else '，'}要找回来就说撤销删除。"
     if name == "trash-kind":
         ps = _kinds(folder(v[0]), v[1])
         if not ps:
             return f"{v[0]}里没有{v[1]}。"
-        _went("删除", trash(ps))
-        return f"{len(ps)} 个{v[1]}放进{BIN}了，要找回来就说撤销删除。"
+        stuck: Stuck = []
+        with _noting("删除") as done:
+            _bin(ps, done, stuck)
+        if not done:
+            return _none(stuck)
+        return f"{len(done)} 个{v[1]}放进{BIN}了{f'；{_left(stuck)}。' if stuck else '，'}要找回来就说撤销删除。"
     if name in ("move-kind", "copy-kind"):
         ps = _kinds(folder(v[0]), v[1])
-        done = _send(ps, folder(v[2]), name == "copy-kind")
+        stuck = []
+        with _noting("移动") if name == "move-kind" else contextlib.nullcontext([]) as done:
+            _send(ps, folder(v[2]), name == "copy-kind", done, stuck)
         if not done:
-            return f"{v[0]}里没有{v[1]}。"
-        if name == "move-kind":
-            _went("移动", done)
-        return f"{len(done)} 个{v[1]}{'复制' if name == 'copy-kind' else '移'}到{v[2]}了。"
+            return _none(stuck) if stuck else f"{v[0]}里没有{v[1]}。"
+        return f"{len(done)} 个{v[1]}{'复制' if name == 'copy-kind' else '移'}到{v[2]}了{f'；{_left(stuck)}' if stuck else ''}。"
     if name == "tidy":
         at = place(v[0])
-        done = [x for kind, ps in _sorted_out(at).items() for x in _send(ps, at / kind)]
+        stuck = []
+        with _noting("整理") as done:
+            for kind, ps in _sorted_out(at).items():
+                _send(ps, at / kind, False, done, stuck)
         if not done:
-            return f"{v[0]}本来就很干净。"
-        _went("整理", done)
+            return _none(stuck) if stuck else f"{v[0]}本来就很干净。"
+        if stuck:
+            return f"{v[0]}整理了一部分，挪了 {len(done)} 个；{_left(stuck)}。不习惯就说撤销整理。"
         return f"{v[0]}整理好了，{len(done)} 个文件分到了{'、'.join(dict.fromkeys(b.parent.name for _, b in done))}。不习惯就说撤销整理。"
     if name == "size":
         ps = picked(v[0])

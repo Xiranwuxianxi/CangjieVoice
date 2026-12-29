@@ -46,8 +46,8 @@
 测试：`test_chat.SendTests.test_right_person_once` `test_chat.SendTests.test_wrong_chat_types_nothing` `test_app_steps.SendOnceTests.test_never_sent_twice`
 
 ### 10. 不毁用户的东西
-不往他原有的文件里乱写，不全选覆盖，没让存就不存；没发出去的草稿不动。他没说要关、要删，点叉、按快捷键（⌘W、⌘Q、Alt+F4、删除键）都算，一样不许；这次自己打开的可以关。
-测试：`test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works`
+不往他原有的文件里乱写，不全选覆盖，没让存就不存；没发出去的草稿不动。他没说要关、要删，点叉、按快捷键（⌘W、⌘Q、Alt+F4、删除键）都算，一样不许；这次自己打开的可以关。整理、移动、改名、删除一批文件，动一个记一个：有一个动不了，别的接着弄，说清挪了几个、哪个没动、为什么；说“撤销”，回来的就是这一次动过的，不是更早那一次。
+测试：`test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.SendTests.test_draft_is_left_alone` `test_background.Shut.test_keys_count_as_closing` `test_background.Shut.test_what_it_opened_itself_may_be_closed` `test_background.Shut.test_when_he_asked_it_still_works` `test_jobs.HalfWay.test_tidy` `test_jobs.HalfWay.test_move` `test_jobs.HalfWay.test_trash` `test_jobs.HalfWay.test_nothing_moved_leaves_nothing_behind` `test_jobs.HalfWay.test_undo_that_gets_stuck_can_be_said_again` `test_jobs.HalfWay.test_other_disk_never_two_copies_never_none`
 
 ### 11. 收不回来的，先问一句
 关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。付钱、转账、删除、清空、注销、卸载这些按钮，点之前倒数几秒、再核对一次他是不是真要；按钮上带着金额、数量、括号、图标，两个动作连着写（“退出并删除”），点了名删的是什么（“删除联系人”），都一样认；同一个按钮里隔开写的几段字合起来认。“支付方式”“已删除”“清空搜索框”“删除空行”这些不倒数，照样马上点。
