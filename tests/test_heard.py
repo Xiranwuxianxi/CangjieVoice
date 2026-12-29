@@ -337,7 +337,7 @@ class TypedFlagTests(unittest.TestCase):
         import json
         import urllib.request
         svc = mock.Mock()
-        svc.typed, svc.starting = "青茶山IF", False
+        svc.typed, svc.starting, svc.doubts = "青茶山IF", False, {}
         svc.listen.side_effect = ["青茶山IF", "青茶山爱抚"]
         svc.swaps_in.side_effect = lambda text: [("张千", "张谦", ["张倩"])] if text == "青茶山爱抚" else []
         make = getattr(server, "make_handler", None)
@@ -384,6 +384,21 @@ class WhichNameTests(unittest.TestCase):
                 self.say(answer, report=self.report("办好了。", "发送"))
                 self.assertEqual([t.rsplit("当前用户要求：", 1)[-1] for t in self.tasks], [said.replace("张谦", got)])
         self.assertEqual(self.words, {})      # 挑一次不等于教过它：下回说张谦还是张谦
+
+    def test_something_odd_and_an_uncertain_name_is_one_question(self):
+        """声音不对劲、名字又改过字：只问是哪个，不先问“要……吗”再问一遍。"""
+        self.brain.doubt = "sound"
+        self.assertIn("「张谦」，还是「张倩」？", self.say("删除张谦的合同", self.TWINS))
+        self.assertEqual(self.tasks, [])
+        self.brain.doubt = ""
+
+    def test_a_nod_does_not_lose_the_uncertain_name(self):
+        """先问了“要……吗”，他答“对”：那句“对”没有改过的名字，原来那句有，要一直带着。"""
+        import careful
+        self.brain._twice = (self.brain.clock(), "删除张谦的合同", (self.TWINS,))
+        self.assertTrue(careful.yes("对"))
+        self.assertIn("「张谦」，还是「张倩」？", self.say("对"))
+        self.assertEqual(self.tasks, [])
 
     def test_an_unclear_answer_is_asked_again(self):
         """两个听着一样，他答的那句也可能被改过、写成第三种字：不算数，请他说第几个。"""

@@ -648,6 +648,18 @@ def _just_points(said: str) -> bool:
 _NO_HANDS = re.compile(r"[吗呢么？?]\s*$|什么|怎么|为什么|为啥|哪|谁|多少|几[点个号]|是不是|有没有|看看|讲讲|说说|介绍|总结|解释|意思|告诉我|打开|启动|运行")
 _FREE = SCENE_VERBS | PLACE_VERBS | {"open", "office"}      # 不靠按键、鼠标的：打开东西、摆窗口；没给权限也许照样能成，成不成看结果
 
+_LOOK_KEYS = frozenset({"pageup", "pagedown", "up", "down", "home", "end", "ctrl+home", "ctrl+end", "cmd+up", "cmd+down", "ctrl+tab", "ctrl+shift+tab", "win+d", "f11", "ctrl+left", "ctrl+right", "ctrl+up", "ctrl+down", "win+tab",
+                        "ctrl+=", "ctrl+-", "ctrl+0", "cmd+=", "cmd+-", "cmd+0"})
+_A_SEARCH = re.compile(r"[?&](?:q|wd|word|query|keyword|search\w*|k)=|/search|search\?", re.I)
+
+
+def _gentle(cmd: ActionCommand) -> bool:
+    """看得见、退得回的一步：翻页、切窗口、切标签、打开个东西。没把握是不是对它说的时候，只许做这些；打字、点击、搜索、关掉都不算。"""
+    if cmd.verb == "press":
+        return "+".join(cmd.keys or ()).lower() in _LOOK_KEYS
+    return cmd.verb in ("scroll", "move") or cmd.verb in _FREE - {"close", "quit", "office"} and not (cmd.verb == "open" and _A_SEARCH.search(cmd.text or ""))
+
+
 STOP_HOLD_S = 10.0     # 别的 agent 连着发指令时，急停要管住紧跟着的几步；用户自己又开口说话，立刻就不算了
 
 
@@ -715,7 +727,10 @@ class DesktopRunner:
         self._msg_last: Optional[tuple] = None   # 刚发的那条：(时刻, 消息, 哪个软件, 他原话里说的是谁)
         self.last_opened: Tuple[float, str] = (-1e9, "")      # 刚打开的是什么：接着说“放到前面来”指的就是它
         self._stowed: List[int] = []      # 一起收起来的那些窗口：说“都放回来”时全放回来
+        self._undone: Tuple[float, str, int] = (-1e9, "", 0)     # 上一件事是收起、切换窗口：说“撤回”等于说哪句、回到哪个窗口
+        self._back_to = 0
         self._minimized = 0  # 刚按用户的话收起来的窗口：接着说“恢复窗口”时指的是它
+        self.unsure = False      # 这句没把握是不是对它说的，话里也听不出是什么吩咐（语音大脑每次 run 前设）：只做看得见、退得回的，见 _gentle
         self.retry = ""  # 用户在重复 / 纠正上一件事时，由语音大脑写明上次做了什么；非空时不走零模型捷径
         self.can_talk = False  # 语音大脑有对话通道时设为真：规划器遇到该聊的话输出 talk 交回去
         self.memory = ""       # 用户以前告诉它的事，供规划器参考
@@ -1148,7 +1163,11 @@ class DesktopRunner:
     # ------------------------------------------------------------ 入口
     def run(self, text: str, mode=None, initial_history: Optional[List[str]] = None,
             use_instant: Optional[bool] = None) -> RunReport:
-        self._shut = ""
+        self._shut, self._held = "", None
+        (at, back, hwnd), self._undone = self._undone, (-1e9, "", 0)
+        if back and time.monotonic() - at < 60 and window_words.undo(text):      # 只有上一件事就是收起、切换才算；别的时候“撤回”还是撤销编辑
+            text, self._back_to = back, hwnd
+        was = self._front_now() if window_words.TO_ANOTHER.match(text) else 0
         try:
             rep = self._run(text, mode, initial_history, use_instant)
         except _ShutOut:
@@ -1156,11 +1175,26 @@ class DesktopRunner:
         finally:
             self._drop_meant()
             self.ears.forget()
+            self._back_to = 0
+        did = [r.command.verb for r in rep.results if r.status == "executed" and r.command.is_write]
+        if was and rep.ok and did in (["open"], ["go"]) and self._front_now() != was:
+            self._undone = (time.monotonic(), "恢复窗口", was)
+        if rep.route == "desk" and rep.ok and self._desk[1]:
+            self._undone = (time.monotonic(), "回到刚才那个桌面", 0)
+        if self._held is not None:      # 没把握是对我说的，要打字、点击：一步都没做，交给语音大脑去问
+            rep.route, rep.done, rep.stopped, rep.errors, rep.extra["held"] = "held", "", False, [], self._held
         if self._shut:      # 按不出去还说办好了，就是骗他；说“没弄成”他也不知道怎么办
             rep.route, rep.done, rep.stopped, rep.errors = "shut-out", self._shut, False, []
             rep.results = [r for r in rep.results if r.ok]
             rep.extra["shut_out"] = self._shut
         return rep
+
+    def _front_now(self) -> int:
+        """最前面是哪个窗口；查不到是 0。"""
+        try:
+            return int(self.backend.front_hwnd() or 0)
+        except Exception:  # noqa: BLE001
+            return 0
 
     def _drop_meant(self) -> None:
         """本机已经办了、或者不用等了：把还在问的那句断开。"""
@@ -2086,7 +2120,7 @@ class DesktopRunner:
         elif name == window_words.HERE:
             hits = [w for w in sc.windows if w.foreground]
             if op == "restore":  # “恢复窗口”：刚收起来的那个优先
-                hits = [w for w in sc.windows if w.hwnd == self._minimized and w.minimized] or hits
+                hits = [w for w in sc.windows if w.hwnd == self._back_to] if self._back_to else [w for w in sc.windows if w.hwnd == self._minimized and w.minimized] or hits
         elif re.fullmatch(r"(?:那个)?浏览器", name):
             hits = [w for w in sc.windows if any(t.hwnd == w.hwnd for t in sc.tabs)]
         else:
@@ -2105,13 +2139,15 @@ class DesktopRunner:
         ctx.scene = sc
         if op == "quit" and re.sub(r"\.exe$", "", w.process.lower()) in ("explorer", "finder", "nautilus", "dolphin", "thunar"):
             op = "close"      # 文件管理器管着整个桌面：只关这个窗口
-        verb = "go" if op == "restore" and w.minimized else op
+        verb = "go" if op == "restore" and (w.minimized or w.hwnd == self._back_to) else op
         ctx.handle(ActionCommand(verb=verb, text=w.ref, label=w.title[:60], raw=f"{verb} {w.ref}", source="tab"))
         rep.route = "window"
         rep.timing["window_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         res = rep.results[-1]
         if res.status == "executed":
             self._minimized = w.hwnd if op == "minimize" else 0
+            if op in ("minimize", "maximize"):
+                self._undone = (time.monotonic(), "恢复窗口", w.hwnd if op == "minimize" else 0)
             rep.done = {"minimize": "收起来了。", "maximize": "放大了。", "close": "关掉了。",
                         "left": "放到左边了。", "right": "放到右边了。", "center": "放到中间了。", "topleft": "放到左上角了。", "topright": "放到右上角了。",
                         "bottomleft": "放到左下角了。", "bottomright": "放到右下角了。", "top": "放到上半边了。", "bottom": "放到下半边了。", "bigger": "大了一点。", "smaller": "小了一点。",
@@ -2184,6 +2220,7 @@ class DesktopRunner:
             return rep
         if two is None:
             self._stowed = [w.hwnd for (_, w), r in zip(jobs, rep.results[-len(jobs):]) if r.status == "executed"] if jobs else self._stowed
+            self._undone = (time.monotonic(), "都放回来", 0)
             if ok and ok == len(jobs):
                 rep.done = f"{ok} 个窗口收起来了，只留了这个。要用就说都放回来。"
                 return rep
@@ -6369,6 +6406,10 @@ class _Ctx:
             self.r._shut = self.rep.extra["shut_out"] = why
             self._add(ActionResult(cmd, "error", why, "L0"))
             raise _ShutOut()
+        if self.r.unsure and self.mode.executes and cmd.is_write and not _gentle(cmd):
+            self._add(ActionResult(cmd, "skipped", "没把握是不是对我说的，先问一句", "L0"))
+            self.r._held = cmd
+            raise _Stop()
         if cmd.verb == "say":
             self.rep.spoken.append(cmd.text or "")
             if self.r.voice is not None and cmd.text:
