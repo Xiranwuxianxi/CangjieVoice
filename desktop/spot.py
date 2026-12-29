@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import re
-from typing import List, Optional, Sequence, Tuple
+from typing import List, NamedTuple, Optional, Sequence, Tuple
 
 from . import heavy, ocr
 
@@ -225,6 +225,74 @@ def named_button(text: str) -> Optional[str]:
     if m is None or _VAGUE.search(m.group(1)) or BUY_TEXT.search(m.group(1)):
         return None
     return m.group(1).strip()
+
+
+class Point(NamedTuple):
+    """他把要点的说全了：上面写着什么、怎么点、在哪一边。how：click / double / right / move（只把鼠标放过去）。where：左 右 上 下 或两个字连着，没说是空的。"""
+    name: str
+    how: str
+    where: str
+
+
+_HEAD = r"(?:帮我|给我|请|麻烦|你|那就|就|直接|现在|再|把|将|，|,|\s)*"
+_SIDE = r"(?:(?:屏幕|页面|网页|窗口|这个)?(?:的)?(?:最)?(?P<where>[左右][上下]|[左右上下])(?:角|边|面|方|侧)(?:上)?(?:的)?(?:那个|这个)?)?"
+_CALLED = r"[「“\"]?(?P<name>[\u4e00-\u9fff]{2,10}?|[A-Za-z][A-Za-z ]{1,18}?(?: \d{1,2})?)[」”\"]?"
+_KIND = r"(?P<kind>(?:的|那个|这个|那一?个?|这一?个?)?(?:按钮|选项卡?|图标|标签|链接|菜单|一?栏)|那里|那儿|那边|这里|这儿|那个|这个)?"
+_POINT = tuple(re.compile(r + r"(?:吧|啊|呀|呗|。|\.|！|!|\s)*") for r in (
+    _HEAD + r"(?P<how>双击|右键(?:点击|单击|点)?|右击|点击|点开|点进|点|按|选中?|选择)(?:一下|下(?!一))?\s*(?:那个|这个)?" + _SIDE + _CALLED + _KIND,
+    _HEAD + r"(?:那个|这个)?" + _SIDE + _CALLED + _KIND + r"(?:给我|帮我)?(?P<how>双击|右键(?:点击|单击|点)?|右击|点击|点开|点|按)(?:一?下|了)?",
+    _HEAD + r"(?P<how>鼠标|悬停)(?:移动?|放|挪|停|悬停)?(?:到|在)(?:那个|这个)?" + _SIDE + _CALLED + _KIND + r"(?:的?上面?|那里|那儿)?(?:去)?"))
+# 整个按钮就叫这几个字：说的是它，不是含糊话
+_WHOLE = frozenset("下一步 上一步 下一页 上一页 确定 返回".split())
+
+
+def pointed(text: str) -> Optional[Point]:
+    """“登录点一下”“点右上角的登录”“右键点回收站”“鼠标放到设置上”。说得含糊的、点了要花钱的返回 None。"""
+    s = said_now(text)
+    for rule in _POINT:
+        m = rule.fullmatch(s)
+        if m is None:
+            continue
+        name, how, kind = m["name"].strip(), m["how"], m["kind"] or ""
+        if BUY_TEXT.search(name) or _VAGUE.search(name) and name not in _WHOLE and not (name == "视频" and re.search(r"标签|选项|栏", kind)):
+            return None
+        return Point(name, "double" if how == "双击" else "right" if how.startswith("右") else "move" if how in ("鼠标", "悬停") else "click", m["where"] or "")
+    return None
+
+
+_LAYER = r"(?:这个|那个|这条|那条)?(?:弹窗|弹框|弹出来的(?:那个|这个|东西|窗口)?|广告|浮层|提示框)"
+_CLOSE_LAYER = re.compile(_HEAD + rf"(?:(?:关掉|关闭|关了|关一下|叉掉)(?:一下)?{_LAYER}|{_LAYER}(?:给我|帮我)?(?:关掉|关闭|关了|关一下|叉掉)(?:一下)?|点(?:一下|掉)?(?:那个|这个)?小?(?:叉叉?|叉号)|(?:那个|这个)?小?(?:叉叉?|叉号)点(?:一下|掉))(?:吧|啊|呀|呗|。|\.|！|!|\s)*")
+_SEARCH_IN = re.compile(_HEAD + r"在?(?:这个|那个|上面的?)?(?:搜索框|搜索栏)(?:里面?|中|内)?(?:输入|打上?|填上?|写上?)(?:一下)?[：:\s]*(?P<words>.{1,40}?)(?P<go>[，,\s]*(?:然后|再|并|接着)?(?:按?一?下?回车|搜索|搜一?下|搜))?(?:吧|啊|呀|呗|。|！|!|\s)*")
+
+
+def closes_layer(text: str) -> bool:
+    """“把弹窗关了”“关掉这个广告”“点那个叉”：要关的是网页上挡着的那一层。"""
+    return _CLOSE_LAYER.fullmatch(said_now(text)) is not None
+
+
+def into_search(text: str) -> Optional[Tuple[str, bool]]:
+    """“在搜索框里输入猫然后回车” → (猫, True)。后面还有别的事、没说清打什么的返回 None。"""
+    m = _SEARCH_IN.fullmatch(said_now(text))
+    if m is None or re.search(r"然后|接着|[，,。；;\n]|再(?=[点按开关选打])|刚才|那个|这个|什么", m["words"]):
+        return None
+    return m["words"].strip(" “”\"'「」"), bool(m["go"])
+
+
+def exactly(segs, want: Point, box: Optional[ocr.Box], elements=()) -> Optional[Tuple[int, int, str]]:
+    """屏幕上一字不差写着它的唯一一处；他说了在哪一边，就得真在那一边。有两处、一处都没有、边上对不上，都是 None。"""
+    n = ocr._norm(want.name)
+    inside = lambda x, y: box is None or box[0] <= x < box[2] and box[1] <= y < box[3]      # noqa: E731
+    own = [(*e.center, e.name) for e in elements if e.enabled and e.role.lower() in _PRESSED and ocr._norm(e.name) == n and inside(*e.center)]
+    if len(own) != 1 or want.where:      # 控件表常有漏的：他说了在哪一边，说明不止一处，连着屏幕上的字一起数
+        own += [(*s.center, s.text) for s in segs if ocr._norm(s.text) == n and inside(*s.center)
+                and not any(e.enabled and e.role.lower() in _PRESSED and ocr._norm(e.name) == n and e.contains(*s.center) for e in elements)]
+    if want.where:
+        if box is None:
+            return None
+        mx, my = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        on = {"左": lambda p: p[0] < mx, "右": lambda p: p[0] > mx, "上": lambda p: p[1] < my, "下": lambda p: p[1] > my}
+        own = [p for p in own if all(on[w](p) for w in want.where)]
+    return own[0] if len(own) == 1 else None
 
 
 _TALK = re.compile(r"^(?:你好|您好|谢谢|多谢|好的?|好了|对|对的|是的?|不是|不对|不用|不要|可以|行|没事|没有|哈哈+|嗯+|哦+|啊+|喂|在吗|再见|拜拜|晚安|早上好|真的|当然|算了|随便|等等|等一下|继续|停|停下|加油|辛苦了|知道了|明白了?|ok|okay|yes|no|hi|hello|thanks?|thank you|bye|yeah|well|right|sure|please|sorry)$", re.I)

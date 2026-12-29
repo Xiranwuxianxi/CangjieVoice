@@ -64,6 +64,7 @@ class ScreenWatch:
         """peek：盯着看时用的截法，我们画的光标会一起截进去（Linux）；grab 是干净的，核对时才用。没有 peek 就是两样一样。
         strip(上, 下)：只截这几行，比截整屏快一半多（Mac）；这会儿截不了回 None。"""
         self._strip = strip
+        self.took = 0.03      # 上次只截一条花了多久
         self._peek, self._clean = peek or grab, peek is None
         self._grab, self.every_s, self.side, self.clock = grab, every_s, side, clock
         self._lock = threading.Lock()
@@ -165,6 +166,7 @@ class ScreenWatch:
         if self._strip is None or last is None or rows[1] - rows[0] > 0.6 * last[1].shape[0]:
             return None
         at, got = self.clock(), self._strip(*rows)
+        self.took = self.clock() - at
         if got is None or got.shape != (rows[1] - rows[0], *last[1].shape[1:]):
             return None
         px = last[1].copy()
