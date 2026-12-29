@@ -9,7 +9,8 @@ from __future__ import annotations
 import math
 import re
 from collections import deque
-from typing import Dict, List, Tuple
+from difflib import SequenceMatcher
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import asr_homophone
 import asr_names
@@ -157,3 +158,47 @@ def settle(text: str, sure: List[Tuple[str, float]], words, table) -> str:
                 out[i] = c
             taken |= set(at)
     return "".join(out)
+
+
+def swapped(raw: str, now: str, words: Sequence[str], table: Mapping[str, str]) -> List[Tuple[str, str, Optional[List[str]]]]:
+    """识别器原样写的 raw，最后成了 now：里头哪几个名字是改出来的 → [(原来写的, 改成的, 还可能是哪几个)]。标点、大小写、数字写法不算。
+    名单里的名字：“还可能是”就是名单里另外几个听着像的。名单里没有、也不是常见词的（“李婧”改成“李静”）：是原来写的那个。
+    剩下改了字的平常词：那一格是 None，只有它正好在收信人的名字里才要紧。"""
+    import heard
+    a, b = ("".join(re.findall(r"\w", s.lower())) for s in (raw, now))
+    if not raw or a == b:
+        return []
+    at, moved = [0] * len(b) + [len(a)], set()
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        for j in range(j1, j2):
+            at[j] = min(i2, i1 + j - j1)
+        if tag != "equal":
+            moved |= set(range(j1, j2))
+    out: List[Tuple[str, str, Optional[List[str]]]] = []
+
+    def take(i: int, j: int, name: str, others) -> None:
+        was = a[at[i]:at[j]]
+        if was != b[i:j] and all(name != n for _, n, _ in out):
+            out.append((was, name, others(was)))
+
+    for w in sorted(dict.fromkeys(words), key=len, reverse=True):
+        key = "".join(re.findall(r"\w", w.lower()))
+        for m in re.finditer(re.escape(key), b) if len(key) > 1 and key in b else ():
+            if moved & set(range(*m.span())):
+                take(*m.span(), w, lambda _: [v for v in dict.fromkeys(words) if v != w and len(v) == len(w) and _HAN.fullmatch(v)
+                                              and all(heard.same(table.get(x, x), table.get(y, y)) for x, y in zip(v, w))])
+                moved -= set(range(*m.span()))
+    h = asr_homophone.shared()
+    for run in _HAN.finditer(b) if moved and h.load() else ():
+        i, parts = run.start(), []
+        for w, p in cut(run[0], h):      # 人名多半断成一个个单字：挨着的单字（“的、给”这类不算）合成一截
+            lone = len(w) == 1 and w not in _LINK
+            if lone and parts and parts[-1][1]:
+                parts[-1] = (parts[-1][0] + w, True, True)
+            else:
+                parts.append((w, lone, len(w) > 1 and p < RARE))
+        for w, _, rare in parts:
+            i, j = i + len(w), i
+            if moved & set(range(j, i)):
+                take(j, i, w, lambda was: [was] if rare and len(was) == len(w) else [] if rare else None)
+    return out

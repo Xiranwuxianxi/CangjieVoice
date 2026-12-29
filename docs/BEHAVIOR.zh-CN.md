@@ -51,7 +51,8 @@
 
 ### 11. 收不回来的，先问一句
 关机、清空回收站、强制结束、断网，问过才做。不吭声不算答应。
-测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
+要发送、删除、付款，名字又是它改过字的（不是听到什么写什么），先问是哪个：眼前有两个像的，两个都念出来让他挑；挑一次只管这一次。没改过字的、只是打开看看的，不多问。
+测试：`test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes` `test_heard.WhichNameTests.test_both_names_are_offered_and_the_answer_is_used` `test_heard.WhichNameTests.test_an_unclear_answer_is_asked_again` `test_heard.WhichNameTests.test_nothing_extra_is_asked` `test_live.HoldTests.test_an_uncertain_name_stops_it`
 
 ### 12. 密码、付款、验证码，人来
 看到就停下，说清楚轮到他了。

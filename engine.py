@@ -189,6 +189,7 @@ class XAsr(_SherpaOffline):
     _more: tuple = ()                                   # 设置里打开的词包
     _hot_more, _homo_more, _keep = "", None, None
     _call = ""                                          # 他给它起的名字，见 set_name
+    raw = ""                                            # 刚才那句识别器原样写的，一个字没改过
     _names: tuple = asr_names.COMMON_NAMES              # 听歪的英文名往哪些名字上改：常用的，加上他自己登记的
 
     def __init__(self, threads: int = 2, lang: str = "auto"):
@@ -246,13 +247,18 @@ class XAsr(_SherpaOffline):
         if len(samples) < 0.1 * sr:  # 模型至少要 0.1 秒，更短的只可能是杂音
             return ""
         x = np.asarray(samples, np.float32)
-        text = self._fixed(self._hear(x, sr, self._hot + self._call), self._homo, self._names)
+        r = self._hear(x, sr, self._hot + self._call)
+        text, self.raw = self._fixed(r, self._homo, self._names), r.text.strip()
         if not self._more or self._keep and self._keep(text):
             return text
         # 多几百个热词，会把不相干的字也带偏（“换一首”成了“买一首”）：真听到了词包里的词，才用带词包的那一遍。
         # 两遍分开听：放在一批里，量化的取值范围是一起算的，第一遍的结果也会跟着变
-        more = self._fixed(self._hear(x, sr, self._hot_more + self._call), self._homo_more, (*self._names, *_english(self._more)))
-        return more if _new_word(text, more, self._more) else text
+        r = self._hear(x, sr, self._hot_more + self._call)
+        more = self._fixed(r, self._homo_more, (*self._names, *_english(self._more)))
+        if not _new_word(text, more, self._more):
+            return text
+        self.raw = r.text.strip()
+        return more
 
     def _hear(self, x: np.ndarray, sr: int, hot: str):
         s = self.rec.create_stream(hotwords=hot)

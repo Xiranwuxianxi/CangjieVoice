@@ -51,7 +51,8 @@ Tests: `test_finder.KeepUserFiles.test_never_wipes_or_overwrites` `test_chat.Sen
 
 ### 11. Ask before what cannot be undone
 Shut down, empty the trash, force quit, go offline: ask first. Silence is not a yes.
-Tests: `test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes`
+Before sending, deleting or paying, if it had to correct the spelling of a name (the name is not what was first heard), it asks which one. If two similar names are on screen it reads out both. The choice counts for this one time only. Names it did not change, and plain opening or looking, are never questioned.
+Tests: `test_everyday.BrainTests.test_pc_jobs_ask_before_what_cannot_be_undone` `test_live.AskTests.test_silence_is_not_a_yes` `test_heard.WhichNameTests.test_both_names_are_offered_and_the_answer_is_used` `test_heard.WhichNameTests.test_an_unclear_answer_is_asked_again` `test_heard.WhichNameTests.test_nothing_extra_is_asked` `test_live.HoldTests.test_an_uncertain_name_stops_it`
 
 ### 12. Passwords, payments and codes are for people
 Stop there and say it is the user's turn.

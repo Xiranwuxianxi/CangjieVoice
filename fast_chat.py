@@ -60,7 +60,7 @@ import reword  # noqa: E402
 import steward  # noqa: E402
 import usage  # noqa: E402
 from desktop import chat as chatting  # noqa: E402
-from desktop import everyday, longjob  # noqa: E402
+from desktop import everyday, guard, longjob  # noqa: E402
 from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, KeepAliveTransport, frame_image, iter_sse  # noqa: E402
 from desktop.model_adapter import ThinkTagFilter  # noqa: E402
 from desktop.protocol import ExecutionMode, Platform  # noqa: E402
@@ -845,6 +845,8 @@ class FastVoiceBrain:
         self._in_chat = False                           # 告诉过语音服务“现在是在聊天”
         self.typed = False                              # 这句是打字来的：字是准的，拿来对照刚才听错的
         self._began, self._full, self._note_later, self._yours = -1e9, "", "", False
+        self.swaps: tuple = ()                          # 这句里哪几个名字不是识别器原样写的：(原来写的, 改成的, 还可能是哪几个)，见 asr_context.swapped
+        self._certain = ""                              # 刚问过“是哪个”，他挑定的那个名字
         self._name_asked: Optional[dict] = None         # 刚请他打字告诉我一个名字：{at, user, heard}
         self._lesson: Optional[tuple] = None            # 他在教一个词，还差哪个字没说清：(什么时候问的, spell_word.Lesson)
         self._last_word = ""                            # 刚教会的那个词（“忘掉刚才那个词”）
@@ -2539,6 +2541,33 @@ class FastVoiceBrain:
         self.typed = False
         return task
 
+    @staticmethod
+    def _names_one(options: Sequence[str], text: str) -> bool:
+        """答的像是候选里的某个名字，只是字对不上。"""
+        s = re.sub(r"^(?:是|就是|要|选|发给|给)(?=.{2})|(?:吧|啊|呀|的|那个|[。.!！\s])+$", "", text.strip())
+        return any(heard.pair(s, o, heard.pinyin()) or heard.pair(o, s, heard.pinyin()) for o in options)
+
+    def _which(self, text: str) -> Optional[Tuple[str, List[str]]]:
+        """这句里有没有名字是改过字的，不是听到什么写什么：(改成的名字, 都可能是谁)。眼前没有第二个像的，就把原来写的也摆上：他要的可能根本不在眼前。
+        教过它就是这个、眼前又没有第二个像的，不算。"""
+        msg = chatting.parse(text) if self.swaps else None
+        for was, name, others in self.swaps:
+            if others is None:      # 改的是个平常词：正好在收信人的名字里才要紧
+                if msg is None or not msg.who or name not in msg.who:
+                    continue
+                was = msg.who.replace(name, was, 1) if len(was) == len(name) else ""
+                name, others = msg.who, [was] if was else []
+            at = text.lower().find(name.lower())
+            if at < 0 or not others and heard.plain(self.words.get(was, "")) == heard.plain(name):
+                continue
+            name = text[at:at + len(name)]
+            return name, list(dict.fromkeys([name, *(others or [was] * (len(was) == len(name)))]))[:3]
+        return None
+
+    @staticmethod
+    def _which_line(options: Sequence[str]) -> str:
+        return f"名字没听准，{'说第几个就行：' if len(options) > 1 else ''}{manners.which(options)}"
+
     def _ask_typed(self, task: str, wrong: str, line: str, say: Callable[[str], dict]) -> dict:
         self._name_asked = {"at": self.clock(), "user": task, "heard": wrong}
         if self.control_fn is not None:
@@ -2552,7 +2581,7 @@ class FastVoiceBrain:
         s, now = text.strip(), t0
         say = lambda line: self._answered(text, line, say_fn, record_fn, t0)
         live = lambda x, ttl=60.0: x is not None and now - x[0] <= ttl
-        pick, self._pick = self._pick, None
+        pick, self._pick, self._certain = self._pick, None, ""
         opened, self._open = self._open, None
         gave, self._gave_up = self._gave_up, None
         if live(pick):
@@ -2560,8 +2589,17 @@ class FastVoiceBrain:
             if re.fullmatch(r"(?:不用|算了|不发|先不|不要|取消|没事)(?:发|了|吧|找|弄|，|,)*[。.!！\s]*", s) or not wrong and manners.is_no(s):
                 return say("好，不弄了。")
             got = manners.pick(options, s, phonetic.table())
+            twins = wrong in options      # 问的是“发给张谦还是张倩”：两个听着一样，这句答话自己也可能听错
+            if twins and len(options) > 1 and (any(got == n for _, n, _ in self.swaps) if got else got is None and (_YES_DO.match(s) or self._names_one(options, s))):
+                self._pick = (now, task, wrong, options)
+                return say("这两个听着太像了。说第一个，还是第二个？")
+            if got and twins:
+                self._certain, self.swaps = got, ()
+                acting = self._desktop_runner or self._runner
+                if isinstance(getattr(acting, "_msg_ask", None), tuple):      # 发消息那边也在等这个名字：从现在算起
+                    acting._msg_ask = (time.monotonic(), *acting._msg_ask[1:])
             if got:
-                if wrong and wrong != habits.SLOT and heard.pair(wrong, got, phonetic.table()):
+                if wrong and not twins and wrong != habits.SLOT and heard.pair(wrong, got, phonetic.table()):
                     self._learn_name(heard=wrong, word=got)
                 return self._again_with(task.replace(wrong, got, 1) if wrong else got)
             if got == "":
@@ -2851,6 +2889,10 @@ class FastVoiceBrain:
         strange = "" if agreed or messaging or was_typed or self._asked is not None or self._pick is not None or not self.config.desktop_enabled else self._nobody_knows(user_text)
         if strange:      # 没听准的话不拿去动屏幕：没把握是对我说的就当没听见，有把握就问一句
             return dict(_HUSH) if self.unsure else self._answered(user_text, f"「{strange[:12]}」是哪个？我这儿没看到。", say_fn, record_fn, t0)
+        which = None if agreed or was_typed or not self.config.desktop_enabled else self._which(user_text)
+        if which is not None and (messaging and not getattr(chatting.parse(user_text), "only", False) or guard.said(user_text)):      # 发出去、删掉就收不回来：名字不是听到什么写什么的，先问
+            self._pick = (t0, user_text, *which)
+            return self._answered(user_text, self._which_line(which[1]), say_fn, record_fn, t0)
         done = None if agreed or messaging else self._hand_out(user_text, say_fn, record_fn, t0) or self._pc_jobs(user_text, say_fn, record_fn, t0) or self._files(user_text, say_fn, record_fn, t0)
         if isinstance(done, dict):
             return done
@@ -2941,6 +2983,8 @@ class FastVoiceBrain:
                     runner.hold_s = self.config.hold_s if held is None else held
                 runner.retry = retry
                 runner.exact = exact
+                runner.which = (which[0], self._which_line(which[1])) if which is not None else None      # 话里没说要发要删，办着办着要点“发送”了：那时再问
+                runner.certain, self._certain = self._certain, ""
                 runner.can_talk = chat_ok
                 runner.memory = self._known()
                 if hasattr(runner, "reword"):
@@ -2985,7 +3029,8 @@ class FastVoiceBrain:
                 finally:
                     self._acting = getattr(self._last_report, "route", "") == "reword"      # 翻好了接着就办：中间喊停也得算数
                     still.cancel()
-                    runner.retry = runner.exact = ""
+                    runner.retry = runner.exact = runner.certain = ""
+                    runner.which = None
                     if hasattr(runner, "reword"):
                         runner.reword = None
                     if use_planner and hasattr(runner, "router"):
@@ -3021,7 +3066,9 @@ class FastVoiceBrain:
                     return res
                 reply = "这个我没太明白，你再说具体点？"
             self._noticed(user_text, report, bool(retry), swapped)
-            asks = self._ask_name(user_text, reply, report, bool(retry))
+            if which is not None and isinstance(getattr(report, "extra", None), dict) and report.extra.get("which"):
+                self._pick = (self.clock(), user_text, *which)
+            asks = self._ask_name(user_text, reply, report, bool(retry)) if self._pick is None else ""
             if asks:
                 reply = asks
             elif reply:
@@ -3451,6 +3498,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             head.used()
             text = brain.answers_to(text)
             brain.typed, brain.unsure = r.get("typed") is True, r.get("sure") is False
+            brain.swaps = tuple(tuple(x) for x in r.get("swaps") or ())
             if EXIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):
                 say_fn("好的，回头聊。", True, True)
                 break

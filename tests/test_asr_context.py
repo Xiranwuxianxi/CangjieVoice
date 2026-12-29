@@ -142,6 +142,22 @@ class Remember(unittest.TestCase):
         self.assertEqual(svc.talk.words(server.time.monotonic()), ["静电容"])
 
 
+@unittest.skipUnless(asr_homophone.shared().load(), "没有词典")
+class Swapped(unittest.TestCase):
+    """最后的字跟识别器原样写的对一遍：哪些名字是改出来的。"""
+
+    def test_which_names_were_changed(self):
+        py, near = ctx_pinyin(), ("张谦", "张倩", "青茶山")
+        for raw, now, want in (("给张千发消息", "给张谦发消息。", [("张千", "张谦", ["张倩"])]), ("给张倩发消息", "给张倩发消息", []), ("打开 github", "打开GitHub", []),
+                               ("看清差山的视频", "看青茶山的视频", [("清差山", "青茶山", [])]), ("", "给张谦发消息", [])):
+            self.assertEqual(ctx.swapped(raw, now, near, py), want, raw)
+
+    def test_a_name_that_is_on_no_list(self):
+        """“李婧”被同音字那一步改成了更常见的“李静”：原来写的那个也是候选。平常词改了字不算名字。"""
+        self.assertEqual(ctx.swapped("给李婧发消息", "给李静发消息", (), ctx_pinyin()), [("李婧", "李静", ["李婧"])])
+        self.assertEqual([x[2] for x in ctx.swapped("删除这个文价", "删除这个文件", (), ctx_pinyin())], [None])
+
+
 class Wired(unittest.TestCase):
     def test_the_recogniser_gets_them(self):
         x = engine.XAsr.__new__(engine.XAsr)
@@ -150,6 +166,7 @@ class Wired(unittest.TestCase):
         x.rec = mock.Mock(create_stream=lambda hotwords: mock.Mock(result=res))
         with mock.patch.object(engine.heard, "pinyin", lambda: PY):
             self.assertEqual(x.transcribe_raw(engine.np.zeros(16000, engine.np.float32)), "阆中好玩吗")
+        self.assertEqual(x.raw, "郎中好玩吗")      # 原来写的是什么也留着
 
 
 if __name__ == "__main__":

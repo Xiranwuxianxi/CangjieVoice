@@ -719,6 +719,8 @@ class DesktopRunner:
         self.office_run = office.run
         self.on_plan: Optional[Callable[[str, str], None]] = None   # 动手之前先报：准备做什么、会不会影响他手上的事
         self.on_step: Optional[Callable[[str, bool], None]] = None   # 每做一步报一声（几个字, 是不是还在进行），悬浮窗用；不设就不报
+        self.which: Optional[tuple] = None      # 他这句里有个名字是改过字的：(名字, 要问他的话)。真要做收不回来的一步，先问，见 _cleared
+        self.certain = ""      # 刚问过“是哪个”，他挑定的名字：一字不差才算
         self.hold_s: Optional[float] = None     # 收不回来的操作先停几秒（见 guard.py）；None = 不过这一关
         self.on_hold: Optional[Callable[[str, float], None]] = None      # 开始倒数（要做什么, 几秒）；结束时报 ("", 0)
         self.hang_up: Optional[Callable[[], None]] = None      # 模型还没回话时，把正等着的请求断开
@@ -1944,6 +1946,8 @@ class DesktopRunner:
         want = want or chat.parse(said)
         if want is None:
             return None
+        if self.certain and want.who == self.certain:
+            want = replace(want, exact=True)
         last = self._msg_last
         if not again and last is not None and now - last[0] < 90 and want.what and chat.seen(last[1].what, want.what) >= 0.9 \
                 and (want.nth and want.nth == last[3].nth or chat.alike(want.who, last[1].who) >= chat.MAYBE or want.who == last[3].who and not want.nth):
@@ -5015,6 +5019,11 @@ class _Ctx:
         step = next((g for g in (guard.sensitive(cmd, n or "", self.frame.platform, proc, self.typed) for n in names) if g is not None), None)
         if step is None:
             return True
+        if self.r.which is not None:      # 名字没听准，后面几层核对的也是这个名字，核不出错：直接问他
+            self.rep.extra["which"] = self.r.which[0]
+            self.rep.done, self.finished = self.r.which[1], True
+            self._add(ActionResult(cmd, "blocked", "名字没听准", level))
+            return False
         ask, said = getattr(self.r.planner, "ask", None), self._his_words()
         judge = None
         if (cmd.source == "model" or self.r.told) and callable(ask):       # 本机口令是他的原话直接对上的，不用再问；照模型翻的那句办时，哪一步都得问

@@ -260,6 +260,16 @@ class RunnerTests(unittest.TestCase):
             self.assertIn("没再发第二遍", self.r.run(said).done)
         self.assertEqual(len(self.app.sent), 1)
 
+    def test_a_name_he_just_picked_is_not_asked_twice(self):
+        """刚答过“是王薇”，列表里还有个听着一样的王伟：就发给王薇，不再问一遍。"""
+        self.app.names = ["王伟", "王薇", *NAMES]
+        with patch.object(chat.Chat, "search", return_value=(None, ["王伟", "王薇"])):
+            self.assertIn("哪个", self.r.run("给王薇发消息，你好呀").done)
+            self.assertEqual(self.app.sent, [])
+            self.r._msg_ask, self.r.certain = None, "王薇"
+            self.r.run("给王薇发消息，你好呀")
+        self.assertEqual(self.app.sent, [("王薇", "你好呀")])
+
     def test_question_then_answer(self):
         self.assertIn("说什么", self.r.run("给妈妈发个消息").done)
         self.assertFalse(self.r.awaiting("打开浏览器"))
