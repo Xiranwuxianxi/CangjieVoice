@@ -3992,7 +3992,7 @@ class DesktopRunner:
             rep.timing["page_ms"] = round(page.ms, 1)
         rep.timing["text_first"] = why
         self.lasting = ctx.lasting = False
-        if mode.executes and longjob.lasts(text):
+        if mode.executes and not getattr(self, "unsure", False) and longjob.lasts(text):      # 没把握是不是对它说的，绝不一直做下去
             self._keep_at_it(ctx, text)
             budget, text_only = max(budget, longjob.ROUNDS), False      # 走到哪一步得看着图
         began = busy_at = time.perf_counter()

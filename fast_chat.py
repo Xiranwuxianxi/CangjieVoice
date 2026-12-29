@@ -2985,7 +2985,7 @@ class FastVoiceBrain:
                     if self._resuming and "initial_history" in inspect.signature(runner.run).parameters:
                         kwargs["initial_history"] = [*(kwargs.get("initial_history") or []), longjob.RESUMED]
                     self._resuming = False
-                    if longjob.lasts(user_text):
+                    if longjob.lasts(user_text) and not getattr(runner, "unsure", False):
                         self._long = (user_text, self.clock())
                     if self._as_told:
                         kwargs["initial_history"] = [*kwargs.get("initial_history", []), f"[他的原话是「{self._as_told[:60]}」]"] if "initial_history" in inspect.signature(runner.run).parameters else None

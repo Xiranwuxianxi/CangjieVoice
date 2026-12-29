@@ -5,12 +5,13 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))
-from desktop import chat  # noqa: E402
+from desktop import chat, longjob  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.protocol import Platform  # noqa: E402
@@ -300,6 +301,92 @@ class SendOnlyWhenTold(unittest.TestCase):
         for said, who, what in (("给小雨讲，我晚点到", "小雨", "我晚点到"), ("跟老张讲一声我不去了", "老张", "我不去了"), ("给小雨发消息，你好呀", "小雨", "你好呀"), ("跟他说我到了", "", "我到了")):
             got = chat.parse(said)
             self.assertEqual((got.who, got.what), (who, what), said)
+
+
+class ChatterIsNotALongJob(unittest.TestCase):
+    NOISE = lines("""
+        再靠近再再轻轻眨个眼再挪一下
+        先放一点盐然后翻炒两下再倒点水盖上盖
+        左脚往前迈一步然后蹲下再慢慢站起来
+        你先往前走然后左拐再走两百米就到了
+        吸气然后憋住再慢慢吐出来再来一次
+        水开了以后下面条然后加青菜再卧个鸡蛋
+        他先跑过去然后摔了一跤再爬起来接着跑
+        先把头发吹干然后抹点油再拿夹板夹一下
+        这个线从下面穿过来然后绕一圈再拉紧
+        昨天先去了趟超市然后接孩子再回家做饭
+        把肩膀放松然后头往左转再往右转
+        先涂底妆然后画眉毛再上一点腮红
+        我们先读一遍课文然后讲生词再做练习
+        螺丝先别拧死然后把板子对齐再一颗一颗拧紧
+        球传给他然后跑到空位再接回来投篮
+        面粉先过筛然后打两个蛋再加点牛奶搅匀
+        坐稳了然后脚踩住再把安全带系上
+        先洗手然后擦干再过来吃饭
+        猫先趴在那儿然后伸个懒腰再跳下来
+        这一段先弹右手然后弹左手再合起来
+        他先哭了一会儿然后睡着了再没醒过
+        来跟着我手举高然后弯腰再摸脚尖
+    """)
+    REAL = lines("""
+        打开浏览器然后搜一下天气再把结果复制到备忘录里
+        先点开第一个链接然后往下滑到底再点下一页
+        把这个文档另存一份然后改个名再发到群里
+        先登录网站然后找到我的订单再把发票下载下来
+        新建一个表格然后把这几行填进去再保存到桌面
+        截个图然后粘贴到文档里再加一行字说明
+        先把音量调小然后打开播放器再放第一首
+        打开设置然后找到蓝牙再把耳机连上
+        把标题加粗然后正文字号调大再全部居中
+        盯着这个页面有人回复就告诉我
+        一直点下一步直到安装完成
+        帮我看着下载进度下完了就打开它
+        把这一页的题一直做到交卷为止
+        把这张报名表填完
+        帮我把这个软件装好
+        一直刷新直到出票为止
+        每轮自动开始看到结算画面就停下
+        把下载文件夹里的图片按月份整理好
+        这些照片都按日期改名
+        一直翻到最后一页为止把标题都记下来
+        把这几张发票的数填进去出现成功提示再结束
+        先点右上角的头像然后点设置再把通知关了
+    """)
+
+    def runner(self, plat):
+        return chats("这句不要紧", 'done "好"', plat=plat)[2]
+
+    def test_chatter_is_not_a_long_job(self):
+        """真实出过的错：视频里教人做动作，话里两个“再”，就被当成长活，一直点了好几分钟。"""
+        for plat in KINDS:
+            r = self.runner(plat)
+            for said in self.NOISE:
+                with self.subTest(plat=plat.value, said=said):
+                    with mock.patch.object(r, "_keep_at_it") as kept:
+                        r.planner = FakePlanner(['done "好"\n'] * 3)
+                        r.run(said)
+                    self.assertFalse(kept.called)
+                    self.assertTrue(r.planner.requests)      # 真走到了会不会当长活的那一处
+
+    def test_real_long_jobs_still_last(self):
+        for plat in KINDS:
+            r = self.runner(plat)
+            for said in self.REAL:
+                with self.subTest(plat=plat.value, said=said):
+                    with mock.patch.object(longjob, "WATCH_S", 0.01), mock.patch.object(r, "_keep_at_it") as kept:
+                        r.planner = FakePlanner(['done "好"\n'] * 4)
+                        r.run(said)
+                    self.assertTrue(kept.called)
+
+    def test_not_sure_is_never_long(self):
+        """没把握是不是对它说的：哪怕话里有“一直”，也不许一直做下去。"""
+        for unsure in (True, False):
+            r = self.runner(Platform.MACOS)
+            r.unsure = unsure
+            with mock.patch.object(r, "_keep_at_it") as kept:
+                r.planner = FakePlanner(['done "好"\n'] * 3)
+                r.run("一直点下一步直到安装完成")
+            self.assertEqual(kept.called, not unsure)
 
 
 if __name__ == "__main__":
