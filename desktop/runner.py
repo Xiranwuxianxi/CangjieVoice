@@ -679,6 +679,12 @@ YIELD_MS, YIELD_BACK_MS, YIELD_MOST_S = 400, 1200, 30.0      # 刚动过键鼠�
 YIELD_FIRST_S = 8.0      # 一步都还没做成时最多等这么久：没有做到一半的东西，不值得让他干等半分钟
 
 
+FULL_TTL_S = 3 * 3600      # 看一部电影那么久
+_FULL = re.compile(r"全屏|视频放大|放大视频|full ?screen", re.I)
+_NOT_FULL = re.compile(r"退出|取消|不要|别|关|不用|结束|exit|leave", re.I)
+_JUST_OUT = re.compile(r"(?:好了?|行了?|嗯|看完了?|可以了?|那|帮我|给我|你|先|就|快|再|[，,\s])*(?:退(?:出|一下|了|回来|回去)(?:来|去)?|出来|[缩变]回(?:去|来)|exit)(?:一下|吧|了|啊|呀|呗|啦|[。.!！\s])*", re.I)
+
+
 class DesktopRunner:
     def __init__(self, backend: DesktopBackend, planner=None, mode=ExecutionMode.DRY_RUN,
                  confirm: Optional[ConfirmFn] = None, voice: Optional["CangjieVoiceBridge"] = None,
@@ -790,6 +796,7 @@ class DesktopRunner:
         self._rep: Optional[RunReport] = None
         self.ears = ears.Ears(lambda: self.backend.front_pid())      # 长活要听着窗口里的声音才办得了时用；.ask 由语音大脑接上
         self.told = ""                  # 正照着模型翻好的那句办：他的原话。算不算他点过头，只看这个
+        self._full: Optional[tuple] = None      # 刚替他全屏的：(什么时候, 哪个软件)
         self.reword = None              # 本机听不懂时，请模型翻成一句明白口令：reword(原话) → 一个等结果的函数，或者 None
         self.page: Optional[pages.Page] = None      # 最近一次页面分析
         self.exact = ""      # 用户刚打字写明的名字：标签页不叫这个就不切
@@ -1143,18 +1150,33 @@ class DesktopRunner:
     def run(self, text: str, mode=None, initial_history: Optional[List[str]] = None,
             use_instant: Optional[bool] = None) -> RunReport:
         self._shut = ""
+        router = self.router
+        if (out := self._out_of_full(text)) != text:
+            text, use_instant, self.router = out, None, self._router
         try:
             rep = self._run(text, mode, initial_history, use_instant)
         except _ShutOut:
             rep = RunReport(text=text, mode=(ExecutionMode.parse(mode) if mode is not None else self.mode).value)
         finally:
+            self.router = router
             self._drop_meant()
             self.ears.forget()
         if self._shut:      # 按不出去还说办好了，就是骗他；说“没弄成”他也不知道怎么办
             rep.route, rep.done, rep.stopped, rep.errors = "shut-out", self._shut, False, []
             rep.results = [r for r in rep.results if r.ok]
             rep.extra["shut_out"] = self._shut
+        if _FULL.search(said := _said_now(text)) and any(r.status == "executed" and r.command.is_write for r in rep.results):
+            fg = None if _NOT_FULL.search(said) else self._foreground_fast()
+            self._full = (time.monotonic(), fg[1]) if fg else None
         return rep
+
+    def _out_of_full(self, text: str) -> str:
+        """刚替他全屏过，还停在那个软件里，他只说“退出”：退的是全屏。"""
+        if self._full is None or not _JUST_OUT.fullmatch(_said_now(text)):
+            return text
+        (at, proc), self._full = self._full, None
+        fg = self._foreground_fast()
+        return "退出全屏" if fg and fg[1] == proc and time.monotonic() - at <= FULL_TTL_S else text
 
     def _drop_meant(self) -> None:
         """本机已经办了、或者不用等了：把还在问的那句断开。"""

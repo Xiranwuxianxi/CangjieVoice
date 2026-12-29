@@ -76,6 +76,18 @@ DEFAULT_SYSTEM_PROMPT = (
 
 EXIT_RE = re.compile(r"^(?:结束语音|退出语音(?:模式)?|挂了吧|先挂了|关闭语音(?:对话)?)$")
 QUIT_RE = re.compile(r"^(?:那|请|帮我)?(?:把?你自己(?:给)?(?:关(?:掉|闭|了|上)?|退出)|(?:关掉|关闭|关了|退出)(?:你自己|仓颉|cangjie\s*voice|语音助手|(?:这个)?悬浮[窗球])|你(?:可以)?(?:退出|退下|关掉自己)|你?自我关闭|(?:你)?自己(?:关掉|退出)|关(?:闭|掉)自己)(?:吧|了|呀|啊)*$", re.I)
+# “把自己关掉”“你先把自己关一下”“我要开会了，你把自己退了吧”：说的是它。中间夹着别的东西（“把自己的窗口关掉”“把自己关在房间里”）、说的是别人的，不是
+_ITSELF = re.compile(r"^(?:[^，,他她它咱]{1,14}[，,]\s*(?:你?对?就是你[，,]\s*)?)?(?:你|请|麻烦|那|先|就|可以|能不能|现在|快|再|给我|帮我|\s)*"
+                     r"(?:(?:把|将)(?:你?这个助手)?你?(?:自己|自个儿?)(?:先|给我|给|都)*(?:关(?:掉|闭|上|了|一下|停)?|退(?:出|了|掉|一下)|停掉|结束掉)|(?<=你)(?:现在|先|就|能不能|可以)*(?:自己|自个儿?|自行)(?:先|给我|就)*(?:关(?:掉|闭|上|了|一下)|退(?:出|下|了|掉|一下)|下线)|"
+                     r"关(?:掉|闭|了)?你?自己|(?<=你先)退下|(?<=你就)退下)(?:一下|就行|吧|了|呀|啊|啦|呗|吗|好吗|行吗)*(?:[，,](?:谢谢|辛苦了?|有事再叫你|我自己[弄来]))?$", re.I)
+
+
+def quits(text: str) -> bool:
+    """叫它把自己关掉。"""
+    s = re.sub(r"[。.!！?？\s]+$", "", callname.plain(text))
+    return bool(QUIT_RE.match(s) or _ITSELF.match(s))
+
+
 FIRST_CLAUSE_BREAK = re.compile(r"[，。！？；：,!?;:\n]")
 NEXT_CLAUSE_BREAK = re.compile(r"[。！？!?；;\n]")
 SOFT_CLAUSE_BREAK = re.compile(r"[，,、：:]")
@@ -2417,6 +2429,21 @@ class FastVoiceBrain:
                else f"「{got.word}」早就记着了。" if kept else f"「{got.word}」没记成。", False, True)
         return True
 
+    def _same_sound(self, text: str) -> Tuple[str, str, str]:
+        """叫它去搜一个名字：眼前单独写着、或者词本里记着一个读音一模一样的，搜那个；没有、不止一个，照他说的搜。返回同 _sounds_like。"""
+        from desktop import phonetic
+        q = "" if self._was_typed else everyday.looked_for(text)
+        if not q or not phonetic.table():
+            return text, "", ""
+        there = {x for n in (*self.on_screen, *self.words.values()) for x in (n, *re.split(r"[^\w\u4e00-\u9fff]+", n)) if 2 <= len(x) <= 12 and re.search(r"[\u4e00-\u9fff]", x)}
+        for said in dict.fromkeys((q, *re.split(r"的|是谁|是什么|是哪|在哪|怎么|多少|几点|地址|电话|\s", q))):
+            if len(said) < 2 or not re.search(r"[\u4e00-\u9fff]{2}", said) or any(said in x for x in there):
+                continue
+            hits = [x for x in there if len(x) == len(said) and phonetic.syllables(x) == phonetic.syllables(said)]
+            if len(hits) == 1:
+                return hits[0].join(text.rsplit(said, 1)), said, hits[0]
+        return text, "", ""
+
     def _sounds_like(self, text: str) -> Tuple[str, str, str]:
         """他说的名字眼前没有，但有且只有一个读音对得上的：换成那个。返回 (换好的话, 听成的, 正确的)。"""
         said = heard.name_in(text)
@@ -2878,7 +2905,9 @@ class FastVoiceBrain:
             return self._stop_trying(user_text, say_fn, record_fn, t0)
         swapped: tuple = ()
         if not agreed and not messaging and self.config.desktop_enabled:
-            user_text, *swapped = self._sounds_like(user_text)      # 名字字不对、读音对得上眼前的：就是它
+            user_text, *swapped = self._same_sound(user_text)
+            if not any(swapped):
+                user_text, *swapped = self._sounds_like(user_text)      # 名字字不对、读音对得上眼前的：就是它
             if self._pick is not None:      # 读音对得上的不止一个：别替他挑
                 return self._answered(user_text, manners.which(self._pick[3]), say_fn, record_fn, t0)
         self._instant_report = None
@@ -3463,7 +3492,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
             if EXIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", text)):
                 say_fn("好的，回头聊。", True, True)
                 break
-            if QUIT_RE.match(re.sub(r"[。.!！?？\s]+$", "", callname.plain(text))):      # 把悬浮窗和服务一起关掉
+            if quits(text):      # 把悬浮窗和服务一起关掉
                 say_fn("好，我先退下，要用再打开我。", True, True)
                 client.call("/control", {"action": "quit"}, timeout=5.0)
                 break

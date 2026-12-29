@@ -4,15 +4,18 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import unittest
+import urllib.parse
 from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("AV_HISTORY_DIR", os.path.join(tempfile.gettempdir(), "cangjievoice-test-history"))
+import fast_chat  # noqa: E402
 import reword  # noqa: E402
-from desktop import chat, longjob  # noqa: E402
+from desktop import chat, longjob, phonetic  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.protocol import Platform  # noqa: E402
@@ -421,6 +424,256 @@ class NamesHeSaid(unittest.TestCase):
                     me = Brain(r, f"做：{made}\n")
                     me.turn(said)
                     self.assertEqual((len(me.sent), sum("click" in x for x in b.log), bool(p.requests)), (1, clicks, not clicks), b.log)
+
+
+VIDEO, NEWS = "猫咪大战 - YouTube - Google Chrome", "新闻首页 - Google Chrome"
+
+
+def watching(plat, title):
+    b = FakeBackend(1400, 900, platform=plat, process_name="chrome.exe", window_title=title)
+    b.scene = lambda: Scene([WindowInfo(1, 11, b.window_title, b.process_name, foreground=True)], [])
+    r = DesktopRunner(b, planner=FakePlanner(['done "看了看。"\n'] * 8), mode="drive", input_guard_ms=0, max_rounds=2, text_first="off", cursor=False, confirm=lambda *_: True)
+    r.page_wait_s = r.look_wait_s = 0.02
+    return b, r, Brain(r)
+
+
+class OutOfFullScreen(unittest.TestCase):
+    OUT = lines("""
+        退出
+        退出吧
+        退出来
+        退出来吧
+        退出去
+        退出一下
+        帮我退出
+        给我退出来
+        好了退出
+        行了，退出吧
+        看完了，退出
+        嗯，退出
+        你退出来吧
+        先退出来
+        快退出
+        退回来
+        退回去吧
+        出来吧
+        缩回去
+        变回来
+        再缩回去吧
+        退出。
+    """)
+    OTHER = lines("""
+        退出微信
+        退出这个软件
+        退出登录
+        退出账号
+        把浏览器退出
+        退出这个群
+        怎么退出
+        他退出比赛了
+        出来吃饭
+        退货怎么弄
+        返回
+        退出编辑
+        退出会议
+        退出当前账号
+        退一步讲
+        先别退出
+        不要退出
+        退出安全模式怎么弄
+        什么时候退出的
+        从这个页面退出
+        退钱给我
+        退出语音
+    """)
+
+    def test_just_out_leaves_full_screen(self):
+        """真实出过的错：刚替他把视频全屏，他说“退出”，去问模型，按了键还反问一句。"""
+        for plat in KINDS:
+            for said in self.OUT:
+                with self.subTest(plat=plat.value, said=said):
+                    b, r, me = watching(plat, VIDEO)
+                    me.turn("全屏")
+                    me.turn(said)
+                    self.assertEqual((b.log, r.planner.requests), (["drive:press f", "drive:press esc"], []))
+            b, r, me = watching(plat, NEWS)      # 普通网页：进去按哪个键，出来还按那个
+            me.turn("全屏")
+            me.turn("退出")
+            self.assertEqual((len(b.log), b.log[0], r.planner.requests), (2, b.log[1], []))
+
+    def test_other_exits_are_not_touched(self):
+        for plat in KINDS:
+            b, r, me = watching(plat, VIDEO)
+            for said in self.OTHER:
+                with self.subTest(plat=plat.value, said=said):
+                    r._full = (time.monotonic(), "chrome.exe")
+                    self.assertEqual(r._out_of_full(said), said)
+                    self.assertIsNotNone(r._full)
+
+    def test_only_when_it_made_it_full(self):
+        """没替他全屏过、已经退出来了、换到别的软件了：“退出”还照原来的办。"""
+        for plat in KINDS:
+            for before, elsewhere in (((), False), (("全屏", "退出全屏"), False), (("全屏", "退出"), False), (("全屏",), True)):
+                with self.subTest(plat=plat.value, before=before, elsewhere=elsewhere):
+                    b, r, me = watching(plat, VIDEO)
+                    for x in before:
+                        me.turn(x)
+                    if elsewhere:
+                        b.process_name, b.window_title = "notepad.exe", "草稿"
+                    n = len(b.log)
+                    me.turn("退出")
+                    self.assertEqual((b.log[n:], len(r.planner.requests) > 0), ([], True))
+
+
+class QuitItself(unittest.TestCase):
+    ITSELF = lines("""
+        把自己关掉
+        把自己关掉吧
+        你先把自己关一下
+        你把自己关了吧
+        请把自己关闭
+        把你自己关掉
+        把你自己先关一下
+        麻烦你把自己关了
+        你可以把自己关掉吗
+        行了，你把自己关了吧
+        我要开会了，你先把自己关上
+        今天就到这儿，你自己退了吧
+        你自己关一下
+        你自己退出吧
+        你自行退出
+        关掉你自己
+        电脑别关，关你自己就行
+        你能不能把自己关一下
+        那就把自己退出吧
+        你先把自己给关了
+        不用你了，把自己关了吧，谢谢
+        把自己停掉吧
+        你现在把自己退掉
+    """)
+    NOT = lines("""
+        把自己的窗口关掉
+        把自己关在房间里
+        他把自己关掉了
+        把我自己开的那个窗口关了
+        把自己写的文档关掉
+        你把自己打开的网页关了
+        你自己关一下门
+        你自己关一下那个窗口
+        电脑自己关了
+        让它自己关掉
+        她把自己关起来了
+        把自己的麦克风关掉
+        把自己账号退出
+        这个软件怎么自己退出了
+        我自己关就行
+        把灯关掉
+        把这个关掉
+        退出
+        关掉
+        把微信关了
+        他说要把自己关掉
+        自己设置一个定时关闭
+        把自己关注的人列出来
+        你自己看着关
+    """)
+
+    def test_told_to_close_itself(self):
+        for said in self.ITSELF:
+            with self.subTest(said=said):
+                self.assertTrue(fast_chat.quits(said))
+
+    def test_other_things_closing(self):
+        for said in self.NOT:
+            with self.subTest(said=said):
+                self.assertFalse(fast_chat.quits(said))
+
+
+@unittest.skipUnless(phonetic.table(), "没有读音表")
+class SearchTheNameHeMeans(unittest.TestCase):
+    """听成了同音的别的字：眼前单独写着、词本里记着那个名字的，搜那个。"""
+    SEEN = ("张倩", "李雯静 2 小时前", "欣荷苑站", "首页", "关注", "消息", "林可馨", "陆家嘴", "试验田", "苏慕雨 · 设计师")
+    BOOK = {"青山路": "清衫路", "旧": "赵熙媛"}
+    SWAP = tuple(x.split(" → ") for x in lines("""
+        搜一下张欠 → 搜一下张倩
+        搜张茜 → 搜张倩
+        帮我搜一下张欠 → 帮我搜一下张倩
+        搜索李文静 → 搜索李雯静
+        查一下李文静 → 查一下李雯静
+        搜一下新荷苑站 → 搜一下欣荷苑站
+        搜一下林可心 → 搜一下林可馨
+        搜搜林可欣 → 搜搜林可馨
+        在B站搜林可心 → 在B站搜林可馨
+        百度一下陆家醉 → 百度一下陆家嘴
+        搜一下苏木雨 → 搜一下苏慕雨
+        搜索苏木雨 → 搜索苏慕雨
+        搜一下赵西园 → 搜一下赵熙媛
+        搜赵希元 → 搜赵熙媛
+        查一查 → 查一查
+        搜一下青衫路 → 搜一下清衫路
+        搜索清山路 → 搜索清衫路
+        搜一下张欠是谁 → 搜一下张倩是谁
+        搜一下李文静的作品 → 搜一下李雯静的作品
+        搜一下青衫路在哪 → 搜一下清衫路在哪
+        去搜一下赵西园吧 → 去搜一下赵熙媛吧
+        给我搜林可心的照片 → 给我搜林可馨的照片
+    """))
+    KEEP = lines("""
+        搜一下张倩
+        搜一下张三
+        搜一下王芳
+        搜索李雯静
+        搜一下天气
+        搜一下附近的饭店
+        搜一下红烧肉怎么做
+        搜一下陆家嘴
+        搜索林可
+        搜一下苏州
+        搜一下欣荷苑
+        打开张欠
+        发给张欠
+        张欠是谁
+        搜一下守夜人
+        搜一下 python 教程
+        搜一下关东煮
+        在B站搜猫
+        百度一下今天的新闻
+        查一下高铁票
+        搜一下赵云
+        把张欠关掉
+    """)
+
+    def brain(self, seen=SEEN, book=BOOK):
+        me = Brain(watching(Platform.MACOS, NEWS)[1])
+        me.on_screen, me.words = tuple(seen), dict(book)
+        return me
+
+    def test_the_name_on_screen_or_in_the_book(self):
+        me = self.brain()
+        for said, want in self.SWAP:
+            with self.subTest(said=said):
+                self.assertEqual(me._same_sound(said)[0], want)
+
+    def test_everything_else_is_searched_as_said(self):
+        me = self.brain()
+        for said in self.KEEP:
+            with self.subTest(said=said):
+                self.assertEqual(me._same_sound(said), (said, "", ""))
+
+    def test_two_alike_or_typed_is_left_alone(self):
+        self.assertEqual(self.brain(seen=("张倩", "张茜"))._same_sound("搜一下张欠")[0], "搜一下张欠")
+        me = self.brain()
+        me._was_typed = True
+        self.assertEqual(me._same_sound("搜一下张欠")[0], "搜一下张欠")
+
+    def test_the_whole_way(self):
+        for plat in KINDS:
+            for said, name in (("搜一下张欠", "张倩"), ("搜一下王芳", "王芳")):
+                with self.subTest(plat=plat.value, said=said):
+                    b, r, me = watching(plat, NEWS)
+                    me.on_screen = self.SEEN
+                    me.turn(said)
+                    self.assertEqual(([urllib.parse.quote(name) in x for x in b.log], r.planner.requests), ([True], []), b.log)
 
 
 if __name__ == "__main__":

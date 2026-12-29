@@ -154,8 +154,8 @@
 测试：`test_sturdy.Causes.test_says_what_is_really_wrong` `test_sturdy.Sound.test_unplugged_microphone_is_said_and_comes_back` `test_sturdy.Files.test_a_damaged_settings_file_does_not_lose_the_key`
 
 ### 36. 退出只关自己
-它退出、更新的时候，用语音打开的窗口都留着；派出去的 agent 跟着停，不在后台接着花额度。
-测试：`test_cross_platform.MainRsTest.test_kill_per_platform`
+它退出、更新的时候，用语音打开的窗口都留着；派出去的 agent 跟着停，不在后台接着花额度。他叫它“把自己关掉”“你先把自己关一下”，它就退出；“把自己的窗口关掉”“把自己关在房间里”说的不是它。刚替他全屏过，只说“退出”就是退出全屏。
+测试：`test_cross_platform.MainRsTest.test_kill_per_platform` `test_real_use.QuitItself.test_told_to_close_itself` `test_real_use.QuitItself.test_other_things_closing` `test_real_use.OutOfFullScreen.test_just_out_leaves_full_screen` `test_real_use.OutOfFullScreen.test_only_when_it_made_it_full`
 
 ### 37. 切桌面，切到了才算
 数得出有几个桌面就数着切，切完核对真的换了没有；到头了直说那边没有了，不许说“到了”。刚切完，“再往左”“切回来”说的就是桌面；没切过，“切回来”就直说没得回，不动。
@@ -282,8 +282,8 @@ Mac 上没开“辅助功能”权限，按键和点击都会被系统拦住：�
 测试：`test_quick.ScrollTests.test_named_panel_is_scrolled_once_without_the_model` `test_quick.ScrollTests.test_next_one_goes_on_in_the_same_panel` `test_quick.ScrollTests.test_at_the_end_it_says_so` `test_quick.DoneTests.test_typed_and_read_back_is_enough` `test_quick.DoneTests.test_a_refusal_on_screen_is_looked_at` `test_desktop.BriefTests.test_one_short_question_is_enough` `test_desktop.BriefTests.test_not_sure_then_the_full_question` `test_desktop.BriefTests.test_only_for_pointing_at_one_thing`
 
 ### 68. 特殊的词用过一次就记住，说搜什么就搜什么
-“搜索 xiranya.cn”搜的就是 xiranya.cn：“搜索”两个字是吩咐，不是内容。网址念出来也一样，“西雅亚点 C N”就是记着的 xiranya.cn，像两个的不猜。刚打开的页面不再开第二遍。词典里没有的词（拼音写的名字、网址），他打过一次就记住；刚说过、听错了、接着打字写对的，把听错的那个写法也一起记下，下次说出来直接是对的。他说的名字在屏幕上一字不差单独写着、也办成了，同样记住。普通词、标题里的半截不记；平常也会说的话（“西洋呀，真好看”）不许跟着改。记了哪些，设置页看得到、删得掉；关了“边用边记”就不自动记。此刻在看什么、玩什么，过会儿就变，不当成长期记忆。
-测试：`test_heard.LearnTests.test_special_word_typed_once` `test_heard.SpeltTests.test_said_then_typed` `test_heard.SpeltTests.test_next_time_it_is_right` `test_heard.LearnTests.test_name_read_on_screen_is_kept` `test_personal.LearnTests.test_passing_things_are_not_facts` `test_sort_search.SearchHereTests.test_goods_here_questions_on_the_web` `test_heard.SpeltTests.test_an_address_read_aloud` `test_quick.OpenOnceTests.test_a_page_just_opened_is_not_opened_again`
+“搜索 xiranya.cn”搜的就是 xiranya.cn：“搜索”两个字是吩咐，不是内容。网址念出来也一样，“西雅亚点 C N”就是记着的 xiranya.cn，像两个的不猜。刚打开的页面不再开第二遍。词典里没有的词（拼音写的名字、网址），他打过一次就记住；刚说过、听错了、接着打字写对的，把听错的那个写法也一起记下，下次说出来直接是对的。他说的名字在屏幕上一字不差单独写着、也办成了，同样记住。普通词、标题里的半截不记；平常也会说的话（“西洋呀，真好看”）不许跟着改。记了哪些，设置页看得到、删得掉；关了“边用边记”就不自动记。此刻在看什么、玩什么，过会儿就变，不当成长期记忆。叫它搜的人名、站名听成了同音的别的字，眼前单独写着、词本里记着的那个优先；没有，或者不止一个，照他说的搜。
+测试：`test_heard.LearnTests.test_special_word_typed_once` `test_heard.SpeltTests.test_said_then_typed` `test_heard.SpeltTests.test_next_time_it_is_right` `test_heard.LearnTests.test_name_read_on_screen_is_kept` `test_personal.LearnTests.test_passing_things_are_not_facts` `test_sort_search.SearchHereTests.test_goods_here_questions_on_the_web` `test_heard.SpeltTests.test_an_address_read_aloud` `test_quick.OpenOnceTests.test_a_page_just_opened_is_not_opened_again` `test_real_use.SearchTheNameHeMeans.test_the_name_on_screen_or_in_the_book` `test_real_use.SearchTheNameHeMeans.test_everything_else_is_searched_as_said`
 
 ### 69. 他给它起了名字，就叫那个名字
 说“以后你就叫小鱼”当场改好，用新名字应一句；“改回原来的名字”就改回去，设置页也能改、能清空。改完马上生效，不用重启，重启后还在。叫新名字跟叫“仓颉”一样管用，“仓颉”“电脑”照样答应。名字按读音认，听写成“小雨”“晓宇”也算；只认句首、像在叫它的那一声，句中的字不改。太短的、平常说话老会说到的、跟软件同名的，当场说明白，请他换一个。“以后叫我小鱼”是他自己的称呼，“把这个改名叫小鱼”是给文件改名，都不算。没起过名字，一切照旧。
