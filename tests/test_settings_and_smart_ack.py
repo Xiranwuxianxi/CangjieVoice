@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
@@ -815,6 +816,15 @@ class TestSettingsHttp(unittest.TestCase):
         self.assertEqual(st, 200)
         st, _ = self.req("GET", "/api/settings", headers={"Origin": "tauri://localhost"})
         self.assertEqual(st, 200)
+
+    def test_no_other_page_can_put_it_in_a_frame(self):
+        for method, path in (("GET", "/settings"), ("GET", "/"), ("GET", "/welcome"), ("GET", "/update"), ("GET", "/api/settings"), ("GET", "/state"), ("GET", "/events"), ("GET", "/没有"), ("OPTIONS", "/input"), ("POST", "/control")):
+            with self.subTest(path):
+                c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+                self.addCleanup(c.close)
+                c.request(method, urllib.parse.quote(path), body=b"{}" if method == "POST" else None)
+                r = c.getresponse()
+                self.assertEqual((r.getheader("X-Frame-Options"), r.getheader("Content-Security-Policy")), ("DENY", "frame-ancestors 'none'"))
 
     def test_control_open_settings(self):
         opened = threading.Event()

@@ -2458,6 +2458,11 @@ def make_handler(svc: VoiceService):
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 
+        def end_headers(self):      # 每个回应都带：别的网页不许把这些页面放进框里骗他点（框里的请求算自己的页面，来源核对拦不住）
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            super().end_headers()
+
         def _send(self, b: bytes, ctype: str, code=200):
             self.send_response(code)
             self._cors()
