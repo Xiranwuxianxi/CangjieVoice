@@ -92,9 +92,10 @@ class Door(unittest.TestCase):
 
     def test_the_same_words_said_twice_get_in(self):
         g = gate()
-        self.assertFalse(g.judge("听个相声").ok)
+        self.assertFalse(g.judge("把刚才复制的粘到这里").ok)      # 以后练得更好、头一遍就收了，换一句
         g.wait(4)
-        self.assertTrue(g.judge("听个相声").ok)
+        self.assertTrue(g.judge("把刚才复制的粘到这里").ok)
+        self.assertTrue(gate().judge("听个相声").ok)
 
     def test_saying_it_again_with_i_said(self):
         for said, order in (("我说把这页关掉", "把这页关掉"), ("我是说打开微信", "打开微信"), ("我说，往下翻", "往下翻")):

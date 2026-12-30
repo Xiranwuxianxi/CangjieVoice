@@ -295,12 +295,13 @@ class Verdict:
 # 门槛是在 selftest.txt（整类没练过的句子）上挑的，零分是一半一半。
 
 PASS = 1.2              # 过了这个分才放行
-USED = 0.7              # 两分钟里他明白吩咐过：松一点
+USED = 1.0              # 两分钟里他明白吩咐过：松一点
 TALK = 2.0              # 旁边正有人聊天，话里又没说到电脑上的东西：严一点
 SURE, FIRM = 2.0, 2.8   # 有把握：规则也认得的；规则没认出来的
 LOSES = 1.5             # 照做会丢东西（关、退、删、清、发），规则又没认出来：高一点才收
-CLEAR, PLAIN = 2.0, 2.8 # 会丢东西的，不到这个分就先问一句（why 是 faint，见 careful.doubts）：规则也认得的；规则没认出来的
+CLEAR, PLAIN = 2.3, 2.8 # 会丢东西的，不到这个分就先问一句（why 是 faint，见 careful.doubts）：规则也认得的；规则没认出来的
 AGAIN = -0.5            # 差一点没放行的，十几秒内又说一遍：多半真是对它说的
+_STATES = re.compile(r"^.{1,6}是.{1,6}的$|^(?:再|往里|慢慢|先)*(?:深)?(?:吸[气进]|呼[气出]|憋[住气])")      # “标签是红色的”“再吸进去一点”：在说一件事、教人练操，不是要它做
 _model: Optional[tuple] = None
 _TALK_EN = re.compile(r"\b(?:he|she|they|we|you guys|yesterday|was|were|did|think|guess|maybe|because|today we|in this video)\b|[?？]$", re.I)
 # 一听就是在讲故事、教别的事
@@ -648,6 +649,10 @@ class Gate:
                 return True
         if last.endswith("吗") and len(s) == 1 and s in "发删关退点搜" and s in last:      # “现在发给王伟吗？”“嗯，发”
             return True
+        if "还是" in last and len(s) >= 2 and s in last:      # “爱看小说还是历史？”“小说”
+            return True
+        if last.endswith("吗") and len(s) <= 6 and re.match(r"有点|不太?|挺|还|很", s) and s[-1] in last:      # “跑完腿酸吗？”“有点酸”
+            return True
         if _SHRUG.match(s) or _NOD.match(s) and (re.search(r"要不要|是不是|好不好|行不行|吗$", last) or not _WH.search(last)):
             return True
         return bool(_PICKS.match(s) and re.search(r"哪|还是|谁", last)) or _on_topic(s, self.ask if "还是" in self.ask or "「" in self.ask else last)
@@ -798,6 +803,8 @@ class Gate:
         if not _HAN.search(s) and not v.ok and not _DO_EN.match(s):
             return replace(v, why="piece")
         need, why = USED if self.in_use() else PASS, v.why if v.ok else "likely"
+        if _STATES.match(s):
+            need = FIRM
         if self._costs(s):
             need, why = need if v.ok else LOSES, "faint" if n < (CLEAR if v.ok else PLAIN) else why
         if n >= need:
