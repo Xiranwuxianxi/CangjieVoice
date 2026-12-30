@@ -80,7 +80,8 @@ def quick():
 
 class Case(unittest.TestCase):
     def setUp(self):
-        for p in (patch("desktop.runner.time.sleep", lambda s: None), patch("zlib.compress", lambda b, *a, **k: b""), quick()):      # 假模型不看图，不用真压
+        for p in (patch("desktop.runner.time.sleep", lambda s: None), patch("zlib.compress", lambda b, *a, **k: b""), quick(),
+                  patch("desktop.ocr.ScreenReader.later", lambda *a, **k: None)):      # 假模型不看图，不用真压；不歇着等，后面等模型下好的那根线就成了空转
             p.start()
             self.addCleanup(p.stop)
 

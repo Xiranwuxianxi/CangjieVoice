@@ -158,9 +158,7 @@ class PointTests(unittest.TestCase):
         self.assertEqual((len(p.requests), rep.done, s.boxes), (0, "搜了「猫」。", {5: "猫"}))
 
     def test_a_search_box_in_doubt_is_left_to_the_model(self):
-        full = blank(BASE + [SEARCH])
-        full.boxes[5] = "狗"      # 里面已经有字：是接着写还是换掉，说不准
-        for s, said in ((full, "在搜索框里输入猫"), (blank(BASE + [SEARCH, el(6, "edit", "站内搜索", 300, 700, 600)]), "在搜索框里输入猫"),
+        for s, said in ((blank(BASE + [SEARCH]), "在搜索框里输入刚才那个"), (blank(BASE + [SEARCH, el(6, "edit", "站内搜索", 300, 700, 600)]), "在搜索框里输入猫"),
                         (blank(BASE + [el(5, "edit", "地址和搜索栏", 1200, 20, 600)]), "在搜索框里输入猫"), (blank([SEARCH], title="微信", proc="WeChat"), "在搜索框里输入猫"),
                         (blank(BASE + [SEARCH]), "在搜索框里输入猫然后点第一个")):
             r, p = runner(s)

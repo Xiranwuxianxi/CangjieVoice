@@ -262,20 +262,11 @@ def pointed(text: str) -> Optional[Point]:
 
 _LAYER = r"(?:这个|那个|这条|那条)?(?:弹窗|弹框|弹出来的(?:那个|这个|东西|窗口)?|广告|浮层|提示框)"
 _CLOSE_LAYER = re.compile(_HEAD + rf"(?:(?:关掉|关闭|关了|关一下|叉掉)(?:一下)?{_LAYER}|{_LAYER}(?:给我|帮我)?(?:关掉|关闭|关了|关一下|叉掉)(?:一下)?|点(?:一下|掉)?(?:那个|这个)?小?(?:叉叉?|叉号)|(?:那个|这个)?小?(?:叉叉?|叉号)点(?:一下|掉))(?:吧|啊|呀|呗|。|\.|！|!|\s)*")
-_SEARCH_IN = re.compile(_HEAD + r"在?(?:这个|那个|上面的?)?(?:搜索框|搜索栏)(?:里面?|中|内)?(?:输入|打上?|填上?|写上?)(?:一下)?[：:\s]*(?P<words>.{1,40}?)(?P<go>[，,\s]*(?:然后|再|并|接着)?(?:按?一?下?回车|搜索|搜一?下|搜))?(?:吧|啊|呀|呗|。|！|!|\s)*")
 
 
 def closes_layer(text: str) -> bool:
     """“把弹窗关了”“关掉这个广告”“点那个叉”：要关的是网页上挡着的那一层。"""
     return _CLOSE_LAYER.fullmatch(said_now(text)) is not None
-
-
-def into_search(text: str) -> Optional[Tuple[str, bool]]:
-    """“在搜索框里输入猫然后回车” → (猫, True)。后面还有别的事、没说清打什么的返回 None。"""
-    m = _SEARCH_IN.fullmatch(said_now(text))
-    if m is None or re.search(r"然后|接着|[，,。；;\n]|再(?=[点按开关选打])|刚才|那个|这个|什么", m["words"]):
-        return None
-    return m["words"].strip(" “”\"'「」"), bool(m["go"])
 
 
 def exactly(segs, want: Point, box: Optional[ocr.Box], elements=()) -> Optional[Tuple[int, int, str]]:
