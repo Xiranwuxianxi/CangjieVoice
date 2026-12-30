@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import attention  # noqa: E402
-from desktop import chat  # noqa: E402
+from desktop import chat, draft  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.protocol import Platform  # noqa: E402
@@ -80,23 +80,25 @@ def quick():
 
 class Case(unittest.TestCase):
     def setUp(self):
-        for p in (patch("desktop.runner.time.sleep", lambda s: None), quick(), patch("desktop.ocr.ScreenReader.later", lambda *a, **k: None)):      # 不歇着等，后面等模型下好的那根线就成了空转
+        for p in (patch("desktop.runner.time.sleep", lambda s: None), patch("zlib.compress", lambda b, *a, **k: b""), quick(),
+                  patch("desktop.ocr.ScreenReader.later", lambda *a, **k: None)):      # 假模型不看图，不用真压；不歇着等，后面等模型下好的那根线就成了空转
             p.start()
             self.addCleanup(p.stop)
 
 
 def whole(name, full=True):
-    """整句的题，在三个系统上各走一遍，五个软件轮着用。→ 每个系统的数，和没做对的。full=False：每句只挑一个系统，三个轮着来，省时间。"""
+    """整句的题，在三个系统上各走一遍，五个软件轮着用。→ 每个系统的数，和没做对的。full=False：每句只挑一个系统，省时间；本机认得准的不该发的句子还是三个都走。"""
     out, bad = {}, []
     for k, system in enumerate(SYSTEMS):
         n = out[system.value] = dict(该发=0, 发对=0, 该发没发=0, 要问模型=0, 不该发=0, 误发=0, 字不干净=0, 说了没发=0)
         for i, (kind, who, body, said) in enumerate(rows(name, "A")):
-            for soft in [list(PROC)[(i + k) % len(PROC)]] if full or i % 3 == k else []:
+            for soft in [list(PROC)[(i + k) % len(PROC)]] if full or kind != "发" and chat.parse(said) or i % 3 == k else []:
                 want, wants = chat.parse(said), [bare(x) for x in body.split("||")]
                 if want is not None and want.app:
                     soft = want.app
                 plan = [f'click 600 800\ntype "{body.split("||")[0].strip()}"\npress enter\ndone "发了"\n'] * 3      # 本机没听懂的交给模型：假模型一律写好就按回车，看拦不拦得住
                 app, desk, r = make(system, soft, planner=FakePlanner(plan))
+                r._settle, r._until_moves = lambda *a, **k: "", lambda *a, **k: False      # 假窗口一按就变好，不用等它停稳
                 local = want is not None
                 if not local:
                     app.cur, app.focus = who, "in"
@@ -175,6 +177,13 @@ class PhraseTests(Case):
     def test_what_he_says_next(self):
         n, bad = later("send_phrases.txt", full=False)
         self.assertEqual(bad, [], n)
+
+    def test_second_thoughts_stop_it(self):
+        """没说“别发”，但听得出他改主意了、觉得不对，也停；平常闲话不停。"""
+        for said in ("先缓缓", "急什么，我还没同意呢", "让我读一遍先", "这话是不是太冲了", "好像少了个字", "不行，不能这么说", "语气有点硬", "我再念一遍"):
+            self.assertTrue(draft.stops(said), said)
+        for said in ("菜太咸了", "今天风有点大", "他认识好多字", "这件事挺急的", "要不要发给小雨"):
+            self.assertFalse(draft.stops(said), said)
 
     def test_stop_words(self):
         n, bad = halts("send_phrases.txt")
