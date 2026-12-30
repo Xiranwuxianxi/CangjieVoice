@@ -294,12 +294,12 @@ class Verdict:
 # 规则认得准但认不全，说法一变就漏，所以由一个很小的模型拿主意（attention_data/train.py 训练，128 KB，一句一毫秒上下），规则怎么看只是它的线索。
 # 门槛是在 selftest.txt（整类没练过的句子）上挑的，零分是一半一半。
 
-PASS = 1.0              # 过了这个分才放行
+PASS = 1.2              # 过了这个分才放行
 USED = 0.7              # 两分钟里他明白吩咐过：松一点
 TALK = 2.0              # 旁边正有人聊天，话里又没说到电脑上的东西：严一点
 SURE, FIRM = 2.0, 2.8   # 有把握：规则也认得的；规则没认出来的
-LOSES = 1.3             # 照做会丢东西（关、退、删、清、发），规则又没认出来：高一点才收
-CLEAR, PLAIN = 1.6, 2.4 # 会丢东西的，不到这个分就先问一句（why 是 faint，见 careful.doubts）：规则也认得的；规则没认出来的
+LOSES = 1.5             # 照做会丢东西（关、退、删、清、发），规则又没认出来：高一点才收
+CLEAR, PLAIN = 2.0, 2.8 # 会丢东西的，不到这个分就先问一句（why 是 faint，见 careful.doubts）：规则也认得的；规则没认出来的
 AGAIN = -0.5            # 差一点没放行的，十几秒内又说一遍：多半真是对它说的
 _model: Optional[tuple] = None
 _TALK_EN = re.compile(r"\b(?:he|she|they|we|you guys|yesterday|was|were|did|think|guess|maybe|because|today we|in this video)\b|[?？]$", re.I)
@@ -646,9 +646,17 @@ class Gate:
             import careful
             if careful.yes(s) or careful.no(s):
                 return True
+        if last.endswith("吗") and len(s) == 1 and s in "发删关退点搜" and s in last:      # “现在发给王伟吗？”“嗯，发”
+            return True
         if _SHRUG.match(s) or _NOD.match(s) and (re.search(r"要不要|是不是|好不好|行不行|吗$", last) or not _WH.search(last)):
             return True
         return bool(_PICKS.match(s) and re.search(r"哪|还是|谁", last)) or _on_topic(s, self.ask if "还是" in self.ask or "「" in self.ask else last)
+
+    @staticmethod
+    def _costs(s: str) -> bool:
+        """照做会让他丢东西的。"""
+        import careful
+        return bool(careful.ask(s))
 
     def in_use(self) -> bool:
         """这两分钟里，他明明白白叫它办过事：接着一句“关掉它”就是在说眼前的。"""
@@ -746,7 +754,7 @@ class Gate:
             return Verdict(True, "talk", raw)          # 点名聊起来了，接着问不用再叫
         if re.match(r"^(?:你?(?:跟|给|对|向|告诉|回复?|发给))(?:他|她)", s) and not re.search(r"[吗呢吧]$", s) and (self.engaged(30.0) or self.in_chat()):
             return Verdict(True, "message", raw)
-        if self.half and now - self.acted_at < 6.0:
+        if self.half and now - self.acted_at < 6.0 and (self.surely or not self._costs(s)):      # 上半句本来就没把握，跟着的一句“删了”不能白放
             return Verdict(True, "rest", raw)
         if waits and not self.loose and fits and not torn and len(s) <= (24 if self.mine else 16) and _ANSWER.match(s) and not _VIEWERS.search(s) and not re.search(r"[吗呢吧]$", s):
             return Verdict(True, "answer", raw, sure=not self.bare)
@@ -769,7 +777,7 @@ class Gate:
         if not got.ok and waits and self.chat and self.surely and now - self.replied_at < CHAT_S and not noise and not torn and not _VIEWERS.search(s) and not _NOD.match(s) \
                 and (re.match(r"^我(?!们)[^你他她它们]{2,15}$", s) or 2 <= len(s) <= 5 and _HAN.search(s) and _WH.search(self.ask) and not re.search(r"[你他她了啊呀]", s)):
             return Verdict(True, "answer", raw, sure=False)      # 他叫着名字聊的，紧接着的“红烧肉”“我在改一个问题”；只松这一句，不接着松
-        if not got.ok and self.engaged(NEXT_S) and not noise and not _VIEWERS.search(s):
+        if not got.ok and got.why != "told" and self.engaged(NEXT_S) and not noise and not _VIEWERS.search(s):
             if len(s) <= 12 and _OF_IT.match(s) and self.own(s) is not None:
                 return Verdict(True, "own", raw)
             if not re.match(r"^我.{0,3}[说讲]", s) and (kind := _exact(s)):      # “我说他昨天把窗口关了”是在讲一件事
@@ -786,18 +794,17 @@ class Gate:
         if n is None:
             return v
         if not _HAN.search(s) and len(s.split()) >= 2:
-            return Verdict(True, "order", raw, sure=n >= PASS) if _order_en(s) else Verdict(False, "piece", raw)
+            return Verdict(True, "order", raw, sure=n >= PASS) if _order_en(s) and n >= AGAIN else Verdict(False, "piece", raw)
         if not _HAN.search(s) and not v.ok and not _DO_EN.match(s):
             return replace(v, why="piece")
-        import careful
         need, why = USED if self.in_use() else PASS, v.why if v.ok else "likely"
-        if careful.ask(s):
+        if self._costs(s):
             need, why = need if v.ok else LOSES, "faint" if n < (CLEAR if v.ok else PLAIN) else why
         if n >= need:
             return Verdict(True, why, raw, sure=why != "faint" and n >= (SURE if v.ok else FIRM))
         if n >= AGAIN and self.near[1] and self.clock() - self.near[0] < 15.0 and _alike(self.near[1], s):
             return Verdict(True, "again", raw)
-        return replace(v, ok=False, why="unlikely" if v.ok else v.why)
+        return replace(v, ok=False, why=v.why if not v.ok else "told" if n < AGAIN else "unlikely")      # told：样子像口令，其实在讲别的：“打开了两国合作的新局面”
 
     def plain(self, s: str, raw: str = "") -> Verdict:
         """不看上下文，光看这一句。"""
