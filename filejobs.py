@@ -161,6 +161,24 @@ _MV = r"(?P<v>移动?到|移进|挪到|挪进|放到|放进|剪切到|搬到|复
 _NAME = r"(?P<name>[^，,。/\\:*?\"<>|]{1,40}?)"
 
 
+_CLOSE = r"吧|啊|呀|呗|哈|就行|就好|就可以|(?:就)?(?:算了|得了|行了|好了)"
+
+
+def said_name(raw: str, more: str = "") -> str:
+    """他说的名字：“终稿算了”“终稿就行了”，句尾那几个字不是名字。用引号、书名号括着的，括着的都是；去完什么也不剩（“叫算了吧”），那它就是名字。"""
+    end = rf"[，,\s]*(?:{_CLOSE}{more})+"
+    s = raw.strip(" ，,")
+    if m := re.fullmatch(rf"(?:[“\"'「](?P<q>[^“”\"'「」]+)[”\"'」]|(?P<b>《[^《》]+》))(?:{end})?", s):
+        return (m["q"] or m["b"]).strip()
+    s = s.strip(" “”\"'「」，,")
+    return re.sub(end + "$", "", s).strip(" “”\"'「」，,") or s
+
+
+def _name(m: re.Match) -> str:
+    rest = m.string[m.end("name"):]
+    return said_name(m["name"] + rest, "|一下|了|吗|么|呢") if re.fullmatch(_TAIL, rest) else said_name(m["name"])
+
+
 def _src(said: str) -> str:
     return "shot" if "截" in said else "recent" if "下载" in said else "this"
 
@@ -183,13 +201,13 @@ def parse(text: str) -> Optional[Tuple[str, tuple]]:
     m = full(rf"(?:在)?(?:{w}{_IN}|这里|这儿)?(?:给我|帮我)?(?:新建|创建|建|新增)(?:一?个)?(?:新的?)?(?:空)?文件夹(?:吧)?(?:，|,)?(?:名字)?(?:叫做?|名为|名字叫|起名叫?|命名为?|取名叫?)(?:做)?{_NAME}") \
         or full(rf"(?:在)?(?:{w}{_IN}|这里|这儿)?(?:给我|帮我)?(?:新建|创建|建)(?:一?个)?(?:叫做?|名为)?{_NAME}(?:的)?文件夹")
     if m and not re.fullmatch(r"(?:一?个|新的?|空的?|的)*", m["name"]):
-        return "mkdir", (_at(m["at"]), m["name"].strip(" “”\"'「」"))
+        return "mkdir", (_at(m["at"]), _name(m))
     m = full(rf"(?:在)?{w}{_IN}(?:给我)?(?:新建|创建|建)(?:一?个)?(?:新的?)?(?:空)?文件夹")
     if m:
         return "mkdir", (_at(m["at"]), "新建文件夹")
     m = full(rf"(?:在)?(?:{w}{_IN}|这里|这儿)(?:给我|帮我)?(?:新建|创建|建)(?:一?[个份])?(?:新的?)?(?:空白?的?)?(?:文本文档|文本文件|txt(?:文件)?|文本)(?:(?:，|,)?(?:名字)?(?:叫做?|名为|命名为?|取名叫?)(?:做)?{_NAME})?")
     if m:
-        return "newfile", (_at(m["at"]), (m["name"] or "新建文本文档").strip(" “”\"'「」"))
+        return "newfile", (_at(m["at"]), _name(m) if m["name"] else "新建文本文档")
     # 对着一个文件：打开、移动、改名、删、多大、路径、压缩
     m = full(rf"(?:打开|看看?|看一?下){_SRC}|{_SRC.replace('?P<src>', '?P<src2>')}(?:给我)?打开")
     if m and m["src2"]:
@@ -203,7 +221,7 @@ def parse(text: str) -> Optional[Tuple[str, tuple]]:
         return ("copy" if re.search("复制|拷", m["v"]) else "move"), (_src(m["src"]), _at(m["to"]))
     m = full(rf"(?:给)?{_SRC}(?:的)?(?:名字?)?(?:给我)?(?:改个?名字?|重命名|改|命名)(?:叫做?|成|为|到)(?:做)?{_NAME}")
     if m:
-        return "rename", (_src(m["src"]), m["name"].strip(" “”\"'「」"))
+        return "rename", (_src(m["src"]), _name(m))
     m = full(rf"{_SRC}(?:给我|都|全部?)*{_DEL}|{_DEL}{_SRC.replace('?P<src>', '?P<src2>')}")
     if m:
         return "trash", (_src(m["src"] or m["src2"]),)
@@ -486,7 +504,9 @@ def _bin_windows(ps: List[Path], sure: bool, done: List[Tuple[Path, Path]], stuc
 
 
 def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
-    """放进回收站 → [(原来在哪, 现在在哪)]。Windows 的在 _bin_windows。"""
+    """放进回收站 → [(原来在哪, 现在在哪)]。只管 Mac 和 Linux；谁要删都走 _bin。"""
+    if WIN:      # 往下是 Linux 的放法，在 Windows 上会挪到一个谁也找不着的文件夹里
+        raise OSError("Windows 的回收站要走 _bin")
     if MAC:
         from Foundation import NSURL, NSFileManager
         out = []

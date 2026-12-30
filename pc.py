@@ -61,7 +61,8 @@ def _toggle(s: str, what: str) -> Optional[bool]:
 
 def parse(text: str) -> Optional[Do]:
     """整句就是这类事才认；“怎么开蓝牙”“亮度是什么意思”这类不算。"""
-    text = re.sub(r"(?<=[\u4e00-\u9fff]) +| +(?=[\u4e00-\u9fff])", "", str(text or "").strip())      # “关闭 WiFi”
+    raw = str(text or "").strip()
+    text = re.sub(r"(?<=[\u4e00-\u9fff]) +| +(?=[\u4e00-\u9fff])", "", raw)      # “关闭 WiFi”
     s = re.sub(r"[\s。.!！?？~～]+$", "", text).lower()
     if not s or len(s) > 30:
         return None
@@ -136,6 +137,8 @@ def parse(text: str) -> Optional[Do]:
     if m:
         return Do("volume?" if re.search("声音|音量", s) else "brightness?")
     more = osjobs.parse(text) or filejobs.parse(text)      # 静音、别睡、换音箱、定时关机、设置页；建文件夹、移动、整理、压缩
+    if more is not None and more[0] in ("mkdir", "newfile") and raw != text and (named := filejobs.parse(raw)) is not None and named[0] == more[0]:
+        more = named      # “叫 2026 春节”：名字里的空格是他要的
     return Do(*more) if more is not None else None
 
 

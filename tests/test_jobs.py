@@ -806,6 +806,32 @@ class RealBinTests(unittest.TestCase):
             self.assertEqual(400, filejobs._win_back(ps))
             self.assertEqual([], [p.name for p in ps if not p.exists() or p.read_text(encoding="utf-8") != p.name])
 
+    def test_by_name_goes_to_the_real_bin_and_comes_back(self):
+        """“把桌面上的会议纪要删掉”曾挪进 用户文件夹\\.local\\share\\Trash，还说进了回收站：回收站里要真有，说撤销要真回来。"""
+        import tempfile
+        inside = lambda at: int(pc._ps("@((New-Object -ComObject Shell.Application).Namespace(10).Items()|?{$_.ExtendedProperty('System.Recycle.DeletedFrom') -eq '" + str(at) + "'}).Count", 60.0) or 0)      # noqa: E731
+        with tempfile.TemporaryDirectory(prefix="cangjie-bin-") as d, mock.patch.object(filejobs, "front", lambda: (None, [])):
+            desk = Path(d).resolve()
+            with mock.patch.object(filejobs, "place", lambda n: desk):
+                for said, names in (("把桌面上的会议纪要删掉", ["会议纪要.docx"]), ("把桌面上的旧合同和旧发票都删掉", ["旧合同.txt", "旧发票.txt"])):
+                    filejobs._undo.clear()
+                    for n in names:
+                        (desk / n).write_text(n, encoding="utf-8")
+                    do = pc.parse(said)
+                    self.assertEqual("files", do.name)
+                    self.assertEqual("", pc.question(do))
+                    self.assertIn("放进回收站了", pc.run(do))
+                    self.assertEqual([], os.listdir(desk))
+                    self.assertEqual(len(names), inside(desk))
+                    self.assertIn("找回来了", pc.run(pc.parse("撤销删除")))
+                    self.assertEqual(sorted(names), sorted(os.listdir(desk)))
+                    self.assertEqual(names, [(desk / n).read_text(encoding="utf-8") for n in names])
+                    self.assertEqual(0, inside(desk))
+                    for n in names:
+                        (desk / n).unlink()
+        with self.assertRaises(OSError):
+            filejobs.trash([])
+
 
 if __name__ == "__main__":
     unittest.main()

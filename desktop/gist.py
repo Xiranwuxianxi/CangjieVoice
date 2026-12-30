@@ -66,6 +66,15 @@ class Words:
         return out
 
 
+def only(word: re.Pattern, s: str, most: int = 10) -> bool:
+    """整段全是这些词接起来的。一个字一个字往后推，不回头换着拆：同一个词连着说几十遍也不会越来越慢。"""
+    ok = {0}
+    for i in range(len(s)):
+        if i in ok:
+            ok.update(j for j in range(i + 1, min(len(s), i + most) + 1) if word.fullmatch(s, i, j))
+    return len(s) in ok
+
+
 def clauses(text: str) -> List[str]:
     return [c for c in CLAUSE.split(str(text or "")) if c]
 
@@ -164,11 +173,11 @@ def split_note(text: str) -> Tuple[str, List[str]]:
 def spoken(text: str) -> str:
     """说出来的一个名字、一个词：去掉想词的那几下、改口留后一个、按他说的字改。“毛毯，不对，毛巾”→ 毛巾。"""
     s = text.strip(" ，,。、“”\"'「」")
-    s = re.sub(r"^(?:(?:嗯+|呃+|额|哦|那个|那什么|就是|就)(?=[\s，,那嗯呃就叫])[\s，,]*)+|(?:那个)?(?:叫什么(?:来着)?|怎么说来着|是什么来着|叫啥来着)[\s，,]*(?=.)", "", s)
-    s = re.sub(r"^(?:嗯+|呃+|那个那个|那个(?=叫))+", "", s).strip(" ，,")
+    s = re.sub(r"^(?:(?:嗯|呃|额|哦|那个|那什么|就是|就)(?=[\s，,那嗯呃就叫])[\s，,]*)+|(?:那个)?(?:叫什么(?:来着)?|怎么说来着|是什么来着|叫啥来着)[\s，,]*(?=.)", "", s)
+    s = re.sub(r"^(?:嗯|呃|那个那个|那个(?=叫))+", "", s).strip(" ，,")
     if m := re.fullmatch(r"(?P<a>.{2,16}?)[\s，,]*(?:对|就是|嗯)[\s，,]*(?P=a)", s):      # “二十四节气，对，二十四节气”
         s = m["a"]
-    if m := re.fullmatch(r"(?P<a>.{1,20}?)(?:[\s，,]*(?:不对|哦不对?|不不+|错了|说错了|啊?不是)[\s，,]*(?:应该)?(?:是|叫)?|[\s，,]+不是?[\s，,]+)(?P<b>[^，,吗呢？?]{1,20})", s):
+    if m := re.fullmatch(r"(?P<a>.{1,20}?)(?:[\s，,]*(?:不对|哦不对?|不不+|错了|说错了|啊不是)[\s，,]*(?:应该)?(?:是|叫)?|[\s，,]*不是[\s，,]*(?:应该)?(?:是|叫)|[\s，,]+不是?[\s，,]+)(?P<b>[^，,吗呢？?]{1,20})", s):
         s = m["b"]
     value, said = split_note(s)
     return (respell(value, said) or value) if said else s
