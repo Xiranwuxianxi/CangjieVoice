@@ -188,6 +188,15 @@ class SameThing(Case):
             self.say(b, said)
             self.assertTrue(b.shut, said)
 
+    def test_a_yes_in_his_own_words(self):
+        """真实退步过：问的那句没写“删”“整理”，他照自己原话的说法点头，被当成说了别的。"""
+        for first, yes in (("把桌面上的图片都删了", "行删吧"), ("清空回收站", "清空吧没事"), ("整理一下桌面", "嗯可以整理吧")):
+            b = self.brain()
+            with mock.patch.object(PC, "question", lambda *_: "一共 5 个，要吗？"):
+                self.say(b, first)
+                self.say(b, yes)
+            self.assertEqual(len(b.pc.did), 1, yes)
+
     def test_quit_itself(self):
         b = self.brain()
         b.unsure = True

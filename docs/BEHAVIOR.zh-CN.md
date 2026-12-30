@@ -142,7 +142,7 @@
 
 ### 32. 说的是另一件事，就不算答应
 问他“要关机吗”，他说“重启”，不是答应关机；他抱怨“输入法怎么切换”，不是要打这几个字。拿不准就再问，不能办成另一件。等他答的只有最近问的那一个：又问了新的、他答了“不”、说了别的事，前面的都作废，再说“好”也不办。框里有一条写好没发的，问的是“要清空吗”，他说“可以”是清空，不是发；他说“发吧”，先问是不是要发那条。问“都挪到图片吗”，他说“放到文档”，就放到文档。
-测试：`test_spoken.Paper.test_everyday_phrases_on_both_computers` `test_asked.OnlyTheLast.test_a_draft_does_not_take_the_answer` `test_asked.OnlyTheLast.test_send_it_is_asked_when_the_question_was_something_else` `test_asked.OnlyTheLast.test_the_drafts_own_question_is_one_of_them` `test_asked.OnlyTheLast.test_any_question_counts` `test_asked.OnlyTheLast.test_no_then_ok_does_nothing` `test_asked.OnlyTheLast.test_only_one_is_ever_waiting` `test_asked.OnlyTheLast.test_news_waits_for_the_answer` `test_asked.SameThing.test_another_action_is_not_a_yes` `test_asked.SameThing.test_the_usual_yes_still_works` `test_asked.SameThing.test_quit_itself` `test_asked.SameThing.test_somewhere_else` `test_asked.Pairs.test_all`
+测试：`test_spoken.Paper.test_everyday_phrases_on_both_computers` `test_asked.OnlyTheLast.test_a_draft_does_not_take_the_answer` `test_asked.OnlyTheLast.test_send_it_is_asked_when_the_question_was_something_else` `test_asked.OnlyTheLast.test_the_drafts_own_question_is_one_of_them` `test_asked.OnlyTheLast.test_any_question_counts` `test_asked.OnlyTheLast.test_no_then_ok_does_nothing` `test_asked.OnlyTheLast.test_only_one_is_ever_waiting` `test_asked.OnlyTheLast.test_news_waits_for_the_answer` `test_asked.SameThing.test_another_action_is_not_a_yes` `test_asked.SameThing.test_the_usual_yes_still_works` `test_asked.SameThing.test_a_yes_in_his_own_words` `test_asked.SameThing.test_quit_itself` `test_asked.SameThing.test_somewhere_else` `test_asked.Pairs.test_all`
 
 ### 33. 刚用过它，接着说就接
 刚办完一件事，下一句算数、问日子、调音量，不用再叫一声。隔久了，这些话多半是问旁边的人，就不接。

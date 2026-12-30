@@ -885,7 +885,7 @@ class FastVoiceBrain:
         self.steward = None                             # 给别的 agent 派活（steward.py）；同上
         self._tokens_at = -1e9                          # 刚问过花了多少 token：接着说“这个月呢”还是问它
         self._dial: tuple = ("", -1e9)                  # 刚调的是什么（音量 / 亮度 / 窗口 / 页面）：接着说“再大一点”还是调它
-        self._sure_pc: Optional[tuple] = None           # (时刻, 要做的事, 问的那句, 是哪几个)：清空回收站这类，等他点头
+        self._sure_pc: Optional[tuple] = None           # (时刻, 要做的事, 问的那句和他的原话, 是哪几个)：清空回收站这类，等他点头
         self._asked: Optional[tuple] = None             # (时刻, 我问的, 他原来的要求, 问的时候眼前是哪个)
         self.asides = interject.Asides()                # 忙的时候他又说的几句
         self._aside_lock = threading.Lock()
@@ -1505,8 +1505,8 @@ class FastVoiceBrain:
                 setattr(where, name, 0.0 if name == "asked" else None)
 
     def _question(self) -> str:
-        """刚问他的那句。"""
-        return next((a for _, _, a in reversed(self._dialogue) if a), "")
+        """刚问他的那句，后面接上他原来的要求：问“都放进回收站吗”，他原话是“都删了”，答“删吧”说的就是这件。"""
+        return next((f"{a} {u}" for _, u, a in reversed(self._dialogue) if a), "")
 
     def _whose_yes(self, text: str) -> str:
         """问了他别的，框里正好还有一条写好没发的，他这句说的是哪个。aside：“可以”“好了”“算了”答的是那个问题，不是说草稿；
@@ -1612,7 +1612,7 @@ class FastVoiceBrain:
                 if not ask and do.name in _FILES_MOVE and self.unsure and not self._an_order(self._full or text):      # 没把握是不是对它说的，动他文件的先问一句
                     ask = self._would_do(do, self._which_ones(do))
                 if ask:
-                    self._sure_pc = (self.clock(), do, ask, self._which_ones(do, True))
+                    self._sure_pc = (self.clock(), do, f"{ask} {text}", self._which_ones(do, True))
                     return tell(ask)
             said = tell(self.pc.run(do, kill=self._force_quit))
             self._dial = ({"volume": "音量", "volume-by": "音量", "brightness": "亮度", "brightness-by": "亮度"}.get(do.name, ""), self.clock())
