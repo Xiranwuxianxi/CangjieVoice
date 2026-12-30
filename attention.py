@@ -155,7 +155,7 @@ _WH = re.compile(r"什么|啥|哪|谁|怎么|咋|为何|多少|多久|几(?=[点
 _NOD = re.compile(r"^(?:是的?呀?|对[的啊呀]?|嗯+|好[的啊呀吧]?|行[啊吧]?|可以[啊的]?|没错|要[的啊]?|想[听看要]?|确认|确定|不是?|不对|不要|不行|不想|没有|有|先不要?|先别|别|再?来(?:一个|吧)|继续|来|yes|no|ok(?:ay)?|sure)(?:[，,\s].{1,16})?$", re.I)
 _SURE_ASK = re.compile(r"^(?:刚才那句[，,]?是)?要.{2,40}吗$")      # 会丢东西、没把握的，动手前问的那一句
 _SHRUG = re.compile(r"^(?:随便|都行|都可以|无所谓|不知道|不清楚|算了|不用了?|没事|不说了|你定|你决定|你看着办|取消)(?:吧|了|啊|呀|啦)*$")
-_PICKS = re.compile(r"^(?:就|要|是|选)?(?:第.{1,3}[个条张份]|[左右上下前后中]面?边?(?:的)?那?[一个]+|最.{1,2}(?:的|那个)|这个|那个|两个都要?|都要|都不是?|全部)(?:吧|的)?$|^(?!.*[你他她]).{2,14}(?:那|这)一?个$")
+_PICKS = re.compile(r"^(?:就|要|是|选)?(?:第.{1,3}[个条张份]|[左右上下前后中]面?边?(?:的)?那?[一个]+|最.{1,2}(?:的?那[个份张条封首集本篇]|的)|这个|那个|两个都要?|都要|都不是?|全部)(?:吧|的)?$|^(?!.*[你他她]).{2,14}(?:那|这)一?个$")
 # 办事时问了一句，答话该像什么样。问的是谁、哪个、几点、放哪儿，答的就该是个名字、时间、地方；视频里随便一句多半对不上
 _ASKED = re.compile(r"^.*[？?]|(?:吗|呢|哪个|哪一个|谁)[。.]?$")                 # “是哪个文件夹？说名字就行。”问在前半句
 _BRIEF = re.compile(r"^(?:先)?(?:不(?!过|管|仅|但|得不|知不觉|好意思|可思议|愧|得)|别(?!人|的)|算了|取消|停(?!车)|等(?:等|一下|会)|对(?!面|方|于|手)|是(?!因为|由|当|整个)|好的|好像是|行|可以|要(?!是|求|知道)|没错|确[认定]|(?:两个|三个)?都|随便|只|重|教我|你(?:直接|来|定|做|看着|帮我)|"
@@ -294,15 +294,20 @@ class Verdict:
 # 规则认得准但认不全，说法一变就漏，所以由一个很小的模型拿主意（attention_data/train.py 训练，128 KB，一句一毫秒上下），规则怎么看只是它的线索。
 # 门槛是在 selftest.txt（整类没练过的句子）上挑的，零分是一半一半。
 
-PASS = 1.2              # 过了这个分才放行
+PASS = 1.1              # 过了这个分才放行
 USED = 1.0              # 两分钟里他明白吩咐过：松一点
 TALK = 2.0              # 旁边正有人聊天，话里又没说到电脑上的东西：严一点
 SURE, FIRM = 2.0, 2.8   # 有把握：规则也认得的；规则没认出来的
-LOSES = 1.5             # 照做会丢东西（关、退、删、清、发），规则又没认出来：高一点才收
+LOSES = 1.4             # 照做会丢东西（关、退、删、清、发），规则又没认出来：高一点才收
 CLEAR, PLAIN = 2.3, 2.8 # 会丢东西的，不到这个分就先问一句（why 是 faint，见 careful.doubts）：规则也认得的；规则没认出来的
+PIECE = 3.5             # 短短半句、一件事的描述，没有一个动作：分数再高一截才信
 AGAIN = -0.5            # 差一点没放行的，十几秒内又说一遍：多半真是对它说的
 _STATES = re.compile(r"^.{1,6}是.{1,6}的$|^(?:再|往里|慢慢|先)*(?:深)?(?:吸[气进]|呼[气出]|憋[住气])|^忘[掉了]")      # “标签是红色的”“再吸进去一点”“忘掉她”：在说一件事、教人练操，不是要它做
+_TAP = re.compile(r"^点(?:击|一下)[^，,\s他她你]{2,6}$")      # “点击个性化”：引导里就是教他这么说的；教程里的一句长得多
 _model: Optional[tuple] = None
+_DOES = re.compile(r"[打开关翻放停调改换删选填抄写转发存搜查找点按播切传导缩分移拖拉加减设录截读念听看用算排并标画贴拷复建做弄搞办叫讲说问告帮给请把让去来回退进出连断锁静暂继取消撤恢安装卸整理清空提醒总结译访屏音亮暗响剪裁领润比求刷投挪往拆]|(?:星期|礼拜|周)几")
+# 字里有那个动作、说的不是动手：“关键”“部分”“分钟”“关头”
+_NO_ACT = re.compile(r"关(?=键|于|系|头|乎|心|怀|联)|[有相无机海公难]关|部分|百分|分(?=钟(?!之?后)|之|别|明|外)|打(?=野|算|工|扮)|开(?=心|始|创|辟)|公开|离开|展(?=现|示)|发(?=生|展|现|明|布会)|领(?=域|先|袖|导)|力量|组合|结合|配合|进(?=步|程|攻)|改变|回(?=忆|应|合)|传(?=说|统|奇|球)|标(?=准|志)|计算机|设计|设备|调查|数据|分数|提(?=升|高|醒市)|退(?=役|休)")
 _TALK_EN = re.compile(r"\b(?:he|she|they|we|you guys|yesterday|was|were|did|think|guess|maybe|because|today we|in this video)\b|[?？]$", re.I)
 # 一听就是在讲故事、教别的事
 _STORY_EN = re.compile(r"[.!?]\s+\w+\s+\w+|,\s*(?:and|but|or|there|it|we|they|he|she|i|you|this is|let's|man|boys|guys)\b|\b(?:make sure|go ahead|go on|go together|go home|look at|take (?:a look|care|your|my)|find out|turns? (?:out|around)|there(?:'s| is)|their|his|her|your (?:mind|time|team|hands?|eyes)|never|somebody|someone|everybody|everyone)\b", re.I)
@@ -337,6 +342,10 @@ def wants_answer(text: str) -> bool:
     """是不是在问它、要它说点什么。没有的话，就只是一句评论或叙述。"""
     s = _END.sub("", str(text or "").strip())
     return re.search(r"[?？]", str(text or "")) is not None or (_ASKING.search(s) or _TELL_ME.search(s) if _HAN.search(s) else re.match(r"(?:what|why|how|who|where|when|which|can|could|do|does|is|are|tell|explain|hi|hello|hey)\b", s, re.I)) is not None
+
+
+def _does(s: str) -> bool:
+    return _DOES.search(_NO_ACT.sub("", s)) is not None
 
 
 BITS = 17               # 特征散进多少个格子里：13 万格，每格一个字节
@@ -476,6 +485,13 @@ def _parsed(s: str) -> str:
 # 刚用过它，接着来的一句：外面裹着的客气话、“我想”先剥掉，剩下的整句就是一条办得了的事，就接。
 # 这些话单独听见时多半是问旁边的人（“几点了”“三公里是多少米”），所以只在刚打过交道时才算数。
 _WRAP = re.compile(r"^(?:(?:嗯+|呃+|诶|哎|那个|就是|现在|麻烦你?|请你?|劳驾|你(?=给|帮|让|叫|声音|说话声|小点声|小声)|我(?:想|要)(?=改|关机|重启|锁屏|关电脑)|我想(?:让|请)你|我想知道|帮我|给我)[，,\s]*)+(?=\S{2})")
+def _anyone(s: str) -> bool:
+    """问时间、日子、换算的：没在用它的时候，多半是在问旁边的人。"""
+    import calc
+    import pc
+    return calc.knows(s) or getattr(pc.parse(s), "name", "") in ("time", "date")
+
+
 _AGENT = r"(?:claude|code?x|gemini|opencode|openclaw|cursor|agent|克劳德)"
 _HAND_OVER = re.compile(rf"^(?:让|叫|派|请)\s*(?:一个|几个|两个|它们)?\s*{_AGENT}\s*(?:们)?(?:去|来|帮|写|做|查|搜|整理|看|改|停)|(?:交给|派给)\s*{_AGENT}|{_AGENT}.{{0,4}}(?:有哪些|有几个|在干|干得|进度|弄好)", re.I)
 _OF_PC = re.compile(r"^(?:这台)?(?:电脑|电池|剪贴板|回收站|内存|硬盘|磁盘|蓝牙|wi-?fi|网(?=是不是|断|还|好像|怎么|速|络)|窗口).{0,10}(?:吗|什么|多少|怎么.{1,6}|够|是不是.{1,4}|几个)$", re.I)
@@ -815,9 +831,11 @@ class Gate:
         if not _HAN.search(s) and not v.ok and not _DO_EN.match(s):
             return replace(v, why="piece")
         need, why = USED if self.in_use() else PASS, v.why if v.ok else "likely"
-        if _STATES.match(s):
-            need = FIRM
-        if not v.ok and not self.in_use() and _FOLLOW.match(s):      # “不是这个”“换一个”是接着上一件事说的，没用过它就是在跟人说
+        if v.ok and _TAP.match(s):
+            need = 0.0
+        if _STATES.match(s) or not v.ok and len(s) <= 6 and _HAN.search(s) and not _does(s):      # “雅思作文”“会议室当中”：短短一个名字、半句话，没说要干什么
+            need = PIECE
+        if not v.ok and not self.in_use() and (_FOLLOW.match(s) or v.why == "asking" and _anyone(s)):      # “不是这个”“换一个”是接着上一件事说的，没用过它就是在跟人说；“下周三是几号”也一样
             need = math.inf
         if self._costs(s):
             need, why = need if v.ok else LOSES, "faint" if n < (CLEAR if v.ok else PLAIN) else why
