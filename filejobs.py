@@ -515,14 +515,18 @@ def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
     return out
 
 
+# 原来的文件夹也没了就建回来，原处又有了同名的就叫“某某 2”，跟 free_name 一样。
 # 名字放在文件里交过去：几百个写在命令里就太长，系统不收。后缀可能被系统藏起来了，去掉后缀的也认一遍
 _WIN_BACK = r"""$want=@{};$bare=@{};$n=0
 foreach($w in [IO.File]::ReadAllLines('LIST')){if($w){$want[$w]=1;$b=[IO.Path]::Combine([IO.Path]::GetDirectoryName($w),[IO.Path]::GetFileNameWithoutExtension($w));$bare[$b]=@($bare[$b])+$w}}
 foreach($i in @((New-Object -ComObject Shell.Application).Namespace(10).Items()|sort {$_.ExtendedProperty('System.Recycle.DateDeleted')} -Descending)){
 $from=Join-Path $i.ExtendedProperty('System.Recycle.DeletedFrom') ([IO.Path]::GetFileName($i.Name))
-$ks=@();if($want.ContainsKey($from)){$ks=@($from)}elseif($bare.ContainsKey($from)){$e=[IO.Path]::GetExtension($i.Path);$ks=@($bare[$from]|?{$_ -and [IO.Path]::GetExtension($_) -eq $e})}
-$k=$ks|?{!(Test-Path -LiteralPath $_)}|select -First 1
-if($k){Move-Item -LiteralPath $i.Path -Destination $k;$n++;$want.Remove($k);if($want.Count -eq 0){break}}}
+$ks=@();if($want.ContainsKey($from)){$ks=@($from)}elseif($bare.ContainsKey($from)){$e=[IO.Path]::GetExtension($i.Path);$ks=@($bare[$from]|?{$_ -and $want.ContainsKey($_) -and [IO.Path]::GetExtension($_) -eq $e})}
+$k=$ks|select -First 1
+if($k){$d=[IO.Path]::GetDirectoryName($k);[void][IO.Directory]::CreateDirectory($d);$to=$k
+$s=[IO.Path]::GetFileName($k);$e='';if(![IO.Directory]::Exists($i.Path)){$s=[IO.Path]::GetFileNameWithoutExtension($k);$e=[IO.Path]::GetExtension($k);if(!$s){$s=$e;$e=''}}
+for($x=2;Test-Path -LiteralPath $to;$x++){$to=[IO.Path]::Combine($d,"$s $x$e")}
+Move-Item -LiteralPath $i.Path -Destination $to;$n++;$want.Remove($k);if($want.Count -eq 0){break}}}
 $n"""
 
 

@@ -25,6 +25,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import agents
 import coder
+from desktop import hush
 
 MAX_S = 1800          # 一件活最多干这么久
 ASK_S = 45            # 问了一句，等他回答多久
@@ -556,7 +557,7 @@ class Steward:
             if t.state == "running":
                 t.state = "failed" if t.error or not t.said else "done"
             if t.state == "failed":
-                print(f"{agents.BY_ID[t.who].name} 没干成“{t.name}”：{t.error[:200]}", flush=True)
+                print(f"{agents.BY_ID[t.who].name} 没干成“{hush.redact(t.name)}”：{hush.redact(t.error)[:200]}", flush=True)
             if t.new and t.state == "done" and not t.files and not (t.batch and t.batch.more):      # 只说了话、没写文件：把原话留一份，他能回头看
                 try:
                     f = t.folder / f"{t.name}.md"

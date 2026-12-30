@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
+from desktop import hush
+
 MAX_S = 1800          # 写这么久还没完就停
 ASK_S = 45            # 问了一句，等他回答多久
 RECENT_S = 1800       # 写完多久之内，“再加个……”还算接着它
@@ -383,7 +385,7 @@ class Coder:
             if not stopped:
                 job.state = "failed" if error or not said else "done"
                 if job.state == "failed":
-                    print(f"后台写代码没成：{error[:200]}", flush=True)
+                    print(f"后台写代码没成：{hush.redact(error)[:200]}", flush=True)
                     self._news.append(f"{job.name}没写成，{self._why(error)}")
                 else:
                     page = self._page(job)

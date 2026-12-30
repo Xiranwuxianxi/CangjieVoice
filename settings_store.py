@@ -1034,9 +1034,10 @@ def _post_json(url: str, body: bytes, headers: Dict[str, str], timeout: float, t
 
 def describe_error(e: BaseException, secrets: Tuple[str, ...] = ()) -> str:
     if isinstance(e, urllib.error.HTTPError):
-        detail = quota.body_of(e).decode("utf-8", "replace")[:300]
-        msg = f"HTTP {e.code} {e.reason or ''}".strip() + (f"：{detail}" if detail else "")
-        if said := quota.explain(msg):      # 额度没了：先说人话，原文留在后面
+        detail = quota.body_of(e).decode("utf-8", "replace")
+        head = f"HTTP {e.code} {e.reason or ''}".strip()
+        msg = head + (f"：{detail[:300]}" if detail else "")
+        if said := quota.explain(f"{head}：{detail}"):      # 额度没了、问得太密：拿整段原文判断，先说人话，原文截一段留在后面
             msg = f"{said}（{msg}）"
     elif isinstance(e, urllib.error.URLError):
         msg = f"网络错误：{e.reason}"

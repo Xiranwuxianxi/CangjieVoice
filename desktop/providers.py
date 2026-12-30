@@ -1349,11 +1349,11 @@ class ProviderPlanner:
             return quota.through(self._urlopen, request, spec.timeout)
         except urllib.error.HTTPError as e:
             try:
-                detail = e.read(2000).decode("utf-8", "replace")
+                detail = e.read(quota.MOST).decode("utf-8", "replace")
             except Exception:  # 读错误体失败不影响报错
                 detail = ""
             msg = redact(f"{spec.name} HTTP {e.code} {e.reason}: {detail}".strip(), [key])
-            self.log("模型请求失败：" + msg)
+            self.log("模型请求失败：" + msg[:600])
             err = PlannerError(msg)
             err.unsent = getattr(e, "unsent", False)
             raise err from None
@@ -1478,6 +1478,8 @@ class ProviderPlanner:
         except (OSError, ValueError, http.client.HTTPException) as e:  # 读流中途断开
             timing.incomplete = True
             self.log("模型流中断：" + redact(str(e), [key]))
+            if getattr(resp, "dropped", False):
+                raise PlannerError("不等了") from None
         finally:
             timing.total_ms = (self.clock() - t0) * 1000
             timing.bad_events += emitter.bad

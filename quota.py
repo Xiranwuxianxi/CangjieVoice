@@ -27,23 +27,27 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlsplit
 
-HOUR, WEEK, MONTH, PLAN, FREE, CAP, OWED, OVER, SOON = "hour", "week", "month", "plan", "free", "cap", "owed", "over", "soon"
+HOUR, DAY, WEEK, MONTH, PLAN, FREE, CAP, OWED, OVER, SOON = "hour", "day", "week", "month", "plan", "free", "cap", "owed", "over", "soon"
+MOST = 8000      # 报错的正文最多读这么多：是哪一种，有的家写在最后面。给人看的另外截短
 
 # 正文里也写着 quota，可只是这一分钟、这一会儿问得太多：过一下就好
-_BUSY = re.compile(r"concurrency allocated quota|increase your quota limit|per.?minute|batch requests|voice.?clone|voice storage", re.I)
+_MINUTE = re.compile(r"per.?minute|每分钟", re.I)
+_BUSY = re.compile(r"concurrency allocated quota|increase your quota limit|per.?minute|每分钟|batch requests|voice.?clone|voice storage", re.I)
 _KINDS = tuple((kind, re.compile(pat, re.I)) for kind, pat in (
     (CAP, r"spend_limit_exceeded|usage_limit_exceeded|BudgetLimitExceeded|budget limit exceeded|budget configured in"),
     (OVER, r"套餐已?(?:到期|过期|失效)|(?:subscription|plan) (?:has )?expired"),
     (SOON, r"usage allocated quota exceeded"),
     (HOUR, r"\bhour allocated quota|\b(?:5|five)[\s-]?hours?\b.{0,40}(?:limit|quota|usage)|5\s*(?:个)?小时.{0,12}(?:上限|限额|额度)"),
     (PLAN, r"每周/每月"),
+    (DAY, r"(?:tokens|requests) per day\b|free-models-per-day|今天的次数用完"),      # Groq、OpenRouter：明天就好，不是欠费
     (WEEK, r"\bweek allocated quota|\bweekly (?:usage )?(?:limit|quota)|(?:每周|7\s*天).{0,12}(?:上限|限额|额度)"),
     (MONTH, r"\bmonth allocated quota|\bmonthly (?:usage |spend )?(?:limit|quota)|每月.{0,12}(?:上限|限额|额度)"),
     (FREE, r"FreeTierOnly|free.?tier|free allocated quota|免费额度"),
-    (OWED, r"HTTP (?:Error )?402|insufficient.?(?:balance|credits?|funds)|balance is (?:too low|insufficient)|credit.?balance|out of credits|arrearage|good standing|BillOverdue|CommodityNotPurchased|欠费|余额不足"),
+    (OWED, r"HTTP (?:Error )?402|insufficient.?(?:balance|credits?|funds)|balance is (?:too low|insufficient)|credit.?balance|out of credits|arrearage|good standing|(?:Bill|Account).?Overdue|overdue balance|CommodityNotPurchased|欠费|余额不足"),
     (PLAN, r"insufficient.?quota|quota.{0,20}(?:exhausted|used up)|exceeded.{0,12}current.{0,3}quota|AllocationQuota|额度.{0,4}(?:用完|用尽|耗尽|不足)"),
 ))
 _RESET = re.compile(r"(?:reset|重置|恢复).{0,24}?(\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d)?)|(\d{4}-\d\d-\d\d[ T]\d\d:\d\d(?::\d\d)?).{0,12}(?:重置|恢复)", re.I)
+_IN = re.compile(r"try again in (?=\d)(?:(?P<h>\d+)h)?(?:(?P<m>\d+)m(?!s))?(?:(?P<s>\d+(?:\.\d+)?)s)?", re.I)
 CHINA = dt.timezone(dt.timedelta(hours=8))
 
 WAITS = (600.0, 1200.0, 1800.0)      # 隔多久放行一次：越试不通隔得越久。没人要用云端时不会自己去试
@@ -61,7 +65,7 @@ class Lack:
 
     @property
     def one_model(self) -> bool:
-        return self.kind == FREE
+        return self.kind in (FREE, DAY)
 
 
 def read(text: Any, headers: Optional[Mapping[str, str]] = None, host: str = "", now: Optional[float] = None) -> Optional[Lack]:
@@ -86,6 +90,8 @@ def _until(kind: str, s: str, headers, host: str, now: float) -> float:
         wait = float(said) if re.fullmatch(r"\d+(?:\.\d+)?", said) else email.utils.parsedate_to_datetime(said).timestamp() - now if said else 0.0
         if wait > 0:
             return now + wait
+    if kind == DAY and (m := _IN.search(s)) and m[0].strip():      # Groq 说了还要等多久
+        return now + sum(float(m[k] or 0) * n for k, n in (("h", 3600), ("m", 60), ("s", 1)))
     if kind == HOUR:
         return now + 5 * 3600      # 最晚：五小时是从头一次用算起的
     if kind == SOON:
@@ -98,7 +104,7 @@ def _until(kind: str, s: str, headers, host: str, now: float) -> float:
 
 # ---------------------------------------------------------------- 怎么说
 
-_NO = {HOUR: ("模型这五小时的额度用完了", "The model's five-hour quota is used up"), WEEK: ("模型这周的额度用完了", "The model's weekly quota is used up"),
+_NO = {HOUR: ("模型这五小时的额度用完了", "The model's five-hour quota is used up"), DAY: ("模型今天的次数用完了", "The model's quota for today is used up"), WEEK: ("模型这周的额度用完了", "The model's weekly quota is used up"),
        MONTH: ("模型这个月的额度用完了", "The model's monthly quota is used up"), PLAN: ("模型的额度用完了", "The model's quota is used up"),
        FREE: ("模型的免费额度用完了", "The model's free quota is used up"), CAP: ("模型的额度用到你设的上限了", "The model reached the spending limit you set"),
        OWED: ("模型那边没额度了，要充值", "The model account is out of credit and needs topping up"), OVER: ("模型的套餐到期了，额度停了", "The model plan has expired"),
@@ -137,6 +143,8 @@ def _where(host: str, en: bool) -> str:
 def full(x: Lack, host: str = "", en: bool = False, now: Optional[float] = None) -> str:
     """头一次碰到时说的：没了哪种额度、什么时候恢复、去哪看、还能办什么。"""
     back, site = _back(x, time.time() if now is None else now, en), _where(host, en)
+    if x.kind == DAY:
+        return f"{_NO[DAY][1]}, {back or 'try again tomorrow'}, or switch to another model. Simple things still work." if en else f"{_NO[DAY][0]}，{back or '明天再来'}，或者换一个。简单的事我照样办。"
     if en:
         return ", ".join(p for p in (_NO[x.kind][1], back, f"see {site}" if site else "") if p) + ". Simple things still work."
     return "，".join(p for p in (_NO[x.kind][0], back, f"去{site}能看" if site else "去模型那家的后台能看") if p) + "。简单的事我照样办。"
@@ -241,7 +249,7 @@ class Ask:
                 return lack
             if old is not None and old.next > now:      # 同时问出去的另一份，不算又试了一次
                 return old.lack
-            o = _Out(lack, self.host, int(code), str(reason or ""), detail[:2000], old.since if old else now, 0.0, old.tries + 1 if old else 0, old.told if old else 0.0, bool(old and old.hinted))
+            o = _Out(lack, self.host, int(code), str(reason or ""), detail[:MOST], old.since if old else now, 0.0, old.tries + 1 if old else 0, old.told if old else 0.0, bool(old and old.hinted))
             o.next = now + WAITS[min(o.tries, len(WAITS) - 1)]
             if lack.until > now:
                 o.next = min(o.next, lack.until + 5)
@@ -301,7 +309,7 @@ def body_of(e: BaseException) -> bytes:
     got = b""
     if isinstance(e, urllib.error.HTTPError):
         with contextlib.suppress(Exception):
-            got = e.read(2000)
+            got = e.read(MOST)
         got = got if isinstance(got, bytes) else str(got or "").encode("utf-8")
         with contextlib.suppress(Exception):
             e.fp = e.file = io.BytesIO(got)
@@ -342,6 +350,8 @@ def tell(text: Any, en: bool = False) -> str:
 def explain(text: Any) -> str:
     """设置页上写的：同一个意思，不管说没说过。"""
     lack = read(text)
+    if lack is None and re.match(r"\W*HTTP (?:Error )?429\b", str(text)) and _MINUTE.search(str(text)):
+        return "每分钟能问的次数到顶了，过一会儿再试"
     return full(lack).split("。")[0] if lack is not None else ""
 
 
