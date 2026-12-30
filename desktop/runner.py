@@ -746,6 +746,7 @@ class DesktopRunner:
         self.aimer = Aimer()   # 点之前找准位置，点完看有没有反应
         self._msg_ask: Optional[tuple] = None    # 发消息时问了一句，等他补：(时刻, 还差什么的消息, 候选名字)
         self._msg_draft: Optional[chat.Drafted] = None      # 写在输入框里、还没发的那条
+        self._left: Optional[tuple] = None       # 模型写进聊天框、那次没发的：(时刻, 哪个软件, 开着的是谁, 那段字)
         self._chat: Optional[chat.Chat] = None   # 正在哪个聊天窗口里写
         self.talk_until = 0.0           # 他正开口说着话：倒数完也先等这句认出来（到这个时刻为止）
         self._msg_last: Optional[tuple] = None   # 刚发的那条：(时刻, 消息, 哪个软件, 他原话里说的是谁)
@@ -2037,7 +2038,12 @@ class DesktopRunner:
             return chat.answer(self._msg_ask[1], self._msg_ask[2], text) is not None
         if self._draft_next(text) is not None:
             return True
-        return self._msg_last is not None and now - self._msg_last[0] < 90 and chat.complains(text)
+        return self._sent_lately(now) and chat.complains(text)
+
+    def _sent_lately(self, now: float) -> bool:
+        """刚发过消息。最近这条还是草稿的，本来就没发，不算。"""
+        last, d = self._msg_last, self._msg_draft
+        return last is not None and now - last[0] < 90 and (d is None or d.at < last[0] - 1.0)
 
     def _draft_next(self, text: str) -> Optional[draft.Next]:
         """写好没发的那条，他接着说了什么；说的是别的事、隔太久了就是 None。"""
@@ -2050,8 +2056,8 @@ class DesktopRunner:
         said = text.rsplit("当前用户要求：", 1)[-1].strip()
         if d.asked and now - d.asked < 25:       # 刚问过“就发这个吗”
             s = said.rstrip("。.！! ")
-            if chat._YES.fullmatch(s):
-                return draft.Next("go")
+            if chat._YES.fullmatch(s) and not (d.about == "clear" and "发" in s) or d.about == "go" and draft._WEAK.fullmatch(s):
+                return draft.Next(d.about)
             if chat._NO.fullmatch(s):
                 return draft.Next("keep")
         if chat.parse(said) is not None:
@@ -2061,8 +2067,8 @@ class DesktopRunner:
             return None
         fg = self._foreground_fast()
         here = fg is not None and self._chat_app(Named(fg[1])) == d.app
-        if got.do == "go" and not got.weak:      # 眼前是另一个聊天、邮件：说的多半是那边的
-            return got if here or old < 600 and not (fg and chat.writes_to_people(fg[1], fg[0])) else None
+        if got.do == "go" and not got.weak:      # 眼前是别的软件、网页：说的是那边的，不算在说草稿；看不出眼前是什么，问一句
+            return got if here else got._replace(weak=True) if fg is None and old < 600 else None
         return got if here and old < (60 if got.weak and got.do != "set" else 600) else None
 
     def _draft_fast(self, got: draft.Next, rep: RunReport, mode: ExecutionMode, t0: float) -> Optional[RunReport]:
@@ -2070,13 +2076,18 @@ class DesktopRunner:
         d, now = self._msg_draft, time.monotonic()
         rep.route = "message"
         asked, d.asked = d.asked, 0.0
-        if got.do in ("keep", "who", "lost"):
-            rep.done = {"keep": "好，没发，还在框里。", "who": f"框里这段是写给{d.who}的，没发。要发给{got.text}，就说“跟{got.text}说……”。",
+        if got.weak and got.do in ("go", "clear"):      # “可以”“算了”也许是在答旁边的人：发了收不回来，清了找不回来，问一句
+            d.asked, d.about = now, got.do
+            rep.done = f"要把“{d.text[:30]}”发给{d.who or '眼前这个人'}吗？" if got.do == "go" else f"写给{d.who or '对方'}的那段，要清掉吗？"
+            return rep
+        if got.do in ("keep", "who", "new", "lost"):
+            rep.done = {"keep": "好，没发，还在框里。", "who": f"框里这段是写给{d.who}的，没发。要发给{d.who}就说“发吧”，别的人另说一句“跟谁谁说……”。" if d.who else "没记下框里这段是写给谁的，没发。你看一眼开着的是不是这个人，是就说“发吧”。",
+                        "new": "想写成什么？说“整句改成……”，我就换。原来的没动。",
                         "lost": "没听出要改哪几个字，没动。说“把什么改成什么”，或者“整句改成……”。"}[got.do]
             d.at = now
             return rep
         if got.do == "go" and now - d.at > 600 and not (asked and now - asked < 25):
-            d.asked = now
+            d.asked, d.about = now, "go"
             rep.done = f"这是{int((now - d.at) // 60)}分钟前写{'给' + d.who + '的' if d.who else '的'}：“{d.text[:30]}”。现在发吗？"
             return rep
         sc = self._scene()
@@ -2099,7 +2110,7 @@ class DesktopRunner:
                     c.wrote, ctx.typed = (d.who, d.text), d.text      # 照样倒数几秒，照样能喊停
                     sent = c.finish(d.text, d.who)
                     if sent.options:      # 他自己改过了：问一句，答“对”就发框里的
-                        d.text, d.asked = sent.options[0], time.monotonic()
+                        d.text, d.asked, d.about = sent.options[0], time.monotonic(), "go"
                     elif sent.ok and not sent.draft:
                         self._msg_draft = None
                         self._msg_last = (time.monotonic(), want, d.app, want)
@@ -2119,17 +2130,24 @@ class DesktopRunner:
         if self._msg_ask is None and (got := self._draft_next(said)) is not None and (done := self._draft_fast(got, rep, mode, t0)) is not None:
             return done
         ask, self._msg_ask = self._msg_ask, None
-        want, again = None, False
+        want, again, rest = None, False, []
         if ask is not None and now - ask[0] < 25:
             want = chat.answer(ask[1], ask[2], said)
             if want is not None and want.who == "-":
                 rep.route, rep.done = "message", "好，不发了。"
                 return rep
-        elif self._msg_last is not None and now - self._msg_last[0] < 90 and chat.complains(said):
+        elif self._sent_lately(now) and chat.complains(said):
             want, again = self._msg_last[1], True
         want = want or chat.parse(said)
         if want is None:
             return None
+        if want.many:
+            rest = [n for n in want.many if n != want.who]
+            if len(rest) == len(want.many):      # 还没挑
+                rep.route, rep.done = "message", f"一次只能发给一个人，先发给{'还是'.join(want.many)}？"
+                self._msg_ask = (now, want, want.many)
+                return rep
+            want = replace(want, exact=False, many=())      # 名字是他念的，不是从屏幕上抄的
         if self.certain and want.who == self.certain:
             want = replace(want, exact=True)
         last = self._msg_last
@@ -2159,7 +2177,7 @@ class DesktopRunner:
             rep.route = ""
             return None
         self._note_draft(app)
-        rep.done, ctx.finished = got.say, True
+        rep.done, ctx.finished = (got.say if got.ok else rep.extra.get("unsent") or got.say) + (f"{'、'.join(rest)}那边，要发就再说一声。" if rest and got.ok else ""), True
         if got.want is not None:
             self._msg_ask = (time.monotonic(), replace(got.want, app=app), tuple(got.options))
         if want.what:
@@ -2218,6 +2236,8 @@ class DesktopRunner:
 
         def do(verb: str, x: int, y: int, what: str = "") -> bool:
             if verb == "press":
+                if c.wrote and what == "enter":
+                    ctx.typed = c.wrote[1]      # 字是上回就写在框里的，这回没重打：照样算发送，照样倒数、核对
                 cmd = ActionCommand(verb=verb, keys=tuple(what.split("+")), raw=f"press {what}", source="chat")
             elif verb == "type":
                 cmd = ActionCommand(verb=verb, text=what, raw="type …", source="chat")
@@ -5532,6 +5552,7 @@ class _Ctx:
         front = self.r._foreground_fast()
         proc = (front or ("", ""))[1] or self.frame.process_name or ""
         title = self.frame.window_title or ""
+        before = "" if self.typed or cmd.source in ("chat", "form") else self._left_there(cmd, proc)      # 上回写好、问过他才来按的
         names = [target.name if target is not None else "", cmd.label or "", cmd.text if cmd.verb == "pick" else "", *((self.under, self.whole) if cmd.has_point else ())]
         step = next((g for g in (guard.sensitive(cmd, n or "", self.frame.platform, proc, self.typed, title) for n in names) if g is not None), None)
         if step is None:
@@ -5549,6 +5570,8 @@ class _Ctx:
         secs, t = max(0.0, float(self.r.hold_s or 0.0)), time.monotonic()
         if secs:
             self.r.holding(step.what, secs)
+        other = step.kind == "send" and cmd.source not in ("chat", "form")
+        facing = before or self._facing(proc) if other else "-"
         ok, why = (None, "") if judge is not None else (True, "")
         while True:
             self._halted(cmd)
@@ -5569,12 +5592,13 @@ class _Ctx:
             self.finished = True
             self._add(ActionResult(cmd, "blocked", why or "没核对上", level))
             return False
-        if ok is None and step.kind == "send" and not draft.says_go(said):      # 没有模型核对：本机认字，收件人、要发的字都对得上才按
-            why = self._not_what_he_said(said)
-        elif cmd.source in ("chat", "form") and self.check is not None:      # 倒数这几秒里，他可能点开了别人、改了字
+        why = ""
+        if cmd.source in ("chat", "form") and self.check is not None:      # 不管第二层怎么说都要看：倒数这几秒里，他可能点开了别人、改了字
             why = self.check()
-        else:
-            why = ""
+        elif facing != "-" and (not (now := self._facing(proc)) or chat.alike(facing, now) < chat.SURE):
+            why = f"刚才开着的是{chat.short(facing)}，现在是{chat.short(now)}，没发。" if facing and now else "没看清开着的是谁，我先没发。你看一眼，对的话说“发吧”。"
+        if not why and ok is None and step.kind == "send" and not draft.says_go(said):      # 没有模型核对：本机认字，收件人、要发的字都对得上才按
+            why = self._not_what_he_said(said, proc)
         if why:
             self.rep.done, self.finished, self.rep.extra["unsent"] = why, True, why
             self._add(ActionResult(cmd, "blocked", why, level))
@@ -5586,9 +5610,46 @@ class _Ctx:
             self.unsent = (guard.names(step), len(self.rep.results))
             return False
         self.sent = True
+        if step.kind == "send":
+            self.r._left = None
         return True
 
-    def _not_what_he_said(self, said: str) -> str:
+    def _left_there(self, cmd: ActionCommand, proc: str) -> str:
+        """上一句话里写进聊天框、没发的那段还在：这回按下去就是发它，照样倒数、核对。返回写的时候开着的是谁。"""
+        left = self.r._left
+        if left is None or cmd.verb not in ("press", "click", "double", "pick") or time.monotonic() - left[0] > 7200 or self.r._chat_app(Named(proc)) != left[1]:
+            return ""
+        if cmd.verb == "press" and (not cmd.keys or cmd.keys[-1] not in ("enter", "s")):
+            return ""
+        lines = [str(getattr(x, "text", x)) for x in self._read(self.r.backend.front_box())]
+        if lines and max(chat.seen("".join(lines), left[3]), *(chat.seen(x, left[3]) for x in lines)) < 0.75:
+            return ""
+        self.typed = left[3]
+        return left[2]
+
+    def _leave(self) -> None:
+        """这句话办完了，字还在聊天框里没发：记下写给谁的。"""
+        app = self.r._chat_app(Named(self.typed_in)) if self.typed and not self.sent else ""
+        if app:
+            d = self.r._msg_draft
+            who = d.who if d is not None and d.text == self.typed else self._facing(self.typed_in).strip("-")
+            self.r._left = (time.monotonic(), app, who, self.typed)
+
+    def _facing(self, proc: str) -> str:
+        """聊天软件里，右边顶上写的是谁；没看清是空串，不是聊天软件、这台电脑认不了字是“-”。"""
+        reader = self.r.aimer.reader
+        if reader is None or not self.r._chat_app(Named(proc)):
+            return "-"
+        box = self.r.backend.front_box() or (0, 0, *self.r.backend.screen_size())
+        grab = getattr(self.r.backend, "grab", None) or (lambda: self.r.backend.capture().pixels)
+        try:
+            c = chat.Chat(box, lambda b, k: reader.read(grab(), b, k), lambda *a: False, grab)
+            c.scan()
+            return c.heading()
+        except Exception:  # noqa: BLE001 没看清就当不知道
+            return ""
+
+    def _not_what_he_said(self, said: str, proc: str = "") -> str:
         """模型核对不了时：眼前写着他说的那个人、刚打的那段字，才算对得上。对得上回空串。"""
         lines = [str(getattr(x, "text", x)) for x in self._read(self.r.backend.front_box())]
         if not lines:
@@ -5596,7 +5657,8 @@ class _Ctx:
         msg, shown = chat.parse(said), "".join(lines)
         if self.typed and chat.seen(shown, self.typed) < 0.75 and not any(chat.seen(x, self.typed) >= 0.75 for x in lines):
             return "要发的字在屏幕上没对上，我先没发。你看一眼，对的话说“发吧”。"
-        if msg is not None and msg.who and not any(chat.alike(msg.who, x) >= chat.SURE or chat.seen(x, msg.who) >= 1.0 for x in lines):
+        facing = self._facing(proc)                # 左边列表里总有这个名字，要看开着的是谁
+        if msg is not None and msg.who and not any(chat.alike(msg.who, x) >= chat.SURE or chat.seen(x, msg.who) >= 1.0 for x in (lines if facing == "-" else [facing])):
             return f"没看到收件人是{msg.who}，我先没发。你看一眼，对的话说“发吧”。"
         return ""
 
@@ -5631,7 +5693,7 @@ class _Ctx:
             self.rep.done, self.finished = "写好了，没发。你看一眼，说“发吧”我就发。" if typed and not person else "没发，你说了先别发。", True
             app = next((a for a in chat.APPS if self.r._chat_app(Named(proc)) == a), "") if typed and not person else ""
             if app:                                # 接着说“发吧”“改成……”，不用再问模型
-                self.r._msg_draft = chat.Drafted(time.monotonic(), app, "", typed)
+                self.r._msg_draft = chat.Drafted(time.monotonic(), app, self._facing(proc).strip("-"), typed)
         else:
             self.notes.append("[没有按：他说了先别发。找人就点搜索结果，别按回车；把字写进输入框就 done，不要发送]")
         self._add(ActionResult(cmd, "skipped", "他说了先别发", "L0"))
@@ -7379,6 +7441,7 @@ class _Ctx:
 
     def finish(self) -> RunReport:
         self.rep.results[:0] = self.by_itself
+        self._leave()
         self.r._errand_done(self)
         if self.r.reel is not None:
             self.r.reel.stop()

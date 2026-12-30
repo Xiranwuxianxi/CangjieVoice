@@ -201,7 +201,7 @@ class SayStopTests(unittest.TestCase):
         for what in ("点「发送」", "发送「别忘了停车，等等我」", "发送", "彻底删除选中的文件", "清空废纸篓", "点「提交订单」", "点「立即支付」", "运行「rm -rf 旧的」", "点「Send」"):
             words = fast_chat.hold_words(what)
             self.assertNotRegex(words, "停|别|不|等|取消|算了")
-            self.assertFalse(server.HOLD_STOP.match(words), words)
+            self.assertFalse(server.attention.unsend(words), words)
         self.assertEqual(fast_chat.hold_words("发送「删除旧的」"), "马上发送了。")
 
 
