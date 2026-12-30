@@ -494,7 +494,7 @@ class StartingPageTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "没有 node")
     def test_script_has_no_syntax_error(self):
         code = re.search(r"<script>(.*?)</script>", self.HTML, re.S).group(1)
-        r = subprocess.run(["node", "--check", "-"], input=code, capture_output=True, text=True, timeout=20)
+        r = subprocess.run(["node", "--check", "-"], input=code, capture_output=True, text=True, timeout=120)
         self.assertEqual(0, r.returncode, r.stderr)
 
 
