@@ -748,6 +748,8 @@ class DesktopRunner:
         self._msg_draft: Optional[chat.Drafted] = None      # 写在输入框里、还没发的那条
         self._chat: Optional[chat.Chat] = None   # 正在哪个聊天窗口里写
         self.talk_until = 0.0           # 他正开口说着话：倒数完也先等这句认出来（到这个时刻为止）
+        self._to_send: Optional[tuple] = None    # 字写好了、问过“要把「…」发出去吗”：(时刻, 那段字, 问的时候眼前是什么)，见 _ready_to_send
+        self._sending = ""                       # 他点了头的那段：在框里，这一句要发，算刚打的
         self._msg_last: Optional[tuple] = None   # 刚发的那条：(时刻, 消息, 哪个软件, 他原话里说的是谁)
         self.last_opened: Tuple[float, str] = (-1e9, "")      # 刚打开的是什么：接着说“放到前面来”指的就是它
         self._stowed: List[int] = []      # 一起收起来的那些窗口：说“都放回来”时全放回来
@@ -1207,7 +1209,7 @@ class DesktopRunner:
     # ------------------------------------------------------------ 入口
     def run(self, text: str, mode=None, initial_history: Optional[List[str]] = None,
             use_instant: Optional[bool] = None) -> RunReport:
-        self._shut, self._held = "", None
+        self._shut, self._held, self._sending = "", None, ""
         (at, back, hwnd), self._undone = self._undone, (-1e9, "", 0)
         if back and time.monotonic() - at < 60 and window_words.undo(text):      # 只有上一件事就是收起、切换才算；别的时候“撤回”还是撤销编辑
             text, self._back_to = back, hwnd
@@ -1220,10 +1222,13 @@ class DesktopRunner:
         except _ShutOut:
             rep = RunReport(text=text, mode=(ExecutionMode.parse(mode) if mode is not None else self.mode).value)
         except _Stop:      # 本机直接点的那几条路上，正要点他喊停了，或者没把握是不是对它说的
-            if self._at_work is None:
+            if self._at_work is None and self._held is None:
                 raise
-            self._at_work.rep.stopped = True
-            rep = self._at_work.finish()
+            if self._at_work is None:      # 本机关窗口、切标签页那几条快路，还没开始办就停了：照样去问
+                rep = RunReport(text=text, mode=(ExecutionMode.parse(mode) if mode is not None else self.mode).value)
+            else:
+                self._at_work.rep.stopped = True
+                rep = self._at_work.finish()
         finally:
             self._at_work = None
             self.router = router
@@ -1236,7 +1241,10 @@ class DesktopRunner:
         if rep.route == "desk" and rep.ok and self._desk[1]:
             self._undone = (time.monotonic(), "回到刚才那个桌面", 0)
         if self._held is not None:      # 没把握是对我说的，要打字、点击：一步都没做，交给语音大脑去问
-            rep.route, rep.done, rep.stopped, rep.errors, rep.extra["held"] = "held", "", False, [], self._held
+            rep.route, rep.done, rep.stopped, rep.errors, rep.extra["asks"] = "held", "", False, [], self._held      # extra["held"] 是倒数的记录，别混了
+        if asks := re.search(r"「(.{1,60}?)」发出去吗？$", rep.done or ""):      # 问了要不要发：记下是哪个窗口、给谁的、哪段字
+            wrote = next((r.command.text or "" for r in reversed(rep.results) if r.status == "executed" and r.command.verb == "type"), "").strip()
+            self._to_send = (time.monotonic(), wrote if re.sub(r"\n", " ", wrote).startswith(asks[1]) else asks[1], self._facing_now())
         if self._shut:      # 按不出去还说办好了，就是骗他；说“没弄成”他也不知道怎么办
             rep.route, rep.done, rep.stopped, rep.errors = "shut-out", self._shut, False, []
             rep.results = [r for r in rep.results if r.ok]
@@ -1245,6 +1253,39 @@ class DesktopRunner:
             fg = None if _NOT_FULL.search(said) else self._foreground_fast()
             self._full = (time.monotonic(), fg[1]) if fg else None
         return rep
+
+    def _facing_now(self) -> tuple:
+        """眼前是哪个窗口、聊天软件里开着的是谁、框里写着什么：((标题, 软件), 句柄, 谁, 框里的字)。不是聊天软件、这台电脑认不了字的，后两样是 None。"""
+        fg, who, text = self._foreground_fast() or ("", ""), None, None
+        if self.aimer.reader is not None and self._chat_app(Named(fg[1])):
+            grab = getattr(self.backend, "grab", None) or (lambda: self.backend.capture().pixels)
+            who = text = ""
+            try:
+                c = chat.Chat(self.backend.front_box() or (0, 0, *self.backend.screen_size()), lambda b, k: self.aimer.reader.read(grab(), b, k), lambda *a: False, grab)
+                c.scan()
+                who, text = c.heading(), [c.in_box(k) for k in (2, 3)]
+            except Exception as e:  # noqa: BLE001 没看清就当不知道
+                self.log(f"没看清开着的是谁：{type(e).__name__}")
+        return fg, self._front_now(), who, text
+
+    def _ready_to_send(self, text: str) -> str:
+        """刚问过“要把「…」发出去吗”，他点了头：窗口、人、字跟问的时候一样才往下走，那段字算刚打的，照样倒数。不一样就回该说的话。"""
+        said = re.fullmatch(r"把「(.{1,60})」发出去", text.strip())
+        (at, wrote, was), self._to_send = self._to_send or (-1e9, "", None), None
+        if said is None or was is None or time.monotonic() - at > 60 or not re.sub(r"\n", " ", wrote).startswith(said[1]):
+            return ""
+        now = self._facing_now()
+        if _other_window(was[0], now[0]) or was[1] and now[1] and was[1] != now[1]:
+            return f"眼前换成「{(now[0][0] or now[0][1])[:14]}」了，那段没发。"
+        if now[2] is not None:
+            if not was[2] or not now[2]:
+                return "没看清开着的是谁，我先没发。你看一眼，对的话自己按一下发送。"
+            if chat.alike(was[2], now[2]) < chat.SURE:
+                return f"刚才开着的是{chat.short(was[2])}，现在是{chat.short(now[2])}，没发。"
+            if not any(chat.same(x, wrote) for x in now[3]):
+                return "框里的字跟刚才的不一样了，没发。你看一眼。"
+        self._sending = wrote
+        return ""
 
     def _front_now(self) -> int:
         """最前面是哪个窗口；查不到是 0。"""
@@ -1279,6 +1320,9 @@ class DesktopRunner:
         self.sync_cursor_settings()
         rep = RunReport(text=text, mode=mode.value)
         t0 = time.perf_counter()
+        if why := self._ready_to_send(text):
+            rep.route, rep.done = "message", why
+            return rep
         m = None
         if mode.executes and self._desk_fast(text, rep, t0):
             return rep
@@ -5048,7 +5092,7 @@ class _Ctx:
         self.must_click = ""      # 他要点的字就写在屏幕上：别拿打开、切换来顶替
         self.empty_claim = False       # 一步没做却说做成了，已经让它重来过一次
         self.doubted = False           # 已经让模型重新想过一次“已经开着了”
-        self.typed = ""                # 刚打进去、还没发出去的字
+        self.typed = runner._sending   # 刚打进去、还没发出去的字
         self.check: Optional[Callable[[], str]] = None      # 发消息那一套：倒数完、临按发送前再核对一遍
         self.told_off = 0              # 他说了先别发，模型还要按发送，拦了几次
         self.typed_in = ""             # 上次打字时最前面是哪个软件：接着按回车要还在那儿

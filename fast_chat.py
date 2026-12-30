@@ -90,7 +90,21 @@ _ITSELF = re.compile(r"^(?:[^，,他她它咱]{1,14}[，,]\s*(?:你?对?就是�
 def quits(text: str) -> bool:
     """叫它把自己关掉。"""
     s = re.sub(r"[。.!！?？\s]+$", "", callname.plain(text))
-    return bool(QUIT_RE.match(s) or _ITSELF.match(s))
+    return bool(QUIT_RE.match(s) or _ITSELF.match(s) and not _on_its_own(s))
+
+
+# “你自己关一下”前面带着的话：在叫它、在说为什么（“用完了”“今天就到这儿”），不是在说别的什么东西
+_WHY = re.compile(r"(?:嘿|嗨|喂|哎|诶|欸|哦|嗯|啊)*(?:仓颉|助手|电脑|那个|这样|ok|okay)?|.*(?:了|我|咱|要|到|好|行|不|没|别|谢|辛苦|吧|先).*", re.I)
+_A_THING = re.compile(r"窗口?|弹[窗框]|对话框|标签|网页|页面|[这那]一?[页个些](?=.)|软件|程序|应用|浏览器|播放器|视频|音乐|文档|表格|文件|广告|它")
+
+
+def _on_its_own(s: str) -> bool:
+    """“微信，你自己关一下”“那个弹窗，你自己关掉”：逗号前面说的是哪样东西，叫它去关那个，不是叫它退出自己。“把自己关掉”说死了是它，不算。"""
+    from desktop import apps
+    head, _, rest = re.sub(",", "，", s).partition("，")
+    if not rest or re.search(r"(?:把|将)(?:你?这个助手)?你?自[己个]|(?:关|退出|停)(?:掉|闭|了)?你?自己", s):
+        return False
+    return _WHY.fullmatch(head) is None or _A_THING.search(head) is not None or any(len(k) > 1 and k in head.lower() for k in (*apps.APP_ALIAS_TABLE, *apps.SITE_ALIASES))
 
 
 FIRST_CLAUSE_BREAK = re.compile(r"[，。！？；：,!?;:\n]")
@@ -126,6 +140,8 @@ _YES_DO = re.compile(r"^(?:对|是|是的|嗯+|好|好的|确定|确认|可以|�
 _YES_MORE = re.compile(r"^(?!没事|没关系)(?:(?:对|是的?|嗯+|好的?|可以|行|确定|确认|没错|要)[吧啊呀的，,\s]*)*(?:(?:清空?|删掉?|删了|删除|整理|关机?|关掉?|重启|结束)(?:吧|了|啊|一下)*)?[，,\s]*(?:没事|没关系)?[。.!！\s]*$")
 # 撤得回来的（整理、挪文件），答应的话可以随便点：“对，弄吧”“好嘞，都放过去”；删东西得把“删”说出来
 _YES_LOOSE = re.compile(r"^(?:(?:对|是的?|好|行|可以|嗯+|没错|要|来|中|成)[吧啊呀的了嘞嘛呗，,。.!！\s]*)*(?:就|都|全部?|给我|帮我|你|快|赶紧|这么|这样|那么|照|按照?|种类|类型|类别?|分|整理|收拾|归|弄|整|搞|做|办|干|来|放|挪|移|搬|过去|进去|回去|到|在|那里?|里面?|去|[一两二三四五六七八九十\d]+[个张份]|桌面|下载|文档|图片|视频|音乐|文件夹|文件|东西|动手|开始|吧|啊|呀|了|的|好|嘞|呗|[，,。.!！\s])*$")
+_PUT_IN = re.compile(rf"(?:不是?|不对|不要|别|算了|对|是|好的?|行|可以|嗯+|还是|那|就|都|全部?|给我|帮我|你|把它们?|改|[，,\s])*(?:放|挪|移|搬|换|弄|存|复制|拷|归)?(?:到|成|进|去|在)?(?:我的)?{filetalk._PLACE}{filetalk._IN}(?:去|吧|啊|呀|了|呗|好了|就行|就好|[，,。.!！\s])*")
+_FILES_MOVE = frozenset("files trash trash-kind move copy rename move-kind copy-kind tidy unzip zip".split())
 _YES_BIN = re.compile(r"^(?:(?:对|是的?|好|行|可以|嗯+|没错|确定|要)[吧啊呀的了嘞，,\s]*)+(?:就|都|全部?|给我|帮我|把|它们?|这些|那些)*(?:删|扔|丢|清)(?:掉|了|除|吧|啊|呀)*[。.!！\s]*$")
 _NOT_THAT = re.compile(r"^(?:不是|不对)[，,\s]*(?:我(?:是)?(?:说|要)的?是?|是(?:要)?)[，,\s]*(?=\S{2})")      # “不是，我是说重启”：不要刚才那个，要这个
 # 我刚问了“要点它吗”“是想打开它吧”，他这样答就是让我去做（“分点呀”是“快点呀”听错了）
@@ -869,8 +885,8 @@ class FastVoiceBrain:
         self.steward = None                             # 给别的 agent 派活（steward.py）；同上
         self._tokens_at = -1e9                          # 刚问过花了多少 token：接着说“这个月呢”还是问它
         self._dial: tuple = ("", -1e9)                  # 刚调的是什么（音量 / 亮度 / 窗口 / 页面）：接着说“再大一点”还是调它
-        self._sure_pc: Optional[tuple] = None           # (时刻, 要做的事)：清空回收站这类，等他点头
-        self._asked: Optional[tuple] = None             # (时刻, 我问的, 他原来的要求)
+        self._sure_pc: Optional[tuple] = None           # (时刻, 要做的事, 问的那句, 是哪几个)：清空回收站这类，等他点头
+        self._asked: Optional[tuple] = None             # (时刻, 我问的, 他原来的要求, 问的时候眼前是哪个)
         self.asides = interject.Asides()                # 忙的时候他又说的几句
         self._aside_lock = threading.Lock()
         self._say_now: Optional[Callable] = None
@@ -895,7 +911,9 @@ class FastVoiceBrain:
         self.unsure = False                             # 门口没把握这句是不是对我说的
         self.doubt = ""                                 # 会让他丢东西的一句，服务那边觉得哪儿不对劲（careful.doubts）
         self._leave = -1e9                              # 刚问了“要把我自己关掉吗？”的时刻
-        self._twice: Tuple[float, str, tuple] = (-1e9, "", ())     # 刚问了“要关掉微信吗？”“是要我搜……吗？”，等他点头：(时刻, 原来那句)
+        self._twice: Optional[tuple] = None             # 刚问了“要关掉微信吗？”“是要我搜……吗？”，等他点头：(时刻, 原来那句, 改过字的名字, 问的那句, 问的时候眼前是哪个)
+        self._gone = ""                                 # 他点头要关的那个窗口，已经不在眼前了：该说的话
+        self._before: list = []                         # 这句话来之前，还等着他答的是哪几个（_waits）
         self._in_chat = False                           # 告诉过语音服务“现在是在聊天”
         self.typed = False                              # 这句是打字来的：字是准的，拿来对照刚才听错的
         self._began, self._full, self._note_later, self._yours = -1e9, "", "", False
@@ -1446,7 +1464,8 @@ class FastVoiceBrain:
 
     def coding_news(self) -> List[str]:
         """后台写完了要说的话；正在答他的话时先压着，免得抢话。"""
-        if self.busy:
+        mine = [w for w in self._waits() if w[1] != "waiting"]
+        if self.busy or any(w[4] < careful.WAIT_S for w in mine):      # 正等他答一句要紧的：这时插一句“写好了，要打开吗”，他说的“好”就分不清答的是哪个
             return []
         out: List[str] = []
         for crew, what in ((self.coder, "后台写代码"), (self.steward, "派出去的活")):
@@ -1454,7 +1473,82 @@ class FastVoiceBrain:
                 self._dialogue = (self._dialogue + [(self.clock(), f"（{what}有结果了）", line)])[-DIALOGUE_TURNS * 2:]
                 self._remember(f"（程序说明：{what}有结果了，把结果告诉我）", line)
                 out.append(line)
+        if any(re.search(r"[？?]\s*$", x) for x in out):
+            self._void(mine)
         return out
+
+    # ------------------------------------------------ 问了他一句，等他答
+    def _waits(self) -> list:
+        """现在等着他答的：[(记在谁那儿, 叫什么, 是哪一个, 那一个是什么时候问的, 问了多久)]。
+        规矩只有一条：等着的只能是最近问出去的那一个。每句话办完，还是这句话之前就挂着的一律作废（handle_turn），所以答了“不”、说了别的、又问了新的，旧的都不会再被一声“好”办掉。
+        各管什么：_sure 关机重启；_sure_pc 清空、整理、删一批文件；_twice 没听准、没把握的一句；_asked 模型或执行那边问的；_ask 要打开哪个文件；_pick / _open 是哪个名字；
+        _msg_ask 发给谁；草稿的 asked 是“就发这个吗”；waiting 是派活、写代码那边问的。"""
+        runner, got = self._desktop_runner or self._runner, []
+        spots = [(self, x, self.clock) for x in ("_ask", "_sure", "_sure_pc", "_pick", "_open", "_asked", "_twice")] + [(runner, "_msg_ask", time.monotonic)]
+        spots += [(c, "waiting", c.clock) for c in (self.coder, self.steward) if c is not None and not (getattr(c, "_news", None) and (getattr(c, "waiting", None) or ("", ""))[1] == "打开")]      # 还没念给他听的不算
+        for where, name, clock in spots:
+            one = getattr(where, name, None)
+            if isinstance(one, (tuple, finder.Ask)):
+                at = one[0] if isinstance(one, tuple) else one.at
+                got.append((where, name, one, at, clock() - at))
+        draft_ = getattr(runner, "_msg_draft", None)
+        if isinstance(draft_, chatting.Drafted) and draft_.asked:
+            got.append((draft_, "asked", draft_.asked, draft_.asked, time.monotonic() - draft_.asked))
+        return got
+
+    @staticmethod
+    def _void(waits: list) -> None:
+        """这几个不等了。已经换成新问题的不动。"""
+        for where, name, one, at, _ in waits:
+            now = getattr(where, name, None)
+            if now is one and (not isinstance(now, finder.Ask) or now.at == at):
+                setattr(where, name, 0.0 if name == "asked" else None)
+
+    def _question(self) -> str:
+        """刚问他的那句。"""
+        return next((a for _, _, a in reversed(self._dialogue) if a), "")
+
+    def _whose_yes(self, text: str) -> str:
+        """问了他别的，框里正好还有一条写好没发的，他这句说的是哪个。aside：“可以”“好了”“算了”答的是那个问题，不是说草稿；
+        send：问的是清空，他说“发吧”，两边都不敢动，得问清楚；空串：没有这回事，或者明着在说草稿（“把楼下改成楼上”“不发了”）。"""
+        runner = self._desktop_runner or self._runner
+        if not isinstance(getattr(runner, "_msg_draft", None), chatting.Drafted) or not self._before or any(name in ("asked", "_msg_ask") for _, name, *_ in self._before) \
+                or chatting.parse(text) is not None or (got := runner._draft_next(text)) is None:
+            return ""
+        if got.do == "go" and not got.weak:
+            return "aside" if careful.fits(text, self._question()) else "send"
+        return "" if got.do == "set" and not got.weak or got.do in ("who", "keep", "clear") and re.search(r"发|草稿|框", text) else "aside"
+
+    def _send_that(self, text: str, say_fn, record_fn, t0: float) -> dict:
+        d = (self._desktop_runner or self._runner)._msg_draft
+        d.asked, d.about = time.monotonic(), "go"
+        return self._answered(text, f"是要把{'给' + d.who + '的' if d.who else '框里'}那条“{d.text[:20]}”发出去吗？", say_fn, record_fn, t0)
+
+    def _eyes(self, person: bool = False) -> Optional[tuple]:
+        """眼前是哪个窗口：((标题, 软件), 句柄, 聊天软件里开着的是谁)。看不到是 None。person：要不要认是谁（得认字，只有要发东西才认）。"""
+        runner = self._desktop_runner or self._runner
+        try:
+            if person:
+                return runner._facing_now()[:3]
+            fg = runner._foreground_fast()
+            return (fg, runner._front_now(), None) if isinstance(fg, tuple) else None
+        except Exception:  # noqa: BLE001 —— 看不到就不比
+            return None
+
+    def _moved(self, was: Optional[tuple], text: str) -> str:
+        """问他的时候眼前是 was，现在换了没有：换了返回该说的话。关窗口的，还是那个窗口就行，标题变了不算；说的是网页、标签页的，标题也得一样。"""
+        if was is None:
+            return ""
+        from desktop.runner import _other_window
+        now = self._eyes(was[2] is not None)
+        if now is None:
+            return "看不到眼前是哪个窗口了，没动。"
+        same = was[1] and was[1] == now[1] and not re.search(r"页|标签", text)
+        if was[1] and now[1] and was[1] != now[1] or not same and _other_window(was[0], now[0]):
+            return f"眼前换成「{(now[0][0] or now[0][1])[:14]}」了，没动。要的话再说一声。"
+        if was[2] is not None and (not was[2] or not now[2] or chatting.alike(was[2], now[2]) < chatting.SURE):
+            return "开着的好像不是刚才那个人了，没发。要发再说一声。"
+        return ""
 
     def _page_named(self, text: str):
         """“蓝牙设置”“去打印机设置那里”：只说了是哪一页，就是要打开它。"""
@@ -1471,9 +1565,13 @@ class FastVoiceBrain:
         if self.pc is None or not self.config.desktop_enabled or not ExecutionMode.parse(self.config.desktop_mode).executes:
             return None
         tell = lambda reply: self._answered(text, reply, say_fn, record_fn, t0)
-        do = None
+        do, agreed = None, False
         if sure is not None and self.clock() - sure[0] < 20:
-            if (_YES_DO.match(text.strip()) or _YES_MORE.match(text.strip()) or self._goes_along(sure[1], text.strip())) and (power.parse(text) not in power.NAMES or sure[1].name == "later"):      # 问“要清空吗”，他说“重启”：不是答应
+            if (to := self._elsewhere(sure[1], text.strip())) is not None:      # 问“都挪到图片吗”，他说“放到文档”：放那儿，不再问一遍
+                if isinstance(to, str):
+                    return tell(to)
+                do, agreed = to, True
+            elif (_YES_DO.match(text.strip()) or _YES_MORE.match(text.strip()) or self._goes_along(sure[1], text.strip())) and careful.fits(text, sure[2]):      # 问“要清空吗”，他说“重启”“关吧”：不是答应
                 do = sure[1]
             elif sure[1].name == "eject-which" and (got := pc.osjobs.pick_disk(text, sure[1].value)) is not None:
                 do = pc.Do("eject", got)
@@ -1483,6 +1581,8 @@ class FastVoiceBrain:
                 text = _NOT_THAT.sub("", text.strip())
             elif re.match(r"^(?:不|别|算了|取消|先不)", text.strip()) and len(text) <= 8:
                 return tell("好，不动它。")
+        if do is not None and (why := self._not_those(sure)):
+            return tell(why)
         if do is None:
             if self.reminders is not None and self._ask is None:
                 try:
@@ -1508,10 +1608,12 @@ class FastVoiceBrain:
             if do is None:
                 return None
         try:
-            if do.risky and (sure is None or do is not sure[1] or do.name == "eject-which"):      # 问弹哪张，他只答“好”：还得再问，也还等着他答
-                ask = self.pc.question(do)
+            if not agreed and (sure is None or do is not sure[1] or do.name == "eject-which"):      # 问弹哪张，他只答“好”：还得再问，也还等着他答
+                ask = self.pc.question(do) if do.risky else ""
+                if not ask and do.name in _FILES_MOVE and self.unsure and not self._an_order(self._full or text):      # 没把握是不是对它说的，动他文件的先问一句
+                    ask = self._would_do(do, self._which_ones(do))
                 if ask:
-                    self._sure_pc = (self.clock(), do)
+                    self._sure_pc = (self.clock(), do, ask, self._which_ones(do, True))
                     return tell(ask)
             said = tell(self.pc.run(do, kill=self._force_quit))
             self._dial = ({"volume": "音量", "volume-by": "音量", "brightness": "亮度", "brightness-by": "亮度"}.get(do.name, ""), self.clock())
@@ -1525,6 +1627,67 @@ class FastVoiceBrain:
             if isinstance(e, FileNotFoundError):
                 why = "这台电脑上没装能办这件事的工具"
             return tell(f"没弄成：{why}。" if why else "这个没弄成，系统没让改。")
+
+    def _which_ones(self, do, quiet: bool = False):
+        """这件事动的是哪几个：选中的、找到的文件；没说名字的“强制结束”是眼前那个窗口。看不出来是 None；没有那个文件的抛 NotMine（quiet 就不抛）。"""
+        v = do.value
+        try:
+            if do.name in ("trash", "move", "copy", "rename", "unzip", "zip"):
+                return tuple(filejobs.picked(v[0]))
+            if do.name in ("trash-kind", "move-kind", "copy-kind"):
+                return tuple(sorted(filejobs._kinds(filejobs.folder(v[0]), v[1])))
+            if do.name == "tidy":
+                return tuple(sorted(x for xs in filejobs._sorted_out(filejobs.place(v[0])).values() for x in xs))
+            if do.name == "files":
+                return tuple(sorted({x for _, which, _ in v if which is not None for x in filetalk._found(which)[0]}))
+            return self._eyes() if do.name == "kill" and not v else None
+        except filejobs.NotMine:
+            if quiet:
+                return None
+            raise
+        except Exception:  # noqa: BLE001 —— 说不清是哪几个，就不比
+            return None
+
+    def _not_those(self, sure: tuple) -> str:
+        """点头之前，选中的、那几个文件、眼前的窗口换了没有：换了返回该说的话，一个都不动。"""
+        _, do, _, was = sure
+        if was is None:
+            return ""
+        if do.name == "kill":
+            return self._moved(was, "")
+        if self._which_ones(do, True) == was:
+            return ""
+        return "你选中的换了，没动。要动现在选中的，再说一声。" if do.name in ("trash", "move", "copy", "rename", "unzip", "zip") else "那几个文件刚才变了，没动。再说一遍，我重新数。"
+
+    @staticmethod
+    def _would_do(do, ones) -> str:
+        """没把握的一句，要动他的文件：说清是哪几个、要怎么动，问他是不是。"""
+        v = do.value
+        steps = v if do.name == "files" else ((do.name.split("-")[0], None, v[-1] if len(v) > 1 else ""),)
+        says = {"trash": "放进" + filejobs.BIN, "move": "挪到{}", "copy": "复制到{}", "rename": "改名叫「{}」", "before": "名字前面加上「{}」", "after": "名字后面加上「{}」", "unzip": "解压", "zip": "打包"}
+        acts = [says[how].format(to or "那里面") for how, _, to in steps if how in says]
+        who = f"「{ones[0].name}」" if ones and len(ones) == 1 else f"这 {len(ones)} 个文件" if ones else "那几个文件"
+        return f"刚才那句，是要我把{who}{'，再'.join(acts) or '动一下'}吗？"
+
+    @staticmethod
+    def _elsewhere(do, said: str):
+        """问的是挪到哪儿，他答了另一个地方（“放到文档”“不，放桌面”）：返回换好地方的那件事，换不了的返回该说的话；没说别的地方是 None。"""
+        if do.name not in filejobs.JOBS or not (_PUT_IN.fullmatch(said) or _YES_LOOSE.match(said)):
+            return None
+        spots = [filejobs._at(m[0]) for m in re.finditer(filetalk._PLACE, said) if not re.match(r"(?:文件夹)?[里上]?面?的", said[m.end():])]
+        steps = list(do.value) if do.name == "files" else []
+        puts = [i for i, (how, _, to) in enumerate(steps) if how in ("move", "copy") and to]
+        if not spots or puts and spots[-1] == steps[puts[-1]][2] or do.name == "tidy" and spots[-1] == do.value[0]:
+            return None
+        if do.name in ("move", "copy", "move-kind", "copy-kind"):
+            return None if do.value[-1] == spots[-1] else pc.Do(do.name, (*do.value[:-1], spots[-1]))
+        if len(puts) != 1:
+            return f"好，没动。要放到{spots[-1]}的话，说一声是哪些。"
+        how, which, _ = steps[puts[0]]
+        if which is not None and which.at == spots[-1]:
+            return f"它们本来就在{spots[-1]}里，没动。"
+        steps[puts[0]] = (how, which, spots[-1])
+        return pc.Do("files", tuple(steps))
 
     @staticmethod
     def _goes_along(do, said: str) -> bool:
@@ -1563,9 +1726,12 @@ class FastVoiceBrain:
         """我刚问过“要点「…」吗”“是想打开它吧”，这句是答应：返回现在该去做的事（已经写成一句完整的要求），不是则返回空串。"""
         asked, self._asked = self._asked, None
         s = text.strip()
-        if asked is None or self.clock() - asked[0] > ASKED_TTL_S or len(s) > 12 or not _AGREE.match(s) or not _ASKED_DO.search(asked[1]):
+        if asked is None or self.clock() - asked[0] > ASKED_TTL_S or len(s) > 12 or not _AGREE.match(s) or not _ASKED_DO.search(asked[1]) or not careful.fits(s, asked[1] + asked[2]):
             return ""
-        _, question, before = asked
+        _, question, before, there = (*asked, None)[:4]
+        if there is not None and careful.in_front(question) and (why := self._moved(there, question)):
+            self._gone = why
+            return ""
         m = re.search(r"「(.{1,60}?)」", question)
         if m:
             if question.endswith("」发出去吗？"):
@@ -1593,7 +1759,7 @@ class FastVoiceBrain:
         what = power.parse(text)
         if sure is not None and what in power.NAMES and what != sure[1]:
             sure = None
-        if sure is not None and self.clock() - sure[0] < 20 and (_YES_DO.match(text.strip()) or _YES_MORE.match(text.strip()) or what == sure[1]):
+        if sure is not None and self.clock() - sure[0] < 20 and (_YES_DO.match(text.strip()) or _YES_MORE.match(text.strip()) or what == sure[1]) and careful.fits(text, power.NAMES[sure[1]]):
             what = sure[1]
         elif what in power.NAMES:   # 没保存的会丢，听错了也麻烦：先问
             self._sure = (self.clock(), what)
@@ -2247,7 +2413,7 @@ class FastVoiceBrain:
     def _drafting(self, text: str) -> bool:
         """有一条写好没发的，这句说的就是它。"""
         r = getattr(self, "_desktop_runner", None) or getattr(self, "_runner", None)
-        return isinstance(getattr(r, "_msg_draft", None), chatting.Drafted) and self._ask is None and self._sure is None and self._sure_pc is None and r.awaiting(text) is True
+        return isinstance(getattr(r, "_msg_draft", None), chatting.Drafted) and r.awaiting(text) is True
 
     def _messaging(self, text: str) -> bool:
         """这句是要发消息，或者在补全 / 追问刚才那条消息：直接去办，不聊、不猜。"""
@@ -2282,7 +2448,7 @@ class FastVoiceBrain:
         if reply and self.memory is not None:
             self._acted, self._last_turn = (self._acted + [(user_text, reply, self._was_typed)])[-20:], self.clock()
         said = re.sub(r"（[^（）]*操作）$", "", reply or "")
-        self._asked = (self.clock(), said, user_text) if re.search(r"[？?]\s*$", said) else None
+        self._asked = (self.clock(), said, user_text, self._eyes() if re.search(r"关|退", said) else None) if re.search(r"[？?]\s*$", said) else None
 
     # ------------------------------------------------ 名字：听错了怎么学
     def answers_to(self, text: str) -> str:
@@ -2764,6 +2930,8 @@ class FastVoiceBrain:
             if re.fullmatch(r"(?:不用|算了|不发|先不|不要|取消|没事)(?:发|了|吧|找|弄|，|,)*[。.!！\s]*", s) or not wrong and manners.is_no(s):
                 return say("好，不弄了。")
             got = manners.pick(options, s, phonetic.table())
+            if got is None and len(options) == 1 and careful.acts(s) and careful.yes(s, self._question()):      # “还要再发给小雨吗？”“发吧”
+                got = options[0]
             twins = wrong in options      # 问的是“发给张谦还是张倩”：两个听着一样，这句答话自己也可能听错
             if twins and len(options) > 1 and (any(got == n for _, n, _ in self.swaps) if got else got is None and (_YES_DO.match(s) or self._names_one(options, s))):
                 self._pick = (now, task, wrong, options)
@@ -2888,7 +3056,23 @@ class FastVoiceBrain:
         is_interrupted: Optional[Callable[[], bool]] = None,
         on_clause: Optional[Callable[[str], None]] = None,
     ) -> dict:
-        """听他一句话，办完，说清收在哪一步。"""
+        """听他一句话，办完。等着他答的问题只留最近问出去的那一个：这句之前就挂着的，办完一律作废（见 _waits）。"""
+        if self._as_told:
+            return self._handle(user_text, say_fn, record_fn, is_interrupted, on_clause)
+        self._before, runner, aside, res = self._waits(), self._desktop_runner or self._runner, None, None
+        if (whose := self._whose_yes(user_text)) == "aside":
+            aside, runner._msg_draft = runner._msg_draft, None
+        try:
+            res = self._send_that(user_text, say_fn, record_fn, self.clock()) if whose == "send" else self._handle(user_text, say_fn, record_fn, is_interrupted, on_clause)
+            return res
+        finally:
+            if aside is not None and runner._msg_draft is None:
+                runner._msg_draft = aside
+            if not (isinstance(res, dict) and res.get("silent") and not res.get("desktop") and not res.get("noted")):      # 旁边的杂音、没当成对它说的，不算他说了别的
+                self._void(self._before)
+
+    def _handle(self, user_text: str, say_fn, record_fn=None, is_interrupted=None, on_clause=None) -> dict:
+        """办这一句，说清收在哪一步。"""
         t0 = self.clock()
         self._last_report = self._instant_report = None
         self._did_now = False
@@ -2948,39 +3132,54 @@ class FastVoiceBrain:
     def leaving(self, text: str) -> str:
         """叫它把自己关掉：go 就退；没把握是不是对它说的、哪儿不对劲，先问（ask）；问完说不用就留下（stay）；说的是别的事是空串。"""
         asked, self._leave = self.clock() - self._leave <= careful.WAIT_S, -1e9
-        if asked and careful.yes(text):
+        if asked and careful.yes(text, "要把我自己关掉吗，退出"):
             return "go"
         if asked and careful.no(text):
             return "stay"
+        if asked:
+            self._asked = (self.clock(), "", "", None)      # 刚问的是退不退：他这句“可以了”说的不是框里的草稿
         if not quits(text):
             return ""
         if not self.typed and (self.unsure or self.doubt):
+            self._void(self._waits())
             self._leave = self.clock()
             return "ask"
         return "go"
 
     def _nodded(self, text: str, say_fn, record_fn, t0: float) -> Tuple[str, Optional[dict]]:
         """刚问了“要……吗？”，这句是不是答应：是就换回原来那句，这回直接办。返回 (该办的话, 已经答完了的结果)。"""
-        (at, before, swaps), self._twice = self._twice, (-1e9, "", ())
-        if before and t0 - at <= careful.WAIT_S:
-            if careful.yes(text):
+        twice, self._twice = self._twice, None
+        if twice is not None and t0 - twice[0] <= careful.WAIT_S:
+            _, before, swaps, asked, there = (*twice, "", None)[:5]
+            if careful.yes(text, f"{asked or careful.ask(before)} {before}"):
+                if why := self._moved(there, before):      # 问的是那个窗口，点头前换了：不关新的这个
+                    return text, self._answered(text, why, say_fn, record_fn, t0)
                 self.unsure, self.doubt, self.swaps = False, "", swaps      # 名字改过字的还得问是哪个：“对”答的只是要不要做
                 return before, None
             if careful.no(text):
                 return text, self._answered(text, "好，不动它。", say_fn, record_fn, t0)
-        if self.doubt and not self.typed and (asks := careful.ask(text)) and not (self._which(text) and (guard.said(text) or chatting.parse(text))):      # 名字也没听准的，等下反正要问是哪个，不问两遍
+        other = careful.bare(text) and not careful.fits(text, self._question()) and any(name in ("_sure", "_sure_pc", "_twice") or name == "_asked" and _ASKED_DO.search(one[1]) for _, name, one, *_ in self._before)      # 问的是关微信，他只说“清空”：不是答应，清的是哪儿也得问
+        if (other or self.doubt and not self.typed) and (asks := careful.ask(text)) and not (self._which(text) and (guard.said(text) or chatting.parse(text))):      # 名字也没听准的，等下反正要问是哪个，不问两遍
             # 关、退、删、清空、发出去：声音不像他、电脑正响着、没听准、刚在聊天，先问一句短的
-            self._twice = (t0, text, self.swaps)
+            self._twice = (t0, text, self.swaps, asks, self._there(text))
             return text, self._answered(text, asks, say_fn, record_fn, t0)
         return text, None
 
+    def _there(self, text: str) -> Optional[tuple]:
+        """他要关、要发的是眼前这个的，记下眼前是哪个；点了名的不用。"""
+        msg = chatting.parse(text)
+        if not (careful.in_front(text) or msg is not None and not msg.who and not msg.nth):
+            return None
+        return self._eyes(msg is not None or guard.said(text) and re.search(r"发|回|提交|send", text, re.I) is not None)
+
     def _held(self, text: str, report, say_fn, record_fn, t0: float) -> Optional[dict]:
         """没把握的一句，手停在打字、点击之前了：问一句是不是要它做这个。"""
-        cmd = (getattr(report, "extra", None) or {}).get("held") if isinstance(getattr(report, "extra", None), dict) else None
+        cmd = (getattr(report, "extra", None) or {}).get("asks") if isinstance(getattr(report, "extra", None), dict) else None
         if cmd is None:
             return None
-        self._twice = (self.clock(), text, self.swaps)
-        return self._answered(text, f"刚才那句，是要我{_would(cmd)}吗？", say_fn, record_fn, t0)
+        asks = f"刚才那句，是要我{_would(cmd)}吗？"
+        self._twice = (self.clock(), text, self.swaps, asks, self._there(text))
+        return self._answered(text, asks, say_fn, record_fn, t0)
 
     def _form_runner(self, text: str):
         """这句像在填眼前的表就给出办事的那个；不像回 None。只看字，不截屏，平常的话不到 0.1 毫秒。"""
@@ -3111,8 +3310,10 @@ class FastVoiceBrain:
             and len(short_text) <= 24 and not _CLEAR_ALONE.fullmatch(short_text)
             and (_COURTESY_HELLO.fullmatch(short_text) or _DESKTOP_FOLLOW_RE.search(short_text))
         )
-        messaging = self._messaging(user_text)
+        messaging, self._gone = self._messaging(user_text), ""
         agreed = "" if messaging or self._ask is not None or self._sure is not None or self._sure_pc is not None else self._agreed(user_text)
+        if self._gone:
+            return self._answered(user_text, self._gone, say_fn, record_fn, t0)
         if agreed:
             user_text = agreed
             follow = False
