@@ -762,7 +762,7 @@ python bench/words.py 型号一 型号二
 | 文件 | 作用 |
 |---|---|
 | `server.py` | 语音服务（HTTP + SSE，麦克风/扬声器/打断/队列） |
-| `attention.py`、`attention_data/` | 在本机判断一句话是不是在叫电脑做事：规则加一个很小的分类模型，`attention_data/train.py` 重新训练 |
+| `attention.py`、`attention_data/` | 在本机判断一句话是不是在叫电脑做事：一个很小的分类模型拿主意（`gate.bin`，128 KB），规则是它的线索；句子在 `said.txt` 和 `corpus.py`，`selftest.txt` 留着不训练，`attention_data/train.py` 重新训练 |
 | `careful.py` | 哪些吩咐会让人丢东西、说得清不清楚、有没有不对劲、点没点头：`server.py` 用它看这句要不要先问，`fast_chat.py` 用它来问 |
 | `mirrors.py`、`certs.py` | 从哪儿下：官方不行自己换镜像，每个文件都核对；Windows 上网站的证书交给系统核对 |
 | `first_run.py`、`where.py` | 第一次使用：下模型、要权限、贴了密钥自动挑型号；模型、日志、记录放在哪 |

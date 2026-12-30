@@ -77,6 +77,16 @@ class Says(unittest.TestCase):
     def test_talk_that_sounds_like_an_order(self):
         self.assertEqual([s for s in self.TALK if hear(s).ok], [])
 
+    def test_a_half_heard_line_brings_nothing_in(self):
+        """没把握的半句放进来了，旁边那人接着说“旧的那份删了”，不能当成下半句照办。"""
+        now = [1000.0]
+        for sure, let in ((False, False), (True, True)):
+            g = attention.Gate(clock=lambda: now[0])
+            g.took("名字一样的那个", sure)
+            now[0] += 2.5
+            v = g.judge("旧的那份删了，留新的")
+            self.assertEqual(v.ok and v.why == "rest", let)
+
     def test_unsure_and_costly_is_asked_first(self):
         """规则没认出来、分数也不够高，照做又会丢东西：放进来，但先问。"""
         for said in (r[3] for r in KEPT):
