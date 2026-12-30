@@ -295,6 +295,16 @@ class DraftTests(Case):
         self.assertEqual((chat.parse("再写一条给妈妈，说我到家了").who, chat.parse("再写一条给妈妈，说我到家了").hold), ("妈妈", draft.DRAFT))
         self.assertEqual(draft.follow("加上谢谢两个字", DRAFT, "许知远").text, DRAFT + "，谢谢")
 
+    def test_said_the_long_way(self):
+        """他真会这么说：前后带着感想，说的是哪句在中间。"""
+        text = "我明天请假，后天回来，别担心"
+        for said, do, new in (("别担心那句去掉吧，怪怪的", "set", "我明天请假，后天回来"), ("后天回来那半句删了，其他留着", "set", "我明天请假，别担心"), ("别担心听着有点肉麻，换成有事找我", "set", "我明天请假，后天回来，有事找我"),
+                              ("我看了一下，挺好的，不用改了，发", "go", ""), ("还是不跟他说了，你把框里写的那些字都去掉吧", "clear", ""), ("感觉不太对，你改改", "new", "")):
+            got = draft.follow(said, text, "许知远")
+            self.assertEqual((got and got.do, got and got.text), (do, new), said)
+        for said in ("下载文件夹里那些安装包，嗯，都给我删掉吧", "桌面那几张截图删掉", "这个文件夹清空"):
+            self.assertIsNone(draft.follow(said, text, "许知远"), said)      # 要删的是文件，不是这条
+
     def test_send_it_to_whom(self):
         for said in ("发给许知远和沈一鸣", "发给小雨吧"):
             app, _, r = self.start()
@@ -339,6 +349,20 @@ class ManyTests(Case):
             rep = r.run("沈一鸣")
             self.assertEqual(app.sent, [("沈一鸣", "明天放假")], said)
             self.assertIn("许知远", rep.done)      # 另一个还没发，说一声
+
+    def test_said_in_other_ways(self):
+        self.assertEqual(chat.parse("给我妈还有小雨都发一条，我上飞机了").many, ("我妈", "小雨"))
+        self.assertEqual(chat.parse("给李四、王芳、张三分别发一下，地址改成东门了").many, ("李四", "王芳", "张三"))
+        app, _, r = make()
+        r.run("跟许知远沈一鸣说一下明天上午开会")
+        self.assertEqual(app.sent, [])      # 连着念的两个名字：不许只发给前一个
+        app, _, r = make()
+        r.run("跟许知远说测试先停一停，哎对了，项目组群里也发一份")
+        self.assertEqual(app.sent, [])
+        for said, what in (("跟许知远说东西先放你那儿，别寄了。好了，发吧", "东西先放你那儿，别寄了"), ("跟许知远说我到了，发吧", "我到了")):
+            app, _, r = make()
+            r.run(said)
+            self.assertEqual(app.sent, [("许知远", what)])
 
     def test_one_person(self):
         for said, who in (("给李和平说一声我到了", "李和平"), ("给 Tom 发个 message 说我晚点到", "Tom"), ("给成都分公司发微信说到了", "成都分公司")):

@@ -97,11 +97,19 @@ _CLAIMS = re.compile(r"(?:你|还|根本|又|也|怎么|但是|可是|它|消息
 _GO_ON = re.compile(r"(?:那|就|你|快|赶紧|倒是|再|[，,\s])*(?:发(?:送)?(?:出去)?|发一?[下遍次])(?:呀|啊|吧|呗|嘛|了)*[。!！\s]*")
 
 
+# “给我妈还有小雨都发一条，……”
+_EACH = re.compile(r"(?:给|跟|和|向)(?P<who>[^，,。：:]{3,24}?)(?:都|分别|各)+(?:给我|帮我)?(?:发|说)一?[条个份声下句][，,：:\s]+(?=\S)")
+# “……，对了，项目组群里也发一份”：是叫我再发给别处，还是写给对方的，分不清
+_ALSO_TO = re.compile(r"[，,。；;]\s*((?:哎|诶|啊|嗯|对了|另外|然后|完了|顺便|再|[，,\s])*(?:(?:给|跟|往)(?![我你您])[^，,。；;]{1,12}?(?:也|再|都)(?:给我|帮我|你)?(?:发|说)|(?![我你您])[^，,。；;]{1,12}?(?:也|都)(?:给我|帮我|你)?(?:发|通知|说)(?=一?[份条个遍下声]))(?:一?[份条个遍下声])?(?:吧|啊)?)$")
+
+
 def parse(text: str) -> Optional[Msg]:
     """“给小雨发消息，你好呀”→ 发给谁、发什么。说的不是发文字消息就返回 None。"""
     s = _LEAD.sub("", str(text or "").rsplit("当前用户要求：", 1)[-1].strip())
     s, hold = draft.before(re.sub(r"\s*[。.]\s*$", "", s))
     s = _LEAD.sub("", s)
+    if (m := _EACH.match(s)) and names(m["who"]):
+        s = f"给{m['who']}发消息，{s[m.end():]}"
     if len(s) > 400 or re.search(r"[?？]$", s) and re.search(r"了什么|说什么|发没发|没有", s):
         return None
     for pat in _FORMS:
@@ -112,6 +120,8 @@ def parse(text: str) -> Optional[Msg]:
         written = re.search(r"(?:消息|信息|微信|qq|短信|钉钉|飞书)[，,：:\s]*(?:就)?说[，,：:\s“\"]*$", s[:m.start("what")], re.I) is not None or told and re.match(_SAID_TEXT, what) is not None
         body, held, kept = draft.split(what, told)
         hold = hold or held or (draft.UNSURE if draft.unspoken(s, body) else "")      # 有几个字既没写进去、又没认出是什么交代：不发
+        if not hold and (k := _ALSO_TO.search(body)):
+            hold, kept = draft.UNSURE, k[1]
         what = body
         who, what = re.sub(r"^那个(?=.{2})|(?<=.{2})那个$", "", m["who"].strip()), tidy(what)
         if not what and "招呼" in s:
@@ -124,8 +134,8 @@ def parse(text: str) -> Optional[Msg]:
             app = k[1].lower()      # “发个钉钉”：说的就是用哪个
         if re.search(r"邮件|邮箱|email", who, re.I) or _NOT_WHO.fullmatch(who) or not written and _NOT_TEXT.match(what) or re.search(r"[的了过讲]$", who) or _HOW.search(what):
             return None
-        if re.search(r"都$", who) and names(who[:-1]):
-            who = who[:-1]
+        if re.search(r"都$|分别$", who) and names(re.sub(r"都$|分别$", "", who)):
+            who = re.sub(r"都$|分别$", "", who)
         n = _NTH.fullmatch(who)
         if n:
             return Msg("", what, app, int(spoken.number(n["n"]) or 1) if n["n"] else 1, only=pat is _OPEN, hold=hold, kept=kept)
@@ -244,6 +254,9 @@ def _kin(name: str) -> str:
     return _KIN.get(s, s)
 
 
+_CALLED = re.compile(r"同学|老师|经理|先生|女士|小姐|姐姐|哥哥|妹妹|弟弟|阿姨|叔叔|师傅|医生|主任|老板|本人|那边|他们|她们|那个|的|群")
+
+
 def alike(said: str, shown: str) -> float:
     """说的名字和屏幕上的名字有多像（0–1）：字面、读音（听写错字）取高的。"""
     a, b = _bare(said), _bare(shown)
@@ -253,6 +266,8 @@ def alike(said: str, shown: str) -> float:
         return 1.0
     if len(b) <= 4 <= len(a) - len(b) and a.startswith(b):
         return MAYBE             # “小雨合照先别发朋友圈”：后面多出来一大截，那是要说的话，不能当成就是他
+    if len(b) >= 2 <= len(a) - len(b) and a.startswith(b) and not _CALLED.match(a[len(b):]):
+        return MAYBE             # “张三李四”：后面是另一个人，问一句
     if len(a) >= 2 and (b.startswith(a) or len(b) >= 2 and a.startswith(b)):
         return 0.95
     if len(a) >= 2 and a in b:
