@@ -1285,7 +1285,7 @@ def elsewhere(s: str, known: Optional[Callable[[str], bool]] = None) -> bool:
 
 def understand(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now: float = 0.0, known: Optional[Callable[[str], bool]] = None, sure: bool = True) -> Optional[Talk]:
     """这句话是不是在填眼前这张表。先看是不是在改刚填的那几个字；直着听没听全的，把绕着弯的话理一理再听一遍（见 formfix）。"""
-    from . import formfix
+    from . import formfix, gist
     s = _fold(text).strip(" ，,。.!！~～")
     if not s or not boxes or len(s) > MAX_SAID or formfix.NOT_NOW.search(s) and _LEAD.match(s) is None:
         return None
@@ -1295,7 +1295,7 @@ def understand(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now
     got = _hear(s, boxes, memo, now, known, sure)
     if formfix.denied(got, s):
         return None
-    if got is None or got.puzzle or got.doubt:
+    if (got is None or got.puzzle or got.doubt) and not gist.points(s):
         fresh = memo is not None and now - memo.at <= ANSWER_S
         for how in (formfix.loosen, formfix.gather) if sure else ():
             plain = how(s, boxes, memo, fresh)

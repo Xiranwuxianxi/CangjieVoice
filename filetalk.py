@@ -112,7 +112,7 @@ def parse(text: str, bare: bool = False) -> Optional[Tuple[str, tuple]]:
     """→ (filejobs 里的活, 参数)；不是在说文件返回 None。
     bare：只有个名字、没说是哪儿的哪一类（“把合同删了”）也算。门口判断是不是对我说的，不能凭这个：旁边人也会说“把书放桌面上”。"""
     s = re.sub(r"[\s。.!！?？~～]+$", "", str(text or "").strip())
-    if not 3 <= len(s) <= 60:
+    if not 3 <= len(s) <= 60 or gist.points(s):
         return None
     got = _parse(s) or (_parse(t) if (t := gist.mend(s, _WORDS)) != s else None)
     return None if got is not None and got[0] == "files" and not bare and any(p is not None and p.plain for _, p, _ in got[1]) else got

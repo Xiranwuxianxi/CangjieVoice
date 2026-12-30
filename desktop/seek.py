@@ -64,6 +64,8 @@ def _clean(q: str) -> str:
 def web(text: str) -> Optional[str]:
     """要上网搜 → 理干净的那几个字；"" 是说了“搜”却不是在叫我搜（“搜点什么好呢”）；None 是跟搜没关系。"""
     s = re.sub(r"[。.!！?？~～\s]+$", "", str(text or "").strip())
+    if gist.points(s):
+        return "" if re.search("搜|查", s) else None
     s = gist.mend(s, "搜索") if s[:1] == "搜" else s
     s = _NOTE_PRE.sub("搜一下", re.sub(rf"^{_ASK}(?=[查搜找问](?:一?个|点|件|一下)(?:东西|事|问题))", "", s))
     if m := re.fullmatch(r"([^，,]{2,24})[，,\s]+(?:你|帮我|给我)*(?:网上)?(?:搜|查|百度)(?:一?下|一搜|一查|搜|查)?", s):      # “保温杯，搜一下”
@@ -91,7 +93,7 @@ def _box(text: str, title: str) -> Optional[Want]:
     s = re.sub(r"[。.!！?？~～\s]+$", "", str(text or "").strip())
     if (m := re.fullmatch(r"(.+?)[，,\s]*(?:但是?|不过)?(?:先|你)*(?:别|不要|不用|不)(?:急着)?(?:点|按|去)?(?:搜索|搜|回车)(?:啊|哦|呢|先)*", s)) and (put := box(m[1], title)):      # “打上就行，先别搜”
         return Want(put.q, False)
-    if not 3 <= len(s) <= 50 or re.search(r"浏览器|电脑|文件|微信|通讯录|聊天|(?:^|[，,])(?:别|不要|先别)", s):
+    if not 3 <= len(s) <= 50 or gist.points(s) or re.search(r"浏览器|电脑|文件|微信|通讯录|聊天|(?:^|[，,])(?:别|不要|先别)", s):
         return None
     m = _ON_SITE.fullmatch(s) or _SITE_LAST.fullmatch(s)
     if m and (q := _clean(m["q"])):
