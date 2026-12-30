@@ -315,6 +315,15 @@ class TwoInTheQueue(unittest.TestCase):
         self.assertEqual(svc._queue_for_active_mode().get_nowait()[1:], ("把微信关了", True, "crowd"))
 
 
+class WhatWasAsked(unittest.TestCase):
+    def test_only_the_question_itself_counts(self):
+        """真实推出来的错：表填到一半，它念“备注写好了：放门口。邮箱填什么？”，他说“提交”“清空”，被那个“放”字拖住，多问一句。"""
+        for said in ("备注写好了：先打电话再送货，放门口。邮箱填什么？", "标题写好了：怎样打开局面。内容填什么？", "写好了：「点到为止」。还要写什么？"):
+            self.assertIsNone(fast_chat._ASKED_DO.search(said), said)
+        for said in ("没看到，要点「登录」吗？", "要打开「怎么办？。docx」吗？", "关掉一个了，「某某」也要关掉吗？", "要把「我到了。」发出去吗？", "是想打开它吧？", "要不要搜一下？"):
+            self.assertIsNotNone(fast_chat._ASKED_DO.search(said), said)
+
+
 class Pairs(Case):
     """ask_answers.txt：一问一答。"""
 
