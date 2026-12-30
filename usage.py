@@ -7,7 +7,6 @@
 纯标准库。"""
 from __future__ import annotations
 
-import contextlib
 import http.client
 import json
 import os
@@ -19,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import callname
+import kept
 import settings_store
 
 # 用在哪 → 给人看的说法
@@ -136,8 +136,8 @@ class Meter:
             if not new:
                 return True
             try:
-                with self._alone():
-                    data = self._read()
+                with kept.alone(self.path):
+                    data = self._read(mend=True)
                     if since >= data["cleared"]:
                         for (day, key), row in new.items():
                             old = data["days"].setdefault(day, {}).setdefault(key, [0] * 7)
@@ -159,7 +159,7 @@ class Meter:
         with self._writing:
             with self._lock:
                 self._new = {}
-            with self._alone():
+            with kept.alone(self.path):
                 self._write({"cleared": self.clock(), "days": {}})
 
     def days(self) -> Dict[str, Dict[str, List[int]]]:
@@ -167,42 +167,18 @@ class Meter:
         return self._read()["days"]
 
     # -- 文件
-    @contextlib.contextmanager
-    def _alone(self):
-        """两个进程排队写。锁由系统管：进程没了，锁自己就松开。"""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path.with_name(self.path.name + ".lock"), "a+b") as f:
-            if os.name == "nt":
-                import msvcrt
-                for i in range(100):
-                    try:
-                        f.seek(0)
-                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                        break
-                    except OSError:
-                        if i == 99:
-                            raise
-                        time.sleep(0.02)
-                try:
-                    yield
-                finally:
-                    f.seek(0)
-                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(f, fcntl.LOCK_EX)      # 关掉文件就松开
-                yield
-
-    def _read(self) -> Dict[str, Any]:
-        raw: Any = None
+    def _read(self, mend: bool = False) -> Dict[str, Any]:
+        raw: Any = {}
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             pass
-        except ValueError:      # 坏了：挪到一边，从头记
-            with contextlib.suppress(OSError):
-                os.replace(self.path, self.path.with_name(self.path.name + ".bad"))
-        raw = raw if isinstance(raw, dict) else {}
+        except (ValueError, RecursionError):
+            raw = None
+        if not isinstance(raw, dict):      # 坏了：从头记；要往里写之前，先把坏的那份留在旁边
+            if mend:
+                kept.aside(self.path)
+            raw = {}
         days: Dict[str, Dict[str, List[int]]] = {}
         for day, rows in (raw.get("days") if isinstance(raw.get("days"), dict) else {}).items():
             if re.fullmatch(r"\d{4}-\d\d-\d\d", str(day)) and isinstance(rows, dict):
@@ -212,18 +188,7 @@ class Meter:
     def _write(self, data: Dict[str, Any]) -> None:
         last = (date.fromtimestamp(self.clock()) - timedelta(days=KEEP_DAYS)).isoformat()
         days = {d: data["days"][d] for d in sorted(data["days"]) if d > last}
-        tmp = self.path.with_name(f".{self.path.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"version": 1, "cleared": data["cleared"], "days": days}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        if os.name == "posix":
-            os.chmod(tmp, 0o600)
-        for i in range(20):
-            try:
-                os.replace(tmp, self.path)
-                return
-            except PermissionError:      # Windows 上正好有人在读它
-                if i == 19:
-                    raise
-                time.sleep(0.02)
+        kept.put(self.path, json.dumps({"version": 1, "cleared": data["cleared"], "days": days}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), now=False)
 
 
 # ---------------------------------------------------------------- 整个进程共用一个；没 start 过就什么都不记（测试、试跑）

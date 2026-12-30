@@ -4,6 +4,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -216,6 +217,32 @@ class Sounds(unittest.TestCase):
         self.assertFalse(careful.playing(lambda: {"chrome.exe": (False, 0.0)}))
 
 
+class Leaving(unittest.TestCase):
+    """旁人一句“你把自己退了吧”，它不能当场就没了；他自己说的，一遍就退。"""
+
+    def ask(self, *said, unsure=False, doubt=""):
+        now, out = [0.0], []
+        b = mock.Mock(typed=False, unsure=unsure, doubt=doubt, _leave=-1e9, clock=lambda: now[0])
+        for one in said:
+            if isinstance(one, (int, float)):
+                now[0] += one
+                continue
+            out.append(fast_chat.FastVoiceBrain.leaving(b, one))
+            b.unsure, b.doubt = False, ""
+        return out
+
+    def test_plainly_told_it_leaves(self):
+        self.assertEqual(["go"], self.ask("把自己关掉"))
+        self.assertEqual([""], self.ask("把微信关掉", unsure=True))
+
+    def test_when_in_doubt_it_asks_first(self):
+        for why in ({"unsure": True}, {"doubt": "chat"}):
+            self.assertEqual(["ask", "go"], self.ask("你把自己退了吧", "对", **why))
+            self.assertEqual(["ask", "stay", ""], self.ask("你把自己退了吧", "不用", "对", **why))
+            self.assertEqual(["ask", "", ""], self.ask("你把自己退了吧", "今天天气怎么样", "对", **why))
+            self.assertEqual(["ask", ""], self.ask("你把自己退了吧", 60, "对", **why))
+
+
 class Heard(test_callname.Service):
     """从服务收下一句话，到交给大脑：哪儿不对劲跟着一起过去。"""
 
@@ -344,6 +371,19 @@ class Asked(unittest.TestCase):
         b._acting, b._hearing = True, "把表格做完"
         b.interrupted("把微信关了", False, "chat")
         self.assertEqual(b.asides.said, [])
+
+
+class Stutter(unittest.TestCase):
+    def test_the_same_word_over_and_over_does_not_hang(self):
+        """结巴、哼哼、识别原地打转，都会吐出一长串一样的字：认话不能越长越慢。"""
+        import time
+        import attention
+        from desktop import spot
+        for word in ("嗯", "啊", "看", "点", "那个", "给我", "请你", "全都", "打开", "给我帮我", "删掉这个"):
+            for name, does in (("开头的虚字", lambda s: attention._FILL.sub("", s)), ("光有动作", attention._VAGUE.match), ("客气话", lambda s: careful._SOFT.sub("", s)), ("前后的虚字", lambda s: spot._AROUND.sub("", s))):
+                t0 = time.perf_counter()
+                does(word * 60 + "文")
+                self.assertLess(time.perf_counter() - t0, 0.5, (word, name))
 
 
 if __name__ == "__main__":

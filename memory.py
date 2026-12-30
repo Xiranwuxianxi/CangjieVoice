@@ -3,7 +3,7 @@
 - 位置：和配置同一个目录下的 memory.json（Windows 是 %APPDATA%\\AgentVoice\\memory.json），不在项目里，不会被提交。
 - 两类：fact 是他告诉过的事；me 是他的性格和习惯（说话做事照着调整），分开存、分开给模型看。
 - 写入：用户说“记住……”立刻原话存下；聊天停下来后由模型从对话里挑值得长期记的（fast_chat 里的 _learn）；设置页也能加、改、删。
-- 大脑和语音服务是两个进程，都会写这个文件：每次读写前先看文件变没变，以文件为准。
+- 大脑和语音服务是两个进程，都会写这个文件：以文件为准，读不出来就不写，写法见 kept.py。
 - 绝不存密码、密钥、证件号、银行卡号这类东西。
 - 每次改写前留一份 memory.json.bak，删错了能找回来。
 
@@ -14,11 +14,11 @@ from __future__ import annotations
 import json
 import os
 import re
-import threading
 import time
 from pathlib import Path
 from typing import List, Optional, Sequence
 
+import kept
 import settings_store
 from history import env_dir, load_day, day_of
 
@@ -81,63 +81,45 @@ def default_path() -> Path:
     return Path(p).expanduser() if p else settings_store.default_config_path().with_name("memory.json")
 
 
-class Memory:
+class Memory(kept.Kept):
     def __init__(self, path: Optional[os.PathLike] = None):
-        self.path = Path(path) if path else default_path()
-        self._lock = threading.RLock()
         self.facts: List[dict] = []
         self._next = 1                    # 编号只往前走：删掉的号不再给别人用，设置页上点的“删”不会删错
         self.wiped = 0                    # 清空过几次：设置页上清空后，大脑手上还没整理的那几句也不再记
-        self._seen: Optional[tuple] = None
-        self.sync()
+        super().__init__(path or default_path())
 
-    def _stamp(self) -> Optional[tuple]:
+    def _bak(self) -> Path:
+        return self.path.with_name(self.path.name + ".bak")
+
+    def _take(self, data) -> None:
+        if not isinstance(data["facts"], list):
+            raise ValueError("不是记忆文件")
+        facts = [{"id": int(f["id"]), "text": str(f["text"]), "at": float(f.get("at") or 0), "kind": f["kind"] if f.get("kind") in KINDS else "fact"}
+                 for f in data["facts"] if isinstance(f, dict) and f.get("text") and str(f.get("id", "")).isdigit()]
+        self._next, self.wiped = max([int(data.get("next") or 1), *(f["id"] + 1 for f in facts)]), int(data.get("wiped") or 0)
+        self.facts = facts
+
+    def _none(self) -> None:
+        self.facts = []
+
+    def _recover(self) -> None:
+        """坏了：用上一份。"""
         try:
-            st = self.path.stat()
-            return st.st_mtime_ns, st.st_size, st.st_ino
-        except OSError:
-            return None
+            self._take(json.loads(self._bak().read_text(encoding="utf-8")))
+        except (FileNotFoundError, *kept.DAMAGED):
+            self._none()
 
-    def sync(self) -> "Memory":
-        """文件被另一个进程改过就重新读；没变只看一眼时间，不到 0.1 毫秒。"""
-        with self._lock:
-            now = self._stamp()
-            if now != self._seen or now is None:
-                self._load()
-                self._seen = now
-        return self
+    def _give(self) -> str:
+        return json.dumps({"version": 1, "next": self._next, "wiped": self.wiped, "facts": self.facts}, ensure_ascii=False, indent=1)
 
-    def _load(self) -> None:
-        try:
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-            except ValueError:      # 坏了：用上一份，坏的挪开，别拿它盖掉好的
-                os.replace(self.path, self.path.with_name(self.path.name + ".bad"))
-                good = self.path.with_name(self.path.name + ".bak").read_text(encoding="utf-8")
-                data = json.loads(good)
-                self.path.write_text(good, encoding="utf-8")
-            rows = data.get("facts") if isinstance(data, dict) else None
-            self.facts = [{"id": int(f["id"]), "text": str(f["text"]), "at": float(f.get("at") or 0), "kind": f["kind"] if f.get("kind") in KINDS else "fact"}
-                          for f in rows or [] if isinstance(f, dict) and f.get("text") and str(f.get("id", "")).isdigit()]
-            self._next = max([int(data.get("next") or 1), *(f["id"] + 1 for f in self.facts)]) if isinstance(data, dict) else 1
-            self.wiped = int(data.get("wiped") or 0) if isinstance(data, dict) else 0
-        except (OSError, ValueError, TypeError, KeyError):
-            self.facts = []
-
-    def _save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        if self.path.exists():
-            self.path.with_name(self.path.name + ".bak").write_bytes(self.path.read_bytes())
-        tmp = self.path.with_name(self.path.name + ".tmp")
-        tmp.write_text(json.dumps({"version": 1, "next": self._next, "wiped": self.wiped, "facts": self.facts}, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, self.path)
-        self._seen = self._stamp()
+    def _keep_last(self) -> None:
+        if not self._broken and self.path.exists():      # 坏的那份不许盖掉好的上一份
+            kept.put(self._bak(), kept.patient(self.path.read_bytes))
 
     def add(self, texts: Sequence[str], kind: str = "fact") -> List[str]:
         """存下新的，返回真正存进去的；重复的和敏感的不存。每一类满了去掉最旧的。"""
         done = []
-        with self._lock:
-            self.sync()
+        with self.changing():
             have = {_key(f["text"]) for f in self.facts}
             for t in texts:
                 t = re.sub(r"\s+", " ", str(t or "")).strip()[:MAX_FACT_CHARS]
@@ -156,8 +138,7 @@ class Memory:
     def edit(self, id: int, text: str) -> bool:
         """改一条（设置页）。空的、敏感的、和别的重复的不改。"""
         t = re.sub(r"\s+", " ", str(text or "")).strip()[:MAX_FACT_CHARS]
-        with self._lock:
-            self.sync()
+        with self.changing():
             f = next((f for f in self.facts if f["id"] == id), None)
             if f is None or len(t) < 3 or SECRET.search(t) or any(_key(x["text"]) == _key(t) for x in self.facts if x is not f):
                 return False
@@ -167,8 +148,7 @@ class Memory:
         return True
 
     def remove(self, ids: Sequence[int]) -> List[str]:
-        with self._lock:
-            self.sync()
+        with self.changing():
             want = {int(i) for i in ids if str(i).strip().isdigit()}
             gone = [f["text"] for f in self.facts if f["id"] in want]
             if gone:
@@ -177,8 +157,7 @@ class Memory:
         return gone
 
     def wipe(self) -> int:
-        with self._lock:
-            self.sync()
+        with self.changing():
             n = len(self.facts)
             self.facts, self.wiped = [], self.wiped + 1
             self._save()

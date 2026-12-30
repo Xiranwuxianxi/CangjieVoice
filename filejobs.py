@@ -1,7 +1,7 @@
 """文件的日常活：建文件夹、最近下载的、刚才的截图、移动 / 复制 / 改名 / 删掉选中的、压缩解压、看看下载里有什么、整理桌面、哪些最占地方。
 
 三条规矩：
-- 删掉只是放进回收站，说“撤销删除”就回来；移动、改名、整理也都能撤回来。
+- 删掉只是放进回收站，说“撤销删除”就回来；移动、改名、整理也都能撤回来。放不进回收站的（U 盘、网络盘、太大的），先问过、答应了才删。
 - 从不覆盖：目标那儿有同名的，新来的自动加个数字。动一个记一个：做到一半出了错，动过的照样撤得回来；哪个没动、为什么，照实说。
 - 一次要删好几个、要整理一堆，先说清有多少，答应了才动（`question`）。
 """
@@ -25,6 +25,13 @@ MAC = sys.platform == "darwin"
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BIN = "废纸篓" if MAC else "回收站"
 UNDO_S = 1800.0
+
+
+GONE = Path("没进回收站")      # 删掉的“现在在哪”是它，就是找不回来了
+
+
+class NoBin(OSError):
+    """放不进回收站，一删就真没了：没问过他，不删。"""
 
 
 class NotMine(Exception):
@@ -163,10 +170,14 @@ def parse(text: str) -> Optional[Tuple[str, tuple]]:
     if not s or len(s) > 48 or re.search(r"怎么|如何|为什么|什么意思", s) or re.match(r"(?:不要|别|先别|不用)", s):
         return None
     full = lambda pat: re.fullmatch(_LEAD + rf"(?:{pat})" + _TAIL, s, re.I)
-    if full(r"(?:撤销|撤回|取消)(?:一下)?(?:刚才的?|上一?次的?)?(?:删除|移动|整理|改名|重命名)|(?:把)?(?:刚刚?才?|上次)(?:删|移|挪|整理)(?:掉|走|动)?(?:了)?的?(?:那?[个些])?(?:文件|东西)?(?:给我|帮我)?(?:都)?(?:还原|恢复|找回来?|放回去?|放回来|弄回来|移回去|撤回来?|撤销)|恢复刚才删的?(?:文件|东西)?"):
-        return "undo", ()
+    m = full(r"(?:撤销|撤回|取消)(?:一下)?(?:刚才的?|上一?次的?)?(?P<a>删除|移动|整理|改名|重命名)|(?:把)?(?:刚刚?才?|上次)(?P<b>删|移|挪|整理)(?:掉|走|动)?(?:了)?的?(?:那?[个些])?(?:文件|东西)?(?:给我|帮我)?(?:都)?(?:还原|恢复|找回来?|放回去?|放回来|弄回来|移回去|撤回来?|撤销)|恢复刚才(?P<c>删)的?(?:文件|东西)?")
+    if m:      # 说了是哪一种，就撤那一种
+        return "undo", ({"删": "删除", "移": "移动", "挪": "移动", "整": "整理"}.get((m["a"] or m["b"] or m["c"])[0], "改名"),)
     if _undo and time.monotonic() - _undo[-1][0] < 120 and full(r"(?:放|移|挪)回去|(?:不对[，,]?)?恢复"):      # 刚动过文件才算；刚挪的是窗口就不归这儿
         return "undo", ()
+    if re.search(r"然后|接着|再(?:放|挪|移|搬|把|改)", s):      # 一句两件事：别把“然后……”当成名字的一部分
+        import filetalk
+        return filetalk.parse(text)
     # 建文件夹、建文件
     w = _WHERE.format("at")
     m = full(rf"(?:在)?(?:{w}{_IN}|这里|这儿)?(?:给我|帮我)?(?:新建|创建|建|新增)(?:一?个)?(?:新的?)?(?:空)?文件夹(?:吧)?(?:，|,)?(?:名字)?(?:叫做?|名为|名字叫|起名叫?|命名为?|取名叫?)(?:做)?{_NAME}") \
@@ -234,7 +245,8 @@ def parse(text: str) -> Optional[Tuple[str, tuple]]:
     m = full(r"(?P<v>显示|打开|看看?|隐藏|藏起来?|关掉)(?:一下)?(?:电脑里?的?)?隐藏(?:的)?文件|隐藏文件(?:给我)?(?P<v2>显示|隐藏|藏起来)(?:出来)?")
     if m:
         return "hidden", (not re.search("^(?:隐藏|藏|关)", m["v"] or m["v2"]),)
-    return None
+    import filetalk
+    return filetalk.parse(text)      # 语序随便、点着名字、一句两件事的
 
 
 def _at(raw: Optional[str]) -> str:
@@ -246,6 +258,7 @@ def _at(raw: Optional[str]) -> str:
 
 # ---------------------------------------------------------------- 动手
 
+LOST = "删没了"
 _undo: List[Tuple[float, str, List[Tuple[Path, Path]]]] = []      # (什么时候, 做了什么, [(原来在哪, 现在在哪)])
 
 
@@ -261,8 +274,9 @@ def _noting(what: str):
     try:
         yield done
     finally:
-        if done:
-            _went(what, done)
+        for name, pairs in ((LOST, [x for x in done if x[1] == GONE]), (what, [x for x in done if x[1] != GONE])):
+            if pairs:
+                _went(name, pairs)
 
 
 Stuck = List[Tuple[Path, OSError]]      # 没动成的：(哪个, 为什么)
@@ -273,6 +287,8 @@ def _in_use(e: OSError) -> bool:
 
 
 def _why(e: OSError) -> str:
+    if isinstance(e, NoBin):
+        return f"{e}，删了找不回来"
     if _in_use(e):
         return "正被别的软件用着"
     if e.errno == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112):
@@ -314,6 +330,14 @@ def free_name(at: Path) -> Path:
         return at
     stem, ext = (at.name, "") if at.is_dir() else (at.stem, at.suffix)
     return next(p for i in range(2, 10000) if not os.path.lexists(p := at.with_name(f"{stem} {i}{ext}")))
+
+
+def _same(a: Path, b: Path) -> bool:
+    """两个写法指的是同一个（只改大小写时，不分大小写的盘上就是）。分大小写的盘上是两个文件，改过去会盖掉一个。"""
+    try:
+        return a.parent == b.parent and a.name.lower() == b.name.lower() and os.path.samestat(a.lstat(), b.lstat())
+    except OSError:
+        return False
 
 
 def safe_name(name: str) -> str:
@@ -391,16 +415,49 @@ def _send(ps: Iterable[Path], to: Path, copy: bool = False, done: Optional[List[
     return done
 
 
-def _bin(ps: List[Path], done: List[Tuple[Path, Path]], stuck: Stuck) -> None:
-    """放进回收站，规矩同 _send。Windows 一次交给系统一批快得多；没全成，再把剩下的一个个来。"""
-    if WIN and len(ps) > 1:
-        ps = [p for p in ps if os.path.lexists(p)]
+_agreed: Tuple[float, Dict[Path, str]] = (-1e9, {})      # 刚问过他的：(什么时候问的, {哪个: 为什么放不进回收站，放得进的是空的})
+
+
+def _forever(ps: List[Path]) -> Dict[Path, str]:
+    """哪个 → 为什么一删就真没了；放得进回收站的是空的，问不出来的不在里头。Mac 的废纸篓、Linux 的回收站放不进就原样不动，不会这样。"""
+    if not WIN:
+        return {}
+    from desktop.backends import winbin
+    out: Dict[Path, str] = {}
+    takes, room, end = {}, {}, time.monotonic() + 1.5
+    total: Dict[str, int] = {}
+    for p in ps:
         try:
-            done += trash(ps)
-            return
-        except OSError:
-            done += [(p, Path()) for p in ps if not os.path.lexists(p)]
-            ps = [p for p in ps if os.path.lexists(p)]
+            if p.parent not in takes:      # 同一个文件夹里的都一样，问一个就够
+                takes[p.parent], room[p.parent] = winbin.takes(p), winbin.room(p)
+            if not takes[p.parent]:
+                out[p] = "这里没有回收站"
+            elif room[p.parent] is None:
+                out[p] = ""
+            else:
+                n = _tree_size(p, end)
+                # 文件夹没数完，不敢说放得进
+                out[p] = "太大，放不进回收站" if n > room[p.parent] else "里面东西很多，可能放不进回收站" if p.is_dir() and time.monotonic() > end else ""
+                if not out[p]:
+                    total[p.anchor] = total.get(p.anchor, 0) + n
+        except OSError as e:      # 问不出来：删的时候还有一道拦着
+            print(f"没问出来进不进回收站：{type(e).__name__}: {str(e)[:80]}", flush=True)
+    for p in out:      # 单个放得下、加起来放不下：系统会丢掉其中几个，说不准是哪个
+        if not out[p] and room[p.parent] is not None and total[p.anchor] > room[p.parent]:
+            out[p] = "加起来太大，放不进回收站"
+    return out
+
+
+def _bin(ps: List[Path], done: List[Tuple[Path, Path]], stuck: Stuck) -> None:
+    """放进回收站，规矩同 _send。放不进的，问过、答应了的才删，记成 GONE。"""
+    global _agreed
+    asked, _agreed = _agreed[1] if time.monotonic() - _agreed[0] < 60 else {}, (-1e9, {})      # 答应一次只管这一次
+    if WIN:
+        gone = _forever([p for p in ps if p not in asked])      # 刚问的时候看过的不再数一遍
+        stuck += [(p, NoBin(gone[p])) for p in ps if gone.get(p)]
+        _bin_windows([p for p in ps if asked.get(p)], True, done, stuck)
+        _bin_windows([p for p in ps if not asked.get(p) and not gone.get(p)], False, done, stuck)
+        return
     for p in ps:
         try:
             done += trash([p])
@@ -408,8 +465,28 @@ def _bin(ps: List[Path], done: List[Tuple[Path, Path]], stuck: Stuck) -> None:
             stuck.append((p, e))
 
 
+def _bin_windows(ps: List[Path], sure: bool, done: List[Tuple[Path, Path]], stuck: Stuck) -> None:
+    """一次交给系统一批快得多；没全成，再把剩下的一个个来。sure：放不进回收站的他也答应删。"""
+    from desktop.backends import winbin
+    ps = [p for p in ps if os.path.lexists(p)]
+    try:
+        got = winbin.remove(ps, sure) if ps else []
+    except OSError as e:
+        stuck += [(p, e) for p in ps]
+        return
+    for p, x in zip(ps, got):
+        if x == winbin.LEFT and len(ps) > 1:
+            x = winbin.remove([p], sure)[0]
+        if x == winbin.KEPT:
+            stuck.append((p, NoBin("放不进回收站")))
+        elif x == winbin.LEFT:
+            stuck.append((p, OSError("没删掉，可能正被别的软件用着")))
+        else:
+            done.append((p, Path() if x == winbin.BIN else GONE))
+
+
 def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
-    """放进回收站 → [(原来在哪, 现在在哪)]。"""
+    """放进回收站 → [(原来在哪, 现在在哪)]。Windows 的在 _bin_windows。"""
     if MAC:
         from Foundation import NSURL, NSFileManager
         out = []
@@ -419,18 +496,6 @@ def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
                 raise OSError(str(err and err.localizedDescription() or "没删掉"))
             out.append((p, Path(str(at.path())) if at is not None else p))
         return out
-    if WIN:
-        import ctypes
-        from ctypes import wintypes
-
-        class Op(ctypes.Structure):
-            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p), ("pTo", ctypes.c_void_p), ("fFlags", ctypes.c_ushort),
-                        ("fAnyOperationsAborted", wintypes.BOOL), ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
-        names = ctypes.create_unicode_buffer("\0".join(str(p) for p in ps) + "\0\0")
-        op = Op(None, 3, ctypes.addressof(names), None, 0x0040 | 0x0010 | 0x0004 | 0x0400, False, None, None)      # 可以撤销、不弹窗
-        if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or op.fAnyOperationsAborted or any(os.path.lexists(p) for p in ps):
-            raise OSError("没删掉，可能正被别的软件用着")
-        return [(p, Path()) for p in ps]
     import linuxsys
     root = linuxsys.trash_dir()
     for x in ("files", "info"):
@@ -450,30 +515,69 @@ def trash(ps: List[Path]) -> List[Tuple[Path, Path]]:
     return out
 
 
-_WIN_BACK = r"""$want=@(WANT);$n=0
+# 名字放在文件里交过去：几百个写在命令里就太长，系统不收。后缀可能被系统藏起来了，去掉后缀的也认一遍
+_WIN_BACK = r"""$want=@{};$bare=@{};$n=0
+foreach($w in [IO.File]::ReadAllLines('LIST')){if($w){$want[$w]=1;$b=[IO.Path]::Combine([IO.Path]::GetDirectoryName($w),[IO.Path]::GetFileNameWithoutExtension($w));$bare[$b]=@($bare[$b])+$w}}
 foreach($i in @((New-Object -ComObject Shell.Application).Namespace(10).Items()|sort {$_.ExtendedProperty('System.Recycle.DateDeleted')} -Descending)){
 $from=Join-Path $i.ExtendedProperty('System.Recycle.DeletedFrom') ([IO.Path]::GetFileName($i.Name))
-$k=$want|?{$_ -eq $from -or $_ -like ($from+'.*')}|select -First 1
-if($k -and !(Test-Path -LiteralPath $k)){Move-Item -LiteralPath $i.Path -Destination $k;$n++}}
+$ks=@();if($want.ContainsKey($from)){$ks=@($from)}elseif($bare.ContainsKey($from)){$e=[IO.Path]::GetExtension($i.Path);$ks=@($bare[$from]|?{$_ -and [IO.Path]::GetExtension($_) -eq $e})}
+$k=$ks|?{!(Test-Path -LiteralPath $_)}|select -First 1
+if($k){Move-Item -LiteralPath $i.Path -Destination $k;$n++;$want.Remove($k);if($want.Count -eq 0){break}}}
 $n"""
 
 
-def undo() -> str:
-    if not _undo or time.monotonic() - _undo[-1][0] > UNDO_S:
-        raise NotMine("没有能撤的")
-    at, what, pairs = _undo.pop()
+def _win_back(wanted: List[Path]) -> int:
+    """从 Windows 回收站放回原处，返回放回了几个。"""
+    import tempfile
+
+    import pc
+    fd, name = tempfile.mkstemp(suffix=".txt", prefix="cangjie-back-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(map(str, wanted)))
+        return int(pc._ps(_WIN_BACK.replace("LIST", name.replace("'", "''")), 20.0 + 0.05 * len(wanted)) or 0)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+
+
+def _which(kind: str) -> int:
+    """撤第几件。没说是哪一种，就是最近一件；说了就找那一种最近的一次。“撤销移动”没有移动过、刚整理过，说的就是整理。"""
+    live = [i for i, u in enumerate(_undo) if time.monotonic() - u[0] <= UNDO_S]
+    for kinds in {"": (), "删除": (("删除", LOST),), "移动": (("移动",), ("整理",))}.get(kind, ((kind,),)):
+        if hit := [i for i in live if _undo[i][1] in kinds]:
+            return hit[-1]
+    if kind or not live or live[-1] != len(_undo) - 1:
+        raise NotMine("没有能撤的" + kind)
+    return live[-1]
+
+
+def undo(kind: str = "") -> str:
+    i = _which(kind)
+    after = list(dict.fromkeys("删除" if u[1] == LOST else u[1] for u in _undo[i + 1:]))      # 撤的不是最近一件：说清撤了哪件、后来的没动
+    said = _undo_at(i)
+    return f"撤的是前面那次{kind}：{said.rstrip('。')}。后来的{'、'.join(after)}没动。" if after else said
+
+
+def _undo_at(i: int) -> str:
+    at, what, pairs = _undo.pop(i)
+    if what == LOST:
+        return f"{f'「{pairs[0][0].name}」' if len(pairs) == 1 else f'刚才那 {len(pairs)} 个'}没进{BIN}，找不回来了。"
     back, stuck, left = 0, [], []
     try:
         if what == "删除" and WIN:
-            import pc
-            back = int(pc._ps(_WIN_BACK.replace("WANT", ",".join("'" + str(a).replace("'", "''") + "'" for a, _ in pairs)), 20.0) or 0)
+            try:
+                back = _win_back([a for a, _ in pairs])
+            except (OSError, subprocess.SubprocessError):      # 没弄成：东西还在回收站里，记着，再说一次还能撤
+                left = [(a, b) for a, b in pairs if not os.path.lexists(a)]
+                raise
         else:
             for was, now in reversed(pairs):
                 if not os.path.lexists(now):
                     continue
                 try:
                     was.parent.mkdir(parents=True, exist_ok=True)
-                    _shift(now, free_name(was))
+                    _shift(now, was if _same(now, was) else free_name(was))
                     back += 1
                 except OSError as e:
                     stuck.append((now, e))
@@ -485,14 +589,14 @@ def undo() -> str:
                     pass
     finally:
         if left:      # 没放回去的还记着，再说一次撤销接着放
-            _undo.append((at, what, left))
+            _undo.insert(i, (at, what, left))
     lost = len(pairs) - back - len(stuck)
     if not back:
         if stuck:
             return f"没放回去：{_left(stuck)}。"
         raise OSError("没找回来")
     said = f"{'找回来了' if what == '删除' else '还原了'}，{f'「{pairs[0][0].name}」' if len(pairs) == 1 else f'{back} 个' + ('' if stuck or lost else '都')}放回原来的地方了"
-    return said + (f"；{_left(stuck)}，再说一次撤销我接着放" if stuck else "") + (f"；还有 {lost} 个没找到" if lost else "") + "。"
+    return said + (f"；{_left(stuck)}，再说一次撤销{'' if i == len(_undo) - 1 else what}我接着放" if stuck else "") + (f"；还有 {lost} 个没找到" if lost else "") + "。"
 
 
 def _tree_size(p: Path, t_end: float) -> int:
@@ -608,23 +712,40 @@ def _kinds(folder_: Path, kind: str) -> List[Path]:
     return [p for p in _files(folder_) if is_kind(p, kind)]
 
 
+def _warn(ps: List[Path], who: str) -> str:
+    """有放不进回收站的：先说清删了找不回来。只记下问过的这几个，他答应了 _bin 才真删。"""
+    global _agreed
+    asked = _forever(ps)
+    _agreed = (time.monotonic(), asked)
+    gone = {p: why for p, why in asked.items() if why}
+    if not gone:
+        return ""
+    if len(gone) < len(ps):
+        return f"{who}里有 {len(gone)} 个放不进回收站，删了找不回来，都删吗？"
+    why = next(iter(gone.values()))
+    return f"{why}，{who}删了找不回来，要删吗？" if why.startswith("这里") else f"{who}{why}，删了找不回来，要删吗？"
+
+
 def question(name: str, v: tuple) -> str:
-    """要先问的那几样；返回空串表示不用问。"""
+    """要先问的那几样；返回空串表示不用问。没有那个文件的在这里就抛 NotMine。"""
     if name == "trash":
         ps = picked(v[0])
-        return f"选中了 {len(ps)} 个，都放进{BIN}吗？" if len(ps) > 2 else ""
+        return _warn(ps, _call(ps)) or (f"选中了 {len(ps)} 个，都放进{BIN}吗？" if len(ps) > 2 else "")
     if name == "trash-kind":
-        n = len(_kinds(folder(v[0]), v[1]))
-        return f"{v[0]}里有 {n} 个{v[1]}，都放进{BIN}吗？" if n else ""
+        ps = _kinds(folder(v[0]), v[1])
+        return _warn(ps, f"{v[0]}里的 {len(ps)} 个{v[1]}") or f"{v[0]}里有 {len(ps)} 个{v[1]}，都放进{BIN}吗？" if ps else ""
     if name == "tidy":
         by = _sorted_out(place(v[0]))
         n = sum(map(len, by.values()))
         return f"{v[0]}上有 {n} 个文件，按{'、'.join(by)}分到 {len(by)} 个文件夹里，要整理吗？文件夹不动，也能撤回来。" if n else ""
+    if name == "files":
+        import filetalk
+        return filetalk.question(v)
     return ""
 
 
-RISKY = ("trash", "trash-kind", "tidy")
-JOBS = frozenset("undo mkdir newfile open move copy rename trash trash-kind move-kind copy-kind tidy size path unzip zip reveal list biggest same hidden".split())
+RISKY = ("trash", "trash-kind", "tidy", "files")
+JOBS = frozenset("files undo-last undo mkdir newfile open move copy rename trash trash-kind move-kind copy-kind tidy size path unzip zip reveal list biggest same hidden".split())
 
 
 def _sorted_out(at: Path) -> Dict[str, List[Path]]:
@@ -632,6 +753,18 @@ def _sorted_out(at: Path) -> Dict[str, List[Path]]:
     for p in _files(at):
         by.setdefault(kind_of(p), []).append(p)
     return by
+
+
+def _deleted(done: List[Tuple[Path, Path]], stuck: Stuck, who: str) -> str:
+    if not done:
+        return _none(stuck)
+    lost = sum(now == GONE for _, now in done)
+    left = f"；{_left(stuck)}" if stuck else ""
+    if lost == len(done):
+        return f"{who}删掉了，没进{BIN}，找不回来了{left}。"
+    if lost:
+        return f"{len(done) - lost} 个放进{BIN}了，要找回来就说撤销删除；另外 {lost} 个没进{BIN}，找不回来了{left}。"
+    return f"{who}放进{BIN}了{left + '。' if stuck else '，'}要找回来就说撤销删除。"
 
 
 def run(name: str, v: tuple) -> str:
@@ -642,11 +775,16 @@ def run(name: str, v: tuple) -> str:
 
 
 def _run(name: str, v: tuple) -> str:
+    if name in ("files", "undo-last"):
+        import filetalk
+        return filetalk.run(v) if name == "files" else filetalk.undo_last()
     if name == "undo":
-        return undo()
+        return undo(*v)
     if name == "mkdir":
         at = free_name(folder(v[0]) / safe_name(v[1]))
         at.mkdir()
+        import filetalk
+        filetalk._made.append((time.monotonic(), at))
         return f"{v[0] or ('这里' if front()[0] else '桌面')}{'上' if v[0] == '桌面' else ''}建好了「{at.name}」。"
     if name == "newfile":
         n = safe_name(v[1])
@@ -672,7 +810,7 @@ def _run(name: str, v: tuple) -> str:
             return f"选中了 {len(ps)} 个，一次只能给一个改名。"
         p, n = ps[0], safe_name(v[1])
         at = p.with_name(n if p.is_dir() or n.lower().endswith(p.suffix.lower()) else n + p.suffix)
-        if os.path.lexists(at) and at.name.lower() != p.name.lower():
+        if os.path.lexists(at) and not _same(p, at):
             return f"这里已经有一个「{at.name}」了，换个名字。"
         try:
             p.rename(at)
@@ -684,9 +822,7 @@ def _run(name: str, v: tuple) -> str:
         ps, stuck = picked(v[0]), []
         with _noting("删除") as done:
             _bin(ps, done, stuck)
-        if not done:
-            return _none(stuck)
-        return f"{f'{len(done)} 个' if stuck else _call(ps)}放进{BIN}了{f'；{_left(stuck)}。' if stuck else '，'}要找回来就说撤销删除。"
+        return _deleted(done, stuck, f"{len(done)} 个" if stuck else _call(ps))
     if name == "trash-kind":
         ps = _kinds(folder(v[0]), v[1])
         if not ps:
@@ -694,9 +830,7 @@ def _run(name: str, v: tuple) -> str:
         stuck: Stuck = []
         with _noting("删除") as done:
             _bin(ps, done, stuck)
-        if not done:
-            return _none(stuck)
-        return f"{len(done)} 个{v[1]}放进{BIN}了{f'；{_left(stuck)}。' if stuck else '，'}要找回来就说撤销删除。"
+        return _deleted(done, stuck, f"{len(done)} 个{v[1]}")
     if name in ("move-kind", "copy-kind"):
         ps = _kinds(folder(v[0]), v[1])
         stuck = []

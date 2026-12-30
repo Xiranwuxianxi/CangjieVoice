@@ -6,14 +6,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import json
-import os
 import re
 import threading
 import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
+import kept
 import settings_store
 from desktop import spoken
 
@@ -119,6 +120,9 @@ def say_when(at: float, now: Optional[float] = None, every: str = "") -> str:
     return f"{day}{part} {d.hour if d.hour <= 12 else d.hour - 12} 点" + (f" {d.minute} 分" if d.minute else "")
 
 
+UNREAD = "存提醒的文件这会儿读不出来，过一会儿再跟我说一遍。"
+
+
 class Reminders:
     def __init__(self, file: Optional[Path] = None, clock: Callable[[], float] = time.time):
         self.file, self.clock = Path(file) if file else path(), clock
@@ -127,16 +131,53 @@ class Reminders:
         self.last: Optional[dict] = None      # 刚定的那个：他说“不对，是九点”，换掉的就是它
         self.last_at = -1e9
         self.waiting: Optional[Tuple[float, str, str, str]] = None      # 问了“几点提醒你”，等他说时间；后两格是他已经说了的“周五”“上午”
+        self._known = False      # 文件里存着的读进来没有：读不出来不等于没有定过
+        self._read()
+
+    def _read(self) -> bool:
+        """把存着的接上（只接一回，写它的只有我一个）；这会儿读不出来返回 False，下回再试。"""
+        if self._known:
+            return True
         try:
-            self.items = [x for x in json.loads(self.file.read_text("utf-8")) if isinstance(x, dict) and isinstance(x.get("at"), (int, float)) and x["at"] > 0]
-        except (OSError, ValueError):
-            pass
+            got = json.loads(self.file.read_text("utf-8"))
+            if not isinstance(got, list):
+                raise ValueError("不是提醒")
+        except FileNotFoundError:
+            got = []
+        except OSError:
+            return False
+        except (ValueError, RecursionError):      # 坏了：留一份在旁边，从头记
+            got = []
+            try:
+                kept.aside(self.file)
+            except OSError:
+                return False
+        self.items = [x for x in got if isinstance(x, dict) and isinstance(x.get("at"), (int, float)) and 0 < x["at"] < 1e11] + self.items
+        self._known = True
+        return True
+
+    def _wait(self) -> None:
+        def look() -> None:
+            if not self._read():
+                raise PermissionError(errno.EACCES, "提醒的文件这会儿读不出来")
+        kept.patient(look)
 
     def _save(self) -> None:
+        self._wait()      # 没读进来就写，会把他定过的全盖掉
         self.file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.items, ensure_ascii=False), "utf-8")
-        os.replace(tmp, self.file)
+        kept.put(self.file, json.dumps(self.items, ensure_ascii=False).encode("utf-8"))
+
+    def _book(self, new: dict, now: float) -> None:
+        """定上一个。没存进去就当没定：他会照着再说一遍，不然到点响两回。"""
+        with self._lock:
+            self._wait()
+            self.items.append(new)
+            try:
+                self._save()
+            except OSError:
+                self.items.remove(new)
+                raise
+            self.last, self.last_at = new, now
 
     def handle(self, text: str) -> Optional[str]:
         """这句话是在定 / 查 / 取消提醒时办了并返回要说的话；否则 None。"""
@@ -144,6 +185,10 @@ class Reminders:
         ask, self.waiting = self.waiting, None
         if re.fullmatch(r"(?:我|你|现在|今天|都|帮我|看看?|一下|查一?下|还|\s)*(?:有没有定|有|定了|设了|记了)?(?:哪些|什么|几个|多少个?)?(?:的)?(?:提醒|闹钟|定时)(?:有哪些|有几个|列表|吗|没有)?", s) and re.search("哪些|什么|几个|多少|看|查|有", s):
             with self._lock:
+                try:
+                    self._wait()
+                except OSError:
+                    return UNREAD
                 got = sorted(self.items, key=lambda x: x["at"])
             if not got:
                 return "现在没有定提醒。"
@@ -170,10 +215,7 @@ class Reminders:
         if not at:
             self.waiting = (now, what, "", "")
             return "什么时候提醒你？"
-        with self._lock:
-            self.items.append({"at": at, "what": what, "every": every})
-            self.last, self.last_at = self.items[-1], now
-            self._save()
+        self._book({"at": at, "what": what, "every": every}, now)
         return f"好，{say_when(at, now, every)}{'提醒你' + what if what else '叫你'}。"
 
     def _amend(self, s: str, now: float) -> Optional[str]:
@@ -193,10 +235,7 @@ class Reminders:
             return None
         if not self.take_back():
             return None
-        with self._lock:
-            self.items.append({"at": at, "what": what, "every": old.get("every") or ""})
-            self.last, self.last_at = self.items[-1], now
-            self._save()
+        self._book({"at": at, "what": what, "every": old.get("every") or ""}, now)
         return f"改好了，{say_when(at, now, old.get('every') or '')}{'提醒你' + what if what else '叫你'}。"
 
     def take_back(self) -> bool:
@@ -211,6 +250,10 @@ class Reminders:
 
     def _cancel(self, what: str, every: bool) -> str:
         with self._lock:
+            try:
+                self._wait()
+            except OSError:
+                return UNREAD
             if not self.items:
                 return "本来就没有提醒。"
             hit = list(self.items) if every or not what and len(self.items) == 1 else \
@@ -225,6 +268,7 @@ class Reminders:
         """到点的（取出来，返回要念的话）。错过超过 5 分钟的说明是之前的。"""
         now, out = self.clock(), []
         with self._lock:
+            self._read()
             hit = [x for x in self.items if x["at"] <= now]
             if not hit:
                 return []

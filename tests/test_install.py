@@ -364,6 +364,29 @@ class WhereItIsTests(unittest.TestCase):
         with mock.patch.object(first_run, "app_path", return_value=None):
             self.assertEqual("", first_run.misplaced())
 
+    def test_when_nothing_comes_he_can_pick_the_address_right_there(self):
+        """语音模型没下好时设置页还用不了，所以这时在引导页上也得能换。只认那几个地址。"""
+        s, models = settings_store.SettingsStore.memory(), mock.Mock()
+        self.assertTrue(first_run.act(s, {"action": "from", "value": "mirror1"}, models)["ok"])
+        self.assertEqual("mirror1", first_run._from(s)())
+        models.start.assert_called_once()
+        self.assertFalse(first_run.act(s, {"action": "from", "value": "https://evil.example/"}, models)["ok"])
+        self.assertEqual("mirror1", first_run._from(s)())
+        models.start.assert_called_once()
+
+    def test_no_key_yet_still_gets_in(self):
+        """真实走到的：语音模型都好了，手上没密钥的人还卡在贴密钥那一页，Windows 上连圆环都不出来。"""
+        s, ready = settings_store.SettingsStore.memory(), mock.Mock()
+        ready.ready.return_value, ready.status.return_value = True, {"ready": True}
+        with mock.patch.object(first_run, "permissions", return_value={}):
+            see = lambda: (first_run.status(s, ready)["done"], first_run.status(s, ready)["later"], first_run.Flow().window(s, ready)["left"])      # noqa: E731
+            self.assertEqual((False, False, True), see())
+            self.assertTrue(first_run.act(s, {"action": "later"})["ok"])
+            self.assertEqual((True, True, False), see())
+            self.assertFalse(first_run.status(s, ready)["key"]["ok"])      # 没接就是没接，不说接上了
+            s.update({"chat": {"base_url": "http://x/v1", "api_key": "k", "model": "m"}})
+            self.assertEqual((True, False, False), see())
+
     def test_only_known_sites_are_opened(self):
         """页面只能点名“哪一家”，开哪个网址由这边定。"""
         self.assertLessEqual(set(first_run.SITES), set(settings_store.PROVIDER_PRESETS))
@@ -400,7 +423,11 @@ class WhereItIsTests(unittest.TestCase):
         page = (ROOT / "app/ui/welcome.html").read_text("utf-8")
         self.assertRegex(page, r'if \(m\.error && !\$\("key"\)\.value.*\$\("sKey"\)\.before\(\$\("sModel"\)\)')
         self.assertIn("它会自己接着试", page)
-        self.assertNotRegex(page, "国内镜像|换一个下载地址|再试</button>")      # 引导页上不要人选地址、点重试
+        fold = page[page.index('<details id="byHand" hidden>'):].split("</details>")[0]      # 都下不动了才露出来的那一栏
+        self.assertNotRegex(page.replace(fold, ""), "国内镜像|换一个下载地址|再试</button>")      # 平时不要人选地址、点重试
+        for v in mirrors.PICKS:
+            self.assertIn(f'data-v="{v}"', fold)
+        self.assertIn(".aside > p:not(.msg)", page)      # 真实看到的：栏里“怎么办”那几句也被藏掉，只剩一排文件名
 
 
 class ReleasePageTests(unittest.TestCase):
@@ -435,6 +462,13 @@ class WindowsInstallerTests(unittest.TestCase):
         self.assertEqual(said["SIMPCHINESE"], said["ENGLISH"])
         used = set(re.findall(r'"\$\((\w+)\)"', self.TEXT))
         self.assertLessEqual(used, said["ENGLISH"])
+
+    def test_it_does_not_open_behind_the_browser(self):
+        """真实走到的：浏览器铺满时点了“仍要运行”，安装窗口开在后面，像没反应。"""
+        self.assertIn("!define MUI_CUSTOMFUNCTION_GUIINIT InFront", self.TEXT)
+        self.assertLess(self.TEXT.index("MUI_CUSTOMFUNCTION_GUIINIT"), self.TEXT.index("!insertmacro MUI_LANGUAGE"))      # 晚了就不算数
+        up, down = (self.TEXT.index(f"SetWindowPos(p $HWNDPARENT, p {n},") for n in (-1, -2))
+        self.assertLess(up, down)      # 放上去就放开，不一直压着别的窗口
 
     def test_settings_go_only_when_someone_says_yes(self):
         ask, wipe = self.TEXT.index("$(Wipe)\" /SD IDNO IDNO keep"), self.TEXT.index('RMDir /r "$LOCALAPPDATA\\AgentVoice"')

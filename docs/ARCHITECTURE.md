@@ -115,6 +115,8 @@ Key practices:
 - **Add back the previous 0.3 s.** By the time the VAD notices you speaking, it is already a little late, and cutting there would lose the first character. The ring buffer still holds the earlier audio, so after endpointing a short piece is added to the front (`PRE_ROLL_S`).
 - **Wait longer for half a sentence.** Closing a sentence after 0.3 s of silence is responsive, but “帮我把这个……” ("help me take this...") followed by a pause would be cut off. When `looks_unfinished` judges that a sentence sounds incomplete, it waits up to 1.6 s more for the rest. Most sentences stay fast; only half sentences are slow.
 - **Start recognizing at the first pause.** A second, more sensitive endpointer recognizes "the sentence so far" after 0.12 s of silence. When 0.30 s confirms you are finished, the result is already there. If you keep talking, that result is thrown away and redone; endpointing is not affected. Measured time from end of speech to text dropped from 566 ms to 472 ms.
+- **Clear its memory after a silence.** The endpointing model carries state; after ten-odd seconds without speech it goes dull and misses short words entirely. While nobody speaks it is cleared every 2 s and given the last half second again (`FreshVad`); not while the assistant itself is talking.
+- **Very short sounds are checked on their own.** The main endpointer needs 0.25 s of continuous speech. A sound of 0.15 to 0.25 s counts only if it is loud enough, every character is recognized with confidence, and it reads the same without hotwords (`short_word`); words that close, delete or send are never taken this way.
 - **Nothing queues when nobody is listening.** What is heard is handed over only while an agent is in a conversation. Your chat with someone nearby is not sent anywhere.
 
 ### How it hears “打开 GitHub” ("open GitHub") and “切到智谱清言” ("switch to Zhipu Qingyan") correctly
@@ -450,6 +452,8 @@ flowchart LR
 - If a name sounds the same but is written differently, or several names are similar, it reads the names out and lets you choose.
 - If the input box holds a draft you have not sent, it leaves it alone and tells you.
 - If you say “没发出去” ("it wasn't sent"), or repeat the same sentence within a minute and a half, it first checks whether the message is in the chat history. It resends only if it is not there, so nothing is sent twice.
+- Instructions such as “先别发” ("don't send yet"), “写好就行” ("just write it") and “我自己发” ("I'll send it") are separated from the message (`desktop/draft.py`). They are not typed, and send is not pressed. If the model takes over, it is not allowed to press send either. The unsent text is remembered in memory. For ten minutes, “发吧” ("send it"), “把……改成……” ("change … to …"), “删掉最后一句” ("delete the last sentence") and “算了” ("never mind") refer to it. After that, “发吧” asks first.
+- On a Mac it only writes the text; you press send yourself.
 - When small text cannot be read, that area is smoothly enlarged two times and read again (`_smooth2` in `desktop/ocr.py`). Two-character names used to be missed often.
 
 Eighteen situations were run on simulated QQ and WeChat windows with real text recognition. All were handled correctly, at 2–4 s per message. It has not been systematically tested on real accounts.
@@ -647,7 +651,8 @@ Every command goes through `desktop/safety.py` before it is executed:
 1. Local rules pick them out in under 1 ms. Other actions are not affected and do not wait.
 2. The floating window starts a countdown (3 s by default; the settings page offers 5 s or none). Meanwhile, what you said and what is about to happen are sent to the model for a check, which takes about 0.7–1.3 s. If they don't match, the action is not done and it tells you why.
 3. During the countdown, saying “停” ("stop"), “别” or “不要” ("don't"), clicking the red stop button or pressing Esc twice cancels it. During these seconds a spoken stop is never filtered out or treated as an echo.
-4. Paying, deleting and running commands: if the check gives no answer, the action is not done. Sending and posting: if there is no answer, it goes ahead when the countdown ends.
+4. Paying, deleting and running commands: if the check gives no answer, the action is not done. Posting: if there is no answer, it goes ahead when the countdown ends. Sending: if there is no answer, text recognition on this computer checks the recipient and the text just typed, and it presses send only if both match.
+5. Messages sent by the fixed steps are not checked by the model, so chat content stays on this computer. When the countdown ends, the name and the text in the box are checked again locally. If you are speaking at that moment, it waits until the sentence is recognized.
 
 Both layers rely on button text and shortcuts. A button that is only an icon is not recognized, so this reduces mistakes but is not foolproof.
 
@@ -773,11 +778,13 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `asr_context.py` | Guessing from context: picks rare words out of the recent conversation, and uses one when a character was unclear and sounds the same |
 | `aec.py` | Echo cancellation wrapper |
 | `ear.py`, `desktop/ears.py` | During a long job, hears only the window being operated: the first captures and recognizes in the voice service, the second collects the text in the brain |
+| `desktop/popups.py` | Watches for popups: the kind the user spelled out, or the model pressed right once, is read and pressed on this computer; anything unsure goes to the model |
 | `desktop/ponder.py` | Stops to think when it should: gives the pictures from before and after, the steps taken and the user's words to the cloud model with thinking on, and gets back what to do next |
 | `loopback.py`, `macloop.py` | Compares the microphone with what the computer is playing, so a video is not taken for a person; `macloop.py` captures it on a Mac |
 | `talk.py` | Early standalone prototype; the service reuses its `Player`/`Voice` |
 | `av.py` / `av` / `av.cmd` | Command line and stdio MCP server (standard library only); `av` is for macOS / Linux / Git Bash, `av.cmd` for Windows |
 | `converse.py` | Conversation channel: routing rules, personality and speaking style, preparing reference material, the prompt for organizing memory |
+| `kept.py` | How the small files that hold the user's things are read and written: unreadable is not empty, a damaged one is kept aside, several processes queue; shared by memory, habits, reminders, settings and usage |
 | `memory.py` | Long-term memory (local JSON) and looking up old conversations |
 | `habits.py` | What the user usually does, counted from things that really got done; completes "the usual" (local JSON) |
 | `spell_word.py` | Teach a word by saying it once; ask for typing when it was not heard clearly |
@@ -787,7 +794,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `power.py` | Lock, sleep, shut down, restart |
 | `pc.py` | Volume, brightness, Bluetooth, WiFi, dark mode, recycle bin, battery, time and disk; hands the rest to the files below |
 | `osjobs.py` | Mute, keep awake, scheduled shutdown, Do Not Disturb, speakers, headphones, settings pages, clipboard |
-| `filejobs.py` | Create, move, rename, recycle, zip, tidy, undo; never overwrites |
+| `filejobs.py` | Create, move, rename, recycle, zip, tidy, undo; never overwrites; on Windows `desktop/backends/winbin.py` tells whether it fits the Recycle Bin |
 | `calc.py` | Sums, units, holidays, lunar dates, stopwatch |
 | `quota.py` | Model quota used up: recognised from the error text, what to say, no pointless requests meanwhile, let through again after a while or when the user says “再试试” (try again); in memory only |
 | `usage.py` | Tokens used: a few numbers per question to the model, kept per day on this computer; read by the settings page and by “今天花了多少 token” (how many tokens today) |
@@ -801,6 +808,7 @@ Small changes that are good for practice: add a spoken command to `desktop/insta
 | `desktop/spot.py` | Reading what is written on the button about to be pressed: blocking accidental purchases, clicking directly when a button name is read out, checking for proof of add to cart |
 | `desktop/steps.py` | Writing a completed step as a few words for the floating window |
 | `desktop/chat.py` | Sending QQ and WeChat messages: finding the person, checking the name, typing, checking whether it was sent |
+| `desktop/draft.py` | Separates the message from instructions like "don't send yet"; understands what you say next about an unsent draft |
 | `desktop/codebox.py` | Writing into a code box: replace the whole content, read it back; tells a whole page or a test-case box apart |
 | `desktop/dropdown.py` | Selecting an option in a dropdown: open, find, click, check |
 | `desktop/office.py` | Getting things done directly in Word, Excel and PPT: understanding, giving the instruction, reading back to check |

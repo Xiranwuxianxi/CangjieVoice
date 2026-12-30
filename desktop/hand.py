@@ -22,7 +22,8 @@ SAME = 28                # 差这么多才算这个点变了
 PEAKS = 28               # 最多核对几处长得像的
 NEAR = 150.0             # 同一排的字，离它这么远分量减一半
 FRESH_S = 0.06           # 点下去之前，最后看的那一眼不能比这更旧
-SETTLE_S = 0.6           # 到了还在挪，最多等它停这么久
+SETTLE_S = 0.6           # 到了还在挪，最多等它停这么久；电脑慢的，按看一眼实际要多久放宽
+MOST_WAIT_S = 6.0        # 再慢也不等更久：截图卡死了
 
 Box = Tuple[int, int, int, int]
 
@@ -369,8 +370,12 @@ class Mark:
 class Lookout:
     """手在路上时一直看着要去的那个地方。只在动的那一小会儿看，动完就停；看得久了自己放慢，不超过一个核的三成。"""
 
-    def __init__(self, eye, mark: Mark, skip: Callable[[], Sequence[Box]] = tuple):
-        self.eye, self.mark, self.skip = eye, mark, skip
+    due: Optional[float] = None      # 手什么时候到（eye 的钟）：最后一眼掐着这时候看完，到了不用再等
+
+    def __init__(self, eye, mark: Mark, skip: Callable[[], Sequence[Box]] = tuple, turns: bool = False):
+        self.eye, self.mark, self.skip, self.turns = eye, mark, skip, turns
+        self.began, self.took = eye.clock(), getattr(eye, "took", 0.03)      # 看一眼要多久
+        self.sure = 0      # 真认准了几眼
         self.at, self.frame = float("-inf"), None      # 看完的最近一张是什么时候截的
         self.spot = Seen(mark.x + mark.dx, mark.y + mark.dy, "moved" if mark.dx or mark.dy else "same")      # 最近一次认准的
         self.moved_at = float("-inf")      # 上次挪窝是哪一眼
@@ -391,14 +396,20 @@ class Lookout:
     def _loop(self) -> None:
         began, bad = time.perf_counter(), 0
         while not self._off.is_set():
-            used = time.thread_time()
+            if (idle := self._spare()) > 0:
+                self._off.wait(idle)
+                continue
+            used, t0 = time.thread_time(), self.eye.clock()
+            self.since = t0
             try:
-                last = self.mark.dx, self.mark.dy
-                at, px, part = self.eye.raw(self.mark.rows)
-                got = self.mark.look(px, self.skip())
-                if part and got.how != "busy" and (not got.ok or self.mark.unsure or (self.mark.dx, self.mark.dy) != last):      # 只截了它那一条，看着不对劲：整屏再看
+                last, rows = (self.mark.dx, self.mark.dy), self.mark.rows
+                at, px, part = self.eye.raw(rows)
+                skip = self.skip()      # 截完才问：手还在动，截之前问的，画出来的光标已经不在那儿了
+                still = self._calm == (rows, skip) and np.array_equal(px[rows[0]:rows[1]], self.frame[rows[0]:rows[1]])      # 跟刚认准的那张一个点都不差：不用再认一遍
+                got = self.spot if still else self.mark.look(px, skip, turns=self.turns)
+                if part and not still and got.how != "busy" and (not got.ok or self.mark.unsure or (self.mark.dx, self.mark.dy) != last):      # 只截了它那一条，看着不对劲：整屏再看
                     at, px, _ = self.eye.raw()
-                    got = self.mark.look(px, self.skip())
+                    got = self.mark.look(px, self.skip(), turns=self.turns)
                 blown = not got.ok and got.how != "busy" and self.mark.blown(px[..., 1], self.skip())
             except Exception:  # noqa: BLE001 —— 一张没截到再截；老截不到就算了，照原来的路走
                 bad += 1
@@ -409,11 +420,13 @@ class Lookout:
                     return
                 continue
             bad = 0
-            used = time.thread_time() - used
+            used, self.took = time.thread_time() - used, self.eye.clock() - t0
             self.cpu += used
             with self._new:
-                self.at, self.frame, self.looks = at, px, self.looks + 1
+                self.at, self.frame, self.looks, self.since, self.still = at, px, self.looks + 1, None, still
+                self._calm = (self.mark.rows, skip) if got.ok and not self.mark.unsure and self.mark.rows == rows else None
                 if got.ok:
+                    self.sure += 1
                     if got[:2] != self.spot[:2]:
                         self.moved_at = at
                     self.spot, self.missing, self.blown = got, 0, False
@@ -421,6 +434,22 @@ class Lookout:
                     self.missing, self.blown, self.why = self.missing + 1, blown, got.how
                 self._new.notify_all()
             self._off.wait(0.003 if time.perf_counter() - began < 0.4 else max(0.003, used * 2.4))
+
+    still = False      # 最近这一眼跟上一眼一个点都不差
+    since: Optional[float] = None      # 正看着的这一眼是什么时候开始的；歇着是 None
+    _calm = None      # 上一眼认准了、没有一点拿不准：(看的是哪几行, 被自己挡着哪儿)
+
+    def _spare(self) -> float:
+        """手还在路上，这会儿看早了：看完手还没到，到了又嫌旧，得再等一眼。返回先歇多久。"""
+        if self.due is None:
+            return 0.0
+        now, last = self.eye.clock(), self.due - min(self.took, FRESH_S - 0.01)
+        return last - now if now < last < now + self.took else 0.0
+
+    @property
+    def pace(self) -> float:
+        """看一眼要多久；正看着的这一眼已经更久了，就按这一眼算。"""
+        return max(self.took, self.eye.clock() - self.since if self.since is not None else 0.0)
 
     def after(self, at: float, most_s: float = 1.0) -> bool:
         """等到看完一张 at 以后截的。"""
@@ -432,19 +461,25 @@ class Lookout:
         return None if self.missing >= 2 else self.spot[:2]
 
     def settle(self, most_s: float = SETTLE_S) -> Optional[Seen]:
-        """手到了，要点了：得是刚看过的、站住了的（又看了一眼还在那儿）。没了、一直停不下来是 None。"""
-        end, need = self.eye.clock() + most_s, self.eye.clock() - FRESH_S
+        """手到了，要点了：得是刚看过的、站住了的（又看了一眼还在那儿）。没了、一直停不下来、慢得看不完是 None。"""
+        old = FRESH_S if self.due is None else min(FRESH_S, self.took + 0.015)      # 掐着到的时候看的：截得快就要更新的一眼，几乎不多等
+        began, more = self.eye.clock(), 0
+        need = began - old
         while True:
-            if not self.after(need):      # 截不到了：照最后认准的位置
-                return self.spot
+            seen = self.after(need, 0.1)
+            if self.dead:      # 截不到了：照最后认准的位置；最后一眼说它没了的，不点
+                return None if self.missing else self.spot
             if self.missing >= 2:
                 return None
-            if not self.missing and self.at > self.moved_at:
-                return self.spot
-            if self.eye.clock() > end:
-                self.why = self.why if self.missing else "moving"
+            if seen and not self.missing and self.at > self.moved_at:
+                if self.eye.clock() - self.at < FRESH_S + 0.03 or self.still or more >= 3:
+                    return self.spot
+                more += 1      # 认得太慢，认完这张已经旧了：再截一张，一个点没变就算数，不用再认
+            if self.eye.clock() - began > min(MOST_WAIT_S, max(most_s, 12 * self.pace)):
+                self.why = self.why if self.missing else "moving" if seen else "slow"
                 return None
-            need = self.at + 1e-6
+            if seen:
+                need = self.at + 1e-6
 
 
 class Steer:
@@ -480,22 +515,30 @@ class Steer:
                 last = self._off(out)
                 self.hand = (round(x + last[0] * i / len(pts)), round(y + last[1] * i / len(pts)))
                 yield self.hand
-            began = self.eye.clock()
-            end = began + SETTLE_S
-            while not self.stopped and self.eye.clock() < end and not (out.missing >= 2 and out.blown):      # 到了：到了以后再看一眼，还在挪就跟着
-                since = self.eye.clock()
-                if not out.after(since, 0.4):      # 电脑正忙，一眼要看好久：等它看完，别当成没动
+            began = need = self.eye.clock()
+            sure = bool(self.stopped)
+            while not sure and not (out.missing >= 2 and out.blown):      # 到了：到了以后真看清一眼、站住了才松手，还在挪就跟着
+                if self.eye.clock() - began > min(MOST_WAIT_S, max(2 * SETTLE_S, 12 * out.pace)):
+                    self.stopped = "moving" if out.at > began else "blind"
                     break
-                if out.missing and out.blown:
-                    out.after(out.at + 1e-6, 0.15)
-                    continue
-                if (now := self._off(out)) == last:
-                    if out.at > out.moved_at:
+                if self.shout():
+                    self.stopped = "stop"
+                    break
+                if not out.after(need, 0.1):      # 这一眼还没看完：接着等，不当成没动
+                    if out.dead:
+                        self.stopped = "blind"
                         break
                     continue
-                last, x, y = now, *pts[-1]
-                self.hand = (round(x + now[0]), round(y + now[1]))
+                need = out.at + 1e-6
+                if out.missing and out.blown:
+                    continue
+                if (went := self._off(out)) == last:
+                    sure = out.at > out.moved_at
+                    continue
+                last, x, y = went, *pts[-1]
+                self.hand = (round(x + went[0]), round(y + went[1]))
                 yield self.hand
+                need = self.eye.clock()
             if not self.stopped and out.missing >= 2 and out.blown:
                 self.stopped = out.why or "gone"
             self.rested = self.eye.clock() - began

@@ -56,6 +56,7 @@ import json
 import os
 import queue
 import re
+import socket
 import socketserver
 import sys
 import threading
@@ -79,7 +80,7 @@ import asr_context
 import engine
 from ear import Ear
 from history import HistoryStore
-from housekeeper import Housekeeper
+from housekeeper import Housekeeper, chosen as chosen_days
 import certs
 import first_run
 import voices
@@ -110,6 +111,7 @@ UNFINISHED_WAIT_S = 1.6  # 话明显没说完（“帮我把这个”“然后�
 COALESCE_GAP = 12.0  # 队列里连续多条短停顿切碎的用户话合并为一句完整指令（秒）
 MAX_ASYNC_SAY = 20  # wait=false 的后台播报最多排多少句
 ASYNC_DRAIN_TIMEOUT = 600  # 同步 say/reply 最多等后台播报队列多少秒
+SILENT_S = 30  # 出过声的麦克风全是 0 这么久，才说它没声音
 SSE_MAX = 256  # 每个 SSE 订阅者最多积压多少条事件（满了丢最旧的）
 INTERRUPT_GRACE = 4.0  # 打断后多少秒内落地的用户整句都归属这次打断
 BARGE_POLL = 0.15  # 插话识别的最小间隔（秒）
@@ -160,6 +162,9 @@ YIELD_MAX = 4.0       # 要开口时他正在说：最多等他这么久
 HUSH_CONFIRM = env_float("AV_HUSH_CONFIRM", 0.45, 0.05, 2.0)  # 闭嘴之后还听得到他说话这么久，就是真插话：不再接着说
 HUSH_RESUME = env_float("AV_HUSH_RESUME", 0.3, 0.1, 3.0)     # 闭嘴之后安静了这么久、也没听出话来：接着说
 EARLY_SILENCE = env_float("AV_EARLY_SILENCE", 0.12, 0.05, 2.0)  # 停顿多久就先识别着；不小于断句静音时等于关掉
+SHORT_SPEECH = 0.15      # “对”“停”这么短的，主断句（至少 0.25 秒）不收：有这么长就单独看看，要够响、听得准才算
+SHORT_RMS, SHORT_SURE = 0.015, -0.4      # 要这么响；每个字的把握（对数概率）都不低于它
+SHORT_WORD = re.compile(r"(?![嗯啊哦呃额唉哎呀噢喔哼哈嘿呵唔诶欸]+$)[\u4e00-\u9fff]{1,4}")
 EARLY_SLACK = int(engine.SR * 0.1)  # 提前识别的那段和最终断出来的句子，起止相差在这以内才算同一句
 THINK_ACK_S = 0.85  # 默认承接延迟（秒）；实际取 settings.smart_ack.delay_s，环境变量 AV_THINK_ACK_S 优先
 # 兼容旧名：现在是话题感知兜底的通用短语池（不再是固定套话）
@@ -413,6 +418,14 @@ def offer(q: queue.Queue, item) -> None:
 def change_memory(store, body: dict) -> dict:
     """设置页对长期记忆的增、改、删、清空。大脑那边下次用到时会看到文件变了。"""
     what, text, n = body.get("action"), re.sub(r"\s+", " ", str(body.get("text") or "")).strip(), body.get("id")
+    try:
+        error = _change_memory(store, body, what, text, n)
+    except OSError:
+        error = "存记忆的文件这会儿动不了，没改成，过一会儿再试"
+    return {"ok": not error, "items": store.sync().facts, **({"error": error} if error else {})}
+
+
+def _change_memory(store, body: dict, what, text: str, n) -> str:
     error = ""
     if what in ("add", "edit"):
         if SECRET.search(text):
@@ -427,7 +440,7 @@ def change_memory(store, body: dict) -> dict:
         store.wipe()
     else:
         error = "不认识的操作"
-    return {"ok": not error, "items": store.facts, **({"error": error} if error else {})}
+    return error
 
 
 def change_habits(store, body: dict) -> dict:
@@ -483,9 +496,9 @@ class VoiceService:
         with ThreadPoolExecutor(2) as pool:  # 听和说的模型同时载入：实测 8~10 秒 → 4.5 秒
             rec = pool.submit(self._load_asr, a.threads)
             voice = pool.submit(open_voice, a.tts, a.threads, None, rec)      # 听的先好就先听着，说的随后到
-            self.vad = engine.make_vad()
+            self.vad = engine.FreshVad(engine.make_vad())
             self.barge_vad = engine.make_vad(0.1, 0.06, HUSH_THR)
-            self.early_vad = engine.make_vad(EARLY_SILENCE) if EARLY_SILENCE < engine.MIN_SILENCE else None
+            self.early_vad = engine.FreshVad(engine.make_vad(EARLY_SILENCE, SHORT_SPEECH)) if EARLY_SILENCE < engine.MIN_SILENCE else None
             self.rec, self.voice = rec.result(), voice.result()
         self.load_s = time.perf_counter() - t
         if not a.no_aec and not a.out:
@@ -581,6 +594,7 @@ class VoiceService:
         self.early_vad = None     # 更灵敏的断句：停顿一下就先识别着，确认说完时结果已经在手里
         self.early_start = None   # 这句话（主断句还没结束的那句）在环形缓冲里的起点
         self.early_job = None     # 最近一次提前识别 {start, end, text, done}
+        self.short = None         # 太短、主断句不收的一声：(起点, 终点)
         self.typed = ""                # 刚打进来、还没交出去的那句
         self.writing: tuple = ("", 0.0)      # (正往哪个软件里记, 从什么时候起)
         self.talk = asr_context.Talk()
@@ -892,7 +906,7 @@ class VoiceService:
             ep = self.settings.endpoint_for("chat")
             bad = getattr(self, "_unfit", None)
             if not (ep.get("base_url") and ep.get("model") and (ep.get("api_key") or ep.get("auth") == "none")):
-                why = "设置文件坏了，密钥要重新填一下" if getattr(self.settings, "load_error", "") else "听得到，还没接模型：只会做简单的事"
+                why = "" if first_run.later(self.settings) and not getattr(self.settings, "load_error", "") else "设置文件坏了，密钥要重新填一下" if getattr(self.settings, "load_error", "") else "听得到，还没接模型：只会做简单的事"
             elif bad and bad == (ep.get("base_url"), ep.get("model")):
                 why = first_run.UNFIT
             elif sys.platform == "darwin" and not getattr(self.a, "no_mic", False):
@@ -1037,7 +1051,7 @@ class VoiceService:
     def _mic_trouble(self, why: str) -> None:
         if why != self.mic_problem:
             self.mic_problem = why
-            self.emit("mic_error", text=why or "麦克风好了，说吧。")
+            self.emit("mic_error", text=why or "麦克风好了，说吧。", guide=first_run.FLOW.here())
             self.emit_state()
 
     def _audio_reset(self) -> None:
@@ -1064,7 +1078,7 @@ class VoiceService:
             self.mic_q = q
             self._mic_on()
         self.start_asr_worker()
-        quiet, wait = 0, 4.0
+        quiet, wait, heard = 0, 4.0, False
         while True:
             try:
                 chunk = q.get(timeout=1.0)
@@ -1075,11 +1089,13 @@ class VoiceService:
                     if self.player.busy(0):      # 重开要连喇叭一起关：先让它把话说完
                         continue
                     self._audio_reset()
+                    heard = False
                     self.mic_at, wait = time.monotonic(), min(30.0, wait * 1.5)
                 continue
             self.mic_at, wait = time.monotonic(), 4.0
             quiet = 0 if chunk.any() else quiet + len(chunk)      # 没给权限时系统照样来声音，只是全是 0
-            if quiet > engine.SR * 3:
+            heard = heard or not quiet
+            if quiet > engine.SR * (SILENT_S if heard else 3):      # 带降噪的麦克风，没人说话时就是全 0：出过声的多等一会儿，别人家一停口就说坏了
                 self._mic_trouble("麦克风一点声音都没有。看看它是不是静音了，或者系统设置里没允许我用。")
             elif not quiet:
                 self._mic_trouble("")
@@ -1191,7 +1207,7 @@ class VoiceService:
         if self.muted:
             self.ear.aim(0)
         self.voice_hot = self.user_speaking = False
-        self.early_start = self.early_job = None
+        self.early_start = self.early_job = self.short = None
         if getattr(self.player, "paused", False):
             self.player.resume()
         self._mic_on()
@@ -1223,6 +1239,7 @@ class VoiceService:
         if speaking and not self.full_duplex:
             return  # 半双工（关了回声消除时）：agent 说话时不听，避免把它自己的声音当输入
         self.ring.write(chunk)
+        self.vad.hold = speaking
         self.vad.accept_waveform(chunk)
         speech = self.vad.is_speech_detected()
         if speech and not self.user_speaking and (not self.selective() or self.gate.engaged()):
@@ -1265,6 +1282,12 @@ class VoiceService:
                 seg = np.concatenate([self.ring.read(pre_from, start), seg])
             same = early is not None and abs(early["start"] - start) <= EARLY_SLACK and abs(early["end"] - end) <= EARLY_SLACK
             self.submit_segment(seg, engine.MIN_SILENCE, early if same else None)
+        if self.short and self.ring.total - self.short[1] >= engine.SR * engine.MIN_SILENCE:
+            start, end = self.short
+            self.short = None
+            if not self._only_computer(start, end):
+                self.start_asr_worker()
+                self.asr_q.put((1, next(self.asr_seq), ("short", self.ring.read(start - pre, end), end - start, time.perf_counter() - engine.MIN_SILENCE)))
 
     def _hush(self, chunk: np.ndarray, speaking: bool, now: float):
         """正说着，一听到有人开口就先闭嘴（暂停）。闭嘴后没有回声了，还听得到人声就是真插话；只是咳一声、碰一下，就接着说。"""
@@ -1318,10 +1341,16 @@ class VoiceService:
 
     def _recognize_early(self, chunk: np.ndarray, pre: int, speaking: bool):
         """停顿 EARLY_SILENCE 秒就把“到目前为止的这句”先识别一遍；真说完了直接用结果，没说完就作废，不影响断句。"""
+        self.early_vad.hold = speaking
         self.early_vad.accept_waveform(chunk)
+        if speaking or self.user_speaking:      # 后面接着说了：不是单独一声
+            self.short = None
         while not self.early_vad.empty():
             start, n = self.early_vad.front.start, len(self.early_vad.front.samples)
             self.early_vad.pop()
+            if not self.user_speaking and self.vad.empty():      # 主断句没当成一句话
+                self.short = None if speaking else (start, start + n)
+                continue
             if self.early_start is None or self.early_start < self.ring.oldest:
                 self.early_start = start
             if speaking or not self.asr_q.empty() or self._only_computer(self.early_start, start + n):
@@ -1387,10 +1416,27 @@ class VoiceService:
                 self.voices.ahead(job[1], job[2]["text"], fresh, self.gate)      # 趁还没断句，先听是谁说的
                 if fresh and careful.ask(heard):
                     self._clear = (job[2]["text"], self.heard_well(job[1]))
+        elif job[0] == "short":
+            text = self.recognize(job[1])
+            if self.short_word(job[1], job[2], text):
+                self.got_speech(job[1], engine.MIN_SILENCE, ended_at=job[3], ready=text)
         else:
             early = job[4] if len(job) > 4 else None
             ready = early["text"] if early is not None and early["done"].is_set() else None
             self.got_speech(job[1], job[2], ended_at=job[3], ready=ready, sure=len(job) > 5 and job[5])
+
+    def short_word(self, seg: np.ndarray, n: int, text: str) -> bool:
+        """不到 0.25 秒的一声（seg 的最后 n 个点）是不是一个词。清嗓子、椅子响、远处的人说半个字也这么短，所以要：够响、每个字都听得准、
+        不带热词听也是这几个字、不是“嗯啊”；会丢东西的（关、删、发）这么短一律不收，再说一遍就是了。"""
+        words = re.sub(r"[\W_]", "", text)
+        if not SHORT_WORD.fullmatch(words) or careful.ask(text) or float(np.sqrt(np.mean(seg[-n:] ** 2))) < SHORT_RMS:
+            return False
+        if not hasattr(getattr(self, "rec", None), "_hear"):
+            return False
+        with self.rec_lock:
+            r = self.rec._hear(np.asarray(seg, np.float32), engine.SR, "")
+        got = asr_context.doubts(r.tokens, r.ys_log_probs)
+        return "".join(c for c, _ in got) == words and min(p for _, p in got) > SHORT_SURE
 
     def heard_well(self, seg) -> bool:
         """“关、退、删、发”那个字听准了没有。不带热词再听一遍（八九十毫秒，只有会丢东西的那几句才听）：旁人一句“管道了没”听成“关掉了没”，把握只有平常的几分之一。"""
@@ -1442,6 +1488,7 @@ class VoiceService:
 
     def learn_name(self, v: dict) -> dict:
         """大脑学到一个名字：{"heard": 听成的, "word": 正确的}；{"forget": 名字} 是忘掉。存进配置的 hotwords，设置页看得到。"""
+        self.settings.catch_up()      # “av hotword add” 是另一个进程加的：接着它的改
         words = self.settings.get("hotwords")
         wrong, word, forget = (str(v.get(k) or "").strip() for k in ("heard", "word", "forget"))
         new = words
@@ -1864,10 +1911,15 @@ class VoiceService:
 
     def stops_hold(self, text: str, **how) -> bool:
         """倒数的时候喊停：不管是不是像回声、是不是在跟电脑说话，先停下来再说。"""
-        if time.monotonic() >= self.hold_until or len(re.sub(r"\W", "", text)) > 12 or not HOLD_STOP.match(text.strip()):
+        if time.monotonic() >= self.hold_until:
+            return False
+        if not attention.unsend(text) and (len(re.sub(r"\W", "", text)) > 12 or not HOLD_STOP.match(text.strip())):
             return False
         self.hold_until = 0.0
         self.trigger_interrupt(text, grace=0.0)
+        if attention.unsend(text, True):      # 停下来，后半句照样当吩咐听
+            self.emit("halt")
+            return False
         self.emit("user", text=text, queued=False, **how)
         self.emit("halt")
         self.history.add("user", text, agent=DIRECT_AGENT if self._direct_routing_active() else (self.last_agent or "agent"), **how)
@@ -2705,6 +2757,7 @@ def make_handler(svc: VoiceService):
             if not self._settings_allowed():
                 return self._json({"error": "forbidden"}, 403)
             if path == "/api/setup":
+                first_run.FLOW.looked = first_run.FLOW.clock()
                 return self._json(first_run.status(svc.settings, getattr(svc, "models", None)))
             if path == "/api/setup/window":
                 return self._json(first_run.FLOW.window(svc.settings, getattr(svc, "models", None)))
@@ -2872,6 +2925,27 @@ def utf8_stdio():
 
 
 class LocalServer(ThreadingHTTPServer):
+    def __init__(self, *a, **k):
+        self.lines: set = set()      # 还连着的
+        super().__init__(*a, **k)
+
+    def process_request(self, request, client_address):
+        self.lines.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request):
+        self.lines.discard(request)
+        super().shutdown_request(request)
+
+    def server_close(self):
+        """关门时把还连着的都挂断：引导页和小圆环会自己重连，连到接班的那个；不挂，它们一直跟旧的说话，刚贴的密钥新的不知道。"""
+        super().server_close()
+        for s in list(self.lines):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
     def server_bind(self):
         """标准库在这里会去查“127.0.0.1 叫什么名字”，有的电脑上一查就是几秒；用不着，跳过。"""
         socketserver.TCPServer.server_bind(self)
@@ -2928,7 +3002,7 @@ def main():
     svc = VoiceService(a)
     keep_days = svc.settings.get("preferences").get("history_keep_days")
     svc.housekeeper = Housekeeper(history_dir=svc.history.dir if svc.history.persist else None, log_path=log_path,
-                                  history_keep_days=keep_days)
+                                  history_keep_days=chosen_days(keep_days))
     svc.housekeeper.start()
     if not svc.muted:
         svc.gate.opened()

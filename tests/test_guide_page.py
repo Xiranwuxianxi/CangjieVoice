@@ -46,6 +46,21 @@ class PageTests(unittest.TestCase):
         for s in ('action: "flow" }', 'action: "flow", on: false', "开关开着也没反应？点这里重来一次", 'f.step === "restart"', "const SLOW = 25;"):
             self.assertIn(s, SCRIPT)
 
+    def test_no_key_has_a_way_on(self):
+        self.assertRegex(HTML, r'<button id="laterGo">先不接')
+        self.assertIn('call({ action: "later" })', SCRIPT)
+        self.assertIn("!r.key.ok && !skip", SCRIPT)
+        for how in ("权限和模型", "接模型", "点齿轮"):      # 三个系统各说各的：以后去哪接
+            self.assertIn(how, SCRIPT.split('$("whereKey").textContent')[1].split("\n")[0])
+
+    @unittest.skipUnless(shutil.which("node"), "没有 node")
+    def test_the_line_on_the_ring_agrees_with_the_reason(self):
+        """真实看到的：麦克风没声音，上面一行却写着“听得到，还不能动手”。"""
+        ring = (ROOT / "app/ui/index.html").read_text("utf-8")
+        line = next(x for x in ring.splitlines() if 's === "listening" && st.limit) t =' in x)
+        for limit, says in (("麦克风一点声音都没有。", "听不见"), ("听得到，还没接模型：只会做简单的事", "在听，还没接模型"), ("听得到，还看不见屏幕：差“屏幕录制”", "听得到，还不能动手")):
+            self.assertEqual(says, node(f'let t = "在听"; const s = "listening", st = {{ limit: {json.dumps(limit)} }}; {line} console.log(JSON.stringify(t))'))
+
     @unittest.skipUnless(shutil.which("node"), "没有 node")
     def test_script_has_no_syntax_error(self):
         r = subprocess.run(["node", "--check", "-"], input=SCRIPT, capture_output=True, text=True, timeout=20)

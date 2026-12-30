@@ -496,6 +496,7 @@ class Flow:
         self.on, self.step, self.at, self.due = False, "", 0.0, 0.0
         self.pin = ""                   # 没走一口气，只单独点了某一个“去允许”
         self.trying = False             # 引导页正带着他试：别让他刚打开的窗口把引导盖住
+        self.looked = -1e9              # 引导页上次来问进度的时刻：它每一秒半问一次
         self.front = self.over = 0      # 该把引导叫到前面、该收起引导：各数到第几次了
         self._lock, self._watching = threading.RLock(), False
 
@@ -577,6 +578,10 @@ class Flow:
                     self.tick()
                 except Exception as e:  # noqa: BLE001 一次没查成，下次再查
                     print(f"盯权限出错：{e!r}", flush=True)
+
+    def here(self) -> bool:
+        """引导页正开着：话已经写在那上面了，小窗别再展开来挡着。"""
+        return self.clock() - self.looked < 5
 
     def window(self, store, models: Optional[Models] = None) -> Dict[str, Any]:
         """引导窗口现在该怎么摆：要不要叫到前面、要不要一直在最上面，还差不差东西（差着，小窗就先不出来）。"""
@@ -779,8 +784,13 @@ def _brain(store) -> bool:
     return store.get("brain_mode") == "external" or _key(store.endpoint_for("chat"))
 
 
+def later(store) -> bool:
+    """手上没有密钥，在引导里点了“先不接”：本机能办的先用起来。"""
+    return store.get("preferences").get("key_later") is True and not _brain(store)
+
+
 def _done(store, models: Optional[Models], perm: Dict[str, bool]) -> bool:
-    return bool((models is None or models.ready()) and _brain(store) and all(perm.values()))
+    return bool((models is None or models.ready()) and (_brain(store) or later(store)) and all(perm.values()))
 
 
 def status(store, models: Optional[Models] = None) -> Dict[str, Any]:
@@ -789,11 +799,11 @@ def status(store, models: Optional[Models] = None) -> Dict[str, Any]:
     now = fresh() if not all(perm.values()) else {}
     late = [k for k in now if now[k] and not perm.get(k)]      # 开关已经开了，重开一次才生效
     m = models.status() if models is not None else {"ready": True}
-    key = _brain(store)
-    return {"models": m, "permissions": perm, "no_mic": perm.get("mic") is False and _no_mic(), "mic": mic_problem(), "misplaced": misplaced(), "hands_off": hands_off(), "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
+    key, wait = _brain(store), later(store)
+    return {"later": wait, "from": store.get("preferences").get("download_from") or "auto", "models": m, "permissions": perm, "no_mic": perm.get("mic") is False and _no_mic(), "mic": mic_problem(), "misplaced": misplaced(), "hands_off": hands_off(), "restart": late if app_path() is not None else [], "key": {"ok": key, "model": str(ep.get("model") or "") if key else ""},
             "presets": {k: {"label": v["label"], "needs_url": not v["base_url"], "no_key": v["auth"] == "none", "site": k in SITES} for k, v in settings_store.PROVIDER_PRESETS.items()},
             "again": _going().exists(), "flow": FLOW.view(),
-            "done": bool(m["ready"] and key and all(perm.values()))}
+            "done": bool(m["ready"] and (key or wait) and all(perm.values()))}
 
 
 def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[str, Any]:
@@ -809,6 +819,16 @@ def act(store, body: Dict[str, Any], models: Optional[Models] = None) -> Dict[st
         if which in ORDER and not got.get(which) and app_path() is not None:
             FLOW.pin = which
         return {"ok": True, "permissions": got}
+    if what == "later":
+        store.update({"preferences": {"key_later": True}})
+        return {"ok": True}
+    if what == "from" and models is not None:      # 几个地址都下不动时，他可以自己定一个；下过的留着接着下
+        try:
+            store.update({"preferences": {"download_from": body.get("value")}})
+        except settings_store.SettingsError as e:
+            return {"ok": False, "error": str(e)}
+        models.start()
+        return {"ok": True}
     if what == "trying":
         FLOW.trying = (app_path() is not None or sys.platform == "win32") and body.get("on") is True
         return {"ok": True}
@@ -883,6 +903,9 @@ def wait_for_models(port: int, store, make_handler, server_cls) -> bool:
     while not models.ready() or models.busy or _linking:      # 正在接模型：这时重来，刚贴的密钥就白贴了
         time.sleep(0.5)
     srv.shutdown()
+    time.sleep(0.3)      # 刚接好模型的那句回话，先让它送到页面上
+    while _linking:      # 关门那一下又进来一个
+        time.sleep(0.1)
     srv.server_close()
     print("语音模型下好了", flush=True)
     return True

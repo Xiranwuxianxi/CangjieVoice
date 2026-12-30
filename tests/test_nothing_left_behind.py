@@ -76,6 +76,11 @@ class Words(unittest.TestCase):
         for big in ("密码" * 5000, "1 2 3 4 5 6 " * 2000, "a" * 20000, "abc123" * 3000, "密码是，" * 3000, "说明" * 10000):
             hush.redact(big)
         self.assertLess(time.perf_counter() - t0, 5.0)
+        for big in ("密码 " + "-".join(["1234"] * 400), "密码 " + "-".join(["1234"] * 400) + "元", "密码忘了，表里是：\n" + "312.50 元\n" * 400, "密钥 " + "-".join(["ab12cd"] * 300)):      # 粘进来的恢复码、表格
+            t0 = time.perf_counter()
+            hush.redact(big)
+            self.assertLess(time.perf_counter() - t0, 1.0, big[:20])
+        self.assertNotIn("8822", hush.redact("验证码是 882213 点一下确定"))
 
 
 class Files(unittest.TestCase):
@@ -153,6 +158,7 @@ class Files(unittest.TestCase):
             os.environ.pop("AV_HISTORY_KEEP_DAYS", None)
             h = housekeeper.Housekeeper(history_dir=self.dir, tmp_dir=self.dir)
         h.run_once()
+        self.assertEqual([housekeeper.chosen(d) for d in (None, 30, 7, 0)], [None, None, 7, 0])      # 1.0.1 会把默认的 30 存进设置：升级上来不算他定的
         self.assertEqual(left(), rest | {names[2]})      # 天数他没定过：对话记录照旧默认 30 天，操作记录不动
         h.keep(0)
         h.run_once()
@@ -180,7 +186,7 @@ class Files(unittest.TestCase):
 
         done = {"reply": "密码是 hunter2abc，记下了", "metrics": {}, "instant": True, "first_clause_ms": 0, "total_ms": 0}
         out, brain = io.StringIO(), fast_chat.FastVoiceBrain
-        with mock.patch.object(fast_chat, "LocalAVClient", Client), mock.patch.object(fast_chat.HeadStart, "start", lambda s: s), mock.patch.object(fast_chat.usage, "start", lambda *a, **k: None), \
+        with mock.patch.dict(os.environ, {"AV_CHILD": "1"}), mock.patch.object(fast_chat, "LocalAVClient", Client), mock.patch.object(fast_chat.HeadStart, "start", lambda s: s), mock.patch.object(fast_chat.usage, "start", lambda *a, **k: None), \
                 mock.patch.object(brain, "handle_turn", lambda *a, **k: dict(done)), mock.patch.object(brain, "learn_when_idle", lambda *a: None), contextlib.redirect_stdout(out):
             fast_chat.run_loop(fast_chat.FastChatConfig(model="m", base_url="http://127.0.0.1:9/v1", api_key="", desktop_enabled=False))
         self.assertIn("你：名字叫夕阳", out.getvalue())

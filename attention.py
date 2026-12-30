@@ -42,7 +42,7 @@ BUSY_S = 90.0          # 交给它一件事之后最多当它还在忙这么久�
 MAX_PLAIN = 48         # 没点名、又没有明确说法的长句，多半是在跟人说话
 
 _PUNCT = r"[\s，,。.、！!？?；;：:~～…“”\"'‘’（）()]"
-_FILL = re.compile(rf"^(?:(?:嗯+|呃+|额+|啊+|哦+|噢+|唉+|哎+|诶+|欸+|喂|好了?|行了?|对了?|ok|okay|那个|那就?|然后|现在|麻烦了?|再){_PUNCT}*)+(?=\S{{2}})", re.I)
+_FILL = re.compile(rf"^(?:(?:[嗯呃额啊哦噢唉哎诶欸喂]|好了?|行了?|对了?|ok|okay|那个|那就?|然后|现在|麻烦了?|再){_PUNCT}*)+(?=\S{{2}})", re.I)      # 里面别再写 嗯+：“嗯嗯嗯……”会有无数种拆法，越长越慢
 _END = re.compile(rf"{_PUNCT}+$")
 _ER = re.compile(r"[，,]\s*(?:呃+|额+|嗯+|那个)(?=[，,])[，,]\s*(?=\S{2})")      # “把这张图，呃，转成 PDF”
 
@@ -522,7 +522,7 @@ _LOOSE = {"wrong", "order", "do", "adjust", "in", "short", "likely", "faint", "a
 _THING = re.compile(rf"{_ABOUT}|{_APPS}|群里|闹钟|倒计时|下一步|账号|密码|会员|浏览记录|快进|快退|暂停|播放|截图|截屏|录屏|全屏|广告|软件|会议|课件|附件|链接|代码|幻灯片|播放器|回车|按钮|菜单|对话框|弹窗|滑块|网址|网站|朋友圈|历史记录|收件人|单元格|首页|分享|搜|替换|备忘录|缓存|草稿|[a-z]{{3,}}|最(?:底|顶)", re.I)
 _DIAL = re.compile(r"^(?:往[前后](?:快进|快退|跳|倒)|往[上下](?:翻|滚|滑)|(?:换|切|跳过|静音|取消静音|声音|音量|字幕|弹幕|倍速))")
 # 光有动作，没说是什么：对人对电脑都说得通
-_VAGUE = re.compile(r"^(?:把|将)?(?:(?:它|这|那)(?:们|个|些|边)?|再|都|全都?|快|赶紧|直接|先|给我|帮我|你|一下|来|(?:收|关|删|退|撤|拿|放|发|打|点|停|开|藏|弄|搞|换|倒|挂|扔|踢|按|推|拉|切|翻|滚|继续|重)(?:起|掉|了|出|上|下|回|开|过|闭|除|送|走|到)?(?:来|去|始)?|不要|吧|啊|呀|一?[张个次点]|[，,\s])+$")
+_VAGUE = re.compile(r"^(?:把|将)?(?:(?:它|这|那)(?:们|些|边)?|再|都|全|快|赶紧|直接|先|给我|帮我|你|一下|来|(?:收|关|删|退|撤|拿|放|发|打|点|停|开|藏|弄|搞|换|倒|挂|扔|踢|按|推|拉|切|翻|滚|继续|重)(?:起|掉|了|出|上|下|回|过|闭|除|送|走|到)?(?:去|始)?|不要|吧|啊|呀|一点|一?[张个次]|[，,\s])+$")      # 每个字只归一处，不然“那个那个……”越长越慢
 
 # 哪几条规则碰上了，也告诉小分类器：“像在讲过去的事”只算一条线索，不是一票否决
 _CLUES = {"VIEWERS": _VIEWERS, "PAST": _PAST, "TALKING": _TALKING, "ASKING": _ASKING, "WHO": _WHO, "YOU_PERSON": _YOU_PERSON, "THINGS": _THINGS, "HANDS": _HANDS, "SHORT": _SHORT, "BA": _BA, "ORDER": _ORDER,
@@ -541,6 +541,12 @@ def _of_pc(s: str, v: "Verdict") -> bool:
 NAME_S = 90.0       # 他明明白白吩咐过一句，这么久以内，光念一个眼前就有的名字也算叫它点
 AWAY_S = 25.0       # 它刚办完事、刚说过话这么久以内，“你别吵”才当成冲着它说的
 DESK_S = 20.0       # 刚切过桌面这么久以内，“左边那个”“再往左”说的是桌面（跟办事那边记的一样长）
+
+
+def unsend(text: str, more: bool = False) -> bool:
+    """正倒数着要发出去，这句是不是叫停：“先别发”“等一下”“我再看看”。more：叫停的同时还说了要怎么改。"""
+    from desktop import draft
+    return draft.more(text) if more else draft.stops(text)
 
 
 class Gate:
@@ -569,6 +575,7 @@ class Gate:
         self.half = ""                # 上一句放行的话只说了一半
         self.tail = (-1e9, "")        # 上一句没放行、但明显没说完的（“帮我把”停一下“音量调小”）
         self.near = (-1e9, "")        # 上一句没放行的，看他是不是又说了一遍
+        self.drafted = False          # 它刚说“写好了，没发”：接着的“发出去吧”“后面再补一句……”说的就是那条
         self.dropped = 0
         self.beside = []              # 最近听到的、不像在跟它说的话：(时刻, 那句)。只在内存里，用来看是不是有人在旁边聊天
         self.mine = False
@@ -631,6 +638,7 @@ class Gate:
             self.beside = [x for x in self.beside if x[0] < self.acted_at - 0.5]
         asks = re.search(r"[？?]$", s) is not None
         self.sure = self.sure or not (chat or asks or only_confused(s))      # 真办成了事，说明就是对它说的；陪着聊一句、反问一句不算
+        self.drafted = not chat and ("没发" in s and "清掉" not in s and "没有那段字" not in s or s.startswith("写好了，在"))
         # 没把握的一句引出来的反问：没听清的不算数，别的也只收真像在答那句的。不然旁边随便一句话都成了“回答”，越接越远
         self.chat, self.ask = chat, s
         self.asked = (self.sure or not chat and not only_confused(s)) and bool(re.search(r"[？?]$|(?:吗|呢|哪个|哪一个|谁)[。.]?$" if chat else r"[？?][^？?]{0,16}$|(?:吗|呢|哪个|哪一个|谁)[。.]?$", s)) \
@@ -775,6 +783,10 @@ class Gate:
             return Verdict(True, "wrong", raw)
         if (v := replace(_ruled(s, callname.current()), text=raw)).why == "quiet":
             return v
+        if self.drafted and now - self.replied_at < NAME_S and not noise and not _VIEWERS.search(s):
+            from desktop import draft
+            if (go := draft.follow(raw, "那段字")) is not None and (go.do in ("go", "set", "clear") and not go.weak or draft.held(raw)):
+                return Verdict(True, "draft", raw)
         import habits
         if habits.wants_wipe(s) or habits.wants_drop(s):      # “忘掉我的习惯”：只会是对它说的。没叫它就先问一声再清
             return Verdict(True, "usual", raw, sure=False)

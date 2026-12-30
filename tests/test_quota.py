@@ -255,7 +255,7 @@ class Once(Case):
         b = self.brain(self.cloud(PLAN))
         self.hear(b, TALK)
         b.memory, b._to_learn = mock.Mock(), [("我每周三不上班", "记着了", False)]
-        b.memory.sync.return_value = SimpleNamespace(wiped=None, facts=[])
+        b.memory.sync.return_value = SimpleNamespace(wiped=None, facts=[], unread=False)
         b.learn_when_idle(0.0)
         self.assertEqual(len(b._to_learn), 1)
 
