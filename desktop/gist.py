@@ -10,6 +10,12 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 CLAUSE = re.compile(r"[\s，,。；;、！!？?…~～]+")
 Token = Tuple[str, str]      # (是什么, 词表里的那个词)
+_POINTS = re.compile(r"(?:帮我|给我|麻烦|请|你|那就|就|直接|再|把|将|[，,\s])*(?:(?:鼠标|光标)(?:移动?|放|挪动?|停|悬停)?(?:到|在)|悬停|右键|右击|双击|(?:点|按)(?!错)(?:一?下|击|开)?(?:那个|这个)?(?:最)?[左右上下](?:边|面|角|[上下]角))[^，,。；;怎]{1,14}|[^，,。；;]{1,14}(?:点|按)(?:一下|下)(?:吧|啊|呀|呗)*")
+
+
+def points(text: str) -> bool:
+    """叫我去点、去指眼前的一样东西：“搜索按钮点一下”“鼠标放到桌面上”“点左边那个备注”。不是要搜、要填、要搬文件。"""
+    return _POINTS.fullmatch(re.sub(r"[。.!！~～\s]+$", "", str(text or "").strip())) is not None
 
 
 class Words:

@@ -227,6 +227,21 @@ class Tidying(unittest.TestCase):
             self.assertFalse(fast_chat._YES_LOOSE.match(said), said)
 
 
+class Pointing(unittest.TestCase):
+    def test_asked_to_click_is_not_to_search_fill_or_move(self):
+        """“点左边那个备注”曾把“点左边”写进备注；“搜索按钮点一下”曾上网搜“按钮点”。"""
+        import filetalk
+        from desktop import seek
+        for said in ("点左边那个备注", "点右上角的姓名", "搜索按钮点一下", "那个搜索按钮点一下吧", "鼠标放到搜索框上", "鼠标放到桌面上", "鼠标移到下载那里", "右键点桌面"):
+            self.assertEqual({k: v for k, v in fixed("contact", "手机", said).items() if k != "?"}, {}, said)
+            self.assertFalse(seek.web(said), said)
+            self.assertIsNone(seek.box(said, "青禾商店"), said)
+            self.assertIsNone(filetalk.parse(said, bare=True), said)
+            got = instant.InstantRouter().route(said, "windows", "chrome.exe", "青禾商店 - Google Chrome")
+            self.assertNotEqual(got.label if got else "", "web-search", said)
+        self.assertEqual(seek.web("鼠标双击没反应怎么办，帮我搜一下"), "鼠标双击没反应怎么办")
+
+
 class Speed(unittest.TestCase):
     def test_listening_costs_next_to_nothing(self):
         """多听懂这些说法，平常一句话不许因此变慢：几十个控件的界面，听一遍不到二十毫秒。"""
