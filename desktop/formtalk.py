@@ -1631,7 +1631,7 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
         if _ALL.fullmatch(m["w"].strip()) or m["all"] and not m["w"].strip():
             done = [b for b in boxes if b.key in memo.filled and b.type == "text"]
             return Talk(ask=f"{'、'.join(memo.say(b) for b in done[:4])}{f'等 {len(done)} 栏' if len(done) > 4 else ''}{'都' if len(done) > 1 else ''}清空吗？", choose=(done, WIPE), sure=True) if done else None
-        if not re.search(r"[栏项格框里字刚填写内容]", m["w"]) and re.fullmatch(_ORBIT + "|那|都", m["w"].strip()) and m["v"] in ("删掉", "删了", "去掉", "不要了"):      # 光一句“不要了”：不要的是什么，没说
+        if re.fullmatch(r"(?:那|就|也|都)*", m["w"].strip()) and m["v"] in ("删掉", "删了", "去掉", "不要了"):      # 光一句“不要了”：不要的是什么，没说
             return Talk()
         box, word = which(m["w"].strip())
         if box is not None and box.type == "text":

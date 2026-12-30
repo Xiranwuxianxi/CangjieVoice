@@ -113,8 +113,9 @@ class Mending(unittest.TestCase):
         self.assertEqual(self.hear("对", True)[0], dict.fromkeys(("姓名", "电话", "标题", "地址", "备注"), ""))
         for said in ("不用", "打开微信", "等会儿"):
             self.assertEqual(self.hear(said, True)[0], {}, said)
-        for said, box in (("备注不要了", "备注"), ("把标题清空", "标题"), ("备注留空", "备注"), ("地址先空着", "地址"), ("重写", "备注")):
+        for said, box in (("备注不要了", "备注"), ("把标题清空", "标题"), ("备注留空", "备注"), ("地址先空着", "地址"), ("重写", "备注"), ("把这个去掉", "备注")):
             self.assertEqual(self.hear(said)[0], {box: ""}, said)
+        self.assertEqual(self.hear("不对不对"), ({}, "那备注写什么？"))
 
     def test_talk_about_it_changes_nothing(self):
         for said in ("最后一位是谁", "后面还有吗", "备注我等会儿再想", "不是这个意思，你听我说完嘛", "电话是对的", "底下的人都没意见", "先不要", "皮去掉再切", "这个号码是谁的", "前面加上不锈钢重新搜", "名字好难听", "我叫了外卖", "备注一下就行", "手机没电了", "你是不是又把我的文件删了", "理由很充分"):
