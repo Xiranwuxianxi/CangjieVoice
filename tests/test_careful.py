@@ -93,9 +93,10 @@ class Door(unittest.TestCase):
 
     def test_the_same_words_said_twice_get_in(self):
         g = gate()
-        self.assertFalse(g.judge("听个相声").ok)
+        self.assertFalse(g.judge("把刚才复制的粘到这里").ok)      # 以后练得更好、头一遍就收了，换一句
         g.wait(4)
-        self.assertTrue(g.judge("听个相声").ok)
+        self.assertTrue(g.judge("把刚才复制的粘到这里").ok)
+        self.assertTrue(gate().judge("听个相声").ok)
 
     def test_saying_it_again_with_i_said(self):
         for said, order in (("我说把这页关掉", "把这页关掉"), ("我是说打开微信", "打开微信"), ("我说，往下翻", "往下翻")):
@@ -187,9 +188,9 @@ class Typing(unittest.TestCase):
 class Words(unittest.TestCase):
     def test_what_loses_something_gets_a_short_question(self):
         for said, asks in (("把微信关了", "要把微信关掉吗？"), ("关掉微信", "要关掉微信吗？"), ("把这个文件删掉", "要把这个文件删掉吗？"), ("退出播放器", "要退出播放器吗？"),
-                           ("关掉它", "要关掉眼前这个吗？"), ("清空回收站", "要清空回收站吗？"), ("浏览器关了吧", "要把浏览器关掉吗？")):
+                           ("关掉它", "要关掉眼前这个吗？"), ("跟我妈讲一声我晚点到", "要跟我妈讲一声我晚点到吗？"), ("清空回收站", "要清空回收站吗？"), ("浏览器关了吧", "要把浏览器关掉吗？")):
             self.assertEqual(careful.ask(said), asks)
-        for said in ("把窗口收起来", "切到微信", "把声音关了", "退出全屏", "搜索怎么关掉自动更新", "打开相机", "往下翻", "写一封道歉的邮件", "输入删除线三个字", "别关微信"):
+        for said in ("把窗口收起来", "切到微信", "把声音关了", "退出全屏", "搜索怎么关掉自动更新", "打开相机", "往下翻", "写一封道歉的邮件", "输入删除线三个字", "别关微信", "跟我讲讲这页说了什么", "给孩子讲个故事"):      # 讲故事、讲这一页，不是发消息
             self.assertEqual(careful.ask(said), "", said)
 
     def test_clear_orders_are_plain(self):

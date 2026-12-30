@@ -26,7 +26,7 @@ _BACK = re.compile(r"退.{0,6}(?:全屏|放映|播放模式|预览|分屏|截图
                    r"收音|键盘灯|背光|循环|单曲|倍速|倒放|翻译|格式|加粗|下划线|斜体|颜色|底色|高亮|边框|筛选|冻结|排序|空格|标点|勾选?|全屏|放映|播放|预览|分屏|选中|搜索框|全选|置顶)")
 _TEXT = re.compile(rf"^(?:在.{{1,8}})?(?:输入(?!框|法)|打字|打上|写上|写(?:一|个|封|段|篇|下)|填|搜|查|百度|谷歌|找|翻译|朗?读|念|记(?:一下|住|下)|提醒|播放|打开|切|看)")
 _WORDS = re.compile(r"^(?:在.{1,8})?(?:输入(?!框|法)|打字|打上|写上|写(?:一|个|封|段|篇|下)|填|搜|查|百度|谷歌|翻译|朗?读|念|记(?:一下|住|下)|提醒)")
-_SEND = re.compile(r"^(?:把.{1,24}?|.{0,12}?)(?:(?:给|跟|向|回复?|通知|告诉|转告).{1,14}?(?:发|回|说|讲)|(?:转?发|寄|回)(?:给|出去|过去|送|吧$|了吧?$)|回复(?=.{2})|提交|发布|群发|点?发送|发(?:一?[条个封句份]|消息|微信|邮件|短信))|\b(?:send|submit|reply)\b", re.I)
+_SEND = re.compile(r"^(?:把.{1,24}?|.{0,12}?)(?:(?:给|跟|向|回复?|通知|告诉|转告)(?!我[讲说念读]).{1,14}?(?:发|回|说|讲(?!讲|解|课|题|道理|个?(?:故事|笑话|段子)))|(?:转?发|寄|回)(?:给|出去|过去|送|吧$|了吧?$)|回复(?=.{2})|提交|发布|群发|点?发送|发(?:一?[条个封句份]|消息|微信|邮件|短信))|\b(?:send|submit|reply)\b", re.I)
 _NOT_YET = re.compile(r"(?:别|不要|不用|不许|先不|甭)(?:给我|再|急着|先)?(?:把.{0,10})?(?:关|退|删|清|发|卸)|(?:怎么|为什么|如何|能不能不|有没有)")
 _GO = re.compile(_OFF, re.I)
 # 只说了动作没说是哪个
@@ -102,12 +102,12 @@ def plain(text: str) -> bool:
     return _SEND.search(bit) is not None or len(_END.sub("", str(text))) <= _LONG
 
 
-def doubts(text: str, *, called: bool = False, near: bool = False, crowd: bool = False, voice: str = "", sound: bool = False, heard: bool = True) -> str:
+def doubts(text: str, *, called: bool = False, near: bool = False, crowd: bool = False, voice: str = "", sound: bool = False, heard: bool = True, faint: bool = False) -> str:
     """这句该先问一声才做的（会丢东西、改它的名字），有哪几样不对劲（空格隔开）；清清楚楚的是空串。
 
     called：叫了它名字；near：接着它刚办的事、刚问的话说的；crowd：旁边刚有人在聊天；voice：声纹听出来是谁（known / stranger / unsure，没登记过是空的）；
-    sound：电脑正在放声音；heard：字都听准了。认得出是他的声音，就不怕是电脑放的；拿不准是谁不算不对劲，不然登记过的人句句都要被问。"""
-    out = {"voice": voice == "stranger", "sound": sound and voice != "known" and not called and not (_PLAYS.search(text) and plain(text)), "heard": not heard, "chat": crowd and not called, "cut": not (called or near or plain(text))}
+    sound：电脑正在放声音；heard：字都听准了；faint：听着像是对它说的，又拿不太准（attention.FIRM）。认得出是他的声音，就不怕是电脑放的；拿不准是谁不算不对劲，不然登记过的人句句都要被问。"""
+    out = {"voice": voice == "stranger", "sound": sound and voice != "known" and not called and not (_PLAYS.search(text) and plain(text)), "heard": not heard, "faint": faint, "chat": crowd and not called, "cut": not (called or near or plain(text))}
     return " ".join(k for k, v in out.items() if v)
 
 

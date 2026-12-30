@@ -160,12 +160,16 @@ class CountTests(Base):
     def test_two_writers_never_share_a_half_written_file(self):
         seen, real = [], os.replace
         with mock.patch.object(habits.os, "replace", lambda a, b: (seen.append(str(a)), real(a, b))):
-            stores = [habits.Habits(self.path) for _ in range(2)]
-            for s in stores:
-                t = threading.Thread(target=lambda s=s: (s.saw([(Deed("open", "抖音"), NOON, "")]), time.sleep(0.2)))      # 睡一下：线程号不重用
+            over = threading.Event()      # 两个都写完才放走：先走的那个，线程号会被后一个拿去用
+            threads = [threading.Thread(target=lambda s=habits.Habits(self.path): (s.saw([(Deed("open", "抖音"), NOON, "")]), over.wait(20))) for _ in range(2)]
+            for t in threads:
                 t.start()
-                time.sleep(0.05)
-        time.sleep(0.4)
+            until = time.monotonic() + 15
+            while len(seen) < 2 and time.monotonic() < until:
+                time.sleep(0.01)
+            over.set()
+            for t in threads:
+                t.join()
         self.assertEqual(len(set(seen)), 2, seen)
         self.assertTrue(all(str(os.getpid()) in s for s in seen))
 

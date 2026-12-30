@@ -1463,7 +1463,7 @@ class VoiceService:
         voice = self.voices.last.get("kind", "") if self.voices.on else ""
         clear = True if seg is None else self._clear[1] if ready is not None and self._clear[0] == ready else self.heard_well(seg)
         return careful.doubts(text, called=called, near=why in ("answer", "follow", "again", "rest", "name") or used, crowd=crowd, voice="stranger" if voice == "other" else voice,
-                              sound=not called and voice != "known" and self.computer_sounds(), heard=clear)
+                              sound=not called and voice != "known" and self.computer_sounds(), heard=clear, faint=why == "faint")
 
     def known_names(self, text: str) -> str:
         """登记过、学到过的名字：听错的写法换回来，字不一样但读音对得上的也换。"""

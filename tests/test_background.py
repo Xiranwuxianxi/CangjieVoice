@@ -109,12 +109,11 @@ class Door(unittest.TestCase):
                 lost.append((before, reply, said))
         self.assertEqual(lost, [])
 
-    def test_both_small_models_are_shipped(self):
-        """少带一个不报错，只是门口悄悄变松。"""
-        for name in ("model.json", "video.json"):
-            self.assertTrue(attention._load(name), name)
-            for script in ("packaging/stage.sh", "packaging/macos/build.sh"):
-                self.assertIn("attention_data/" + name, (ROOT / script).read_text("utf-8"), script)
+    def test_the_small_model_is_shipped(self):
+        """少带了不报错，只是门口悄悄变松。"""
+        self.assertTrue(attention._load_gate())
+        for script in ("packaging/stage.sh", "packaging/macos/build.sh"):
+            self.assertIn("attention_data/gate.bin", (ROOT / script).read_text("utf-8"), script)
 
     def test_the_service_knows_when_it_is_only_chatting(self):
         svc = server.VoiceService.__new__(server.VoiceService)
