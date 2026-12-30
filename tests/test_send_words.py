@@ -80,18 +80,18 @@ def quick():
 
 class Case(unittest.TestCase):
     def setUp(self):
-        for p in (patch("desktop.runner.time.sleep", lambda s: None), quick()):
+        for p in (patch("desktop.runner.time.sleep", lambda s: None), quick(), patch("desktop.ocr.ScreenReader.later", lambda *a, **k: None)):      # 不歇着等，后面等模型下好的那根线就成了空转
             p.start()
             self.addCleanup(p.stop)
 
 
 def whole(name, full=True):
-    """整句的题，在三个系统上各走一遍，五个软件轮着用。→ 每个系统的数，和没做对的。full=False：该发的每句只挑一个系统，省时间。"""
+    """整句的题，在三个系统上各走一遍，五个软件轮着用。→ 每个系统的数，和没做对的。full=False：每句只挑一个系统，三个轮着来，省时间。"""
     out, bad = {}, []
     for k, system in enumerate(SYSTEMS):
         n = out[system.value] = dict(该发=0, 发对=0, 该发没发=0, 要问模型=0, 不该发=0, 误发=0, 字不干净=0, 说了没发=0)
         for i, (kind, who, body, said) in enumerate(rows(name, "A")):
-            for soft in [list(PROC)[(i + k) % len(PROC)]] if full or kind != "发" or i % 3 == k else []:
+            for soft in [list(PROC)[(i + k) % len(PROC)]] if full or i % 3 == k else []:
                 want, wants = chat.parse(said), [bare(x) for x in body.split("||")]
                 if want is not None and want.app:
                     soft = want.app
