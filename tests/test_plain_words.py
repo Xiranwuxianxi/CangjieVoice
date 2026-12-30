@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import fast_chat  # noqa: E402
 import filejobs  # noqa: E402
 import filetalk  # noqa: E402
-from desktop import formtalk, instant, roll  # noqa: E402
+from desktop import everyday, formtalk, instant, roll  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
 from desktop.protocol import ActionCommand, ElementTable  # noqa: E402
@@ -83,6 +83,38 @@ class Mending(unittest.TestCase):
             self.assertTrue(formtalk.sounds(said), said)
             talk = formtalk.understand(said, boxes)
             self.assertEqual([(s.how, s.value) for s in talk.steps] if talk else None, [(how, value)], said)
+
+    def hear(self, said, choose=()):
+        els = table("姓名", "电话", "标题", "地址", "备注")
+        for e, v in zip(els, ("李四", "13800138001", "季度报告", "青禾路266号", "先打电话再送货")):
+            e.value = v
+        boxes = formtalk.boxes_of(ElementTable(els))
+        memo = formtalk.Memo(("", "", 0), 0.0, boxes, boxes[4], None, {b.key: b.el.value for b in boxes})
+        memo.choose = (boxes, formtalk.WIPE) if choose else ()
+        talk = formtalk.understand(said, boxes, memo, 1.0)
+        return ({s.box.name: s.value for s in talk.steps}, talk.ask) if talk else ({}, "")
+
+    def test_words_that_only_sound_like_a_change(self):
+        """“后退”曾把备注末尾改成“退”，“我是老师”曾把姓名改成老师，“姓名是不是写错了”曾写进去。"""
+        for said in ("后退", "后台", "后天", "后面", "我是老师", "我是学生", "我叫你呢", "姓名是不是写错了", "电话是不是少了一位", "备注是不是太长了", "我住这儿挺好的"):
+            self.assertEqual(self.hear(said), ({}, ""), said)
+        for said, want in (("电话后四位是2233", {"电话": "13800132233"}), ("最后一位是7", {"电话": "13800138007"}), ("名字不对，应该是李思", {"姓名": "李思"}), ("错了，是李四不是李思", {"姓名": "李四"}),
+                           ("把标题清掉重新写成季度总结", {"标题": "季度总结"}), ("标题写成《三体》读后感", {"标题": "《三体》读后感"})):
+            self.assertEqual(self.hear(said)[0], want, said)
+
+    def test_nothing_is_wiped_without_being_told_which(self):
+        """填着表说“再说吧”“不要了”，曾不问就把刚填的清空。说了哪一栏才直接清；都要清的先问一声。"""
+        for said in ("再说吧", "再说一遍", "你再说一遍", "不要了", "那不要了吧", "重新来", "重来", "再写一封给李四"):
+            self.assertEqual(self.hear(said), ({}, ""), said)
+        for said in ("全删了", "都删了", "全部清空重写"):
+            steps, ask = self.hear(said)
+            self.assertEqual(steps, {}, said)
+            self.assertIn("清空吗", ask, said)
+        self.assertEqual(self.hear("对", True)[0], dict.fromkeys(("姓名", "电话", "标题", "地址", "备注"), ""))
+        for said in ("不用", "打开微信", "等会儿"):
+            self.assertEqual(self.hear(said, True)[0], {}, said)
+        for said, box in (("备注不要了", "备注"), ("把标题清空", "标题"), ("备注留空", "备注"), ("地址先空着", "地址"), ("重写", "备注")):
+            self.assertEqual(self.hear(said)[0], {box: ""}, said)
 
     def test_talk_about_it_changes_nothing(self):
         for said in ("最后一位是谁", "后面还有吗", "备注我等会儿再想", "不是这个意思，你听我说完嘛", "电话是对的", "底下的人都没意见", "先不要", "皮去掉再切", "这个号码是谁的", "前面加上不锈钢重新搜", "名字好难听", "我叫了外卖", "备注一下就行", "手机没电了", "你是不是又把我的文件删了", "理由很充分"):
@@ -160,6 +192,23 @@ class Seeking(unittest.TestCase):
         for said in ("他搜到了没有", "搜索框在哪儿", "这个网站搜东西好慢"):
             self.assertIsNone(seek.box(said, "青禾商店"), said)
 
+
+    def test_only_what_is_like_the_last_search_goes_on_searching(self):
+        """刚搜过雨伞，“换成静音模式”“妈妈呢”说的是别的事；“是雨靴不是雨鞋”搜的是雨靴。"""
+        from desktop import seek
+        for said, want in (("换成雨衣", "雨衣"), ("雨衣呢", "雨衣"), ("那帽子呢", "帽子"), ("换成拖鞋再搜一遍", "拖鞋"), ("换成蓝色的", "蓝色的雨伞"), ("黑色的呢", "黑色的雨伞"), ("前面加上折叠", "折叠雨伞"), ("错了，是雨靴不是雨鞋", "雨靴"), ("是遮阳伞不是雨伞", "遮阳伞"), ("不是雨伞是雨衣", "雨衣"),
+                           *((s, None) for s in ("换成静音模式", "改成全屏", "换成浏览器", "换成微信", "换个话题", "换成别的", "换成发给李四", "改成下午三点", "妈妈呢", "小王呢", "不对不对", "后面加上我的电话", "不是这个是下面那个", "错了，是李四不是李思", "红色的", "再搜一次"))):
+            self.assertEqual(seek.again(said, "雨伞"), want, said)
+        for said in ("页面里找一下“退货政策”", "在页面里找运费"):
+            self.assertIsNone(seek.box(said), said)
+
+    def test_the_words_are_not_cut_short(self):
+        """“搜下周的电影”曾搜成“周的电影”。"""
+        from desktop import seek
+        for said, want in (("搜下周的电影", "下周的电影"), ("搜下班路上听的歌", "下班路上听的歌"), ("搜看不见的客人", "看不见的客人"), ("搜一下子就学会的菜", "一下子就学会的菜"), ("再搜个雨衣", "雨衣"), ("搜个人所得税", "个人所得税"), ("搜索下周天气", "下周天气"), ("搜下猫", "猫"), ("再搜一次", "")):
+            self.assertEqual(seek.web(said), want, said)
+        for said, want in (("搜下周的电影", "下周的电影"), ("搜看不见的客人", "看不见的客人"), ("搜一下子就学会的菜", "一下子就学会的菜"), ("在B站搜下班路上听的歌", "下班路上听的歌"), ("搜下猫", "猫")):
+            self.assertEqual(everyday.looked_for(said), want, said)
 
 class Tidying(unittest.TestCase):
     """在临时的“家”里真的搬、改名、撤。"""
@@ -295,6 +344,18 @@ class Tidying(unittest.TestCase):
             self.assertEqual(filejobs.parse(f"把方案改名叫{end}") or filetalk.parse(f"把方案改名叫{end}", bare=True), ("files", (("rename", filetalk.Pick(name="方案"), want),)), end)
             self.assertEqual(filejobs.parse(f"把这个文件改名叫{end}"), ("rename", ("this", want)), end)
 
+    def test_a_file_is_renamed_only_when_he_says_name(self):
+        """“把简历改成英文”改的是里面写的，不是文件名；“合同我删了”是在告诉它，不是叫它删。"""
+        for said in ("把会议纪要改成英文", "会议纪要改成 PPT", "报价单改成人民币", "会议纪要我删了", "报价单我已经删了"):
+            self.assertIsNone(filetalk.parse(said, bare=True), said)
+        self.assertIn("文件名改成", self.do("把会议纪要这个文件改成英文版", True)[0])
+        self.assertIn("放进", self.do("帮我把会议纪要删了", True)[0])
+
+    def test_a_space_in_the_name_stays(self):
+        import pc
+        for said, want in (("新建个文件夹，名字叫 2026 春节", "2026 春节"), ("在桌面建个文件夹叫 Q4 report", "Q4 report")):
+            self.assertEqual(pc.parse(said).value[1], want)
+
     def test_in_a_document_it_is_the_document_he_means(self):
         """Word 在最前面时说“撤销一下”“字号改成小四”，不许去动文件。"""
         for proc, title, want in (("WINWORD.EXE", "论文.docx - Word", True), ("explorer.exe", "下载 - 文件资源管理器", False), ("chrome.exe", "活动报名", False)):
@@ -341,6 +402,28 @@ class Speed(unittest.TestCase):
             for s in says:
                 formtalk.understand(s, boxes, memo, 1.0), roll.loose(s), formtalk.sounds(s)
         self.assertLess((time.perf_counter() - t0) / 50, 0.02)
+
+    def test_the_same_word_over_and_over_does_not_hang(self):
+        """“嗯嗯嗯嗯……”曾让几条规则越算越慢，几十个字就卡住整台电脑。每一处都要在五十毫秒内听完，也不许先把重复的字压掉。"""
+        from desktop import formfix, gist, seek
+        els = table("姓名", "邮箱", "手机", *SEX, "留言", ("checkbox", "我已阅读并同意条款"))
+        boxes = formtalk.boxes_of(ElementTable(els))
+        memo = formtalk.Memo(("", "", 0), 0.0, boxes, boxes[-2], boxes[1], {boxes[0].key: "程小曼", boxes[2].key: "13800000014", boxes[-2].key: "到了先打电话。周末也可以送。"})
+        jobs = {"web": seek.web, "box": lambda s: seek.box(s, "青禾商店"), "again": lambda s: seek.again(s, "雨伞"), "just_go": seek.just_go, "asks": seek.asks, "web_search": everyday.web_search, "filetalk": lambda s: filetalk.parse(s, bare=True), "back": filetalk._BACK.fullmatch,
+                "sort": lambda s: gist.only(filetalk._SORT, s), "filejobs": filejobs.parse, "fix": lambda s: formfix.fix(s, boxes, memo), "loosen": lambda s: formfix.loosen(s, boxes, memo, True), "gather": lambda s: formfix.gather(s, boxes, memo, True), "smells": formfix.smells, "tidy_up": formfix.tidy_up,
+                "understand": lambda s: formtalk.understand(s, boxes, memo, 1.0), "understand cold": lambda s: formtalk.understand(s, boxes), "sounds": lambda s: formtalk.sounds(s, memo, 1.0), "points": gist.points, "spoken": gist.spoken, "notes": gist.notes, "mend": lambda s: gist.mend(s, "搜索 删掉 桌面"), "loose": roll.loose}
+        for name, job in jobs.items():
+            job("你好")
+            for unit in ("给我", "那个", "看", "嗯", "给我帮我"):
+                for s in (unit * 60, unit * 60 + "哈", (unit * 60)[:48] + "哈", "搜索框" + (unit * 60)[:40] + "勾"):
+                    took = []
+                    for _ in range(3):      # 共用的机器偶尔自己停一下：取最快的一遍
+                        t = time.perf_counter()
+                        job(s)
+                        took.append(time.perf_counter() - t)
+                        if took[-1] < 0.05:
+                            break
+                    self.assertLess(min(took), 0.05, (name, unit, len(s)))
 
 
 if __name__ == "__main__":

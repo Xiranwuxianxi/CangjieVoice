@@ -62,10 +62,13 @@ def _put(y: str, old: str) -> str:
     return _sign(y) if _NAMED_SIGN.fullmatch(y) else _nums(y) if re.search(r"\d", old) and re.search(rf"[{ft._DH}十]", y) else y
 
 
+_LAST_ONE = re.compile(rf"{_UNIT}|尾号|尾数|是|为|改|换|填|写|应该|要")
+
+
 def _tail(m, old: str) -> Optional[str]:
     y = gist.char_of(m["note"]) if m["note"] else _put(m["y"], old) if m["y"] else ""
-    if m["note"] and not y:
-        return None
+    if m["note"] and not y or y and not _LAST_ONE.search(m[0][:m.start("note" if m["note"] else "y") - m.start()]):
+        return None      # “后退”“后天”“后面”：没说几位，也没说是、改成
     n = _COUNT.get(m["n"] or "", 1)
     if y and re.fullmatch(r"\d+", y):
         if m["n"] and len(y) != n:
@@ -75,6 +78,8 @@ def _tail(m, old: str) -> Optional[str]:
         n = len(y)
     if not old or len(old) <= n and n > 1:
         return None
+    if re.search("位|数", m[0]) and not re.fullmatch(r"[\dA-Za-z]+", old[-n:]) or re.fullmatch(r"\d+", y) and not re.search(r"[\dA-Za-z]$", old):
+        return None      # “最后一位是7”说的是号码，不是备注里最后那个字
     if not y:
         return old[:-n] + old[-n:][::-1] if re.search("反|倒", m[0]) and n == 2 else None
     if re.search(r"\d$", old) != None and not re.search(r"[\dA-Za-zXx]$", y):      # noqa: E711
@@ -288,7 +293,7 @@ _REDO = re.compile(r"重新|重写|重填|重输|换一个|换个|改一个")
 _HOST = re.compile(r"(?:错了|不对|[，,\s])*(?:的?(?:后缀|后面|后半截|艾特后面|@后面))?(?:错了|不对|[，,\s])*(?:应该)?(?:是|改成|换成|用)(?P<h>[A-Za-z0-9一二三六]{2,12}(?:\s*(?:点|\.)\s*[A-Za-z]{2,4})?)(?:的|邮箱)*(?:[，,\s]*不是.{2,8})?")
 _FINE = re.compile(r"(?:[，,\s]|那一?栏|这一?栏|是|都|就)*(?:对的?|没错|没问题|不用[改动]|不[改动]|别[改动])(?:了|的|啊|[，,\s])*")
 _FLIP = re.compile(rf"不是(?P<x>[^，,。\s是]{{1,6}}?)[，,\s]*(?:而)?是(?P<y>[^，,。\s是]{{1,6}})(?=$|[，,。\s])")
-_CLEARS = re.compile(r"(?:[，,\s]|那一?栏|这一?栏|那个|里面?|的|先|都|全|给我|帮我|你|就|也)*(?:(?:删掉|删了|清空|清掉|清了|清除|不要了|不填了|不写了|去掉|擦掉)(?:吧|了|啊|先|就行|就好|就|给我|帮我|[，,\s])*)+")
+_CLEARS = re.compile(r"(?:[，,\s]|那一?栏|这一?栏|那个|里面?|的|先|都|全|给我|帮我|你|就|也)*(?:(?:删掉|删了|清空|清掉|清了|清除|不要了|不填了|不写了|去掉|擦掉|留空|空着)(?:吧|了|啊|先|就行|就好|就|给我|帮我|[，,\s])*)+")
 _SEX = re.compile(r"(?:我)?(?:是)?(?:个)?(?P<o>[男女])(?:的|生|士|孩|性)?" + _END)
 _CODES = frozenset({"email", "phone", "zip", "qq", "idno", "website", "wechat", "age", "salary"})
 _ADDS = re.compile(rf"{_SIDE}(?:再|还|也|给我|帮我|要|得)*(?:加|添|补|接|写)")
@@ -333,7 +338,10 @@ def _like(a: str, b: str) -> bool:
     return a != b and len(a) == len(b) and same * 2 >= len(a) and same >= 1
 
 
-def _whole(text: str, old: str, box: ft.Box) -> Optional[str]:
+_CHANGED = re.compile(r"不对|不是|不叫|错|应该|改|换|重新|重写|我说的|才对")
+
+
+def _whole(text: str, old: str, lead: str = "") -> Optional[str]:
     """整个重说一遍：“是程小满，工程的程”“再改一下，王可，可以的可”。"""
     s = text.strip(" ，,。")
     while (m := _SKIP.match(s)) and m.end() and len(s) > m.end():
@@ -344,7 +352,8 @@ def _whole(text: str, old: str, box: ft.Box) -> Optional[str]:
     value, said = gist.split_note(s)
     if said and (new := gist.respell(value, said)) and _like(new, old):
         return new
-    return value if value == s and _like(value, old) and re.fullmatch(rf"[{_H}]{{2,4}}", value) and re.search(r"^(?:[，,\s]|上一个|前一个|填|写|不对|不是|错了|哎呀?|呃|嗯)*(?:应该|我(?:说的)?|名字)?(?:是|叫)", text) else None
+    # “我是老师”“我叫你呢”跟名字像也不算：得说了错了、应该是，才是在改
+    return value if value == s and _CHANGED.search(lead + text) and _like(value, old) and re.fullmatch(rf"[{_H}]{{2,4}}", value) and re.search(r"^(?:[，,\s]|上一个|前一个|填|写|不对|不是|错了|哎呀?|呃|嗯)*(?:应该|我(?:说的)?|名字)?(?:是|叫)", text) else None
 
 
 def _segments(s: str, boxes: Sequence[ft.Box], memo: ft.Memo) -> List[Tuple[List[ft.Box], str]]:
@@ -422,6 +431,7 @@ def _pick(text: str, some: Sequence[ft.Box], memo: ft.Memo, last: Optional[ft.Bo
     """这半句改的是候选里的哪一栏 → 一步；末尾对不上的回一句问话。"""
     hits, asks = [], []
     wrong = _WRONG.search(lead + text) is not None
+    text = re.sub(r"(重新(?:写|填|改|输入?)|重写|重填)[成为](?=.{2})", r"\1，", text)      # “清掉重新写成季度总结”
     text = re.sub(r"(?<=[位个字])" + _FLIP.pattern, r"是\g<y>不是\g<x>", text)      # “第三位不是八是九”
     same = None
     text = re.sub(rf"(月份|日子|日期|年份)((?:错了|不对)?[，,\s]*(?:应该)?(?:是|改成?))([{ft._DH}十\d]{{1,4}})(?=$|[，,。\s])", lambda m: m[2] + m[3] + {"月": "月", "年": "年"}.get(m[1][0], "号"), text)
@@ -440,7 +450,7 @@ def _pick(text: str, some: Sequence[ft.Box], memo: ft.Memo, last: Optional[ft.Bo
             asks.append((b, str(e)))
             continue
         if new is None and b.type == "text" and b.kind in _NAMES:
-            new = _whole(text, old, b)
+            new = _whole(text, old, lead)
         if new is None and b.kind == "email" and "@" in old and (named or b is last) and (m := _HOST.fullmatch(text)):
             host = ft._symbols(m["h"]).replace(" ", "").lower()
             host = ft._MAILS.get(ft._digits(host), host)
@@ -481,11 +491,11 @@ def _trim(s: str) -> str:
 NOT_NOW = re.compile(r"介绍一下(?:你|我|他|自己|咱)|^我(?:已经|刚|都)*叫了|(?:等会儿?|一会儿?|待会儿?|回头|以后|晚点|过会儿?|明天)(?:我)?(?:再|才)?(?:想|写|填|说|弄|补|看)|(?:先|暂时)(?:别|不)(?:填|写|改)(?:了|啊|吧|它|[，,\s])*$|不是(?:这个|那个)意思|听我说|(?:备注|留言)一下(?:就行|就好|吧|啊)*$|我(?:再)?想想")
 _WHOSE = re.compile(r"(?:填|写|就写|就填|是|用)?(?:我|咱|俺)?(?:爸爸?|妈妈?|老公|老婆|父亲|母亲|爷爷|奶奶|姥姥|姥爷|外公|外婆|哥哥?|姐姐?|弟弟?|妹妹?|朋友|同事|孩子|儿子|女儿)的(?:名字|姓名|电话|手机号?|号码|地址|邮箱)[，,\s]*(?:叫|是|写|填)?[，,\s]*(?=.{2})")
 _LOOSE_NAMES = ((r"岁数|年纪", "年龄"), (r"人名", "姓名"), (r"收件的人|收货的人|收东西的人", "收件人"), (r"寄件的人", "寄件人"), (r"收获地址", "收货地址"), (r"工资|薪水|月薪", "期望薪资"), (r"手机号吗", "手机号码"))
-_LINK = re.compile(r"(?:[，,\s]|那一?[栏个格]|这一?[栏个格]|的话|里头|里面|里|那儿|那里|上面?(?=[填写])|嗯+|呃+|那个|就|你|给我|帮我|麻烦|直接|也|都|呢|啊|嘛|(?:填|写)(?:谁|什么|啥|哪个)(?:呢|来着|好呢?|啊)?)*"
-                   r"(?P<v>(?:填写|填|写|输入|叫做?|是|选|改成|用|记)(?:一下|上|个|一个|成|的是)*)?(?:[，,\s]|嗯+|呃+|那个|就)*")
+_LINK = re.compile(r"(?:[，,\s]|那一?[栏个格]|这一?[栏个格]|的话|里头|里面|里|那儿|那里|上面?(?=[填写])|嗯|呃|那个|就|你|给我|帮我|麻烦|直接|也|都|呢|啊|嘛|(?:填|写)(?:谁|什么|啥|哪个)(?:呢|来着|好呢?|啊)?)*"
+                   r"(?P<v>(?:填写|填|写|输入|叫做?|是(?!不是)|选|改成|用|记)(?:一下|上|个|一个|成|的是)*)?(?:[，,\s]|嗯|呃|那个|就)*")
 _NONE = re.compile(r"(?:[，,\s]|那一?栏|先|就|都|的|我|暂时)*(?:空着|不用(?:写|填|管)?|不(?:写|填)了?|跳过|别(?:写|填)|不管)(?:不用(?:写|填|管)|不(?:写|填)|就行|吧|了|啊|先|它|[，,\s])*")
 _BOTH = re.compile(rf"(?:[，,\s]|把|将|都|也|给我|帮我|分别|一起|一块儿?)*(?:(?:填|写|弄|登记)(?:一下|上|了|好|进去)*)?[，,\s:：]*")
-_HEAD = re.compile(r"^(?:嗯+|呃+|哎|那个|那|然后|还有|再|就|对了|好|[，,\s])+(?=.)")
+_HEAD = re.compile(r"^(?:嗯|呃|哎|那个|那|然后|还有|再|就|对了|好|[，,\s])+(?=.)")
 _FACTS = (
     ("phone", re.compile(rf"(?:我的?)?(?:手机|电话|号码)?(?:是)?(?P<v>(?:1|幺|一){_D}{{10}})(?=[，,。\s]|$)")),
     ("name", re.compile(rf"(?:你好)?(?:我)?(?:姓[{_H}][，,\s]*)?(?:我)?(?:的?名字)?(?:叫|是)(?P<v>[{_H}]{{2,3}})(?=[，,。\s]|$)")),
@@ -501,13 +511,41 @@ _FACTS = (
     ("years", re.compile(rf"(?:有)?(?P<v>[{ft._DH}十\d]{{1,3}})年(?:的)?(?:工作)?经验(?=[，,。\s]|$)")),
     ("years", re.compile(rf"(?:我|已经|都|一共|总共|[，,\s])*(?:干|做|工作|从业|上班)(?:这行|这个|剪辑|设计)?(?:了)?(?:有|快)?(?P<v>[{ft._DH}十\d]{{1,3}})年(?:多|了|整)*(?=[，,。\s]|$)")),
 )
-_TICKS = re.compile(r"(?:[，,\s]|那个|这个|那份|下面|的|我|都|已经|也|把|给|它|帮我|给我|你|就|前面|那儿|上面|了|吧|啊|看过|读过|看完|读完|看|读|阅读|同意|知道|没问题|框|一下|个|上)*?(?P<x>须知|协议|条款|声明|隐私|规则|说明|默认地址|默认|承诺书?|告知书?)(?:[，,\s]|那个|这个|的|我|都|已经|也|把|给|它|帮我|给我|你|就|前面|那儿|了|吧|啊|看过|读过|看完|读完|看|读|阅读|同意|知道|没问题|框|一下|个)*(?:打(?:个|上)?[勾钩]|勾(?:上|选|一下|了|住)?|选上|点上|打上)(?:了|吧|啊|上|一下|呀)*")
+_TICKS = re.compile(r"(?P<a>[^。；;]{0,60}?)(?P<x>须知|协议|条款|声明|隐私|规则|说明|默认地址|默认|承诺书?|告知书?)(?P<b>[^。；;]{0,60}?)(?:打(?:个|上)?[勾钩]|勾(?:上|选|一下|了|住)?|选上|点上|打上)(?:了|吧|啊|上|一下|呀)*")
+
+_TICK_WORD = re.compile(r"[，,\s]|那个|这个|那份|下面|的|我|都|已经|也|把|给|它|帮|你|就|前面|那儿|上面|了|吧|啊|过|看完|读完|看|读|阅读|同意|知道|没问题|框|一下|个|上")
+
+
+def _ticks(s: str) -> Optional[re.Match]:
+    """“下面那个协议我看过了，帮我勾上”：叫勾哪一样。前后的话一个词一个词地认（见 gist.only）。"""
+    m = _TICKS.fullmatch(s)
+    return m if m and gist.only(_TICK_WORD, m["a"]) and gist.only(_TICK_WORD, m["b"]) else None
 
 
 _FLUFF = re.compile(r"[，,\s]*(?:(?:嘛|呢|哦|啊|呀|啦)[，,\s]*(?:你)?(?:就|那就|帮我|给我)*(?:填写?|写|选|是|叫)?(?:个|上)?(?=[^，,\s吗?？])|(?:那儿|那里|这儿|那一?栏)(?:给我|帮我|就)*(?:点|选|勾)(?:一?个|上)?|(?:你|就|随便|帮我|给我|替我|再)*(?:填|写|加|来|就)(?:上)?(?:一?句|一条|一?个)(?:话)?[，,\s]*)")
 
 
 _TICK_FIRST = re.compile(r"(?:把|将|给我|帮我|麻烦|请|这个|那个|就|我|都|给它|[，,\s])*(?:同意|接受|设(?:成|为|置为|置成)|勾(?:上|选|一下)|选上)(?:一下|这个|那个|那份|了|[，,\s])*(?P<x>须知|协议|条款|声明|隐私|规则|默认地址|默认|承诺书?|告知书?)(?:地址|吧|啊|了|一下|的)*")
+
+
+_ASKS = re.compile(r"(?P<a>[^，,。]{0,14}?)(?:是不是|对不对|有没有|要不要|用不用)")
+_BLANK = re.compile(r"(?:先|就|都|暂时)*(?:留空|空着|留白|不填|不写|不用[填写])(?:着|吧|了|就行|就好|就可以|先|它)*")
+
+
+def asking(s: str) -> bool:
+    """“姓名是不是写错了”：是在问，不是叫我写“不是写错了”。“备注写是不是能晚点送”是叫我写的。"""
+    m = _ASKS.match(s)
+    return m is not None and not re.search(r"写|填|输入|说|加|改成|换成", m["a"])
+
+
+def unblank(talk: Optional[ft.Talk], memo: Optional[ft.Memo]) -> Optional[ft.Talk]:
+    """“备注留空”：空着，不是写上“留空”两个字。"""
+    if talk is None or not any(st.how == "write" and _BLANK.fullmatch(st.value) for st in talk.steps):
+        return talk
+    blank = [st for st in talk.steps if st.how == "write" and _BLANK.fullmatch(st.value)]
+    steps = [ft.Step(st.box, "clear", word=st.word) if any(st is x for x in blank) else st for st in talk.steps
+             if not any(st is x for x in blank) or not ft.is_empty(st.box, st.box.el.value) or memo is not None and st.box.key in memo.filled]
+    return replace(talk, steps=steps, skip=talk.skip if steps else blank[-1].box, sure=True)
 
 
 def denied(talk: Optional[ft.Talk], s: str) -> bool:
@@ -529,14 +567,14 @@ def tidy_up(s: str) -> str:
         if (f := _FLUFF.match(s, m.end())) and f.end() < len(s) and ft._TERM.match(s, f.end()) is None:      # “岁数啊，岁数六十七”：念了一遍栏名
             s = s[:m.end()] + ("加上" if "加" in f[0] else "选" if re.search(r"点|选|勾", f[0]) else "填") + s[f.end():]
     if terms:
-        s = re.sub(rf"(?<=[是叫填写])[，,\s]*(?:那个|那什么|嗯+|呃+|额+)+[，,\s]*(?=[{_H}]{{2}})", "", s)
-    s = re.sub(r"(?:[，,\s]|嗯+|呃+)*(?:填|写|叫)(?:谁|什么|啥|哪个)(?:呢|来着|好呢?|啊)[，,\s]*(?=(?:填|写|叫|就|嗯|呃).)", "", s)      # 自己问自己：“填谁呢，填韩松吧”
+        s = re.sub(rf"(?<=[是叫填写])[，,\s]*(?:那个|那什么|嗯|呃|额)+[，,\s]*(?=[{_H}]{{2}})", "", s)
+    s = re.sub(r"(?:[，,\s]|嗯|呃)*(?:填|写|叫)(?:谁|什么|啥|哪个)(?:呢|来着|好呢?|啊)[，,\s]*(?=(?:填|写|叫|就|嗯|呃).)", "", s)      # 自己问自己：“填谁呢，填韩松吧”
     return _WHOSE.sub("填", s)
 
 
 def loosen(s: str, boxes: Sequence[ft.Box], memo: Optional[ft.Memo], fresh: bool) -> str:
     """绕着弯说的 → “年龄填34，性别填男”；理不出来、有字没着落，回空串。"""
-    if len(s) <= 80 and (tick := _TICKS.fullmatch(s) or _TICK_FIRST.fullmatch(s)) and (len(got := [b for b in boxes if b.type == "check" and tick["x"][:2] in b.name]) == 1):
+    if len(s) <= 80 and (tick := _ticks(s) or _TICK_FIRST.fullmatch(s)) and (len(got := [b for b in boxes if b.type == "check" and tick["x"][:2] in b.name]) == 1):
         return f"勾上{got[0].name}"
     if len(s) > 80 or re.search(r"[他她它]|你(?:的|家|们|别)|[吗?？]$|(?:是|叫)(?:谁|什么|啥|哪)", s) or re.search(r"打开|关掉|文件夹|网页", s):
         return ""
@@ -606,7 +644,7 @@ def _value_first(s: str, h, boxes: Sequence[ft.Box], memo: Optional[ft.Memo]) ->
 
 
 def _trim_head(head: str) -> str:
-    return re.sub(r"(?:[，,\s]|嗯+|呃+|那个|这个|就是|把|将|帮我|给我|麻烦|你|请|来|先|再|然后|还有|我的|的|在|往|给|哎呀?|那|对了|好)+", "", head)
+    return re.sub(r"(?:[，,\s]|嗯|呃|那个|这个|就是|把|将|帮我|给我|麻烦|你|请|来|先|再|然后|还有|我的|的|在|往|给|哎呀?|那|对了|好)+", "", head)
 
 
 def _facts(s: str, boxes: Sequence[ft.Box], memo: ft.Memo) -> str:
@@ -702,7 +740,7 @@ def smells(s: str) -> bool:
     """没填过的表，光听这句像不像在填：说了栏名，又说了填、写、叫。像才去看屏幕。"""
     if len(s) > 80:
         return False
-    if _TICKS.fullmatch(s) or _TICK_FIRST.fullmatch(s):
+    if _ticks(s) or _TICK_FIRST.fullmatch(s):
         return True
     if re.search(r"[他她它]|你(?:的|家|们)|[吗?？]$", s) or NOT_NOW.search(s):
         return False

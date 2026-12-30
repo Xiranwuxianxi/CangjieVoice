@@ -331,7 +331,14 @@ _D = {**dict(zip("零〇洞幺一二两三四五六七八九", "00011223456789")
 _DH = "零〇洞幺一二两三四五六七八九"
 _UNITS = {"十": 10, "百": 100, "千": 1000, "万": 10000}
 _TAIL = re.compile(r"(?:[\s，,。.!！~～]|就可以了?|就行了?|就好了?|谢谢你?|吧|啊|呀|哦|呗|哈)+$")
-_QUOTES = "“”\"'「」『』《》"
+_QUOTES = "“”\"'「」『』"
+
+
+def _unquote(s: str) -> str:
+    """两头的引号去掉；书名号括着整个的才去，“《三体》读后感”里的留着。"""
+    s = s.strip().strip(_QUOTES)
+    return s[1:-1].strip() if re.fullmatch(r"《[^《》]*》", s) else s
+
 
 
 def _digits(s: str) -> str:
@@ -489,12 +496,12 @@ def _by_words(s: str) -> str:
 
 def tidy(kind: str, raw: str, hint: str = "") -> Tuple[str, str]:
     """→（写进框里的样子, 不成的话该问他的那句）。两个都空 = 这不像是这一栏的内容。"""
-    s = str(raw or "").strip().strip(_QUOTES)
+    s = _unquote(str(raw or ""))
     if kind in _PROSE:
         return s.strip(" ，,"), ""
     if kind == "to" and re.search(r"艾特|爱特|小老鼠|圈[aA]|[@＠]|\bat\b", s):      # 收件人念的是邮箱地址
         kind = "email"
-    s = _TAIL.sub("", s).strip().strip(_QUOTES).strip(" ，,：:")
+    s = _unquote(_TAIL.sub("", s)).strip(" ，,：:")
     if not s:
         return "", ""
     if kind == "email":
@@ -740,10 +747,10 @@ _FILL = re.compile(r"填|勾|录入")
 
 _WHERE = r"(?:的?(?:那|这)?一?个?(?:[栏项格空]|(?:输入|文本|选择|下拉)?框)|那里|这里|那儿|里面?|上面|处|的话|嘛|呢|后面)"
 _WRONG = r"(?:(?:还是|又)?(?:不对|错了|写错了|填错了|打错了|听错了|不是这个)[\s，,。]*(?:应该|要|我说的)?)"
-_VERB = r"(?:叫做?|是|为|等于|填(?:成|上|写|入|的是|个)?|写(?:成|上|的是|作|个)?|输入?|打上|录入|改(?:成|为|回|一下[，,\s]*改?成?)?|换(?:成|为)|变成|选(?:择|成|上|中(?![国文学专等级间])|个)?|用|设(?:成|为|置为)|[:：=])"
+_VERB = r"(?:叫做?|是(?!不是)|为|等于|填(?:成|上|写|入|的是|个)?|写(?:成|上|的是|作|个)?|输入?|打上|录入|改(?:成|为|回|一下[，,\s]*改?成?)?|换(?:成|为)|变成|选(?:择|成|上|中(?![国文学专等级间])|个)?|用|设(?:成|为|置为)|[:：=])"
 _HELPS = r"(?:我|就|要|也|先|请|帮我|给我|再|都|应该|这次|全部)"
 _LINK = re.compile(rf"(?P<at>\s*{_WHERE}+(?=\s*[，,]?\s*(?:{_WRONG})?{_HELPS}*{_VERB}))?\s*[，,]?\s*(?P<wrong>{_WRONG}(?=\s*{_HELPS}*{_VERB}))?(?P<v>(?:[\s，,]*{_HELPS}*{_VERB})+)?[\s，,:：]*", re.I)
-_FILLER = r"(?:我的|他的|她的|它的|你的|本人的?|对方的?|把|将|给|在|那个|这个|那|这|然后|还有|接着|最后|首先|另外|以及|和|跟|帮我|请|麻烦你?|填写|填上|填|写|改一下|改|选择|选|就|的|输入|一下|嗯+|呃+|啊|哦|再|先|新的?|个人|也|都|顺便|第[一二三四五]|不对|错了|不是|哎|是)"
+_FILLER = r"(?:我的|他的|她的|它的|你的|本人的?|对方的?|把|将|给|在|那个|这个|那|这|然后|还有|接着|最后|首先|另外|以及|和|跟|帮我|请|麻烦你?|填上|填|写|改|选择|选|就|的|输入|一下|嗯|呃|啊|哦|再|先|新的?|个人|也|都|顺便|第[一二三四五]|不对|错了|不是|哎|是)"
 _LEFT = re.compile(rf"(?:^|[\s，,。；;、:：！!])(?:{_FILLER}[\s，,]*)*$")
 _COMMA = re.compile(r"[，,；;。！!\n]+")
 _NTH = re.compile(r"第([一二两三四五六七八九十\d]{1,3})(?:个|栏|项|格)?(?:输入)?(?:框|空|栏|项|格)?(?=\s*(?:里面?|就|要)*(?:填|写|输|选(?!项)|改|是|叫))")
@@ -768,6 +775,7 @@ _SKIP = re.compile(r"(?:这个|这一?[栏项个]|它)?(?:先|就|都)?(?:跳过
 _REDO_V = r"(?:重新|从新|重|从|虫|崇|冲|再)(?:来?填写?|来?写|输入?|打|说|念|来|录)"
 _REDO = re.compile(rf"(?:(?:不对|错了|不是|哎|不行|写错了|填错了|听错了)[\s，,。]*)*(?:帮我|给我|请)?(?:把|将|给)?(?P<w>[^，,。]{{0,14}}?)(?:给我|帮我|要|得|再)?{_REDO_V}(?:(?:成|为|上|个|一?下|一遍|一次|过|[\s，,：:])*(?P<v>.*))?")
 _COMPLAIN = re.compile(r"(?P<w>[^，,。]{0,8}?)(?:还是|又|也|都|给我|你)*(?:没听(?:准|清楚?|对|懂|见)|听错|写错|填错|打错|搞错|弄错|(?<![不没点])错|不对|不是(?:这个|的)?)(?:了|啊|吧|呀|的|呢)*")
+WIPE = "\0"      # memo.choose 里要写的是这个：问的是清不清空
 _ORBIT = r"(?:它|他|这个|那个|这一?[栏项个格]|那一?[栏项个格]|刚才的?那?个?|刚刚的?那?个?|这|那|里面|的|字|内容|东西|写的|填的|刚|才|\s)*"
 _CLEAR = re.compile(r"(?:帮我|给我|请)?(?:把|将)?(?P<w>[^，,。]{0,16}?)(?:(?:里面?|中)?的?(?<=[里面中的])(?:字|内容|东西)?)?(?:给我|帮我)?(?P<all>全部?|都)?(?P<v>清空|清掉|清除|清一下|清干净|删掉|删了|去掉|擦掉|抹掉|不要了)(?:掉|吧|了|一下)*(?:[\s，,]*(?P<again>(?:重新?|从新?|再).{1,3}))?")
 _ALL = re.compile(r"(?:这|那|整)?个?(?:表单|表格?|所有的?框?|全部的?框?|所有内容|都)")
@@ -780,7 +788,7 @@ _UNTICK = re.compile(rf"{_PLEASE}(?:把|将)?(?P<a>[^，,。；;]{{0,24}}?)的?(
 _SUBMIT = re.compile(r"[\s，,。]*(?:然后|再|最后|并且?|填(?:好|完)了?|写(?:好|完)了?|之后|以后|就|直接|帮我|给我|点)*(?:提交上?去?|交上去|and submit|提交表单)(?:一下|吧|了|按钮|表单|掉)*[\s。.!！]*$", re.I)
 _CLOSER = re.compile(r"(?:好了?|谢谢你?|就这样|就这些|就行|没了|可以了|别的不用|其他(?:的)?(?:先)?(?:不用|不填|不管|空着).*|填好(?:了)?告诉我|辛苦了?|吧|啊|嗯|哦)+")
 _SELF = tuple((re.compile(p), k) for p, k in (
-    (r"我叫(?![你他她它谁别])做?", "name"), (r"(?:我)?(?:家)?(?:孩子|宝宝|女儿|儿子|小孩)(?:的?名字)?叫(?!什么|谁|你|他|她|人|车|外卖|一[下声])", "name"), (r"(?:我)?今年(?=\s*[\d零一二两三四五六七八九十]+\s*周?岁)", "age"), (r"我?(?:现在|目前)?(?:家)?住(?![了过着宿院校满几多])在?", "address"), (r"我(?:现在|目前)?(?:就职于|任职于|在)(?=[^，,。]{2,20}(?:上班|工作))", "company"),
+    (r"我叫(?![你他她它谁别])做?", "name"), (r"(?:我)?(?:家)?(?:孩子|宝宝|女儿|儿子|小孩)(?:的?名字)?叫(?!什么|谁|你|他|她|人|车|外卖|一[下声])", "name"), (r"(?:我)?今年(?=\s*[\d零一二两三四五六七八九十]+\s*周?岁)", "age"), (r"我?(?:现在|目前)?(?:家)?住(?![了过着宿院校满几多这那得])在?", "address"), (r"我(?:现在|目前)?(?:就职于|任职于|在)(?=[^，,。]{2,20}(?:上班|工作))", "company"),
     (r"我(?:现在|目前)?(?:就读于|在)(?=[^，,。]{2,20}(?:上学|读书|念书))", "school"), (r"我(?:是(?:个|一个)?)(?=[男女](?:的|生|性|士|孩)?(?:[，,。\s]|$))", "gender")))
 
 
@@ -1298,10 +1306,12 @@ def understand(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now
     s = _fold(text).strip(" ，,。.!！~～")
     if not s or not boxes or len(s) > MAX_SAID or formfix.NOT_NOW.search(s) and _LEAD.match(s) is None:
         return None
+    if formfix.asking(s):
+        return None
     if (memo is None or not memo.choose) and (got := formfix.fix(s, boxes, memo)) is not None:
         return got
     s = formfix.tidy_up(s)
-    got = _hear(s, boxes, memo, now, known, sure)
+    got = formfix.unblank(_hear(s, boxes, memo, now, known, sure), memo)
     if formfix.denied(got, s):
         return None
     if (got is None or got.puzzle or got.doubt) and not gist.points(s):
@@ -1571,6 +1581,11 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
     if asked is not None and (m := re.fullmatch(r"(?:我)?(?:们)?(?:暂时|目前|还)?(?:没有|没|无|不填|不写)(.{1,8}?)(?:的|了|呢)?", s)) and (norm(m[1]) in norm(asked.name + asked.say) or asked.kind and _kind_of(m[1]) == asked.kind) and asked.type == "text":
         return Talk(skip=asked, sure=True)      # “没有网站”
     here = last if last is not None else asked
+    if len(memo.choose) == 2 and memo.choose[1] == WIPE:      # 问了“姓名、电话都清空吗？”：只认紧跟着的那一声，别的话一来就不算了
+        if now - memo.at > 20 or not re.fullmatch(r"(?:对|是的?|嗯+|好|要|可以|行|没错|确定|都|全部?|清空|清掉|清|删掉|删)(?:的|了|吧|啊|呀|都|全部?|清空|清掉|清|删掉|删|，|,|\s)*", s):
+            memo.choose = ()
+            return Talk()
+        return Talk([Step(b, "clear", word=memo.say(b)) for x in memo.choose[0] if (b := find_again(x, boxes)) is not None], sure=True)
     if fresh and len(memo.choose) == 2 and len(memo.choose[0]) == 1:      # 问了“「……」填在公司这一栏吗？”
         box = find_again(memo.choose[0][0], boxes)
         if box is not None and re.fullmatch(r"(?:对|是|嗯+|好|填|写|可以|行|没错|就是|要)(?:的|了|吧|啊|呀|上|这样|它|对|是|，|,|\s)*", s):
@@ -1603,6 +1618,9 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
         if v and "再来" in s:      # “再来一个新标签页”
             return None
         if box is not None and not _names(v, boxes):
+            loose = not m["w"].strip() and not re.search(r"(?:重新?|从新?|虫|崇|冲)[填写输打录]", s)      # “再说一遍”“重新来”“再写一封给李四”：没说是哪一栏，也没说重写，不许就清掉、改掉
+            if loose and (not v or re.match(r"一?[封个篇条份首段张遍次]", v)):
+                return Talk()
             if not v:
                 return _again(box, word, memo)
             if not elsewhere(v, known):
@@ -1612,7 +1630,9 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
     if m:
         if _ALL.fullmatch(m["w"].strip()) or m["all"] and not m["w"].strip():
             done = [b for b in boxes if b.key in memo.filled and b.type == "text"]
-            return Talk([Step(b, "clear", word=memo.say(b)) for b in done], sure=True) if done else None
+            return Talk(ask=f"{'、'.join(memo.say(b) for b in done[:4])}{f'等 {len(done)} 栏' if len(done) > 4 else ''}{'都' if len(done) > 1 else ''}清空吗？", choose=(done, WIPE), sure=True) if done else None
+        if not re.search(r"[栏项格框里字刚填写内容]", m["w"]) and re.fullmatch(_ORBIT + "|那|都", m["w"].strip()) and m["v"] in ("删掉", "删了", "去掉", "不要了"):      # 光一句“不要了”：不要的是什么，没说
+            return Talk()
         box, word = which(m["w"].strip())
         if box is not None and box.type == "text":
             return _again(box, word, memo) if m["again"] else Talk([Step(box, "clear", word=word)], sure=True)
@@ -1643,6 +1663,10 @@ def _about_last(s: str, boxes: Sequence[Box], memo: Memo, now: float, known: Opt
         x, y = (m["x"] or "").strip(), m["y"].strip()
         if (two := re.fullmatch(r"(.{1,20}?)[，,\s]*(?:而?是|叫|应该是)(.{1,40})", y)) and not x and re.match(r"不是", s):
             x, y = two[1], two[2]
+        if not x and (two := re.fullmatch(r"(.{1,20}?)[，,\s]*(?:而)?不是(.{1,20})", y)):      # “错了，是李四不是李思”：写的是李四；哪一栏写着这两个字，改的就是哪一栏
+            was = [(b, v) for b in boxes if b.type == "text" and (v := memo.filled.get(b.key)) and (two[2] in v or v == two[1])]
+            step = _write(was[0][0], was[0][1].replace(two[2], two[1], 1))[0] if len(was) == 1 else None
+            return Talk([step], sure=True) if step is not None else Talk()
         box, word = which(x) if x else (here, memo.say(here))
         box = box or here
         if not elsewhere(y, known) and _fits(box, y):
