@@ -363,7 +363,7 @@ These actions can be undone: say “撤销” (undo) to go back. The exceptions 
 | “给小雨发微信说我到楼下了，先别发我看一眼” (tell Xiaoyu I'm downstairs, don't send yet, let me look) | Only writes the text and leaves it there, without the second half |
 | Then “发吧” (send it), “把楼下改成楼上” (change "downstairs" to "upstairs"), “后面再补一句……” (add another sentence), “删掉最后一句” (delete the last sentence), “算了” (never mind) | Works on the text in the box. Before sending, checks that it is still the same person and text. “算了” leaves what you wrote yourself |
 
-If you don't say which app to use, it uses the one open in front of you. If several names are similar, it reads them out and lets you choose. Once you say it, it sends right away and does not ask “确定吗” (are you sure).
+If you don't say which app to use, it uses the one open in front of you. If several names are similar, it reads them out and lets you choose. Once you say it clearly, it sends right away and does not ask “确定吗” (are you sure); it asks first only when people are talking nearby or a word was not heard well. If it cannot see whose chat is open, it does not send.
 
 Verified: Simulated. All 18 scenarios were done correctly, at 2–4 seconds per message. It has not been systematically tested on real accounts.
 
