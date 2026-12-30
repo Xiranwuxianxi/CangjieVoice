@@ -405,8 +405,13 @@ class HttpAsr(AsrBackend):
         u = url.rstrip("/")
         self.url = u if u.endswith("/audio/transcriptions") else u + "/audio/transcriptions"
         self.key, self.model, self.lang, self.timeout = key, model or "whisper-1", lang, timeout
-        from desktop.samehost import open_url      # 用到云端识别才导入
-        self._urlopen = urlopen or open_url
+        from desktop.samehost import Call, open_url      # 用到云端识别才导入
+        self._urlopen, self._Call, self._call = urlopen or open_url, Call, None
+
+    def halt(self) -> None:
+        """按了停止：正等着的这句不等了，当没听见。"""
+        if (one := self._call) is not None:
+            one.drop()
 
     def _redact(self, s: str) -> str:
         s = str(s)
@@ -427,7 +432,8 @@ class HttpAsr(AsrBackend):
             headers["Authorization"] = "Bearer " + self.key
         req = urllib.request.Request(self.url, data=body, headers=headers, method="POST")
         try:
-            with self._urlopen(req, timeout=self.timeout) as r:
+            call = self._call = self._Call()
+            with call.open(self._urlopen, req, self.timeout) as r:
                 raw = r.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             try:
@@ -436,6 +442,8 @@ class HttpAsr(AsrBackend):
                 detail = ""
             raise RuntimeError(self._redact(f"http_asr HTTP {e.code}: {detail}")) from None
         except (urllib.error.URLError, OSError) as e:
+            if call.dropped:
+                return ""
             raise RuntimeError(self._redact(f"http_asr 连接 {self.url} 失败：{getattr(e, 'reason', e)}")) from None
         try:
             obj = json.loads(raw)

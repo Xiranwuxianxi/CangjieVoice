@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import copy
 import importlib
+import functools
 import http.client
 import json
 import os
@@ -1346,7 +1347,7 @@ class ProviderPlanner:
             if spec.keep_alive and not self._custom_urlopen and not KeepAliveTransport.proxied(prep.url):
                 return self.transport.post(prep.url, body, prep.headers, spec.timeout)
             request = urllib.request.Request(prep.url, data=body, method="POST", headers=prep.headers)
-            return quota.through(self._urlopen, request, spec.timeout)
+            return quota.through(self._urlopen if self._custom_urlopen else functools.partial(self.transport.ask, self._urlopen), request, spec.timeout)
         except urllib.error.HTTPError as e:
             try:
                 detail = e.read(quota.MOST).decode("utf-8", "replace")

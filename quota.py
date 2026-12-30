@@ -33,13 +33,14 @@ MOST = 8000      # 报错的正文最多读这么多：是哪一种，有的家�
 # 正文里也写着 quota，可只是这一分钟、这一会儿问得太多：过一下就好
 _MINUTE = re.compile(r"per.?minute|每分钟", re.I)
 _BUSY = re.compile(r"concurrency allocated quota|increase your quota limit|per.?minute|每分钟|batch requests|voice.?clone|voice storage", re.I)
+_DAILY = re.compile(r"(?:Requests|Tokens)\w{0,40}PerDay")      # Gemini 把超了的都列出来：每分钟的和每天的一起超，算今天用完了
 _KINDS = tuple((kind, re.compile(pat, re.I)) for kind, pat in (
     (CAP, r"spend_limit_exceeded|usage_limit_exceeded|BudgetLimitExceeded|budget limit exceeded|budget configured in"),
     (OVER, r"套餐已?(?:到期|过期|失效)|(?:subscription|plan) (?:has )?expired"),
     (SOON, r"usage allocated quota exceeded"),
     (HOUR, r"\bhour allocated quota|\b(?:5|five)[\s-]?hours?\b.{0,40}(?:limit|quota|usage)|5\s*(?:个)?小时.{0,12}(?:上限|限额|额度)"),
     (PLAN, r"每周/每月"),
-    (DAY, r"(?:tokens|requests) per day\b|free-models-per-day|今天的次数用完"),      # Groq、OpenRouter：明天就好，不是欠费
+    (DAY, _DAILY.pattern + r"|(?:tokens|requests) per day\b|free-models-per-day|今天的次数用完"),      # Gemini、Groq、OpenRouter：明天就好，不是欠费
     (WEEK, r"\bweek allocated quota|\bweekly (?:usage )?(?:limit|quota)|(?:每周|7\s*天).{0,12}(?:上限|限额|额度)"),
     (MONTH, r"\bmonth allocated quota|\bmonthly (?:usage |spend )?(?:limit|quota)|每月.{0,12}(?:上限|限额|额度)"),
     (FREE, r"FreeTierOnly|free.?tier|free allocated quota|免费额度"),
@@ -71,7 +72,7 @@ class Lack:
 def read(text: Any, headers: Optional[Mapping[str, str]] = None, host: str = "", now: Optional[float] = None) -> Optional[Lack]:
     """报错的正文 → 是不是额度没了。限流、密钥错、服务器坏都返回 None。"""
     s = str(text or "")
-    if not s or _BUSY.search(s):
+    if not s or _BUSY.search(s) and not _DAILY.search(s):
         return None
     kind = next((k for k, pat in _KINDS if pat.search(s)), "")
     return Lack(kind, _until(kind, s, headers, host, time.time() if now is None else now)) if kind else None

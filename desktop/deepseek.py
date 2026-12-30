@@ -21,6 +21,7 @@ FakePlanner 是确定性的离线规划器，接口相同，供测试和 --fake 
 from __future__ import annotations
 
 import base64
+import functools
 import http.client
 import io
 import json
@@ -46,7 +47,7 @@ import quota
 
 from . import longjob, office
 from .protocol import ElementTable, ExecutionMode, Platform, ScreenFrame, image_dims
-from .samehost import open_url
+from .samehost import Call, Reply, cut, open_url
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-flash"
@@ -644,6 +645,7 @@ class KeepAliveTransport:
         self._took: Dict[Tuple[str, str, int], List[float]] = {}  # 各服务最近几次多久开始回应
         self._waiting: Dict[object, Tuple[float, http.client.HTTPConnection]] = {}  # 发出去了、还没等到回应的
         self._open: weakref.WeakSet = weakref.WeakSet()      # 回了头、还没读完的（_PooledResponse）
+        self._asks: weakref.WeakSet = weakref.WeakSet()      # 正在等回话的（_Race、Call）
         self._aborts = 0
         self.eager = False     # 手上是盯着画面的长活
         self.spare: Dict[str, str] = {}      # 型号 → 卡住时换谁来答（同一家、同一把密钥）。常常是那个型号自己的机器堵了，换条连接也没用
@@ -694,27 +696,45 @@ class KeepAliveTransport:
         with self._lock:
             return max((time.monotonic() - at for at, _ in self._waiting.values()), default=0.0)
 
-    def abort(self) -> None:
-        """别等了：把还没回应的、回了头还没开口的（在排队、在想）当场断开，不再重发。已经开口的不动，读的那头自己会停。"""
+    def abort(self, only: object = None) -> None:
+        """别等了：把还没回应的、回了头还没开口的（在排队、在想）当场断开，不再重发。已经开口的不动，读的那头自己会停。
+        only：只断归它管的那几个（问的时候给的 stop），别的照常。"""
         with self._lock:
-            self._aborts += 1
-            conns = [c for _, c in self._waiting.values()]
-            for r in [r for r in self._open if not r.spoke]:
-                r.dropped = True
-                conns.append(r)
+            if only is None:
+                self._aborts += 1
+            mine = [x for x in [*self._asks, *(r for r in self._open if not r.spoke)] if only is None or x.stop is only]
+            conns = [c for _, c in self._waiting.values()] if only is None else [self._waiting[k][1] for x in mine if isinstance(x, _Race) for k in x.mine if k in self._waiting]
+        for x in mine:
+            x.drop()
         for c in conns:
             self._cut(c)
 
+    def ask(self, opener: Callable, request: urllib.request.Request, timeout: float, stop: object = None) -> Reply:
+        """不走连接池的（开着代理时）：标准库去问，喊停一样当场断开。"""
+        call = Call(stop)
+        with self._lock:
+            aborts = self._aborts
+            self._asks.add(call)
+            self._waiting[call] = (time.monotonic(), None)
+        try:
+            got = call.open(opener, request, timeout)
+        finally:
+            with self._lock:
+                self._asks.discard(call)
+                self._waiting.pop(call, None)
+        with self._lock:
+            late = call.dropped or self._aborts != aborts
+            if not late:
+                self._open.add(got)
+                got.over = self._open.discard
+        if late:
+            got.close()
+            raise ConnectionAbortedError("不等了")
+        return got
+
     @staticmethod
     def _cut(c) -> None:
-        """把别的线程正等着的连接当场断开。"""
-        try:
-            if os.name == "nt":      # 只 shutdown 在 Windows 上叫不醒正在等的那一头，得真把它关掉
-                socket.close(c.sock.detach())
-            else:      # 别的系统上 shutdown 就能叫醒，由等着的那一头自己关。这边抢着关，它偶尔来不及醒，会一直干等（实测 40 次里有 5 次）
-                c.sock.shutdown(socket.SHUT_RDWR)
-        except (OSError, AttributeError, TypeError):
-            pass
+        cut(getattr(c, "sock", None))
 
     def _drop_idle(self, key) -> None:
         with self._lock:
@@ -830,7 +850,8 @@ class KeepAliveTransport:
                     c.close()
             self._idle.clear()
 
-    def post(self, url: str, body: bytes, headers: Dict[str, str], timeout: float) -> "_PooledResponse":
+    def post(self, url: str, body: bytes, headers: Dict[str, str], timeout: float, stop: object = None) -> "_PooledResponse":
+        """stop：归谁叫停，见 abort(only)。"""
         parts = urlsplit(url)
         scheme = parts.scheme.lower()
         if scheme not in ("http", "https"):
@@ -843,7 +864,9 @@ class KeepAliveTransport:
         waits = self._waits(key, timeout)
         if self.eager:      # 画面一变就断开重问、慢了就补问：手边总备着一条连好的，省掉重新握手的将近半秒
             threading.Timer(0.02, self._spare_line, (url,)).start()
-        race = _Race(time.monotonic(), self._aborts, sum(waits))
+        race = _Race(time.monotonic(), self._aborts, sum(waits), stop)
+        with self._lock:
+            self._asks.add(race)
         lead, other, main = self._bodies(body)
         sent: List[bytes] = []
         try:
@@ -866,26 +889,31 @@ class KeepAliveTransport:
                             self._jammed[main] = time.monotonic()
                         ask = quota.Ask(url, hdrs, _model_in(what[3]))
                         try:
-                            resp = self._won(url, key, what, timeout, len(waits) > 2, race.aborts)
+                            resp = self._won(url, key, what, timeout, len(waits) > 2, race)
                         except urllib.error.HTTPError as e:
                             lack = ask.refused(e.code, str(e.reason or ""), quota.body_of(e), e.headers)
                             if lack is not None and lack.one_model and self.spare.get(ask.model, ask.model) != ask.model:
-                                return self.post(url, what[3], headers, timeout)      # 换备用的接着问；它也没了就在里面抛
+                                return self.post(url, what[3], headers, timeout, stop)      # 换备用的接着问；它也没了就在里面抛
                             raise
                         resp.model, resp.ask = ask.model, ask
                         sent.remove(what[3])
                         resp.again = [_model_in(b) for b in sent]
                         return resp
                     race.left -= 1
-                    if self._aborts != race.aborts or race.left <= 0:      # 说了别等，或者没有别的还在问
+                    if self._off(race) or race.left <= 0:      # 说了别等，或者没有别的还在问
                         raise what
             raise TimeoutError("模型服务一直没有回应")
         finally:
             with self._lock:
                 race.done = True
+                self._asks.discard(race)
                 losers = [self._waiting.pop(k)[1] for k in race.mine if k in self._waiting]
             for c in losers:
                 self._cut(c)
+
+    def _off(self, race: "_Race") -> bool:
+        """说了别等。"""
+        return race.off or self._aborts != race.aborts
 
     def _try(self, race: "_Race", key, path, body, hdrs) -> None:
         """在自己的线程里问一份；抢到第一个回应才算数，没抢到就把连接关掉。"""
@@ -899,13 +927,13 @@ class KeepAliveTransport:
             try:
                 if conn.sock is None:
                     conn.connect()
-                if race.done or self._aborts != race.aborts:
+                if race.done or self._off(race):
                     raise ConnectionAbortedError("不等了")
                 conn.request("POST", path, body=body, headers=hdrs)
                 resp = conn.getresponse()
             except _RETRYABLE as e:
                 conn.close()
-                if reused and not stale and not race.done and self._aborts == race.aborts:      # 池里的旧连接已被对端关闭：换新连接重发一次
+                if reused and not stale and not race.done and not self._off(race):      # 池里的旧连接已被对端关闭：换新连接重发一次
                     stale = True
                     self.reconnects += 1
                     continue
@@ -929,7 +957,7 @@ class KeepAliveTransport:
             race.out.put((False, failed))
             return
 
-    def _won(self, url, key, what, timeout: float, fast: bool, aborts: int) -> "_PooledResponse":
+    def _won(self, url, key, what, timeout: float, fast: bool, race: "_Race") -> "_PooledResponse":
         conn, resp, took, _ = what
         self.requests += 1
         self._took[key] = (self._took.get(key) or [])[-8:] + [took]
@@ -945,8 +973,9 @@ class KeepAliveTransport:
                 conn.close()
             raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, io.BytesIO(detail))
         got = _PooledResponse(self, key, conn, resp)
+        got.stop = race.stop
         with self._lock:
-            late = self._aborts != aborts      # 头刚回来、还没记上的这一下，他喊了停
+            late = self._off(race)      # 头刚回来、还没记上的这一下，他喊了停
             if not late:
                 self._open.add(got)
         if late:
@@ -958,11 +987,17 @@ class KeepAliveTransport:
 class _Race:
     """同一个问题先后问出去的几份：谁先回用谁。"""
 
-    def __init__(self, began: float, aborts: int, budget: float):
+    def __init__(self, began: float, aborts: int, budget: float, stop: object = None):
         self.began, self.aborts, self.budget = began, aborts, budget
         self.out: "queue.Queue" = queue.Queue()
         self.mine: List[object] = []
         self.left, self.done = 0, False
+        self.stop, self.off = stop, False
+
+    def drop(self) -> None:
+        """别等了：等着的那头马上醒，哪怕还卡在握手上。"""
+        self.off = True
+        self.out.put((False, ConnectionAbortedError("不等了")))
 
 
 def _with_model(body: bytes, name: str) -> bytes:
@@ -974,11 +1009,7 @@ def _model_in(body: bytes) -> str:
     return m[1].decode("utf-8", "replace") if m else ""
 
 
-# 流里的这一行有没有真说出话来：排队的“: keep-alive”、光在想的 reasoning 都不算
-_SPOKE = re.compile(rb'"(?:content|arguments|partial_json)"\s*:\s*"[^"]|^(?!.*reasoning).*"(?:text|delta)"\s*:\s*"[^"]')
-
-
-class _PooledResponse:
+class _PooledResponse(Reply):
     """包一层 HTTPResponse：可按行迭代；finish(drain=True) 读完剩余字节后把连接放回池子。"""
 
     model = ""                    # 真正答话的型号（卡住时可能是备用的）
@@ -986,25 +1017,9 @@ class _PooledResponse:
     again: Sequence[str] = ()     # 等不及又多问的、最后没用上的那几份，各是问谁的
 
     def __init__(self, transport: KeepAliveTransport, key, conn, resp):
-        self._t, self._key, self._conn, self._resp = transport, key, conn, resp
+        super().__init__(resp, conn)
+        self._t, self._key, self._conn = transport, key, conn
         self._done = False
-        self.spoke = self.dropped = False      # 开口了没有；是不是我们自己掐断的
-        self.sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None) or conn.sock      # 说好用完就关的连接，conn 上已经没有它了
-
-    def __iter__(self):
-        try:
-            for line in self._resp:
-                if not self.spoke and _SPOKE.search(line):
-                    self.spoke = True
-                yield line
-        except Exception:  # noqa: BLE001 —— 正读着被掐断，各系统抛的不一样（Windows 是“这不是套接字”），下面统一说成“不等了”
-            if not self.dropped:
-                raise
-        if self.dropped:
-            raise ConnectionAbortedError("不等了")
-
-    def read(self, *a):
-        return self._resp.read(*a)
 
     def finish(self, drain: bool) -> None:
         if self._done:
@@ -1261,7 +1276,7 @@ class DeepSeekFlashPlanner:
             if c.keep_alive and not self._custom_urlopen and not KeepAliveTransport.proxied(c.endpoint):
                 return self.transport.post(c.endpoint, body, headers, c.timeout)
             request = urllib.request.Request(c.endpoint, data=body, method="POST", headers=headers)
-            return quota.through(self._urlopen, request, c.timeout)
+            return quota.through(self._urlopen if self._custom_urlopen else functools.partial(self.transport.ask, self._urlopen), request, c.timeout)
         except urllib.error.HTTPError as e:
             try:
                 detail = e.read(quota.MOST).decode("utf-8", "replace")

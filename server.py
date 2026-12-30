@@ -2466,6 +2466,8 @@ class VoiceService:
             waiting = self._queue_for_active_mode().qsize()
             self.trigger_interrupt("", grace=0.0)  # 按钮急停：不等用户接着说话
             self.emit("halt")                      # 正在动手的也停
+            if hasattr(self.rec, "halt"):      # 云端识别正等着的那句也不等了
+                self.rec.halt()
             self.emit_state()
             return {**self.state(), "ok": True, "stopped": {"talking": talking, "doing": doing, "waiting": waiting}}
         elif action == "mode":
