@@ -237,6 +237,8 @@ class Pointing(unittest.TestCase):
             self.assertFalse(seek.web(said), said)
             self.assertIsNone(seek.box(said, "青禾商店"), said)
             self.assertIsNone(filetalk.parse(said, bare=True), said)
+            got = instant.InstantRouter().route(said, "windows", "chrome.exe", "青禾商店 - Google Chrome")
+            self.assertNotEqual(got.label if got else "", "web-search", said)
         self.assertEqual(seek.web("鼠标双击没反应怎么办，帮我搜一下"), "鼠标双击没反应怎么办")
 
 

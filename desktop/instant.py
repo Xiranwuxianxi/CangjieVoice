@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
-from . import apps, editing, everyday, explorer, seek, sites
+from . import apps, editing, everyday, explorer, gist, seek, sites
 from .roll import HERE, PAGE, loose as rolls, roll
 from .protocol import Platform
 
@@ -200,7 +200,7 @@ class InstantRouter:
                 return InstantMatch("page-" + r.direction, [f"press page{r.direction}"] * r.pages)
             return InstantMatch("scroll-part" if part else "scroll-" + r.direction, [f"scroll {r.direction} {r.amount}"], where=r.where, side=r.side)
         s = _SUFFIX.sub("", _PREFIX.sub("", raw)).strip()
-        q = seek.web(s) if seek.box(s, title) is None else ""      # “高铁能带猫吗，帮我查查”“查一下那个叫什么，二十四节气”：先理出要搜的是哪几个字
+        q = seek.web(s) if seek.box(s, title) is None and not gist.points(raw) else ""      # “高铁能带猫吗，帮我查查”“查一下那个叫什么，二十四节气”：先理出要搜的是哪几个字
         if q:
             rest = s.replace(q, "")
             on = "百度一下" if "百度" in rest else "网上搜" if re.search("网上|上网", rest) else "搜一下"
