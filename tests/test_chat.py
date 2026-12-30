@@ -98,8 +98,12 @@ class HearTests(unittest.TestCase):
         for said in ("回复内容填谢谢分享，我试了管用", "回复内容改成楼主谢谢分享，我试了管用", "回复栏填收到，谢谢", "回复输入框打上谢谢分享，我试了",
                      "通知标题填放假通知，明天休息", "通知对象填全体员工，实习生", "回复时间填明天，下午三点", "告诉方式选电话，短信", "发给谁那栏填王伟，李娜"):
             self.assertIsNone(chat.parse(said), said)
-        for said, who in (("回复小雨，我到楼下了", "小雨"), ("通知李经理，会议改到三点", "李经理"), ("通知项目群，标题改成周报了", "项目群"), ("回复张三说内容改好了，你看看", "张三")):
+        for said, who in (("回复小雨，我到楼下了", "小雨"), ("通知李经理，会议改到三点", "李经理"), ("通知项目群，标题改成周报了", "项目群"), ("回复张三，内容改好了，你看看", "张三")):
             self.assertEqual(chat.parse(said).who, who, said)
+
+    def test_the_word_content_is_kept_when_it_is_what_he_says(self):
+        for said, what in (("跟张三说内容改好了，你看看", "内容改好了，你看看"), ("给张三发消息说内容改好了", "内容改好了"), ("给张三发消息，内容是我到了", "我到了"), ("给张三发消息内容我到了", "我到了")):
+            self.assertEqual(chat.parse(said).what, what, said)
 
     def test_who_and_what(self):
         for said, who, what, nth in (
