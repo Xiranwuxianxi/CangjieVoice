@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import time
@@ -17,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import fast_chat  # noqa: E402
 import filejobs  # noqa: E402
+import filetalk  # noqa: E402
 from desktop import formtalk, instant, roll  # noqa: E402
 from desktop.backends.fake import FakeBackend  # noqa: E402
 from desktop.deepseek import FakePlanner  # noqa: E402
@@ -209,6 +211,89 @@ class Tidying(unittest.TestCase):
             pass
         self.assertIn(ask, (None, ""))
         self.assertEqual(self.names("桌面"), ["会议纪要.docx", "截屏1.png", "截屏2.png"])
+
+    def fill(self, where, *names):
+        for n in names:
+            (self.at[where] / n).write_text(n, "utf-8")
+
+    def test_two_things_said_are_both_asked_before_either_is_done(self):
+        """“图片都删了，再把方案放到文档里”，方案有两个：以前不问就先删光了图片，再问是哪个方案。"""
+        import pc
+        self.fill("下载", *(f"{i}.jpg" for i in range(8)))
+        self.fill("桌面", "方案一.docx", "方案二.docx")
+        for said in ("把下载里的图片都删了，再把桌面上的方案放到文档里", "把下载里的图片都删了，再把桌面上的截图改名叫首页"):
+            ask, do = self.do(said)
+            self.assertIn("有 2 个", ask, said)
+            self.assertIn("2 个", pc.run(do), said)      # 答一声“好”也不算说清了是哪个
+            self.assertEqual((len(self.names("下载")), self.names("bin"), self.names("文档")), (10, [], []), said)
+        ask, _ = self.do("把桌面上的东西都挪到文档里，再把下载里的图片都删了")      # 两处要问的，两处都问到
+        self.assertRegex(ask, "都挪到文档吗？.*有 9 个图片，都放进")
+
+    def test_more_to_delete_than_he_was_asked_about(self):
+        import pc
+        ask, do = self.do("把下载里的图片都挪到桌面，再把桌面上的图片都删了")
+        self.fill("下载", "刚下的.jpg")
+        said = pc.run(do)
+        self.assertEqual(self.names("bin"), [], said)
+        self.assertIn("还没删", said)
+
+    def test_what_was_deleted_before_it_went_wrong_can_come_back(self):
+        """删两个，第二个正开着：说清删了哪个、哪个没动，删了的能撤回。"""
+        import pc
+        self.fill("桌面", "旧合同.txt", "旧发票.txt")
+        real = filejobs.trash
+
+        def trash(ps):
+            if ps[0].name == "旧发票.txt":
+                raise OSError("正被别的软件用着")
+            return real(ps)
+        with mock.patch.object(filejobs, "trash", trash):
+            said = pc.run(self.do("把桌面上的旧合同和旧发票都删掉")[1])
+        self.assertIn("「旧合同.txt」放进", said)
+        self.assertIn("「旧发票.txt」没动，正被别的软件用着", said)
+        self.assertIn("「旧合同.txt」", filejobs.undo("删除"))
+        self.assertTrue({"旧合同.txt", "旧发票.txt"} <= set(self.names("桌面")))
+
+    def test_what_cannot_go_to_the_bin_is_asked_about_first(self):
+        """Windows 的 U 盘上：先说清删了找不回来，答应了才真删；绝不走 Linux 的放法。"""
+        import pc
+        from desktop.backends import winbin
+        self.fill("桌面", "旧合同.txt")
+        gone = []
+
+        def remove(ps, sure=False):
+            for p in ps if sure else ():
+                p.unlink()
+                gone.append(p.name)
+            return [winbin.GONE if sure else winbin.KEPT for _ in ps]
+        with mock.patch.object(filejobs, "WIN", True), mock.patch.object(winbin, "takes", lambda p: False), mock.patch.object(winbin, "room", lambda p: None), mock.patch.object(winbin, "remove", remove):
+            _, do = self.do("把桌面上的旧合同删掉")
+            filejobs._agreed = (-1e9, {})      # 没问过
+            self.assertIn("没动", pc.run(do))
+            ask, do = self.do("把桌面上的旧合同删掉")
+            self.assertIn("找不回来", ask)
+            self.assertEqual(gone, [])
+            self.assertIn("找不回来了", pc.run(do))
+        self.assertEqual(gone, ["旧合同.txt"])
+
+    def test_a_name_that_differs_only_in_capitals_is_another_file(self):
+        """分大小写的盘上，把 Plan 改名叫 plan 会盖掉旁边的 plan。"""
+        import pc
+        self.fill("下载", "plan.docx")
+        if (self.at["下载"] / "PLAN.docx").exists():
+            self.skipTest("这块盘不分大小写")
+        self.fill("下载", "Plan.docx")
+        os.utime(self.at["下载"] / "plan.docx", (1e9, 1e9))
+        _, do = self.do("把下载里最新的文档改名叫plan")
+        self.assertIn("已经有一个", pc.run(do))
+        self.assertEqual((self.at["下载"] / "plan.docx").read_text("utf-8"), "plan.docx")
+        self.assertIn("Plan.docx", self.names("下载"))
+
+    def test_how_a_sentence_ends_is_not_part_of_the_name(self):
+        """“改名叫终稿算了”曾把文件改成“终稿算了”；名字里真有那几个字的不切。"""
+        for end, want in (("终稿算了", "终稿"), ("终稿就行了", "终稿"), ("终稿得了", "终稿"), ("终稿吧", "终稿"), ("《算了吧》", "《算了吧》"), ("“算了吧”", "算了吧"), ("算了吧", "算了吧"), ("《三体》读后感", "《三体》读后感")):
+            self.assertEqual(filejobs.parse(f"把方案改名叫{end}") or filetalk.parse(f"把方案改名叫{end}", bare=True), ("files", (("rename", filetalk.Pick(name="方案"), want),)), end)
+            self.assertEqual(filejobs.parse(f"把这个文件改名叫{end}"), ("rename", ("this", want)), end)
 
     def test_in_a_document_it_is_the_document_he_means(self):
         """Word 在最前面时说“撤销一下”“字号改成小四”，不许去动文件。"""

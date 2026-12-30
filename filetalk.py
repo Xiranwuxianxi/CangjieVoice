@@ -5,6 +5,7 @@ filejobs 认得规规矩矩的说法；这里认语序随便、点着名字、�
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import dataclass, replace
@@ -171,7 +172,7 @@ def _steps(s: str) -> Optional[List[Step]]:
 
 
 def _name(raw: str) -> str:
-    got = re.sub(r"^(?:叫做?|是|就叫)|(?:吧|啊|呀|呗|就行|就好|好了)+$", "", raw.strip(" “”\"'「」，,")).strip(" “”\"'「」，,")
+    got = fj.said_name(re.sub(r"^\s*(?:叫做?|是|就叫)", "", raw))
     value, said = gist.split_note(got)
     if said:
         got = gist.respell(value, said) or ""
@@ -266,33 +267,59 @@ def _found(p: Pick) -> Tuple[List[Path], bool]:
     return got, sure and not (p.n and p.n != len(got))
 
 
-def question(steps: tuple) -> str:
-    """要先问一句的：全部搬走、说的个数对不上、删的不止两个或者名字只是读音像。一共没有的在这里就交回去。"""
-    told = ""
-    for i, (how, p, to) in enumerate(steps):
+def _ahead(steps: tuple) -> List[Optional[Tuple[List[Path], bool]]]:
+    """动手之前每一步都先找一遍（None：要等前面那步做了才知道）。有一步要问是哪个，就在这里抛 Which：一件都还没做。"""
+    out: List[Optional[Tuple[List[Path], bool]]] = []
+    now = None
+    for i, (how, p, _) in enumerate(steps):
         if p is None or i and how != "trash" and not p.at and not p.name and not p.kinds:
+            now = None if p is not None else now
+            out.append(None)
+        else:
+            out.append(now := _found(p))
+        if how in ("rename", "before", "after") and now is not None and len(now[0]) != 1:
+            raise Which(f"一次只能给一个改名，这里有 {len(now[0])} 个。要改哪个？")
+    return out
+
+
+def question(steps: tuple) -> str:
+    """要先问一句的：全部搬走、说的个数对不上、删的不止两个或者名字只是读音像、说的是一个却有好几个。一共没有的在这里就交回去。
+    一句几件事，要问的一次问完；没答之前一件都不做。"""
+    try:
+        found = _ahead(steps)
+    except Which as e:
+        return str(e)
+    told, bin_, bin_ask = [], [], ""
+    for (how, p, to), hit in zip(steps, found):
+        if hit is None:
             continue
-        try:
-            got, sure = _found(p)
-        except Which:
-            return ""
+        got, sure = hit
         what = "、".join(p.kinds) or "文件"
         if how in ("rename", "before", "after") and p.plain and _bare(got[0].stem) != _bare(p.name):
             raise fj.NotMine("说的多半不是文件")
-        if how == "trash" and (len(got) > 2 or not sure or p.plain or not p.name and len(got) > 1):
-            told = told or (f"「{got[0].name}」放进{fj.BIN}吗？" if len(got) == 1 else f"有 {len(got)} 个{what}，都放进{fj.BIN}吗？")
+        if how == "trash":
+            bin_ += got
+            if len(got) > 2 or not sure or p.plain or not p.name and len(got) > 1:
+                bin_ask += f"「{got[0].name}」放进{fj.BIN}吗？" if len(got) == 1 else f"有 {len(got)} 个{what}，都放进{fj.BIN}吗？"
         elif how in ("move", "copy") and (p.all and len(got) > 2 or not sure):
-            told = told or (f"是「{got[0].name}」吗？" if len(got) == 1 else f"{p.at or '一共'}有 {len(got)} 个{what}，都{'复制' if how == 'copy' else '挪'}到{to or '那里面'}吗？")
+            told.append(f"是「{got[0].name}」吗？" if len(got) == 1 else f"{p.at or '一共'}有 {len(got)} 个{what}，都{'复制' if how == 'copy' else '挪'}到{to or '那里面'}吗？")
         elif how in ("rename", "before", "after") and not sure:
-            told = told or f"是「{got[0].name}」吗？"
-    return told
+            told.append(f"是「{got[0].name}」吗？")
+    if bin_:      # 放不进回收站、一删就没了的，换成那句问
+        told.append(fj._warn(bin_, fj._call(bin_)) or bin_ask)
+    return "".join(told)
+
+
+def _names(ps: List[Path]) -> str:
+    return "".join(f"「{x.name}」" for x in ps[:3]) + (f"等 {len(ps)} 个" if len(ps) > 3 else "")
 
 
 def run(steps: tuple) -> str:
     """一步步办，说清办成了什么；中间那步没成，前面办好的照实说。"""
     said, pairs, now, made, what = [], [], [], None, ""
     try:
-        for how, p, to in steps:
+        seen, agreed = _ahead(steps), fj._agreed
+        for (how, p, to), hit in zip(steps, seen):
             if how == "mkdir":
                 where, name = to.split("/", 1)
                 made = fj.free_name(fj.folder(where) / fj.safe_name(name))
@@ -304,15 +331,34 @@ def run(steps: tuple) -> str:
                 now = _found(p)[0]
             if not now:
                 raise fj.NotMine("没说是哪个文件")
+            stuck: fj.Stuck = []
             if how == "trash":
-                fj._went("删除", fj.trash(now))
-                said.append(f"{fj._call(now)}放进{fj.BIN}了，要找回来就说撤销删除")
+                if said and hit is not None and set(now) - set(hit[0]):      # 前面那步又搬进来几个，问的时候没算上
+                    raise Which(f"现在有 {len(now)} 个了，还没删。都放进{fj.BIN}的话再说一遍")
+                fj._agreed = agreed      # 一句里删两回，答应的是一整句
+                with fj._noting("删除") as done:
+                    fj._bin(now, done, stuck)
+                if not done and not said:
+                    return fj._none(stuck)
+                said.append(fj._deleted(done, stuck, _names([a for a, _ in done]) if stuck else fj._call(now)).rstrip("。") if done else fj._left(stuck))
+                if not done:
+                    break
+                now = []
             elif how in ("move", "copy"):
                 dest = made if not to and made is not None else fj.folder(to)
-                done = fj._send(now, dest, how == "copy")
-                if how == "move":
-                    pairs, what = pairs + done, what or "移动"
-                said.append(f"{fj._call([a for a, _ in done])}{'复制' if how == 'copy' else '移'}到{to or dest.name}了" if done else f"本来就在{to or dest.name}里")
+                done = []
+                try:
+                    fj._send(now, dest, how == "copy", done, stuck)
+                finally:
+                    if how == "move" and done:
+                        pairs, what = pairs + done, what or "移动"
+                if stuck and not done and not said:
+                    return fj._none(stuck)
+                if done or not stuck:
+                    said.append(f"{fj._call([a for a, _ in done])}{'复制' if how == 'copy' else '移'}到{to or dest.name}了" if done else f"本来就在{to or dest.name}里")
+                if stuck:
+                    said.append(fj._left(stuck))
+                    break
                 now = [b for _, b in done] or now
             else:
                 if len(now) != 1:
@@ -321,7 +367,7 @@ def run(steps: tuple) -> str:
                 stem = one.name if one.is_dir() else one.stem
                 n = fj.safe_name(to if how == "rename" else to + stem if how == "before" else stem + to)
                 new = one.with_name(n if one.is_dir() or n.lower().endswith(one.suffix.lower()) and one.suffix else n + one.suffix)
-                if new.exists() and new.name.lower() != one.name.lower():
+                if os.path.lexists(new) and not fj._same(one, new):      # 分大小写的盘上，只差大小写的也是另一个文件
                     said.append(f"这里已经有一个「{new.name}」了，换个名字")
                     break
                 one.rename(new)
@@ -333,6 +379,10 @@ def run(steps: tuple) -> str:
                 return str(e)
             raise
         said.append(str(e).rstrip("。"))
+    except OSError as e:      # 前面办好的照实说，别让一句“没弄成”盖过去
+        if not said:
+            raise
+        said.append(f"后面那步没弄成，{fj._why(e)}")
     finally:
         if pairs:
             fj._went(what, pairs)
