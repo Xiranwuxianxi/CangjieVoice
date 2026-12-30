@@ -13,15 +13,16 @@ from typing import List, NamedTuple, Optional, Tuple
 
 DRAFT, UNSURE = "draft", "unsure"      # 他说了先别发 / 分不清，也不发
 
+# 下面这些“(…|…)*”里，同一串字只许有一种拆法：“嗯+”外面再套星号、“急着”又能拆成“急”“着”，连着说十几遍就要算好几秒
 _GAP = r"[\s，,。.；;、!！?？~～…—\-“”\"]"
 _LATER = r"(?:等一?会儿?|待会儿?|一会儿?|过一?会儿?|等下|晚点儿?|回头|稍后|之后|到时候?|明天|改天|晚上)"
 _SEND = r"(?:发(?:送|出去|过去|出|走|掉)?|按(?:下|一下)?(?:发送|回车|确定|确认)键?|[点敲摁](?:一?下|击)?(?:发送|回车|确定)键?|回车|送出去?|提交|寄(?:出去?)?|\s*(?:send|enter)\b)"
 _TO = r"(?:给(?:他们?|她们?|它|对方|人家))?"
 _END = r"(?:就行|就好|就可以|一下|了|啊|呀|哈|哦|噢|喔|呢|嘛|吧|啦|昂|哟|呗|先|\s)*"
-_PRE = r"(?:那个|这[条句个]|那[条句]|只要|等等|然后|但是?|不过|可是|只是|对了|另外|还是|最后|记得|注意|记住|千万|一定|可|你|您|就|还|都|也是?|暂时|现在|先|请|麻烦|帮我|给我|嗯+|呃+|啊|哎呀?|诶|电脑|等一?下|等会儿?|hold on|(?:写|打|编辑|编|弄)(?:好|完)?(?:字|上|进去|着)?(?:就行|就好|就可以)?(?:了|以后|之后)?|\s)*"
-_NOT = r"(?:先别|别|先不要|不要|不用|甭|先不用?|暂不|先不忙|不急着?|不着急|不急|不许|不准|没让你|不(?=发))(?:着急|急着|急|忙着|着|马上|立刻|立马|直接|自动|随便|真的?|给(?:他们?|她们?|对方)|帮我|帮忙|给我|替我|现在|就|把它|把这[条个]|轻易|手快|往外|\s)*"
+_PRE = r"(?:那个|这[条句个]|那[条句]|只要|等等|然后|但是?|不过|可是|只是|对了|另外|还是|最后|记得|注意|记住|千万|一定|可|你|您|就|还|都|也是?|暂时|现在|先|请|麻烦|帮我|给我|嗯|呃|啊|哎呀?|诶|电脑|等一?下|等会儿?|hold on|(?:写|打|编辑|编|弄)(?:好|完)?(?:字|上|进去|着)?(?:就行|就好|就可以)?(?:了|以后|之后)?|\s)*"
+_NOT = r"(?:先别|别|先不要|不要|不用|甭|先不用?|暂不|先不忙|不急着?|不着急|不急|不许|不准|没让你|不(?=发))(?:着急|急|忙着|着|马上|立刻|立马|直接|自动|随便|真的?|给(?:他们?|她们?|对方)|帮我|帮忙|给我|替我|现在|就|把它|把这[条个]|轻易|手快|往外|\s)*"
 _EYE = r"(?:看|瞅|瞧|瞄|检查|确认|核对|过目|过|审|琢磨|斟酌|考虑|想|改)(?:一?[眼下遍看瞅瞧想改过]|一?会儿?|一?两[眼遍]|几[眼遍]|过目|检查|确认|核对|考虑|琢磨)*"
-_LOOK = rf"(?:先?让|先?给|容|叫)?我(?:先|再|得|要|还要|还得|还|来|自己|\s)*{_EYE}(?:先)?"
+_LOOK = rf"(?:先?让|先?给|容|叫)?我(?:先|再|得|要|还|来|自己|\s)*{_EYE}(?:先)?"
 
 _KINDS = {
     # 别发出去、先别按回车、我没说发你别发
@@ -38,7 +39,7 @@ _KINDS = {
     "look": rf"{_PRE}(?:{_LOOK}|再说|看看再说|回头再说)",
     # 单说不算，跟“别发”连着说才是交代
     "me": rf"{_PRE}(?:我(?:自己)?来|hold on|等一?下|等等|先等等|(?:先|只|就|帮我|给我|你)*(?:写|打|编辑|编|输入|填|弄)(?:上|好|着|完|进去)(?:了)?(?:给我)?(?:告诉我|叫我|跟我说|喊我)?(?:一声)?)",
-    "no_en": r"(?:嗯+|呃+|but|and|please|just|ok|okay|well|so|\s)*(?:(?:do ?n[o’']?t|do not|dont|never)(?: you)?(?: (?:actually|really|hit|press|click))* (?:send|submit|enter|post)(?: (?:it|that|this|them|out|off|him|her|to (?:him|her|them)|enter|send|return|button))*(?: (?:yet|now|right now|just yet|for now|please))*(?: (?:until|before|till|unless) [a-z’' ]{1,40})?|(?:do ?n[o’']?t|do not|dont) (?:hit|press|click)(?: the)? (?:enter|send|return)(?: (?:button|key|yet|now))*|hold off(?: on)?(?: sending)?(?: (?:it|that|this|yet|for now))*|hold it|not yet|without sending(?: it)?|(?:just |only )?(?:a )?draft(?: it| this| that| only)*|(?:just )?(?:leave|keep) it(?: (?:there|here|in|as|the|a|box|draft|input|text|for now))*|(?:just )?(?:type|write) it(?: (?:in|out|up|only|down))*)",
+    "no_en": r"(?:嗯|呃|but|and|please|just|ok|okay|well|so|\s)*(?:(?:do ?n[o’']?t|do not|dont|never)(?: you)?(?: (?:actually|really|hit|press|click))* (?:send|submit|enter|post)(?: (?:it|that|this|them|out|off|him|her|to (?:him|her|them)|enter|send|return|button))*(?: (?:yet|now|right now|just yet|for now|please))*(?: (?:until|before|till|unless) [a-z’' ]{1,40})?|(?:do ?n[o’']?t|do not|dont) (?:hit|press|click)(?: the)? (?:enter|send|return)(?: (?:button|key|yet|now))*|hold off(?: on)?(?: sending)?(?: (?:it|that|this|yet|for now))*|hold it|not yet|without sending(?: it)?|(?:just |only )?(?:a )?draft(?: it| this| that| only)*|(?:just )?(?:leave|keep) it(?: (?:there|here|in|as|the|a|box|draft|input|text|for now))*|(?:just )?(?:type|write) it(?: (?:in|out|up|only|down))*)",
     "mine_en": r"(?:and |but |then )?(?:i(?:’|')?ll|i will|i(?:’|')?m gonna|let me) (?:just )?(?:send|hit send|press (?:send|enter)|do it|post)(?: (?:it|that|this))?(?: (?:myself|later|after.*|when.*))?",
     "look_en": r"(?:嗯+|呃+)?(?:and |but |please )?(?:let me|i (?:want|need) to|i(?:’|')?ll)(?: just| quickly| first)* (?:see|check|review|read|look|take a look|have a look|double[- ]check|proofread)(?: (?:it|that|this|over|at|through|again|first|before.*))*",
 }
@@ -182,6 +183,8 @@ def before(s: str) -> Tuple[str, str]:
         if len(lead) > 2 and _order(lead):
             s, hold = s[m.start():], DRAFT
             break
+    if m := re.match(r"(?:另外|重新)?(?:写|编辑|发)(?:一条|个|一个)(?:新的)?(?:给|跟)(?P<who>[^，,。！!？?：:]{1,16}?)(?:[，,：:\s]*(?:就)?(?:说|写)[，,：:\s]*|[，,：:]\s*)(?P<what>.+)", s, re.S):      # “再写一条给妈妈，说我到家了”
+        return f"给{m['who']}发消息说{m['what']}", hold or ("" if "发" in m[0][:m.start("who")] else DRAFT)
     m = re.match(rf"(?:打开|点开|进入?|切到|找到?|去)(?:一下)?(?P<who>[^，,。]{{1,16}}?)(?:的?(?:聊天|对话|会话)|的微信)(?:窗口|框|界面)?{_GAP}*(?:然后|再)?(?:在)?(?:输入框|对话框|聊天框|框|下面)?里?面?(?:帮我)?(?:写|输入|打(?!开)|填)(?:上|下|入|进去|一?句)?{_GAP}*(?P<what>.{{2,}})", s, re.S)
     if m:
         return f"给{m['who']}发消息说{m['what']}", DRAFT
@@ -256,8 +259,16 @@ _STOP = re.compile(r"别发(?![愁呆火脾烧])|不发|先放|放着|谁(?:让|
                    r"(?:写|打|说|发)错|没(?:写|说|弄|看)完|还没(?:好|完|看|同意|答应|想|定)|急什么|缓一?缓|(?:让我|我)(?:先|再)*(?:读|念|听)[一读念听]|(?:读|念|看)一?[遍眼]先|不能(?:这么|这样)?(?:说|发|写)|(?:少|多|漏|掉)了?[个几一两]+个?字|(?:话|语气|这么说|这样说|措辞).{0,4}(?:太|不太|有点)|有错|不对|发给谁|don[’']?t|do not|not yet|hold (?:on|off|it)|\bwait\b|\bstop\b|\bcancel\b|\bno,? no\b|let me (?:see|check|look|read|think)", re.I)
 
 
+# 短短一句，开头就是这些；或者整句里有这些
+_STOP_HEAD = re.compile(r"(?:啊|哎|诶|欸|哦|嗯|呃|呀|\W)*(?:停|别|不要|不对|不是|不用|不[发删付行可能好]|还不|先别|先不|等|慢|住手|算了|取消|打住|暂停|撤|删|留着|回来|哎呀|stop|wait|no\b|cancel|hold)", re.I)
+_WRONG = re.compile(r"(?<![没不])错了|不行|不可以|换(?:一?个|成别)?人|改一?[下改]|留着|撤[回销]|删[掉了]|慢[点着]|慢一点|后面还有|还有(?:一句|没说)", re.I)
+
+
 def stops(text: str) -> bool:
     """正倒数着要发、要删、要付钱：听到的话里有一点“先别”的意思，就停。白停一次不要紧。"""
+    s = str(text or "").strip()
+    if len(_bare(s)) <= 12 and (_STOP_HEAD.match(s) or _WRONG.search(s)):
+        return True
     return _STOP.search(str(text or "")) is not None or re.fullmatch(r"[\W啊哎诶欸哦嗯]*(?:[停别]\W*)+", str(text or "")) is not None
 
 
@@ -269,18 +280,24 @@ def more(text: str) -> bool:
 # ---------------------------------------------------------------- 写成草稿以后，接着说的
 
 class Next(NamedTuple):
-    do: str             # go 发 / set 改成 text / clear 清掉 / keep 就放着 / who 要发给别人 / lost 没听懂改哪儿
+    do: str             # go 发 / set 改成 text / clear 清掉 / keep 就放着 / who 要发给别人 / new 要重写，没说写成什么 / lost 没听懂改哪儿
     text: str = ""
-    weak: bool = False  # “可以了”这种，隔一会儿说就不一定是在说它
+    weak: bool = False  # “可以了”“算了”这种，不一定是在说它：先问一句
     then: bool = False  # 改完就发
 
 
-_OKAY = r"(?:可以|没问题|没毛病|挺好|很好|不错|行|好|嗯+|对|是|OK|okay|就这样|就这么|这样|那|就|你|您|帮我|给我|快|赶紧|直接|现在|马上|看过|看完|看好|不改|不用改|改好|能|确认|确定|全|都|来|再|那个|哦|啊|呀|吧|的|了|嘛|呢|这个?意思|没错|没有?问题|ok了|please|yes|yeah|go ahead|and|now|[，,。！!\s])"
+_OKAY = r"(?:可以|没毛病|挺好|很好|不错|行|好|嗯|对|是|OK|okay|这样|这么|那|就|你|您|帮我|给我|快|赶紧|直接|现在|马上|看过|看完|看好|不改|不用改|改好|能|确认|确定|全|都|来|再|那个|哦|啊|呀|吧|的|了|嘛|呢|这个?意思|没错|没有?问题|please|yes|yeah|go ahead|and|now|[，,。！!\s])"
 _GO = re.compile(rf"{_OKAY}*(?:给(?:他们?|她们?|人家|对方))?(?:发(?:送|出去|过去|走|出)?|按(?:下|一下)?(?:发送|回车)键?|点(?:一?下|击)?发送|送出去|send|发一下)(?:给(?P<who>[^，,。\s吧了啊]{{1,12}}))?(?:\s?(?:it|that|now))*(?P<end>(?:一下|得了|就行|就好|好了|了|吧|啊|呀|呗|嘛|哈|啦|\s)*)", re.I)
-_WEAK = re.compile(r"(?:嗯+|对|那|就|行|好)*(?:可以|没问题|没毛病|OK|okay|好了|行了|就这样|就这么着)(?:了|吧|啊|呀|的)*", re.I)
+_WEAK = re.compile(r"(?:嗯|对|那|就|行|好)*(?:可以|没问题|没毛病|OK|okay|好了|行了|就这样|就这么着)(?:了|吧|啊|呀|的)*", re.I)
 _YES = re.compile(r"(?:对|是|嗯|好|行|就这个|没错|确认|确定)(?:的|了|吧|啊|呀|对|是)*", re.I)
-_CLEAR = re.compile(r"(?:(?:还是)?算了|不用了|用不着了?|没必要了?|never ?mind|forget it|(?:delete|clear|erase|scrap)(?: (?:it|that|this|all|everything))*|(?:那|这)(?:几?[条段句个些])?(?:话|字|消息)?(?=不要|不用|不发|删|清|擦|去|撤|取消|作废)|不发了?|别发了|不用发了?|不要了|取消|当我没说|作废|撤了?|(?:把|将)?(?:它|这[条段句个]|那[条段句个]|刚才?(?:写|打)?的?(?:那[条段句个])?|草稿|(?:输入|聊天|对话)?框里?的?|那些|字|话|都|全部?|全|内容|字)*(?:给我)?(?:删|清|去|擦)(?:掉|了|空|除|光)?(?:它|这[条段句]|那[条段句]|草稿|输入框|全部)?|吧|了|啊|呀|把|先|就|帮我|给我|\s)+", re.I)
+_IT = r"(?:它|这[条段句个]|那[条段句个]|刚才?(?:写|打)?的?(?:那[条段句个])?|草稿|(?:输入|聊天|对话)?框里?的?|那些|字|话|都|全部?|内容)"
+# 一段一段从左往右认，认过的不回头：整句都认得完才算
+_CLEAR = re.compile(rf"(?:(?:把|将){_IT}+|{_IT}*)(?:先|给我|帮我|就)*(?:删|清|去(?=掉|了|除)|擦|撤|取消|作废)(?:掉|空|除|光)?了?(?:它|这[条段句]|那[条段句]|草稿|输入框|全部)?|(?:还是)?算了|不用了|用不着了?|没必要了?|never ?mind|forget it|(?:delete|clear|erase|scrap)(?: (?:it|that|this|all|everything))*|(?:那|这)(?:几?[条段句个些])?(?:话|字|消息)?(?=不要|不用|不发|作废)"
+                    r"|不发了?|别发了|不用发了?|不要了|当我没说|吧|了|啊|呀|先|就|帮我|给我|\s", re.I)
 _CLEARS = re.compile(r"算了|不用了|用不着|没必要|never|forget|delete|clear|erase|scrap|不发|别发了|不用发|不要了|取消|没说|作废|撤|删|清|去掉|擦")
+_POINTS = re.compile(r"发|删|清|去|擦|撤|作废|[那这][条段句]|草稿|框|消息|delete|clear|erase|scrap", re.I)      # 指着这条说的；光一句“算了”“不用了”多半是在答旁边的人
+# 说的是电脑上的东西，不是这条消息里的字
+_ELSE = re.compile(r"静音|音量|亮度|全屏|窗口|模式|输入法|头像|壁纸|闹钟|提醒|日程|待办|字体|字号|颜色|背景|格式|表格|[a-z]\s?列|第.[行列页]|文件|文档|标签页|浏览器|网页|歌|倍速|购物车|收藏|好友|备注|^(?:微信|qq|钉钉|飞书|英文|中文|繁体|简体)$", re.I)
 _NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6}
 _Q = r"[，,：:\s“\"「]*"
 _ADD = re.compile(rf"(?P<where>(?:在|再|然后|还有|，|,|\s)*(?:最?后面?|末尾|结尾|句尾|下面|前面|最前面|开头|句首)(?:那?里|处|边)?)?(?:再|还要?|又|另外|然后|帮我|给我|就|也)*(?:得|要)?(?:补充|追加|补|加|添|接|写|(?<=还得)说|(?<=还要)说|(?<=再)说)(?:上|个|了)?(?P<one>一?[句段条]|[两三几][个句]字?|一?个字)?(?:话)?(?P<say>说|写|是|叫|就说|：|:)?{_Q}(?P<x>.+)", re.S)
@@ -289,42 +306,46 @@ _CUT_LAST = re.compile(r"(?:把|将)?(?P<n>最后一?|第一|第二|第三|倒�
 _CUT = re.compile(rf"(?:把|将){_Q}(?P<a>.+?)[”\"」]?(?:这?[两三几四五]个字|那[两三几]个字|这个词|这句|那句)?(?:给我|都|就)*(?:删(?:掉|了|除)?|去(?:掉|了)|拿掉|划掉)(?:吧|了|啊)*|(?:删掉|去掉|不要){_Q}(?P<b>.{{1,20}}?)[”\"」]?(?:这?[两三几四五]个字|这个词|这句|那句)?(?:吧|了)*")
 _SWAP = re.compile(rf"(?:把|将)?{_Q}(?P<a>.+?)[”\"」]?(?:这?[两三几四五]个字|那[两三几]个字|这个词|那里|那儿)?(?:给我)?(?:改|换|替换|变)(?:成|为|到|作){_Q}(?P<b>.+?)[”\"」]?")
 _NOT_THIS = re.compile(rf"(?:不对|错了)?[，,\s]*(?:不是|别说){_Q}(?P<a>[^，,]{{1,16}}?)[”\"」]?[，,\s]*(?:应该)?(?:是|说){_Q}(?P<b>.{{1,30}}?)[”\"」]?")
-_ALL = r"(?:整[句段条个]|全部?|都|全都|这[句段条个]|这条消息|内容|正文|(?:输入|对话|聊天)?框里?的?|刚才?那[句段条]|这句话|它|消息|草稿|一下)*"
+_ALL = r"(?:整[句段条个]|全部?|都|这[句段条个]|内容|正文|(?:输入|对话|聊天)?框里?的?|刚才?那[句段条]|话|它|消息|草稿|一下)*"
+# “重新写一遍”“整句重写一下”：没说写成什么
+_WRITE_WHAT = re.compile(rf"(?:不对|不好|不行|算了)?[，,\s]*(?:把|将)?{_ALL}(?:(?:重新?|再)(?:改|换|写|说|来|弄)|重写|改写|从头写|推倒重来|改|换)(?:成|为)?(?:一下|[一两]遍|一次|[一个]?个?(?:说法|句子?|话)|一?句话?|吧|啊|呀|了|嘛|呗|行吗|好吗)*")
 _WRITE_NEW = re.compile(rf"(?:不对|不好|不行|算了)?[，,\s]*(?:(?:把|将)?{_ALL}(?:重新?|再|另外)?(?:改|换|写|改写)(?:成|为)|(?:把|将)?{_ALL}(?:重写|重新写|重新说|重来|换个说法|换一句|换句话)(?:一下|成|一句|一遍|个)?(?:说|写|是)?){_Q}(?P<x>.+?)[”\"」]?", re.S)
 _SWAPS = re.compile(r"(?:把|将).{1,20}?(?:改|换|删|去掉)|(?:改|换)(?:成|为)(?=..|$)")
 _ANEW = re.compile(rf".{{0,16}}?(?:重写|重新写|重来|重新来|从头写|推倒重来|全删了|都不要|整个换|全换)[^，,]{{0,4}}{_GAP}+(?:就)?(?:写成?|说|改成|换成){_Q}(?P<x>.+)", re.S)
 _WHOLE_WORD = re.compile(r"整[句段条个]|全|内容|正文|框|重写|重新|重来|换一句|换句话|换个说法|那[句段条]|这[句段条]")
 
 
-def follow(said: str, text: str, who: str = "") -> Optional[Next]:
-    """框里写着 text、还没发，他接着说了这句：要怎样。说的是别的事就回 None。"""
+def follow(said: str, text: str, who: Optional[str] = None) -> Optional[Next]:
+    """框里写着 text、还没发，他接着说了这句：要怎样。说的是别的事就回 None。who：写给谁的；空串是没记下来，None 是不管给谁。"""
     s = re.sub(r"^(?:嗯+|呃+|哦|啊|哎|诶|那个|你(?!改成|换成|改为)|帮我|给我|麻烦|请|\s|，|,)+(?=.{2})", "", str(said or "").strip())
     s = re.sub(rf"{_GAP}+$", "", s)
     if not s or re.search(r"[吗没么]$", s):
         return None
     if (m := _GO.fullmatch(s)) and not (m["end"].strip() == "了" and not re.search(r"可以|能|就|都|确认|直接", s[:m.start("end")])):
         name = re.sub(r"^(?:他们?|她们?|对方|它)$", "", m["who"] or "")
-        return Next("who" if name and who and not _near(name, who) else "go", name)
-    if _WEAK.fullmatch(s):
+        return Next("who" if name and who is not None and not _only(name, who) else "go", name)
+    if _WEAK.fullmatch(s):                     # “可以”“就这样”：不一定是在说它
         return Next("go", weak=True)
     clauses = [p for p in re.split(rf"[，,。；;！!]+", s) if _bare(p)]
-    if _CLEAR.fullmatch(s) and _CLEARS.search(s) or len(clauses) > 1 and not re.search(r"改|换|写|补|加|发(?:吧|出去)", s) \
-            and any(_CLEAR.fullmatch(p.strip()) and _CLEARS.search(p) for p in (clauses[0], clauses[-1])) and not re.search(r"[句词字]|前|后", re.sub(r"(?:那|这)(?:几|些)?[句条段个]?(?:话|字)?|(?:字|话)(?=都|全)", "", s)):
-        return Next("clear")
+    if _clears(s) or len(clauses) > 1 and not re.search(r"改|换|写|补|加|发(?:吧|出去)", s) \
+            and any(_clears(p.strip()) for p in (clauses[0], clauses[-1])) and not re.search(r"[句词字]|前|后", re.sub(r"(?:那|这)(?:几|些)?[句条段个]?(?:话|字)?|(?:字|话)(?=都|全)", "", s)):
+        return Next("clear", weak=not any(_clears(p.strip()) and _POINTS.search(p) for p in clauses))
     if held(s) and not re.search(r"[补加添改换删重写]|去掉", s) or _YES.fullmatch(s):
         return Next("keep", weak=True)
     if len(clauses) > 1 and not re.search(r"[别不没改加删换把补说写]", "".join(clauses[:-1])) and all(len(_bare(p)) <= 10 for p in clauses[:-1]):
-        last = re.sub(r"^(?:给(?P<n>[^，,。]{1,8}?))(?=发)", lambda m: "" if not who or _near(m["n"], who) else m[0], clauses[-1].strip())
+        last = re.sub(r"^(?:给(?P<n>[^，,。]{1,8}?))(?=发)", lambda m: "" if who is None or _only(m["n"], who) else m[0], clauses[-1].strip())
         if (m := _GO.fullmatch(last)) and not m["who"] and m["end"].strip() != "了":
             return Next("go")                      # “念得对，发送”“我看过了，挺好，给许知远发过去吧”
     s, then, waits = _then(s)
     if not s:
         return Next("keep")
-    parts = [p for p in re.split(rf"[，,。；;！!\s]+", s) if p]
+    parts = [p for p in re.split(r"[，,。；;！!]+\s*|(?<![a-z])\s+(?![a-z\s])", s, flags=re.I) if p]      # “把 title 改成 weekly report”中间不断开
     if (at := next((i for i, p in enumerate(parts) if _SWAPS.match(p)), 0)) and not re.search(r"[补加添删]|重写|不是", "".join(parts[:at])):      # “说早了还没到呢，把我到改成我快到”
         s = s[s.index(parts[at], sum(map(len, parts[:at]))):]
     if not then and len(parts) > 1 and all(not re.search(r"[别不没改加删换把]", p) and len(p) <= 12 for p in parts[:-1]) and (m := _GO.fullmatch(parts[-1])) and not m["who"] and m["end"].strip() != "了":
         return Next("go")      # “我看了一下挺好的，发吧”
+    if _WRITE_WHAT.fullmatch(s):
+        return Next("new")
     got = _edit(s, text)
     if got is None:
         return Next("go") if waits is False and then and re.fullmatch(rf"{_OKAY}*", s) else None
@@ -376,7 +397,7 @@ def _edit(s: str, text: str) -> Optional[Tuple[str, bool]]:
     if m := _ANEW.fullmatch(s):
         return _trim(m["x"]), True
     s = re.sub(rf"(?<=.{{4}}){_GAP}+(?:帮我|给我|你)?(?:改|换|修)(?:一下|改|过来|掉)(?:吧|啊|哈)?(?:{_GAP}*先?别发)?$", "", s)      # “不是楼下，是停车场，改一下”
-    if (m := _WRITE_NEW.fullmatch(s)) and (_WHOLE_WORD.search(s[:m.start("x")]) or len(_bare(m["x"])) >= max(4, 0.6 * len(_bare(text)))):
+    if (m := _WRITE_NEW.fullmatch(s)) and (_WHOLE_WORD.search(s[:m.start("x")]) or not _ELSE.search(m["x"]) and len(_bare(m["x"])) >= max(4, 0.6 * len(_bare(text)))):
         return _trim(m["x"]), True
     if m := _NOT_THIS.fullmatch(s) or _SWAP.fullmatch(s):
         at = _find(text, m["a"])
@@ -384,13 +405,15 @@ def _edit(s: str, text: str) -> Optional[Tuple[str, bool]]:
             new = _trim(m["b"])
             new = re.split(r"[，,。]", new)[0] if len(_bare(m["a"])) <= 2 and len(re.split(r"[，,。]", new)[0]) <= 3 else new      # “你改成您，客气点”：后半句是说明
             return text[:at[0]] + new + text[at[1]:], True
-        if m.re is _NOT_THIS or re.search(r"灯|声音|字体|字号|窗口|模式|背景|颜色|音量|亮度|文件|标题|提醒", m["a"]):
-            return None
-        return ("", False) if m["a"] and len(m["a"]) <= 12 and s.startswith(("把", "将")) else None
+        return ("", False) if re.fullmatch(r"(?:最?[前后]面?|第.|最后.?|[前后]半)[句段](?:话)?|开头|结尾|语气|称呼|标点", m["a"]) else None      # 框里没有这几个字：说的是闹钟、头像、别处的字
     if m := _WRITE_NEW.fullmatch(s):               # “改成楼上”：只说了新的，看哪几个字跟它像
         x = _trim(m["x"])
+        if _ELSE.search(x):
+            return None                            # “改成静音”“换成微信”
+        if len(x) > 5:
+            return ("", False) if re.match(r"[我你您咱他她它今明后]", x) else None
         spots = [i for i in range(len(text) - len(x) + 1) if 2 * sum(a == b for a, b in zip(text[i:i + len(x)], x)) >= len(x) > 1]
-        return (text[:spots[0]] + x + text[spots[0] + len(x):], True) if len(spots) == 1 else ("", False)
+        return (text[:spots[0]] + x + text[spots[0] + len(x):], True) if len(spots) == 1 else ("", False) if spots else None
     if (m := _CUT.fullmatch(s)) and (a := m["a"] or m["b"]):
         at = _find(text, a)
         return (_trim(text[:at[0]] + text[at[1]:]), True) if at is not None else None
@@ -401,6 +424,10 @@ def _edit(s: str, text: str) -> Optional[Tuple[str, bool]]:
         x, front = _trim(m["x"]), bool(re.search(r"前|开头|句首", m["where"] or ""))
         if re.match(r"(?:称呼|标点|表情|问候|落款|署名|名字|客套话?)", x):
             return "", False                       # “前面加个称呼，加上知远”：说的是加什么，不是照着写
+        if re.search(r"条|封", m["one"] or "") and re.match(r"(?:给|跟|向|对|告诉)", x) or not (m["one"] or m["where"] or m["say"]) and _ELSE.search(x):
+            return None                            # “再写一条给妈妈，说我到家了”是另一条；“再加个闹钟”不是要写的字
+        if (k := re.fullmatch(r"(.+?)[”\"」]?[这那]?([一两二三四五六])个字", x)) and len(_bare(k[1])) == _NUM[k[2]]:
+            x = _trim(k[1])                        # “加上谢谢两个字”
         if not _bare(x) and not re.search(r"\S", x) or re.match(r"(?:行|列|页|空格|图|表情|附件)", x):
             return None
         glue = "" if re.match(r"[，,。！!？?~～…]", x) or not m["one"] and len(x) <= 1 or re.fullmatch(r"(?:感叹号|问号|句号)", x) else "，"
@@ -411,6 +438,22 @@ def _edit(s: str, text: str) -> Optional[Tuple[str, bool]]:
 
 def _trim(s: str) -> str:
     return re.sub(r"[\s，,。]+$", "", re.sub(r"^[\s，,。]+", "", s or "")).strip("“”\"「」")
+
+
+def _clears(s: str) -> bool:
+    at = 0
+    while at < len(s):
+        m = _CLEAR.match(s, at)
+        if m is None or m.end() == at:
+            return False
+        at = m.end()
+    return _CLEARS.search(s) is not None
+
+
+def _only(name: str, who: str) -> bool:
+    """说的就是 who 这一个人；“张三和李四”不是，不知道写给谁的也不是。"""
+    from .chat import names
+    return bool(who) and (_bare(name) == _bare(who) or not names(name) and _near(name, who))
 
 
 def _near(a: str, b: str) -> bool:

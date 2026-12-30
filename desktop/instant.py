@@ -34,7 +34,7 @@ _XIA = re.compile(r"^(刷新|保存|复制|粘贴|撤销|重做|全选|截图|�
 _NTH = (r"(?:(?:下|上|前|后|最后|左|右|另外?|旁)(?:面|边)?的?(?:那|一|这)*|第[一二两三四五六七八九十\d]+)(?:个|张|首|集|页|项|条|章|封|份|篇)(?:(?:文件|视频|链接|图片|照片|结果|邮件|消息|页面|网页|窗口|标签页?|选项|按钮))?"
         r"|(?:上|下|左|右|旁|里)(?:面|边)的?(?:那个|这个)|文件|软件|程序|应用|窗口|页面|网页|链接")
 
-_CHAT = re.compile(r"weixin|wechat|wxwork|企业微信|qq(?!browser|music|live)|tim\b|dingtalk|feishu|lark|telegram|discord|slack|teams", re.I)
+_CHAT = re.compile(r"weixin|wechat|wxwork|wecom|企业微信|qq(?!browser|music|live)|tim\b|dingtalk|feishu|lark|telegram|discord|slack|teams", re.I)
 
 _MULTI_STEP = re.compile(
     r"然后|并且|接着|随后|之后|以后再|再然后|同时|而且|顺便|完了|最后|首先|先.+再|[，,；;。].*\S"
