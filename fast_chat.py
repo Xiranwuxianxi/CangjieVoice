@@ -18,6 +18,7 @@ import argparse
 import base64
 import contextlib
 import dataclasses
+import functools
 import http.client
 import inspect
 import json
@@ -1233,7 +1234,7 @@ class FastVoiceBrain:
         try:
             if KeepAliveTransport.proxied(c.endpoint):
                 req = urllib.request.Request(c.endpoint, data=body, headers=headers)
-                stream = quota.through(open_url, req, c.timeout)
+                stream = quota.through(functools.partial(self.transport.ask, open_url), req, c.timeout)
                 pooled = False
             else:
                 stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
@@ -1285,6 +1286,8 @@ class FastVoiceBrain:
             self._halted = self.clock()
             cancel.set()
             self.transport.abort()
+        else:
+            self.transport.abort(self._stop_talk)      # 光在聊天：只断正要回他的那一句
 
     def call_off(self, one: str) -> None:
         """悬浮窗上点了派出去那一行的 ×；all 是全部。"""
@@ -1302,6 +1305,8 @@ class FastVoiceBrain:
                 self.asides.add(text).done = True
                 return
             self._stop_talk.set()
+            if not self._acting:
+                self.transport.abort(self._stop_talk)
             if not text or not self._acting:
                 return
             lasting = getattr(self._desktop_runner, "lasting", False) is True
@@ -1912,11 +1917,13 @@ class FastVoiceBrain:
                    **{str(k): str(v) for k, v in (c.extra_headers or {}).items()}}
         try:
             if KeepAliveTransport.proxied(c.endpoint):
-                stream = quota.through(open_url, urllib.request.Request(c.endpoint, data=body, headers=headers), c.timeout)
+                stream = quota.through(functools.partial(self.transport.ask, open_url, stop=stop), urllib.request.Request(c.endpoint, data=body, headers=headers), c.timeout)
             else:
-                stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout)
+                stream = self.transport.post(c.endpoint, body, headers, timeout=c.timeout, stop=stop)
         except Exception as e:
             usage.watch(kind, payload, error=e)
+            if isinstance(e, ConnectionAbortedError) and stop is not None and stop.is_set():      # 他喊停，我们自己掐断的
+                return
             raise
         finished, think_filter, seen, ended = False, ThinkTagFilter(), False, False
         told, got = None, 0
