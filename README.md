@@ -210,6 +210,10 @@ Finally, check that 「语音大脑模式」 (voice brain mode) is set to **极�
 | Stop it | “停” (stop) |
 | Change your mind | Just say the new thing; no need to wait for it to finish |
 | Tell it that it got something wrong | “不是这个” (not this one) or “没打开” (it didn't open). It tries another way and won't click the same spot again |
+| Undo the last step | “撤销删除” (undo delete), “撤销移动” (undo move), “撤销整理” (undo tidying): files go back where they were |
+| Write a message without sending it | “给小雨发微信说我到楼下了，先别发我看一眼” (tell Xiaoyu I'm downstairs, don't send yet, let me look), then “发吧” (send it), “把楼下改成楼上” (change "downstairs" to "upstairs") or “算了” (never mind) |
+| Give it a name | “以后你就叫小鱼” (your name is Xiaoyu from now on); “改回原来的名字” (go back to your old name) undoes it |
+| The model's quota runs out | It says so, and when the quota comes back if it knows; simple things such as opening apps, volume and forms still work. After topping up, say “再试试” (try again) |
 | Make it remember something | “记住我的导师姓周” (remember that my supervisor's surname is Zhou). To undo it, say “忘掉……” (forget …) |
 | Turn listening off | Say “别听了” (stop listening) or “你自己静音” (mute yourself), or call it first: “电脑，你先休息吧” (computer, take a rest). Clicking the ring works too. To have it turn off by itself when nobody uses it, pick 10 minutes, 30 minutes or 1 hour under 「多久没叫它，就自己关掉收音」 (turn listening off when not called for) on the settings page. By default it keeps listening |
 | Hush it | “跟你没关系” (nothing to do with you) or “你别吵” (be quiet, you). It says one line and stays quiet; listening stays on |
