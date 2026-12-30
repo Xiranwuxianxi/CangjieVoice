@@ -248,7 +248,8 @@ Does it keep mishearing a name or a technical term? You can teach it, and it als
 ## What still needs work
 
 - Sending messages in QQ and WeChat has been tested in 18 situations with simulated windows, but not systematically with real accounts.
-- Telling requests from chatter is a judgement and will sometimes be wrong. On 350 made-up test sentences it missed 6% of requests and reacted to 1.5% of chatter; there are no figures for real conversations yet.
+- Telling requests from chatter is a judgement and will sometimes be wrong. On made-up sentences it was not trained on, it missed 16 of 111 real requests (14%) and reacted to 9 of 94 harmless remarks; on a harder set it missed 60 of 330 (18%). There are no figures for real conversations yet.
+- Without a model, it often misses a wording it has never seen the first time, and you have to say it another way. Normally such sentences go to the model. See [How it scored](docs/ARCHITECTURE.md#how-it-scored).
 - The Mac version is new. Opening apps, windows, typing and clicking were tried on one Mac; Office, browsers and chat apps have not been checked systematically there.
 - In unfamiliar software it relies on the model to look and click, so it won't succeed every time.
 - Forms were tried on 12 practice pages, where all 57 everyday sentences came out right. Real websites have not been checked systematically. Right after it asks what to put in a notes box, something you say to a person nearby may get typed in.

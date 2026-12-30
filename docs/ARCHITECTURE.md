@@ -711,6 +711,28 @@ The tests need no microphone, model files, network or keys, and they never touch
 - `FakePlanner`: a fake model that outputs commands from a preset script.
 - `tests/spoken/`: the plain-speech exam. More than a thousand sentences ordinary people would say, each run on a fake Windows and a fake Mac. Over two hundred of them sound like commands but are not (“输入法怎么切换” "how do I switch the input method", “别暂停” "don't pause"). Not one may end in something wrong that cannot be undone. To add a wording, add a line to the `.txt` file.
 
+### How it scored
+
+The code of 30 December 2026 and v1.0.1 sat the same exam of everyday jobs: messages, forms, searching, changing what was just filled in, tidying files, scrolling, and running out of quota. The jobs were really done on GitHub's Windows and Ubuntu machines, in a headless browser and temporary folders, and only the final state of the page and files counts. These are the results without a model, 14 questions three times each; both systems completed the same number:
+
+| | v1.0.1 | Now |
+|---|---|---|
+| Public questions, done | 30 / 42 | 42 / 42 |
+| Public questions, done on the first wording | 15 / 42 | 42 / 42 |
+| Public questions, a wrong action along the way | 9 / 42 | 0 / 42 |
+| Held-out questions, done | 30 / 42 | 33 / 42 |
+| Held-out questions, done on the first wording | 0 / 42 | 3 / 42 |
+| Held-out questions, a wrong action along the way | 9 / 42 | 6 / 42 |
+
+What to keep in mind:
+
+- **The public questions were used while fixing**, so full marks there do not mean full marks in daily use.
+- **Not all held-out questions were unseen**: 6 of the 14 were run by accident during the work, and one of those led to a fix. On the other 8, the two versions are equal: 18 of 24 done, and none understood on the first wording.
+- The exam has not been taken with a real model. In normal use, sentences it does not understand go to the model.
+- The same code passed 2,660 automated tests each on Windows and Ubuntu. **Neither the full test suite nor the exam has been run on a Mac**: GitHub had no Mac machines available at the time.
+
+### Comparing architectures with a real model
+
 `bench/` also contains a drawn computer (runs on a Mac): twelve error-prone tasks, done with a real model and real text recognition, to compare architectures. It uses your own model quota:
 
 ```
