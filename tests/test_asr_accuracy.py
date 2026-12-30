@@ -304,8 +304,8 @@ class Vad:
         self.i += 1
         self.q += [Seg(*s) for s in self.plan.get(self.i, [])]
 
-    def is_speech_detected(self):
-        return False
+    def is_speech_detected(self):      # 跟真的一样：从开口到给出这一段，都算正在说
+        return any(start < self.i * 1600 and self.i < at for at, segs in self.plan.items() for start, _ in segs)
 
     def empty(self):
         return not self.q
