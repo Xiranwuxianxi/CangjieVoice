@@ -1517,7 +1517,7 @@ class FastVoiceBrain:
             return ""
         if got.do == "go" and not got.weak:
             return "aside" if careful.fits(text, self._question()) else "send"
-        return "" if got.do == "set" and not got.weak or got.do in ("who", "keep", "clear") and re.search(r"发|草稿|框", text) else "aside"
+        return "" if got.do == "set" and not got.weak or got.do == "new" or got.do in ("who", "keep", "clear") and re.search(r"发|草稿|框", text) else "aside"
 
     def _send_that(self, text: str, say_fn, record_fn, t0: float) -> dict:
         d = (self._desktop_runner or self._runner)._msg_draft
@@ -1528,10 +1528,9 @@ class FastVoiceBrain:
         """眼前是哪个窗口：((标题, 软件), 句柄, 聊天软件里开着的是谁)。看不到是 None。person：要不要认是谁（得认字，只有要发东西才认）。"""
         runner = self._desktop_runner or self._runner
         try:
-            if person:
-                return runner._facing_now()[:3]
             fg = runner._foreground_fast()
-            return (fg, runner._front_now(), None) if isinstance(fg, tuple) else None
+            who = runner._open_chat(fg[1])[0] if person and isinstance(fg, tuple) else "-"
+            return (fg, runner._front_now(), None if who == "-" else who) if isinstance(fg, tuple) else None
         except Exception:  # noqa: BLE001 —— 看不到就不比
             return None
 
@@ -1729,7 +1728,7 @@ class FastVoiceBrain:
         if asked is None or self.clock() - asked[0] > ASKED_TTL_S or len(s) > 12 or not _AGREE.match(s) or not _ASKED_DO.search(asked[1]) or not careful.fits(s, asked[1] + asked[2]):
             return ""
         _, question, before, there = (*asked, None)[:4]
-        if there is not None and careful.in_front(question) and (why := self._moved(there, question)):
+        if there is not None and (careful.in_front(question) or question.endswith("发出去吗？")) and (why := self._moved(there, question)):
             self._gone = why
             return ""
         m = re.search(r"「(.{1,60}?)」", question)
@@ -2448,7 +2447,7 @@ class FastVoiceBrain:
         if reply and self.memory is not None:
             self._acted, self._last_turn = (self._acted + [(user_text, reply, self._was_typed)])[-20:], self.clock()
         said = re.sub(r"（[^（）]*操作）$", "", reply or "")
-        self._asked = (self.clock(), said, user_text, self._eyes() if re.search(r"关|退", said) else None) if re.search(r"[？?]\s*$", said) else None
+        self._asked = (self.clock(), said, user_text, self._eyes() if re.search(r"关|退|发出去吗", said) else None) if re.search(r"[？?]\s*$", said) else None
 
     # ------------------------------------------------ 名字：听错了怎么学
     def answers_to(self, text: str) -> str:
@@ -2519,7 +2518,10 @@ class FastVoiceBrain:
         if ask is None:
             return text
         if any(x is not None and t0 - x[0] < 20 for x in (self._sure, self._sure_pc)):      # 正等他点头：关机、清空这类，“老样子”不算答应
-            return say("这一步得你亲口说，要还是不要？") if ask.plainly else text
+            if not ask.plainly:
+                return text
+            self._before = [w for w in self._before if w[1] not in ("_sure", "_sure_pc")]      # 等于把那句又问了一遍：还等着
+            return say("这一步得你亲口说，要还是不要？")
         acting = self._desktop_runner or self._runner
         waits = getattr(acting, "awaiting", None)
         if self._ask is not None or callable(waits) and waits(text) is True:

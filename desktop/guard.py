@@ -13,13 +13,13 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence
 
 from . import buttons
+from .chat import PEOPLE
 from .deepseek import fence_untrusted, new_nonce
 from .protocol import ActionCommand, Platform
 
 HOLD_S = 3.0            # 默认停几秒
 JUDGE_S = 5.0           # 第二层最多等多久
 
-_CHAT_APP = re.compile(r"weixin|wechat|微信|wxwork|^qq(?:\.exe)?$|企业微信|^tim\.|dingtalk|钉钉|feishu|飞书|lark|telegram|slack|messages|^信息$|discord|whatsapp", re.I)
 _MAIL_APP = re.compile(r"outlook|^mail$|^邮件$|foxmail|thunderbird", re.I)
 _TERMINAL = re.compile(r"^(?:terminal|终端|iterm2?|cmd|powershell|pwsh|windowsterminal|wt|conhost|warp|ghostty|alacritty|kitty|konsole|xterm|gnome-terminal[\w-]*)(?:\.exe)?$", re.I)
 _FILES_APP = re.compile(r"^(?:finder|访达|explorer(?:\.exe)?|nautilus|dolphin|thunar|nemo)$", re.I)
@@ -83,16 +83,16 @@ def sensitive(cmd: ActionCommand, name: str, platform: Platform, process: str, t
             if platform is Platform.MACOS and held in {frozenset(("cmd", "shift", "backspace")), frozenset(("cmd", "shift", "delete"))}:
                 return Sensitive("delete", "清空废纸篓", "清空废纸篓，里面的东西找不回来")
         if not keys or keys[-1] != "enter":
-            return Sensitive("send", "发送", f"发送：{_short(typed, 300)}") if keys == ("alt", "s") and typed and _CHAT_APP.search(proc) else None
+            return Sensitive("send", "发送", f"发送：{_short(typed, 300)}") if keys == ("alt", "s") and typed and PEOPLE.search(proc) else None
         if _TERMINAL.match(proc):
             return _command(typed)
-        if typed and (_CHAT_APP.search(proc) and "shift" not in keys or _MAIL_APP.search(proc) and len(keys) > 1):
+        if typed and (PEOPLE.search(proc) and "shift" not in keys or _MAIL_APP.search(proc) and len(keys) > 1):
             return Sensitive("send", f"发送「{_short(typed, 12)}」", f"发出这段话：{_short(typed, 300)}")
         return None
     if cmd.verb == "type" and re.search(r"[\r\n]", cmd.text or ""):
         if _TERMINAL.match(proc):
             return _command(cmd.text or "")
-        if _CHAT_APP.search(proc) and re.search(r"[\r\n]\s*$", cmd.text or ""):
+        if PEOPLE.search(proc) and re.search(r"[\r\n]\s*$", cmd.text or ""):
             return Sensitive("send", f"发送「{_short(cmd.text, 12)}」", f"发出这段话：{_short(cmd.text, 300)}")
     return None
 

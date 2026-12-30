@@ -119,6 +119,21 @@ class OnlyTheLast(Case):
         self.say(b, "对")
         self.assertEqual((len(b.app.sent), b.pc.did), (1, []))
 
+    def test_the_drafts_own_question_is_one_of_them(self):
+        """“可以”先问一句“要把……发给许知远吗”：这一问也只等到下一个问题、下一件事为止。"""
+        for between, emptied in (("清空回收站", 1), ("讲个笑话", 0), ("不", 0)):
+            b = self.brain('done "嗯。"\n')
+            self.say(b, DRAFT)
+            self.assertIn("发给许知远吗？", self.say(b, "可以"))
+            self.say(b, between)
+            self.say(b, "对")
+            self.assertEqual((b.app.sent, len(b.pc.did)), ([], emptied), between)
+        b = self.brain()
+        self.say(b, DRAFT)
+        self.say(b, "可以")
+        self.say(b, "对")
+        self.assertEqual(len(b.app.sent), 1)
+
     def test_any_question_counts(self):
         """模型问的“要点「登录」吗”也算。"""
         b = self.brain('done "没看到，要点「登录」吗？"\n', 'done "点了。"\n')
