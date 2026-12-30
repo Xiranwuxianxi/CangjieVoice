@@ -93,6 +93,14 @@ NAMES = ["小雨", "考研交流群", "李晓琳", "妈妈"]
 
 
 class HearTests(unittest.TestCase):
+    def test_a_box_on_a_form_is_not_a_person(self):
+        """“回复内容填谢谢分享，我试了管用”：填的是“回复内容”那一栏，没有叫“内容填谢谢分享”的人。"""
+        for said in ("回复内容填谢谢分享，我试了管用", "回复内容改成楼主谢谢分享，我试了管用", "回复栏填收到，谢谢", "回复输入框打上谢谢分享，我试了",
+                     "通知标题填放假通知，明天休息", "通知对象填全体员工，实习生", "回复时间填明天，下午三点", "告诉方式选电话，短信", "发给谁那栏填王伟，李娜"):
+            self.assertIsNone(chat.parse(said), said)
+        for said, who in (("回复小雨，我到楼下了", "小雨"), ("通知李经理，会议改到三点", "李经理"), ("通知项目群，标题改成周报了", "项目群"), ("回复张三说内容改好了，你看看", "张三")):
+            self.assertEqual(chat.parse(said).who, who, said)
+
     def test_who_and_what(self):
         for said, who, what, nth in (
                 ("给黎晓林发送消息， 你好呀， 好久不见。", "黎晓林", "你好呀，好久不见", 0),
