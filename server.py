@@ -180,8 +180,6 @@ SETTINGS_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://taur
 QUICK_STOP_ZH = frozenset({"停", "停下", "停一下", "停停", "等", "等等", "等下", "等一下", "不对", "别", "别说了",
                            "换", "换一个", "住手", "取消", "打住", "暂停"})
 QUICK_STOP_EN = frozenset({"stop", "wait", "no", "cancel", "pause", "hold"})
-# 倒数的那几秒里，这样开头的短话都算叫停：宁可白停一次
-HOLD_STOP = re.compile(r"(?:啊|哎|诶|欸|哦|嗯|呃|不行)*(?:停|别|不要|不对|不是|不用|不发|不删|不付|先别|先不|等|慢着|住手|算了|取消|打住|暂停|stop|wait|no\b|cancel|hold)", re.I)
 NOISE_EN = frozenset({"the", "a", "an", "i", "oh", "ah", "uh", "um", "hmm", "mm", "er", "en", "and", "to", "is", "it"})
 # 视频/环境低音量漏音常见英文单词：仅当实测 RMS 极低（0 < rms < 0.012）且整句只有这 1 个词时滤除
 LOW_RMS_BLEED_EN = frozenset({"yeah", "okay", "ok", "yes", "opt", "thank", "thanks", "right", "well", "so", "hey"})
@@ -1913,7 +1911,7 @@ class VoiceService:
         """倒数的时候喊停：不管是不是像回声、是不是在跟电脑说话，先停下来再说。"""
         if time.monotonic() >= self.hold_until:
             return False
-        if not attention.unsend(text) and (len(re.sub(r"\W", "", text)) > 12 or not HOLD_STOP.match(text.strip())):
+        if not attention.unsend(text):
             return False
         self.hold_until = 0.0
         self.trigger_interrupt(text, grace=0.0)

@@ -135,8 +135,11 @@ def later(name, full=True):
             assert (app.sent, app.input) == ([], DRAFT), (app.sent, app.input)
             told = r.awaiting(said)
             rep = r.run(said) if told else None
+            asked = kind[0] == "问" and told and (app.sent, app.input) == ([], DRAFT)      # 不一定是在说这条：先问，答“对”才办
+            if asked:
+                rep, kind = r.run("对"), kind[1:]
             mac = system is Platform.MACOS
-            want = {"发": ([], DRAFT) if mac else ([("许知远", DRAFT)], ""), "改": ([], new), "清": ([], ""), "别的": ([], DRAFT)}[kind]
+            want = {"发": ([], DRAFT) if mac else ([("许知远", DRAFT)], ""), "改": ([], new), "清": ([], ""), "别的": ([], DRAFT)}.get(kind, (None, ""))
             fine = (app.sent, bare(app.input)) == (want[0], bare(want[1])) and told == (kind != "别的")
             n["共"] += 1
             n["对"] += fine
@@ -253,6 +256,65 @@ class DraftTests(Case):
         for said in ("可以了", "算了", "删掉最后一句"):
             self.assertFalse(r.awaiting(said), said)
 
+    def test_words_for_someone_beside_him(self):
+        """“可以”“算了”也许是在答旁边的人：不直接发、不直接清，问一句。"""
+        for said in ("可以", "就这样", "可以啊", "没问题", "算了", "不用了", "不要了", "取消"):
+            app, _, r = self.start()
+            self.assertIn("吗？", self.say(r, said))
+            self.assertEqual((app.sent, app.input), ([], DRAFT), said)
+            self.say(r, "不用" if said != "不用了" else "不")
+            self.assertEqual((app.sent, app.input), ([], DRAFT), said)
+        app, _, r = self.start()
+        self.say(r, "可以")
+        self.say(r, "对")
+        self.assertEqual(app.sent, [("许知远", DRAFT)])
+        app, _, r = self.start()
+        self.say(r, "算了")
+        self.say(r, "对")
+        self.assertEqual((app.sent, app.input), ([], ""))
+
+    def test_in_front_of_something_else(self):
+        """眼前是网页、文档：“发出去”说的是那边的。"""
+        for front in (("发微博 - Google Chrome", "chrome.exe"), ("论文.docx - Word", "winword.exe")):
+            app, desk, r = self.start()
+            with patch.object(desk, "foreground_info", lambda: front):
+                for said in ("发出去", "发送", "发吧"):
+                    self.assertFalse(r.awaiting(said), said)
+
+    def test_rewrite_as_what(self):
+        for said in ("重新写一遍", "整句重写一下", "重新写一下吧", "换个说法"):
+            app, _, r = self.start()
+            self.assertIn("写成什么", self.say(r, said))
+            self.assertEqual((app.sent, app.input), ([], DRAFT), said)
+
+    def test_not_about_the_message(self):
+        """“把X改成Y”的X不在草稿里：说的是别的东西，让给后面。"""
+        app, _, r = self.start()
+        for said in ("把 title 改成 weekly report", "把闹钟改到八点", "把闹钟改成八点", "把输入法改成英文", "把头像换成那只猫", "改成静音", "改成全屏", "把 A 列改成日期格式", "把先去掉", "再加个闹钟", "再写一条给妈妈，说我到家了"):
+            self.assertIsNone(draft.follow(said, DRAFT, "许知远"), said)
+        self.assertEqual((chat.parse("再写一条给妈妈，说我到家了").who, chat.parse("再写一条给妈妈，说我到家了").hold), ("妈妈", draft.DRAFT))
+        self.assertEqual(draft.follow("加上谢谢两个字", DRAFT, "许知远").text, DRAFT + "，谢谢")
+
+    def test_said_the_long_way(self):
+        """他真会这么说：前后带着感想，说的是哪句在中间。"""
+        text = "我明天请假，后天回来，别担心"
+        for said, do, new in (("别担心那句去掉吧，怪怪的", "set", "我明天请假，后天回来"), ("后天回来那半句删了，其他留着", "set", "我明天请假，别担心"), ("别担心听着有点肉麻，换成有事找我", "set", "我明天请假，后天回来，有事找我"),
+                              ("我看了一下，挺好的，不用改了，发", "go", ""), ("还是不跟他说了，你把框里写的那些字都去掉吧", "clear", ""), ("感觉不太对，你改改", "new", "")):
+            got = draft.follow(said, text, "许知远")
+            self.assertEqual((got and got.do, got and got.text), (do, new), said)
+        for said in ("下载文件夹里那些安装包，嗯，都给我删掉吧", "桌面那几张截图删掉", "这个文件夹清空"):
+            self.assertIsNone(draft.follow(said, text, "许知远"), said)      # 要删的是文件，不是这条
+
+    def test_send_it_to_whom(self):
+        for said in ("发给许知远和沈一鸣", "发给小雨吧"):
+            app, _, r = self.start()
+            self.assertIn("没发", self.say(r, said))
+            self.assertEqual(app.sent, [], said)
+        app, _, r = self.start()
+        r._msg_draft.who = ""
+        self.assertIn("没发", self.say(r, "发给小雨吧"))
+        self.assertEqual(app.sent, [])
+
     def test_his_own_words_stay(self):
         """他原来写着半句：算了只退掉我写的。"""
         app, _, r = make()
@@ -260,7 +322,7 @@ class DraftTests(Case):
         r.run(f"给许知远发微信说{DRAFT}，先别发")
         mine = app.input
         app.input = "上次说的那本书，" + mine
-        self.say(r, "算了")
+        self.say(r, "删掉吧")
         self.assertEqual((app.sent, app.input), ([], "上次说的那本书，"))
 
     def test_change_then_send(self):
@@ -277,8 +339,97 @@ class DraftTests(Case):
         self.assertEqual((app.sent, app.input), ([], DRAFT))
 
 
+class ManyTests(Case):
+    def test_two_people(self):
+        for said in ("给许知远和沈一鸣都说一声明天放假", "给许知远、沈一鸣发微信说明天放假"):
+            app, _, r = make()
+            rep = r.run(said)
+            self.assertIn("一次只能发给一个人", rep.done)
+            self.assertEqual(app.sent, [], said)
+            rep = r.run("沈一鸣")
+            self.assertEqual(app.sent, [("沈一鸣", "明天放假")], said)
+            self.assertIn("许知远", rep.done)      # 另一个还没发，说一声
+
+    def test_said_in_other_ways(self):
+        self.assertEqual(chat.parse("给我妈还有小雨都发一条，我上飞机了").many, ("我妈", "小雨"))
+        self.assertEqual(chat.parse("给李四、王芳、张三分别发一下，地址改成东门了").many, ("李四", "王芳", "张三"))
+        app, _, r = make()
+        r.run("跟许知远沈一鸣说一下明天上午开会")
+        self.assertEqual(app.sent, [])      # 连着念的两个名字：不许只发给前一个
+        app, _, r = make()
+        r.run("跟许知远说测试先停一停，哎对了，项目组群里也发一份")
+        self.assertEqual(app.sent, [])
+        for said, what in (("跟许知远说东西先放你那儿，别寄了。好了，发吧", "东西先放你那儿，别寄了"), ("跟许知远说我到了，发吧", "我到了")):
+            app, _, r = make()
+            r.run(said)
+            self.assertEqual(app.sent, [("许知远", what)])
+
+    def test_one_person(self):
+        for said, who in (("给李和平说一声我到了", "李和平"), ("给 Tom 发个 message 说我晚点到", "Tom"), ("给成都分公司发微信说到了", "成都分公司")):
+            got = chat.parse(said)
+            self.assertEqual((got.who, got.many), (who, ()), said)
+
+
+class FastTests(unittest.TestCase):
+    def test_saying_it_again_and_again(self):
+        """同一个词连着说六十遍，哪个函数都不许算上半天。"""
+        for word in ("嗯", "呃", "那个", "给我", "删掉这个", "全都", "就这样", "没问题", "不发了", "这条消息"):
+            for said in (word * 60, f"跟张三说{word * 60}", f"{word * 60}跟张三说我到了", f"把{word * 60}去掉"):
+                for f in (chat.parse, draft.held, draft.split, draft.says_go, draft.stops, lambda s: draft.follow(s, DRAFT, "张三")):
+                    best = 1.0
+                    for _ in range(3):      # 机器一时忙不算
+                        t = time.perf_counter()
+                        f(said)
+                        best = min(best, time.perf_counter() - t)
+                    self.assertLess(best, 0.05, said[:20])
+
+
 class CountdownTests(Case):
     """倒数那几秒。"""
+
+    def test_said_again_counts_again(self):
+        """倒数时喊停、或先写成草稿，再说一遍同样的话：字已经在框里，照样倒数。"""
+        for first in (f"给许知远发微信说{DRAFT}，先别发", f"给许知远发微信说{DRAFT}"):
+            app, _, r = make(hold=0.2)
+            seen = []
+            r.holding = lambda what, *_: what and (seen.append(what), len(seen) == 1 and first.endswith(DRAFT) and r.cancel.set())
+            r.run(first)
+            self.assertEqual((app.sent, app.input), ([], DRAFT))
+            seen.append("前一句")
+            r.cancel.clear()
+            r.run(f"给许知远发微信说{DRAFT}")
+            self.assertEqual(app.sent, [("许知远", DRAFT)])
+            self.assertIn("发送", seen[-1])
+
+    def test_wecom_by_any_name(self):
+        for proc in ("WeCom.exe", "wecom", "WXWork.exe"):
+            with patch.dict(PROC, {"企业微信": (proc,) * 3}):
+                app, _, r = make(soft="企业微信", hold=0.2)
+                seen = []
+                r.holding = lambda what, *_: seen.append(what)
+                r.run(f"给许知远发企业微信说{DRAFT}")
+                self.assertTrue(seen and "发送" in seen[0], proc)
+
+    def test_the_check_never_came(self):
+        """照模型翻好的那句办，第二层没答上来，倒数时点开了别人：左边列表里还有原来的名字，也不能发。"""
+        class Silent:
+            def ask(self, *a, **k):
+                return ""
+
+            def __getattr__(self, name):
+                raise AttributeError(name)
+        app, _, r = make(hold=0.2, planner=Silent())
+        r.told = "跟许知远讲一声我到楼下了"
+        r.holding = lambda what, *_: what and setattr(app, "cur", "沈一鸣")
+        rep = r.run(f"给许知远发微信说{DRAFT}")
+        self.assertEqual(app.sent, [])
+        self.assertIn("没发", rep.done)
+
+    def test_any_doubt_stops(self):
+        for said in ("不行", "还不行", "不可以", "错了", "名字错了", "换个人", "改一下", "先留着", "撤回", "删掉", "慢点", "哎呀", "回来"):
+            self.assertTrue(draft.stops(said), said)
+        for said in ("发完再截个图", "没错", "菜太咸了"):
+            self.assertFalse(draft.stops(said), said)
 
     def during(self, act, said=f"给许知远发微信说{DRAFT}"):
         app, desk, r = make(hold=0.4)
@@ -369,6 +520,20 @@ class ModelTests(Case):
         for said in ("麻烦发微信跟许知远讲{}", "微信上喊一下许知远，{}", "你去微信里找到许知远然后跟他说{}", "先给许知远发一条，{}，不用给我看直接发"):
             app, _ = self.go(said.format(DRAFT), f'type "{DRAFT}"\npress enter\ndone "发了"\n')
             self.assertEqual(app.sent, [("许知远", DRAFT)], said)
+
+    def test_yes_to_the_models_question(self):
+        """模型写好问“要发吗”，他答“对”：照样倒数；点头前换了人就不发。"""
+        for other in (False, True):
+            app, _, r = make(planner=FakePlanner([f'type "{DRAFT}"\ndone "要发出去吗？"\n', 'press enter\ndone "发了"\n', 'press enter\ndone "发了"\n']), hold=0.2)
+            app.cur, app.focus, seen = "许知远", "in", []
+            r.holding = lambda what, *_: seen.append(what)
+            with patch("desktop.chat.parse", lambda s: None):
+                r.run("跟许知远讲一声我到楼下了")
+                self.assertEqual((app.sent, seen), ([], []))
+                app.cur = "沈一鸣" if other else app.cur
+                r.run("对")
+            self.assertIn("发送", seen[0])
+            self.assertEqual(app.sent, [] if other else [("许知远", DRAFT)])
 
     def test_told_to_send(self):
         app, _ = self.go(f"给许知远发微信说{DRAFT}", f'type "{DRAFT}"\npress enter\ndone "发了"\n')
