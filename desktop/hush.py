@@ -16,7 +16,7 @@ FRESH_S = 30.0      # 先说“密码是”，停一下才说那串：隔这么�
 _FLAT = str.maketrans("０１２３４５６７８９零〇一二两三四五六七八九幺壹贰叁肆伍陆柒捌玖：＝－", "0123456789" "00122345678911" "23456789" ":=-")
 
 _PHRASE = r"密码|口令|助记词|私钥|密钥|passwords?|passcode|passphrase"      # 内容可以是一句话：“口令是芝麻开门”
-_CODE = (r"验证码|校验码|动态码|安全码|卡号|(?:银行卡|信用卡|储蓄卡|借记卡)(?:号码?)?|银行账[号户]|收款账号|身份证(?:号码?|件号码?)?|证件号码?|护照(?:号码?)?|驾驶证号|社保号"
+_CODE = (r"验证码|(?:锁屏|解锁|开锁|登[录陆])(?:密?码)|校验码|动态码|安全码|卡号|(?:银行卡|信用卡|储蓄卡|借记卡)(?:号码?)?|银行账[号户]|收款账号|身份证(?:号码?|件号码?)?|证件号码?|护照(?:号码?)?|驾驶证号|社保号"
          r"|(?:verification|security|one[- ]?time|confirmation) code|\botp\b|\bcvv\b|\bcvc\b|\bpin\b(?: (?:number|code))?|(?:credit |debit |bank )?card number|\bssn\b|social security number|passport number|id number|account number|api[ _-]?key|access token")
 _WHERE = r"(?:的?(?:那|这)?一?个?(?:[栏项格]|(?:输入|文本)?框)(?:里面?|上)?|里面?|那里|这里|后面)?"
 _SOFTLY = r"(?:我|就|要|也|先|请|帮我|给我|再|都|应该|全部|现在|还|新的|[，,\s]){0,8}"
@@ -30,6 +30,7 @@ _STOP = r"[^，,。；;！!？?\n]"
 _RUN = r"\d(?:[\s\-—、,，.]{0,2}\d){3,40}"                                                    # 一串数字，念的时候会停顿
 _MIXED = r"(?<![A-Za-z0-9])(?=[A-Za-z0-9_!@#$%^&*+=.\-]{0,60}\d)[A-Za-z0-9_!@#$%^&*+=.\-]{4,80}"                        # 字母里带数字
 _SPELT = r"(?<![A-Za-z0-9])[A-Za-z0-9](?:[\s\-,，、]{1,2}[A-Za-z0-9](?![A-Za-z0-9])){3,40}"          # 一个一个念的
+_TIMES = r"(?:[2-9]\s?个\s?\d[\s，,]{0,2}){1,4}(?=[\s，,。.；;！!？?\n]|[就吧啊呀哈]|$)"          # “六个八”“三个六三个八”
 _WORD = r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z_!@#$%^&*+=.\-]{3,60}(?=[\s。.]*(?:[，,；;！!？?\n]|$))"                 # 光是字母：后面得没别的话
 _UNIT = r"(?!\s*(?:年|月|元|块|万|亿|个|位|次|点|分|秒|楼|室|米|公里|%))"
 # (?>…)：认下一整串就不再回头换拆法，不然一长串“1234-5678-…”会试到天荒地老。后面跟着“元、点”的，退一步只试头一段：宁可多抹
@@ -41,9 +42,14 @@ _SAID = re.compile(rf"(?:{_PHRASE})\s*{_WHERE}{_SOFTLY}{_IS}\s*(?:{_IS}\s*)?{_TA
 _NEXT = re.compile(rf"(?:{_PHRASE}|{_CODE}){_GAP}(?<![A-Za-z0-9])(?P<x>{_VALUE})", re.I)
 _PLAIN = re.compile(rf"(?:{_PHRASE})\s*[，,:]?\s*(?!(?:manager|reset|protected|hint|field|please|app|wifi|again)\b)(?P<x>{_WORD})", re.I)
 _BACK = re.compile(rf"(?<![A-Za-z0-9])(?P<x>{_VALUE}|[A-Za-z][A-Za-z_!@#$%^&*+=.\-]{{3,60}})[”\"」』'\s，,]{{0,3}}(?:这个|就|才|是|当作?|作为?|设[成为]|填[到进在]|写[到进在]|输入?[到进在]|放进|\bis\b|\bas\b)[^，,。；;！!？?\n]{{0,6}}?(?:{_PHRASE}|{_CODE})", re.I)
+_EACH = re.compile(rf"(?:{_PHRASE}|{_CODE}){_GAP}(?<!\d)(?P<x>{_TIMES})", re.I)
+# “口令 芝麻开门”：中间没说“是”。只认停顿一下、后面就这几个字的，里头有问有动作的不算
+_OPEN = re.compile(r"口令[ \t:：]+(?P<x>(?![^\n]{0,12}?[怎么什哪吗呢忘改换输填发错对不没帮打红包设有要能可是给找看制删存记在登码号退出录框了过请])[\u4e00-\u9fff]{3,8})(?=\s*(?:[，,。；;！!？?\n]|$))")
+# “短信里那个 6 位数是 553201”：说了几位，后面正好几位
+_DIGITS = re.compile(r"(?:短信|收到|发来|发给我|手机上)[^。！!？?；;\n]{0,12}?(?P<n>[4-8])\s?位(?:的?数字?|的?(?:验证)?码)[^。！!？?；;\n\d]{0,4}(?P<x>\d(?:[\s\-]?\d){3,7})(?!\d)")
 _SHORT = re.compile(r"(?:\bcvv\b|\bcvc\b|安全码)\D{0,6}(?P<x>\d(?:[\s、,，]?\d){2,3})(?!\d)", re.I)
 _NAMED = re.compile(rf"{_PHRASE}|{_CODE}", re.I)
-_TOKEN = re.compile(r"(?P<x>\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}|\bhf_\w{8,}|\bgh[pousr]_\w{8,}|\bgithub_pat_\w{8,}|\bAKIA\w{8,}|\bxox[abp]-[\w-]{8,}|(?<=bearer )[A-Za-z0-9._~+/=-]{8,})", re.I)
+_TOKEN = re.compile(r"(?P<x>\b(?:sk|pk|rk)-[A-Za-z0-9_-]{8,}|\bAIza[\w-]{20,}|\b[0-9a-f]{32}\.[A-Za-z0-9]{16}\b|\bhf_\w{8,}|\bgh[pousr]_\w{8,}|\bgithub_pat_\w{8,}|\bAKIA\w{8,}|\bxox[abp]-[\w-]{8,}|(?<=bearer )[A-Za-z0-9._~+/=-]{8,})", re.I)
 _IDNO = re.compile(r"(?<!\d)(?P<x>[1-9](?:[\s\-]?\d){5}[\s\-]?(?:1[\s\-]?9|2[\s\-]?0)(?:[\s\-]?\d){2}[\s\-]?(?:0[\s\-]?[1-9]|1[\s\-]?[0-2])[\s\-]?(?:0[\s\-]?[1-9]|[12][\s\-]?\d|3[\s\-]?[01])(?:[\s\-]?\d){3}[\s\-]?[\dXx])(?!\d)")
 _CARD = re.compile(r"(?<!\d)(?P<x>\d(?:[\s\-]?\d){12,18})(?!\d)")
 _HANGS = re.compile(rf"(?:{_PHRASE}|{_CODE})\s*{_WHERE}{_SOFTLY}(?:{_IS})?(?:多少|什么|呢|啊|嘛)*[\s，,。.:?？…]*$", re.I)      # 说到这儿就停了
@@ -66,8 +72,9 @@ def redact(text: str, after: bool = False) -> str:
     flat = s.translate(_FLAT)
     named = _NAMED.search(s) is not None
     cut = [m.span("x") for m in _SAID.finditer(s)] if named else []
-    cut += [m.span("x") for p in ((_NEXT, _PLAIN, _BACK, _SHORT) if named else ()) + (_TOKEN, _IDNO) for m in p.finditer(flat)]
+    cut += [m.span("x") for p in ((_NEXT, _PLAIN, _BACK, _SHORT, _EACH, _OPEN) if named else ()) + (_TOKEN, _IDNO) for m in p.finditer(flat)]
     cut += [m.span("x") for m in _CARD.finditer(flat) if _luhn(re.sub(r"\D", "", m["x"]))]
+    cut += [m.span("x") for m in _DIGITS.finditer(flat) if len(re.sub(r"\D", "", m["x"])) == int(m["n"])]
     if after and (m := _REST.search(flat)):
         cut.append(m.span("x"))
     out, at = [], 0

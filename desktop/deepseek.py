@@ -35,6 +35,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import weakref
 from urllib.parse import urlsplit
 from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
@@ -635,13 +636,14 @@ class KeepAliveTransport:
         self.max_idle = max_idle
         self._context = context
         self._idle: Dict[Tuple[str, str, int], List[http.client.HTTPConnection]] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()      # 没读完就被丢掉的回应，收尾可能正好落在自己手里这把锁上
         self.connects = 0      # 新建连接次数（复用时不增加）
         self.requests = 0
         self.reconnects = 0
         self.stalls = 0        # 等不到回应、换新连接重发的次数
         self._took: Dict[Tuple[str, str, int], List[float]] = {}  # 各服务最近几次多久开始回应
         self._waiting: Dict[object, Tuple[float, http.client.HTTPConnection]] = {}  # 发出去了、还没等到回应的
+        self._open: weakref.WeakSet = weakref.WeakSet()      # 回了头、还没读完的（_PooledResponse）
         self._aborts = 0
         self.eager = False     # 手上是盯着画面的长活
         self.spare: Dict[str, str] = {}      # 型号 → 卡住时换谁来答（同一家、同一把密钥）。常常是那个型号自己的机器堵了，换条连接也没用
@@ -693,10 +695,13 @@ class KeepAliveTransport:
             return max((time.monotonic() - at for at, _ in self._waiting.values()), default=0.0)
 
     def abort(self) -> None:
-        """别等了：把还没回应的请求当场断开，不再重发。"""
+        """别等了：把还没回应的、回了头还没开口的（在排队、在想）当场断开，不再重发。已经开口的不动，读的那头自己会停。"""
         with self._lock:
             self._aborts += 1
             conns = [c for _, c in self._waiting.values()]
+            for r in [r for r in self._open if not r.spoke]:
+                r.dropped = True
+                conns.append(r)
         for c in conns:
             self._cut(c)
 
@@ -861,7 +866,7 @@ class KeepAliveTransport:
                             self._jammed[main] = time.monotonic()
                         ask = quota.Ask(url, hdrs, _model_in(what[3]))
                         try:
-                            resp = self._won(url, key, what, timeout, len(waits) > 2)
+                            resp = self._won(url, key, what, timeout, len(waits) > 2, race.aborts)
                         except urllib.error.HTTPError as e:
                             lack = ask.refused(e.code, str(e.reason or ""), quota.body_of(e), e.headers)
                             if lack is not None and lack.one_model and self.spare.get(ask.model, ask.model) != ask.model:
@@ -924,7 +929,7 @@ class KeepAliveTransport:
             race.out.put((False, failed))
             return
 
-    def _won(self, url, key, what, timeout: float, fast: bool) -> "_PooledResponse":
+    def _won(self, url, key, what, timeout: float, fast: bool, aborts: int) -> "_PooledResponse":
         conn, resp, took, _ = what
         self.requests += 1
         self._took[key] = (self._took.get(key) or [])[-8:] + [took]
@@ -935,11 +940,19 @@ class KeepAliveTransport:
                 pass
         if resp.status >= 400:
             try:
-                detail = resp.read(2000)
+                detail = resp.read(quota.MOST)
             finally:
                 conn.close()
             raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, io.BytesIO(detail))
-        return _PooledResponse(self, key, conn, resp)
+        got = _PooledResponse(self, key, conn, resp)
+        with self._lock:
+            late = self._aborts != aborts      # 头刚回来、还没记上的这一下，他喊了停
+            if not late:
+                self._open.add(got)
+        if late:
+            got.close()
+            raise ConnectionAbortedError("不等了")
+        return got
 
 
 class _Race:
@@ -961,6 +974,10 @@ def _model_in(body: bytes) -> str:
     return m[1].decode("utf-8", "replace") if m else ""
 
 
+# 流里的这一行有没有真说出话来：排队的“: keep-alive”、光在想的 reasoning 都不算
+_SPOKE = re.compile(rb'"(?:content|arguments|partial_json)"\s*:\s*"[^"]|^(?!.*reasoning).*"(?:text|delta)"\s*:\s*"[^"]')
+
+
 class _PooledResponse:
     """包一层 HTTPResponse：可按行迭代；finish(drain=True) 读完剩余字节后把连接放回池子。"""
 
@@ -971,9 +988,20 @@ class _PooledResponse:
     def __init__(self, transport: KeepAliveTransport, key, conn, resp):
         self._t, self._key, self._conn, self._resp = transport, key, conn, resp
         self._done = False
+        self.spoke = self.dropped = False      # 开口了没有；是不是我们自己掐断的
+        self.sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None) or conn.sock      # 说好用完就关的连接，conn 上已经没有它了
 
     def __iter__(self):
-        return iter(self._resp)
+        try:
+            for line in self._resp:
+                if not self.spoke and _SPOKE.search(line):
+                    self.spoke = True
+                yield line
+        except Exception:  # noqa: BLE001 —— 正读着被掐断，各系统抛的不一样（Windows 是“这不是套接字”），下面统一说成“不等了”
+            if not self.dropped:
+                raise
+        if self.dropped:
+            raise ConnectionAbortedError("不等了")
 
     def read(self, *a):
         return self._resp.read(*a)
@@ -982,8 +1010,10 @@ class _PooledResponse:
         if self._done:
             return
         self._done = True
+        with self._t._lock:
+            self._t._open.discard(self)
         reusable = False
-        if drain and not self._resp.will_close:
+        if drain and not self.dropped and not self._resp.will_close:
             try:
                 self._resp.read()  # SSE 在 [DONE] 后通常只剩 chunked 结束标记
                 reusable = self._resp.isclosed()
@@ -1234,11 +1264,11 @@ class DeepSeekFlashPlanner:
             return quota.through(self._urlopen, request, c.timeout)
         except urllib.error.HTTPError as e:
             try:
-                detail = e.read(2000).decode("utf-8", "replace")
+                detail = e.read(quota.MOST).decode("utf-8", "replace")
             except Exception:  # 读错误体失败不影响报错
                 detail = ""
             msg = redact(f"HTTP {e.code} {e.reason}: {detail}".strip(), [c.api_key])
-            self.log("deepseek 请求失败：" + msg)
+            self.log("deepseek 请求失败：" + msg[:600])
             self._count(payload, timing or PlanTiming(), None, e)
             raise PlannerError(msg) from None
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
@@ -1296,6 +1326,8 @@ class DeepSeekFlashPlanner:
         except (OSError, ValueError, http.client.HTTPException) as e:  # 读流中途断开
             timing.incomplete = True
             self.log("deepseek 流中断：" + redact(str(e), [self.config.api_key]))
+            if getattr(resp, "dropped", False):      # 还没开口就被我们自己掐断的，跟等回应时掐断一个样
+                raise PlannerError("不等了") from None
         finally:
             timing.total_ms = (self.clock() - t0) * 1000
             if not done and timing.finish_reason is None:

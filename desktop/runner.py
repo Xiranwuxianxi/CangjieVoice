@@ -4079,7 +4079,7 @@ class DesktopRunner:
     def _at_once(self, ctx: "_Ctx", px) -> str:
         """盯着弹窗：教过的那种在本机认、当场点。返回 "pressed" 点了 / "new" 冒出来的不认识，得问模型 / "" 没事。"""
         watch, eye = ctx.sentry, self.watch
-        quiet = lambda: self.cancel.is_set() or ctx.finished or ctx.rep.stopped or eye is None or not all(a.done for a in self.asides)      # noqa: E731 他喊停了、又说了话：先听他的
+        quiet = lambda: self._at_work is not ctx or self.cancel.is_set() or ctx.finished or ctx.rep.stopped or eye is None or not all(a.done for a in self.asides)      # noqa: E731 他喊停了、又说了话：先听他的
         if watch is None or not watch.ready or px is None or quiet():
             return ""
         got = watch.look(px)
@@ -4089,7 +4089,7 @@ class DesktopRunner:
         if now is None or not watch.still(got, px, now[1]) or quiet():      # 正在动、刚被盖住：下一眼再说
             return ""
         try:
-            done = ctx.by_rule(got, now)
+            done = ctx.by_rule(got, now, quiet)
         except _Stop:      # 正要点他喊停了
             ctx.rep.stopped = True
             return "new"
@@ -4105,6 +4105,8 @@ class DesktopRunner:
             return
         base, last = seen[::2, ::2, 1].astype(np.int16), None
         while not got_word.wait(0.1 if ctx is not None and ctx.sentry is not None and ctx.sentry.ready else 0.2):
+            if self.cancel.is_set() or ctx is not None and self._at_work is not ctx:      # 喊停了，或者那件事已经收场了
+                return
             try:
                 full = grab()
                 if ctx is not None and self._at_once(ctx, full) == "pressed":
@@ -4523,6 +4525,7 @@ class DesktopRunner:
             stream, bad, blip = None, 0, False
             sure_at, wordy, cut = 0.0, 0, False
             tp = time.perf_counter()
+            got_word, stale = threading.Event(), threading.Event()
             try:
                 if self.cancel.is_set():
                     raise _Stop()
@@ -4534,7 +4537,6 @@ class DesktopRunner:
                 if alarm is not None:
                     alarm.daemon = True
                     alarm.start()
-                got_word, stale = threading.Event(), threading.Event()
                 again = ctx.pace == "fast" and early is None and ctx.stale < 2 and not req.tracking and not req.think and self.hang_up is not None
                 if again or ctx.sentry is not None and ctx.sentry.ready:
                     threading.Thread(target=self._fresher, args=(ctx.frame.pixels, got_word, stale, ctx, again), name="fresher", daemon=True).start()
@@ -4601,6 +4603,7 @@ class DesktopRunner:
                 elif not late.is_set() and not stale.is_set():      # 画面变了、或者时候到了我们自己挂断的，也不算出错
                     rep.errors.append(str(e))
             finally:
+                got_word.set()      # 不管怎么收的场，盯弹窗的那条线都得停
                 if alarm is not None:
                     alarm.cancel()
                 if cut:
@@ -4609,7 +4612,6 @@ class DesktopRunner:
                     stream.close()
                 rep.timing.setdefault("plan_ms", []).append(round((time.perf_counter() - tp) * 1000, 1))
                 rep.timing.setdefault("vision", []).append(not round_text_only)
-            got_word.set()
             if stale.is_set() and not ctx.finished and not rep.stopped and len(rep.results) == first_round_results:
                 ctx.stale, budget = ctx.stale + 1, budget + 1
                 rep.timing["asked_again"] = rep.timing.get("asked_again", 0) + 1
@@ -7026,10 +7028,12 @@ class _Ctx:
             cur.pulse(cmd.x, cmd.y, button="left", count=1)
             cur.move_to(cmd.x2, cmd.y2, start=(cmd.x, cmd.y))
 
-    def by_rule(self, card: popups.Card, now: tuple) -> bool:
-        """程序自己认出来的弹窗，点它那个按钮。模型看的那张画面、这一轮记的东西都不动。返回点下去了没有。"""
+    def by_rule(self, card: popups.Card, now: tuple, off: Callable[[], bool] = lambda: False) -> bool:
+        """程序自己认出来的弹窗，点它那个按钮。模型看的那张画面、这一轮记的东西都不动。返回点下去了没有。off：等到手空出来时，这件事是不是已经不用办了。"""
         x, y = card.at
         with self.hands:
+            if off():
+                return False
             keep = {k: getattr(self, k) for k in ("frame", "elements", "mark", "drop", "marked", "here", "saw", "under", "round_failed", "held", "moved_on", "notes", "mismatch", "round_explored", "focused", "out")}
             n = len(self.by_itself)
             self.frame, self.saw, self.here, self.drop, self.out, self.notes, self.mismatch = replace(self.frame, pixels=now[1], png=None), None, None, None, None, [], ""

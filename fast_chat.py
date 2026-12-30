@@ -451,6 +451,10 @@ def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
                 s = s.replace(t, hush.shorten(t))
             return hush.redact(s)[:most]
 
+        def bare(v):
+            """一格里套着几样的（标签页：找什么、找到哪个、多少分）：只抹字，样子不变。"""
+            return {k: bare(x) for k, x in v.items()} if isinstance(v, dict) else [bare(x) for x in v] if isinstance(v, (list, tuple)) else safe(v) if isinstance(v, str) else v
+
         rec = {"ts": round(time.time(), 3), "user": _LOG.same(user_text), "reply": hush.redact(reply)}
         if target != user_text:
             rec["target"] = hush.redact(target)[:400]
@@ -458,12 +462,12 @@ def _trace_desktop(user_text: str, target: str, report, reply: str) -> None:
             rec.update({
                 "route": getattr(report, "route", ""), "rounds": getattr(report, "rounds", 0),
                 "done": None if getattr(report, "done", None) is None else safe(report.done), "errors": [safe(e) for e in list(getattr(report, "errors", []) or [])[:5]],
-                "steps": [[(_hushed if r.command.verb in ("type", "code", "pick") else safe)(r.command.to_dsl()) + (f" 〔{r.command.label[:20]}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, safe(getattr(r, "detail", "") or "", 160)]
+                "steps": [[(_hushed if r.command.verb in ("type", "code", "pick") else safe)(r.command.to_dsl()) + (f" 〔{safe(r.command.label, 20)}〕" if r.command.label and r.command.verb in ("click", "double") else ""), r.status, safe(getattr(r, "detail", "") or "", 160)]
                           for r in (getattr(report, "results", None) or [])][:30],
                 "unread": [[safe(_hushed(a), 200), safe(b, 80)] for a, b in (getattr(report, "parse_errors", None) or [])][:6]
                 + [[safe(_hushed(x), 200), "没写完"] for x in (getattr(report, "dropped", None) or [])][:2],      # 模型写了、但没认出来的：没执行时全靠它查原因
                 "thought": next((safe(r.command.text) for r in (getattr(report, "results", None) or []) if r.command.verb == "think"), ""),
-                "extra": {k: v for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint", "aimed")},
+                "extra": {k: bare(v) for k, v in (getattr(report, "extra", {}) or {}).items() if k in ("tab", "tab_hint", "media_hint", "aimed")},
                 "timing": {k: v for k, v in (getattr(report, "timing", {}) or {}).items()
                            if k in ("capture_ms", "plan_ms", "ttft_ms", "media_ms", "tab_ms", "button_ms", "media_verified", "media_fallback")},
             })
@@ -1231,7 +1235,7 @@ class FastVoiceBrain:
                 except ValueError:
                     continue
                 if (bad := quota.fault(ev)) is not None:      # 以前不看这个，报了错也一声不吭
-                    raise RuntimeError(f"模型报错：{json.dumps(bad, ensure_ascii=False)[:300]}")
+                    raise RuntimeError(f"模型报错：{json.dumps(bad, ensure_ascii=False)[:quota.MOST]}")
                 told = ev.get("usage") or told
                 choices = ev.get("choices") or []
                 if not choices:
@@ -1517,7 +1521,7 @@ class FastVoiceBrain:
             self._dial = ({"volume": "音量", "volume-by": "音量", "brightness": "亮度", "brightness-by": "亮度"}.get(do.name, ""), self.clock())
             return said
         except filejobs.NotMine as e:      # 没选中文件、说的不是这台电脑上的地方：看着屏幕办
-            print(f"看着屏幕办：{e}", flush=True)
+            print(f"看着屏幕办：{hush.redact(str(e))}", flush=True)
             return None
         except Exception as e:  # noqa: BLE001
             print(f"电脑设置没弄成：{do.name} {type(e).__name__}: {str(e)[:120]}", flush=True)
@@ -1757,7 +1761,7 @@ class FastVoiceBrain:
                 except (ValueError, AttributeError):
                     continue
                 if (bad := quota.fault(ev)) is not None:
-                    raise RuntimeError(f"模型报错：{json.dumps(bad, ensure_ascii=False)[:300]}")
+                    raise RuntimeError(f"模型报错：{json.dumps(bad, ensure_ascii=False)[:quota.MOST]}")
                 told = ev.get("usage") or told
                 seen = True
                 ended = ended or bool(choices and choices[0].get("finish_reason"))
@@ -1775,6 +1779,9 @@ class FastVoiceBrain:
                 self._says_end = c.endpoint
             elif getattr(self, "_says_end", "") == c.endpoint:      # 这家平时说完会打招呼，这回没有：断了
                 raise ConnectionError("回答断在半路")
+        except ConnectionAbortedError:      # 他喊停，我们自己掐断的，不算网断了
+            if stop is None or not stop.is_set():
+                raise
         finally:
             if not finished and told is None and int(payload.get("max_tokens") or 0) <= 64 and hasattr(stream, "finish"):
                 # 短答听到一半就够用了：剩下那几个字由后台收完，才知道花了多少，连接也不用重建。长的不收，叫停了还让它写就是白花钱
@@ -3802,7 +3809,7 @@ def run_loop(cfg: FastChatConfig, av_url: str = "http://127.0.0.1:8765", timeout
                     tag = "秒通道" if res["instant"] else f"首句 {res['first_clause_ms']:.0f}ms / 总 {res['total_ms']:.0f}ms"
                     print(f"我（{tag}）：{_LOG.clean(res['reply'], False)}", flush=True)
             except Exception as e:
-                print(f"回复失败：{e!r}", flush=True)
+                print(f"回复失败：{hush.redact(repr(e))[:600]}", flush=True)
                 say_fn(_friendly_error(e, _speaks_english(text)), False, True)
             finally:
                 brain.busy = False
