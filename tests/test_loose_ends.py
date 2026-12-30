@@ -29,7 +29,7 @@ import settings_store  # noqa: E402
 import steward  # noqa: E402
 import test_popups as pop  # noqa: E402
 from desktop import hush, longjob, popups  # noqa: E402
-from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, FakePlanner, KeepAliveTransport, PlannerError, PlanTiming  # noqa: E402
+from desktop.deepseek import DeepSeekConfig, DeepSeekFlashPlanner, FakePlanner, KeepAliveTransport, PlannerError, PlanTiming, _PooledResponse  # noqa: E402
 
 
 def watchers():
@@ -192,6 +192,22 @@ class Stopping(unittest.TestCase):
         got, _, pool = self.ask("talk")
         self.assertEqual(got, "一一一完")
         self.assertEqual(len(pool._open), 0)
+
+    def test_however_the_system_puts_it_a_cut_is_a_cut(self):
+        """Windows 上读的那头抛的是“这不是套接字”。"""
+        class Broken:
+            fp, will_close = None, False
+
+            def __iter__(self):
+                yield b": keep-alive\n"
+                raise OSError(10038, "not a socket")
+
+        for dropped, want in ((True, ConnectionAbortedError), (False, OSError)):
+            r = _PooledResponse(KeepAliveTransport(), ("http", "x", 80), NS(sock=None), Broken())
+            r.dropped = dropped
+            with self.assertRaises(OSError) as e:
+                list(r)
+            self.assertIs(type(e.exception), want)
 
     def test_stopping_a_chat_is_not_a_network_error(self):
         b = fast_chat.FastVoiceBrain(fast_chat.FastChatConfig(base_url=f"http://127.0.0.1:{self.srv.server_port}/think", api_key="test-only", model="m"))

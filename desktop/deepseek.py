@@ -997,7 +997,7 @@ class _PooledResponse:
                 if not self.spoke and _SPOKE.search(line):
                     self.spoke = True
                 yield line
-        except (AttributeError, ValueError):      # 正读着被掐断，标准库有时抛这两种
+        except Exception:  # noqa: BLE001 —— 正读着被掐断，各系统抛的不一样（Windows 是“这不是套接字”），下面统一说成“不等了”
             if not self.dropped:
                 raise
         if self.dropped:
