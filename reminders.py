@@ -146,13 +146,13 @@ class Reminders:
             got = []
         except OSError:
             return False
-        except ValueError:      # 坏了：留一份在旁边，从头记
+        except (ValueError, RecursionError):      # 坏了：留一份在旁边，从头记
             got = []
             try:
                 kept.aside(self.file)
             except OSError:
                 return False
-        self.items = [x for x in got if isinstance(x, dict) and isinstance(x.get("at"), (int, float)) and x["at"] > 0] + self.items
+        self.items = [x for x in got if isinstance(x, dict) and isinstance(x.get("at"), (int, float)) and 0 < x["at"] < 1e11] + self.items
         self._known = True
         return True
 
@@ -166,6 +166,18 @@ class Reminders:
         self._wait()      # 没读进来就写，会把他定过的全盖掉
         self.file.parent.mkdir(parents=True, exist_ok=True)
         kept.put(self.file, json.dumps(self.items, ensure_ascii=False).encode("utf-8"))
+
+    def _book(self, new: dict, now: float) -> None:
+        """定上一个。没存进去就当没定：他会照着再说一遍，不然到点响两回。"""
+        with self._lock:
+            self._wait()
+            self.items.append(new)
+            try:
+                self._save()
+            except OSError:
+                self.items.remove(new)
+                raise
+            self.last, self.last_at = new, now
 
     def handle(self, text: str) -> Optional[str]:
         """这句话是在定 / 查 / 取消提醒时办了并返回要说的话；否则 None。"""
@@ -203,10 +215,7 @@ class Reminders:
         if not at:
             self.waiting = (now, what, "", "")
             return "什么时候提醒你？"
-        with self._lock:
-            self.items.append({"at": at, "what": what, "every": every})
-            self.last, self.last_at = self.items[-1], now
-            self._save()
+        self._book({"at": at, "what": what, "every": every}, now)
         return f"好，{say_when(at, now, every)}{'提醒你' + what if what else '叫你'}。"
 
     def _amend(self, s: str, now: float) -> Optional[str]:
@@ -226,10 +235,7 @@ class Reminders:
             return None
         if not self.take_back():
             return None
-        with self._lock:
-            self.items.append({"at": at, "what": what, "every": old.get("every") or ""})
-            self.last, self.last_at = self.items[-1], now
-            self._save()
+        self._book({"at": at, "what": what, "every": old.get("every") or ""}, now)
         return f"改好了，{say_when(at, now, old.get('every') or '')}{'提醒你' + what if what else '叫你'}。"
 
     def take_back(self) -> bool:

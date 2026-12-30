@@ -28,6 +28,11 @@ _TEMP_PREFIXES = ("desktop-cap-", "agentvoice-cap-")
 _DAY_FILE_RE = re.compile(r"^(desktop-)?(\d{4}-\d{2}-\d{2})\.(jsonl|md)$")      # 对话记录；desktop- 开头的是每次动手的操作记录
 
 
+def chosen(days: Optional[int]) -> Optional[int]:
+    """存着的天数算不算他自己定的。1.0.1 改别的设置时会把默认的 30 天一起存进去，分不清是谁写的：是 30 就当没定过，操作记录不删。"""
+    return None if days == DEFAULT_HISTORY_KEEP_DAYS else days
+
+
 def env_int(name: str, default: int, lo: int = 0, hi: int = 3650) -> int:
     try:
         v = int(os.environ.get(name, "") or default)

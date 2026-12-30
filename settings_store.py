@@ -521,7 +521,10 @@ def _normalize(data: Any) -> Dict[str, Any]:
 # ======================================================================== 存储
 
 def _object(path: Path) -> Dict[str, Any]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError:
+        raw = None
     if not isinstance(raw, dict):
         raise ValueError("不是配置文件")
     return raw
@@ -594,7 +597,7 @@ class SettingsStore:
             try:
                 self.catch_up(wait=True)
                 if self._unread:
-                    raise SettingsError("配置文件这会儿读不出来，没改，过一会儿再试")
+                    raise SettingsError(f"配置文件这会儿读不出来，没改。过一会儿再试；一直这样，多半是这个文件没有读的权限：{self.path}")
                 yield
             finally:
                 line.__exit__(None, None, None)

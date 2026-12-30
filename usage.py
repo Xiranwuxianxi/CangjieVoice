@@ -173,7 +173,7 @@ class Meter:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             pass
-        except ValueError:
+        except (ValueError, RecursionError):
             raw = None
         if not isinstance(raw, dict):      # 坏了：从头记；要往里写之前，先把坏的那份留在旁边
             if mend:

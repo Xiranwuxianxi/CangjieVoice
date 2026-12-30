@@ -372,5 +372,18 @@ class Asked(unittest.TestCase):
         self.assertEqual(b.asides.said, [])
 
 
+class Stutter(unittest.TestCase):
+    def test_the_same_word_over_and_over_does_not_hang(self):
+        """结巴、哼哼、识别原地打转，都会吐出一长串一样的字：认话不能越长越慢。"""
+        import time
+        import attention
+        from desktop import spot
+        for word in ("嗯", "啊", "看", "点", "那个", "给我", "请你", "全都", "打开", "给我帮我", "删掉这个"):
+            for name, does in (("开头的虚字", lambda s: attention._FILL.sub("", s)), ("光有动作", attention._VAGUE.match), ("客气话", lambda s: careful._SOFT.sub("", s)), ("前后的虚字", lambda s: spot._AROUND.sub("", s))):
+                t0 = time.perf_counter()
+                does(word * 60 + "文")
+                self.assertLess(time.perf_counter() - t0, 0.5, (word, name))
+
+
 if __name__ == "__main__":
     unittest.main()

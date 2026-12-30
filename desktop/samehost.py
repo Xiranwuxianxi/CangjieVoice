@@ -1,6 +1,7 @@
 """带着密钥的请求只去存着的那一家：换了主机、端口，或者从 https 退回 http，都不算同一家。"""
 from __future__ import annotations
 
+import functools
 import urllib.request
 from typing import Any
 from urllib.parse import urlsplit
@@ -25,6 +26,12 @@ class _StayHere(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl) if same_place(req.full_url, newurl) else None
 
 
+@functools.lru_cache(maxsize=4)
+def _opener(proxies: tuple) -> urllib.request.OpenerDirector:
+    """备好一个一直用：每回新做的话，都要把系统证书重读一遍。代理换了就另做。"""
+    return urllib.request.build_opener(urllib.request.ProxyHandler(dict(proxies)), _StayHere)
+
+
 def open_url(req: urllib.request.Request, timeout: float) -> Any:
     """urllib.request.urlopen，只是不跟着转去别家。"""
-    return urllib.request.build_opener(_StayHere).open(req, timeout=timeout)
+    return _opener(tuple(sorted(urllib.request.getproxies().items()))).open(req, timeout=timeout)
