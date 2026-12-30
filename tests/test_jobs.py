@@ -827,6 +827,8 @@ class RealBinTests(unittest.TestCase):
                     self.assertEqual(sorted(names), sorted(os.listdir(desk)))
                     self.assertEqual(names, [(desk / n).read_text(encoding="utf-8") for n in names])
                     self.assertEqual(0, inside(desk))
+                    for n in names:
+                        (desk / n).unlink()
         with self.assertRaises(OSError):
             filejobs.trash([])
 
