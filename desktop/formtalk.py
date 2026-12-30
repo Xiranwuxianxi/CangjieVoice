@@ -1293,6 +1293,28 @@ def elsewhere(s: str, known: Optional[Callable[[str], bool]] = None) -> bool:
 
 
 def understand(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now: float = 0.0, known: Optional[Callable[[str], bool]] = None, sure: bool = True) -> Optional[Talk]:
+    """这句话是不是在填眼前这张表。先看是不是在改刚填的那几个字；直着听没听全的，把绕着弯的话理一理再听一遍（见 formfix）。"""
+    from . import formfix
+    s = _fold(text).strip(" ，,。.!！~～")
+    if not s or not boxes or len(s) > MAX_SAID or formfix.NOT_NOW.search(s) and _LEAD.match(s) is None:
+        return None
+    if (memo is None or not memo.choose) and (got := formfix.fix(s, boxes, memo)) is not None:
+        return got
+    s = formfix.tidy_up(s)
+    got = _hear(s, boxes, memo, now, known, sure)
+    if formfix.denied(got, s):
+        return None
+    if got is None or got.puzzle or got.doubt:
+        fresh = memo is not None and now - memo.at <= ANSWER_S
+        for how in (formfix.loosen, formfix.gather) if sure else ():
+            plain = how(s, boxes, memo, fresh)
+            more = _hear(plain, boxes, memo, now, None, sure) if plain and plain != s else None
+            if more is not None and more.steps and not (more.puzzle or more.doubt or more.missing or formfix.denied(more, s)):
+                return more
+    return got
+
+
+def _hear(text: str, boxes: Sequence[Box], memo: Optional[Memo] = None, now: float = 0.0, known: Optional[Callable[[str], bool]] = None, sure: bool = True) -> Optional[Talk]:
     """这句话是不是在填眼前这张表。是 → 要做的几步（或该问他的）；不是 → None，照常走别的路。
 
     sure=False：门口没把握是对我说的，只有说得很明白的才算。"""
@@ -1827,6 +1849,9 @@ def sounds(text: str, memo: Optional[Memo] = None, now: float = 0.0, known: Opti
     s = _fold(text).strip(" ，,。.!！~～")
     if not s or len(s) > MAX_SAID:
         return False
+    from . import formfix
+    if formfix.smells(s):
+        return True
     if memo is not None and memo.boxes and understand(s, memo.boxes, memo, now, known) is not None:
         return True
     if _LEAD.match(s) or send_word(s) in COLD_SEND or _COLD_SAYS.fullmatch(s):

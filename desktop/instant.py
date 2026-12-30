@@ -9,11 +9,11 @@ from __future__ import annotations
 import json
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
-from . import apps, draft, editing, everyday, explorer, sites
-from .roll import HERE, PAGE, roll
+from . import apps, draft, editing, everyday, explorer, seek, sites
+from .roll import HERE, PAGE, loose as rolls, roll
 from .protocol import Platform
 
 REPEAT_WINDOW_S = 15.0
@@ -67,6 +67,7 @@ class InstantMatch:
     elapsed_ms: float = 0.0
     where: str = ""          # 滚动：说了滚哪一块（见 Roll）
     side: str = ""
+    more: List["InstantMatch"] = field(default_factory=list)      # “左边往下，右边往上”：后面还有的那几块
 
 
 @dataclass
@@ -74,6 +75,7 @@ class _State:
     last_scroll: Optional[List[str]] = None
     last_scroll_at: float = -1e9
     last_type_at: float = -1e9
+    last_part: bool = False      # 刚滚的是页面里单独的一块
     page_full: bool = False      # 网页是我按全屏的：退出时按同一个键
 
 
@@ -101,12 +103,34 @@ class InstantRouter:
     def route(self, text: str, platform: Platform = None, process_name: str = "",
               window_title: str = "") -> Optional[InstantMatch]:
         t0 = time.perf_counter()
-        m = self._route(text, Platform.parse(platform) if platform else Platform.current(), process_name, window_title)
+        plat = Platform.parse(platform) if platform else Platform.current()
+        m = self._route(text, plat, process_name, window_title)
+        if m is None or m.label == "open":      # “回到正文开头”不是要打开一个叫“正文开头”的软件
+            m = self._rolls(text or "", plat) or m
         if m is not None:
             m.elapsed_ms = (time.perf_counter() - t0) * 1000
             if m.label.startswith("scroll"):
+                self.state.last_part = m.label == "scroll-part" or m.where == HERE
                 self.state.last_scroll, self.state.last_scroll_at = list(m.dsl), self.clock()
         return m
+
+    def _rolls(self, text: str, plat: Platform) -> Optional[InstantMatch]:
+        """平常话里的滚动：语序随便、带口头禅、一句里说两块。"""
+        st, out = self.state, []
+        fresh = self.clock() - st.last_scroll_at <= 4 * REPEAT_WINDOW_S and bool(st.last_scroll)
+        for r in rolls(text, fresh):
+            if not r.direction:
+                return InstantMatch("scroll-repeat", list(st.last_scroll))
+            part = r.where not in ("", PAGE, HERE) or bool(r.side)
+            if r.amount == 50 and not part and r.where != PAGE and not (fresh and st.last_part):      # 整页到顶、到底
+                keys = ("cmd+up", "cmd+down") if plat is Platform.MACOS else ("ctrl+home", "ctrl+end")
+                out.append(InstantMatch("scroll-top" if r.direction == "up" else "scroll-bottom", ["press " + keys[r.direction == "down"]]))
+                continue
+            out.append(InstantMatch("scroll-part" if part else "scroll-" + r.direction, [f"scroll {r.direction} {r.amount}"], where=r.where or ("" if part or r.amount != 50 else HERE), side=r.side))
+        if not out or len(out) > 1 and not all(m.label == "scroll-part" for m in out):
+            return out[-1] if out else None
+        out[0].more = out[1:]
+        return out[0]
 
     def _recent_scroll(self) -> str:
         """刚才往哪边滚的，反过来；没滚过返回空串。"""
@@ -179,12 +203,19 @@ class InstantRouter:
                 return InstantMatch("page-" + r.direction, [f"press page{r.direction}"] * r.pages)
             return InstantMatch("scroll-part" if part else "scroll-" + r.direction, [f"scroll {r.direction} {r.amount}"], where=r.where, side=r.side)
         s = _SUFFIX.sub("", _PREFIX.sub("", raw)).strip()
+        q = seek.web(s) if seek.box(s, title) is None else ""      # “高铁能带猫吗，帮我查查”“查一下那个叫什么，二十四节气”：先理出要搜的是哪几个字
+        if q:
+            rest = s.replace(q, "")
+            on = "百度一下" if "百度" in rest else "网上搜" if re.search("网上|上网", rest) else "搜一下"
+            hit = everyday.web_search(on + q, sites.of_title(title) if browser else None, browser or "cangjievoice" in (proc or "").lower())
+            if hit is not None:
+                return InstantMatch("web-search", [f"open {_q(hit[0])}"])
         if not s or _MULTI_STEP.search(s):
             return None
         low = s.lower()
 
         # 上网搜：直接开搜索结果页，不去页面上找搜索框
-        hit = everyday.web_search(s, sites.of_title(title) if browser else None, browser or "cangjievoice" in (proc or "").lower())      # 正往我的输入框里打字：前面那个窗口是我自己，照样上网搜
+        hit = None if q == "" else everyday.web_search(s, sites.of_title(title) if browser else None, browser or "cangjievoice" in (proc or "").lower())      # 正往我的输入框里打字：前面那个窗口是我自己，照样上网搜
         if hit is not None:
             return InstantMatch("web-search", [f"open {_q(hit[0])}"])
         if re.fullmatch(r"(?:最大化窗口|窗口最大化)", low):
@@ -343,6 +374,8 @@ class InstantRouter:
                 return None        # 眼前这个软件里的东西：看着屏幕点。微信里说“点开李老师”，李老师不是软件
             if re.fullmatch(r"(?:它|这个?|那个?)(?:网站|网页|软件|程序|东西|文件夹?|链接|页面)?", target) or re.search(r".(?:是不是|要不要|会不会|能不能|难不难|(?:需?要|得)?多久|为什么|怎么|(?:太|好|很|这么)[慢卡])", target):
                 return None        # “打开它”得看着屏幕；“打开微信要多久”是在问
+            if re.match(r"回到", s_open) and not self._openable(target):
+                return None        # “回到正文开头”“回到刚看的地方”：没有这个软件，就不是要打开它
             if re.fullmatch(_NTH, target):
                 return None        # “打开下一个”“切到上面那个”：说的是眼前的第几个，没有软件叫这个
             if (only := re.sub(r"(?<=.{2})(?:来)?(?:看看|看一下|瞧瞧|瞅瞅)$", "", target)) != target and self._openable(only):
