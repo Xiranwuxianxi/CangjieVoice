@@ -128,6 +128,15 @@ class ReminderFile(Base):
         self.assertIn("开会", "".join(r.due()))
         self.assertEqual(self.whats(), ["交报告"])
 
+    def test_not_saved_means_not_set(self):
+        """说了“没存上”，手上就不留着：他再说一遍，到点只响一回。"""
+        r = self.book()
+        r.handle("明天早上八点提醒我开会")
+        with mock.patch.object(kept, "put", side_effect=OSError(28, "满了")):
+            self.assertRaises(OSError, r.handle, "十分钟后提醒我喝水")
+        r.handle("十分钟后提醒我喝水")
+        self.assertEqual(([x["what"] for x in r.items], self.whats()), (["开会", "喝水"], ["开会", "喝水"]))
+
     def test_a_damaged_file_is_kept_aside(self):
         for broken in ('[{"at": 1798000000, "what": "开会"', '{"a": "开会"}'):
             self.rem.write_text(broken, "utf-8")
@@ -179,6 +188,20 @@ class SettingsFile(Base):
         s.on_change = lambda d: seen or (seen.append(1), s.update({"attention": "everything"}))
         s.update({"brain_mode": "direct"})
         self.assertEqual(ss.SettingsStore(self.set).get("attention"), "everything")
+
+
+class Odd(Base):
+    def test_starts_whatever_is_in_the_files(self):
+        """有无穷大的数、套了几万层：都当坏了，起得来。"""
+        for odd in ('{"next": 1e999, "facts": [], "habits": []}', "[" * 200000, '[{"at": 1e999, "what": "开会"}]'):
+            for f in (self.mem, self.rem, self.set, self.dir / "habits.json", self.dir / "tokens.json"):
+                f.write_text(odd, "utf-8")
+            with self.subTest(odd[:20]):
+                self.assertEqual(memory.Memory(self.mem).facts, [])
+                self.assertEqual(habits.Habits(self.dir / "habits.json").rows, [])
+                self.assertEqual(reminders.Reminders(self.rem).items, [])
+                self.assertEqual(usage.Meter(self.dir / "tokens.json").days(), {})
+                ss.SettingsStore(self.set)
 
 
 class UsageFile(Base):

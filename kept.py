@@ -12,12 +12,14 @@ import contextlib
 import errno
 import json
 import os
+import random
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 TRIES = 6 if os.name == "nt" else 2
+DAMAGED = (ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError)      # 读得出、看不懂：半截的、里面有无穷大的、套了几万层的
 _HELD = threading.local()
 
 
@@ -57,15 +59,16 @@ def _queue(path: Path) -> Iterator[None]:
     with open(path.with_name(path.name + ".lock"), "a+b") as f:
         if os.name == "nt":
             import msvcrt
-            for i in range(100):
+            end = time.monotonic() + 8.0      # Windows 的锁不排先后：对方正一条接一条地写时，两秒未必轮得到
+            while True:
                 try:
                     f.seek(0)
                     msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
                     break
                 except OSError:
-                    if i == 99:
+                    if time.monotonic() > end:
                         raise
-                    time.sleep(0.02)
+                    time.sleep(random.uniform(0.002, 0.02))
             try:
                 yield
             finally:
@@ -154,7 +157,7 @@ class Kept:
             self._take(json.loads(self.path.read_text(encoding="utf-8")))
         except FileNotFoundError:
             self._none()
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except DAMAGED:
             self._broken = True
             self._recover()
 

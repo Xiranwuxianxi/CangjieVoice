@@ -106,7 +106,7 @@ class Memory(kept.Kept):
         """坏了：用上一份。"""
         try:
             self._take(json.loads(self._bak().read_text(encoding="utf-8")))
-        except (FileNotFoundError, ValueError, TypeError, KeyError, AttributeError):
+        except (FileNotFoundError, *kept.DAMAGED):
             self._none()
 
     def _give(self) -> str:

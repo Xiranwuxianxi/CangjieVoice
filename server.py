@@ -80,7 +80,7 @@ import asr_context
 import engine
 from ear import Ear
 from history import HistoryStore
-from housekeeper import Housekeeper
+from housekeeper import Housekeeper, chosen as chosen_days
 import certs
 import first_run
 import voices
@@ -3002,7 +3002,7 @@ def main():
     svc = VoiceService(a)
     keep_days = svc.settings.get("preferences").get("history_keep_days")
     svc.housekeeper = Housekeeper(history_dir=svc.history.dir if svc.history.persist else None, log_path=log_path,
-                                  history_keep_days=keep_days)
+                                  history_keep_days=chosen_days(keep_days))
     svc.housekeeper.start()
     if not svc.muted:
         svc.gate.opened()
