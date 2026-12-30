@@ -301,7 +301,7 @@ SURE, FIRM = 2.0, 2.8   # 有把握：规则也认得的；规则没认出来的
 LOSES = 1.5             # 照做会丢东西（关、退、删、清、发），规则又没认出来：高一点才收
 CLEAR, PLAIN = 2.3, 2.8 # 会丢东西的，不到这个分就先问一句（why 是 faint，见 careful.doubts）：规则也认得的；规则没认出来的
 AGAIN = -0.5            # 差一点没放行的，十几秒内又说一遍：多半真是对它说的
-_STATES = re.compile(r"^.{1,6}是.{1,6}的$|^(?:再|往里|慢慢|先)*(?:深)?(?:吸[气进]|呼[气出]|憋[住气])")      # “标签是红色的”“再吸进去一点”：在说一件事、教人练操，不是要它做
+_STATES = re.compile(r"^.{1,6}是.{1,6}的$|^(?:再|往里|慢慢|先)*(?:深)?(?:吸[气进]|呼[气出]|憋[住气])|^忘[掉了]")      # “标签是红色的”“再吸进去一点”“忘掉她”：在说一件事、教人练操，不是要它做
 _model: Optional[tuple] = None
 _TALK_EN = re.compile(r"\b(?:he|she|they|we|you guys|yesterday|was|were|did|think|guess|maybe|because|today we|in this video)\b|[?？]$", re.I)
 # 一听就是在讲故事、教别的事
@@ -817,6 +817,8 @@ class Gate:
         need, why = USED if self.in_use() else PASS, v.why if v.ok else "likely"
         if _STATES.match(s):
             need = FIRM
+        if not v.ok and not self.in_use() and _FOLLOW.match(s):      # “不是这个”“换一个”是接着上一件事说的，没用过它就是在跟人说
+            need = math.inf
         if self._costs(s):
             need, why = need if v.ok else LOSES, "faint" if n < (CLEAR if v.ok else PLAIN) else why
         if n >= need:
