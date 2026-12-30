@@ -111,13 +111,41 @@ def doubts(text: str, *, called: bool = False, near: bool = False, crowd: bool =
     return " ".join(k for k, v in out.items() if v)
 
 
-_YES = re.compile(rf"^(?:(?:对|是|嗯+|好|行|可以|没错|确定|确认|要|当然|赶紧|快|直接|就|帮我|给我|把?它|都|不用保存|不(?:用)?存)[的了啊呀吧，,\s]*)*(?:(?:{_OFF}|发(?:送|出去|吧|了|过去)?|关|退|清|做|弄|改|搜|点|提交)(?:它|掉|了|吧|啊|呀|出去|过去|一下|[，,\s])*)*$", re.I)
+_YES = re.compile(rf"^(?:(?:对|是|嗯+|好|行|可以|没错|确定|确认|要|当然|赶紧|快|直接|就|帮我|给我|把?它|都|全|不用保存|不(?:用)?存)[的了啊呀吧，,\s]*)*(?:(?:{_OFF}|发(?:送|出去|吧|了|过去)?|关|退|清|做|弄|改|搜|点|提交)(?:它|掉|了|吧|啊|呀|出去|过去|一下|[，,\s])*)*$", re.I)
 _NO = re.compile(r"^(?:不(?!用保存|用存|存|错)|别|没(?!错|事[，,]?[关删])|算了|取消|先不|先别|等|停|no\b)", re.I)
 
 
-def yes(text: str) -> bool:
+# 答的话里点了名要做什么的：(答的话里有, 问的那句里也得有)。“对”“弄吧”“不用保存”没点名，跟什么都配得上
+_SAME = tuple((re.compile(a, re.I), re.compile(b, re.I)) for a, b in (
+    (r"关\s*(?:掉|了)?(?:电脑|机)", r"关\s*(?:掉|了)?(?:电脑|机)"), (r"重启|重新启动", r"重启|重新启动"), (r"注销", r"注销"), (r"锁屏|睡眠|休眠", r"锁屏|睡眠|休眠"),
+    (r"关(?!\s*(?:掉|了)?(?:电脑|机))|退|叉|结束|quit|close", r"关|退|叉|结束|断开?|停|quit|close|exit"),
+    (r"删|清(?!楚)|扔|丢|抹|卸|去掉|delete", r"删|清|扔|丢|抹|卸|去掉|不要|回收站|废纸篓|解散|踢|delete|uninstall"),
+    (r"发(?!现)|提交|send|submit", r"发|提交|回复|寄|send|submit|reply"), (r"搜", r"搜|查|找"), (r"点(?!头|儿)", r"点|按|选|播|放|开|进|切|找|搜"), (r"改", r"改|换"),
+    (r"打开|^开|播", r"开|播|放|点|进|切|找|看"), (r"整理|收拾|归类", r"整理|收拾|归|分")))
+
+
+def fits(text: str, asked: str) -> bool:
+    """他答的和我问的是不是同一件事。asked：问的那句，后面可以接上他原来的话。问“要关掉微信吗”，答“清空”“关机”“发吧”，说的是另一件。"""
+    s, asked = str(text or ""), re.sub(r"[^，。？?]*会丢", "", asked)      # “没保存的东西会丢”是提醒，问的不是丢东西
+    return all(b.search(asked) for a, b in _SAME if a.search(s))
+
+
+def yes(text: str, asked: str = "") -> bool:
+    """他点头了没有。asked：问的是哪句，给了就得是同一件事；没给的，关机、重启也不当成点头。"""
     s = _END.sub("", str(text or "").strip())
-    return 0 < len(s) <= 12 and _NO.match(s) is None and _YES.match(s) is not None
+    return 0 < len(s) <= 12 and _NO.match(s) is None and _YES.match(s) is not None and (fits(s, asked) if asked else not power.parse(s))
+
+
+def bare(text: str) -> bool:
+    """只说了个会丢东西的动作，没说是哪个：“清空”“删掉吧”“发吧”。"""
+    i, bit = _which(text)
+    return i == 0 and _BARE.match(bit) is not None
+
+
+def in_front(text: str) -> bool:
+    """说的是眼前这个（“关掉它”“把这页关了”“删掉”），不是点了名的：点头之前眼前换了，就不是那个了。"""
+    bit = _which(text)[1]
+    return bool(bit) and (_BARE.match(bit) is not None or re.search(r"这|当前|眼前|现在|它|选中|窗口$|标签|网页|页面", bit) is not None)
 
 
 def acts(text: str) -> bool:

@@ -76,7 +76,7 @@ class PointTests(unittest.TestCase):
                 rep = r.run(said)
                 self.assertEqual([x.command.verb for x in rep.results if x.status == "executed"], [])
                 self.assertEqual((rep.route, len(p.requests)), ("held", 0))
-                self.assertEqual(rep.extra["held"].verb, "click")
+                self.assertEqual(rep.extra["asks"].verb, "click")
 
     def test_stop_right_before_the_click(self):
         for said in ("点登录", "把登录点一下"):

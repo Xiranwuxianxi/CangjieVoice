@@ -481,6 +481,8 @@ class VoiceService:
     typed = ""      # 刚打进来、还没交出去的那句
     talk = None     # 刚聊过的词，帮识别选对字
     raws: dict = {}      # 刚认出来的几句：改好的字 → (识别器原样写的, 当时的名单)
+    tag: tuple = (False, "")      # 刚收下的这句：(没把握是不是对它说的, 哪儿不对劲)
+    handed = None        # 刚交给大脑的那句的 tag；排队里没带着的是 None
     swaps: tuple = ()    # 名字改过字、还没交给大脑的：(那句话, asr_context.swapped 说的)
     def __init__(self, a):
         self.init_state(a, realtime=not a.out)
@@ -1988,10 +1990,11 @@ class VoiceService:
         if self.sent_off:
             self.be_quiet(text, asr_ms=asr_ms, rms=rms)
             return
-        checks = not (sure or quick or not self.judged[0] or self.judged[0] == "answer" and (careful.yes(text) or careful.no(text)))      # 按着说的、给它刚问的点头摇头，不用再看
+        checks = not (sure or quick or not self.judged[0] or self.judged[0] == "answer" and (careful.yes(text, self.gate.ask) or careful.no(text)))      # 按着说的、给它刚问的点头摇头，不用再看
         known = self.voices.hello(seg, text) or self.naming(text, (lambda: self.odd(text, "name", self.judged[1])) if checks else None)      # “记住我的声音，我是小王”“以后你就叫小鱼”
         doubt = self.odd(text, *self.judged, seg, ready) if checks and not known and careful.ask(text) else ""
         self.doubts = {**dict(list(self.doubts.items())[-7:]), text: doubt} if doubt else self.doubts
+        self.tag = (self.quiet_turn, doubt)      # 跟着这一句进队：它正忙时排着两句，各是各的
         if known:
             self.emit("user", text=text, asr_ms=asr_ms, rms=rms, queued=True, courtesy=True)
             self.history.add("user", text, agent="CangjieVoice", asr_ms=asr_ms)
@@ -2046,7 +2049,7 @@ class VoiceService:
         q = self._queue_for_active_mode()
         while q.qsize() >= MAX_PENDING:
             q.get_nowait()
-        q.put((time.time(), text))
+        q.put((time.time(), text, *self.tag))
         self.emit_state()
 
     def maybe_courtesy_reply(self, text: str) -> str:
@@ -2070,7 +2073,7 @@ class VoiceService:
             return {"ok": False, "error": "text 不能为空"}
         if self.stops_hold(text, source="text"):      # 倒数时打字喊停，跟说的一样当场停
             return {"ok": True, "queued": False, "interrupted": True}
-        self.quiet_turn = False
+        self.quiet_turn, self.tag = False, (False, "")
         if self.talk:
             self.talk.note(text, time.monotonic())
         if self._sends_off(text):
@@ -2178,17 +2181,17 @@ class VoiceService:
             q = self._direct_utter if agent == DIRECT_AGENT and self._direct_routing_active() else self.utter
             deadline = time.time() + timeout
             while True:
-                ts, text = q.get(timeout=max(0.01, deadline - time.time()))
+                ts, text, *tag = q.get(timeout=max(0.01, deadline - time.time()))
                 if text is None:        # 来听的那个已经被关掉了（换模型时重开）：别把后面的话交给它
                     return None
                 if time.time() - ts <= MAX_AGE:
                     break
             # 若用户在 agent 干活期间连说了两三小段，合并成一句完整语义交付，避免指令被切碎
-            parts = [text]
+            parts, tags = [text], [tag]
             last_ts = ts
             while True:
                 try:
-                    ts2, text2 = q.get_nowait()
+                    ts2, text2, *tag2 = q.get_nowait()
                 except queue.Empty:
                     break
                 now = time.time()
@@ -2196,9 +2199,10 @@ class VoiceService:
                     continue
                 if ts2 - last_ts <= COALESCE_GAP:
                     parts.append(text2)
+                    tags.append(tag2)
                     last_ts = ts2
                 else:
-                    q.put((ts2, text2))
+                    q.put((ts2, text2, *tag2))
                     break
             # 只说了半句（停顿 0.3 秒就会断句）：等一等下半句再交付；用户还在说就继续等，最多多等 6 秒
             wait_until = min(deadline, time.time() + unfinished_wait(parts[-1]))
@@ -2208,11 +2212,15 @@ class VoiceService:
                 if now >= hard_stop or (now >= wait_until and not getattr(self, "user_speaking", False)):
                     break
                 try:
-                    parts.append(q.get(timeout=0.1)[1] or "")
+                    _, more, *tag2 = q.get(timeout=0.1)
+                    parts.append(more or "")
+                    tags.append(tag2)
                     wait_until = min(deadline, time.time() + unfinished_wait(parts[-1]))
                 except queue.Empty:
                     continue
             text = " ".join(parts)
+            tags = [t for t in tags if t]
+            self.handed = (any(t[0] for t in tags), " ".join(dict.fromkeys(d for t in tags for d in t[1].split()))) if tags else None
             self.emit("delivered", agent=agent, text=text)
             self._arm_think_ack(agent, text)
             return text
@@ -2273,7 +2281,7 @@ class VoiceService:
 
     def say(self, agent: str, text: str, record: bool = True) -> dict:
         self._cancel_think_ack()
-        if self.quiet_turn and agent == DIRECT_AGENT and attention.only_confused(text):
+        if (self.quiet_turn if self.handed is None else self.handed[0]) and agent == DIRECT_AGENT and attention.only_confused(text):
             self.emit("ignored", why="unsure")      # 本来就没把握是不是对它说的，又没听懂：当没听见，不反问
             self.emit_state()
             return {"interrupted": False, "heard": None}
@@ -2423,7 +2431,7 @@ class VoiceService:
         q = self._queue_for_active_mode()
         while q.qsize() >= MAX_PENDING:
             q.get_nowait()
-        q.put((time.time(), text))
+        q.put((time.time(), text, *self.tag))
         self.emit_state()
 
     def control(self, action: str, value=None) -> dict:
@@ -2868,9 +2876,11 @@ def make_handler(svc: VoiceService):
                 typed, svc.typed = svc.typed, ""
                 typed = bool(text) and text.strip() == typed
                 swaps = [] if typed else svc.swaps_in(text or "")
-                doubt = " ".join(d for said, d in svc.doubts.items() if text and said in text)
-                svc.doubts = {}
-                return self._json({"text": text, "typed": typed, "sure": not svc.quiet_turn, "doubt": doubt, **({"swaps": swaps} if swaps else {})})
+                quiet, doubt = svc.handed if text and isinstance(svc.handed, tuple) else (svc.quiet_turn, "")
+                mine = {said: d for said, d in list(svc.doubts.items()) if text and said in text}
+                svc.doubts = {said: d for said, d in list(svc.doubts.items()) if said not in mine}      # 只去掉这次取走的，后面排着的还得问
+                doubt = " ".join(dict.fromkeys([*doubt.split(), *" ".join(mine.values()).split()]))
+                return self._json({"text": text, "typed": typed, "sure": not quiet, "doubt": doubt, **({"swaps": swaps} if swaps else {})})
             if path == "/reply":
                 svc.wait_async_idle()
                 r = svc.say(agent, str(body.get("text", "")))

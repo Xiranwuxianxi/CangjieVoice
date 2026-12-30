@@ -1221,10 +1221,13 @@ class DesktopRunner:
         except _ShutOut:
             rep = RunReport(text=text, mode=(ExecutionMode.parse(mode) if mode is not None else self.mode).value)
         except _Stop:      # 本机直接点的那几条路上，正要点他喊停了，或者没把握是不是对它说的
-            if self._at_work is None:
+            if self._at_work is None and self._held is None:
                 raise
-            self._at_work.rep.stopped = True
-            rep = self._at_work.finish()
+            if self._at_work is None:      # 本机关窗口、切标签页那几条快路，还没开始办就停了：照样去问
+                rep = RunReport(text=text, mode=(ExecutionMode.parse(mode) if mode is not None else self.mode).value)
+            else:
+                self._at_work.rep.stopped = True
+                rep = self._at_work.finish()
         finally:
             self._at_work = None
             self.router = router
@@ -1237,7 +1240,7 @@ class DesktopRunner:
         if rep.route == "desk" and rep.ok and self._desk[1]:
             self._undone = (time.monotonic(), "回到刚才那个桌面", 0)
         if self._held is not None:      # 没把握是对我说的，要打字、点击：一步都没做，交给语音大脑去问
-            rep.route, rep.done, rep.stopped, rep.errors, rep.extra["held"] = "held", "", False, [], self._held
+            rep.route, rep.done, rep.stopped, rep.errors, rep.extra["asks"] = "held", "", False, [], self._held      # extra["held"] 是倒数的记录，别混了
         if self._shut:      # 按不出去还说办好了，就是骗他；说“没弄成”他也不知道怎么办
             rep.route, rep.done, rep.stopped, rep.errors = "shut-out", self._shut, False, []
             rep.results = [r for r in rep.results if r.ok]
@@ -1246,6 +1249,37 @@ class DesktopRunner:
             fg = None if _NOT_FULL.search(said) else self._foreground_fast()
             self._full = (time.monotonic(), fg[1]) if fg else None
         return rep
+
+    def _open_chat(self, proc: str, words: bool = False) -> tuple:
+        """聊天软件里开着的是谁：(谁, [框里的字])，words 才读框里的字。没看清是 ("", [])；不是聊天软件、这台电脑认不了字是 ("-", [])。"""
+        reader = self.aimer.reader
+        if reader is None or not self._chat_app(Named(proc)):
+            return "-", []
+        box = self.backend.front_box() or (0, 0, *self.backend.screen_size())
+        grab = getattr(self.backend, "grab", None) or (lambda: self.backend.capture().pixels)
+        try:
+            c = chat.Chat(box, lambda b, k: reader.read(grab(), b, k), lambda *a: False, grab)
+            c.scan()
+            return c.heading(), [c.in_box(k) for k in (2, 3)] if words else []
+        except Exception:  # noqa: BLE001 没看清就当不知道
+            return "", []
+
+    def _not_as_asked(self, text: str) -> str:
+        """刚问过“要把「…」发出去吗”，他点了头：人、框里的字跟问的时候不一样，回该说的话。一样就回空串往下走，按发送时照样倒数、核对（_left_there）。"""
+        said, left = re.fullmatch(r"把「(.{1,60})」发出去", text.strip()), self._left
+        if said is None or left is None or not re.sub(r"\n", " ", left[3]).startswith(said[1]):
+            return ""
+        proc = (self._foreground_fast() or ("", ""))[1]
+        if self._chat_app(Named(proc)) != left[1]:
+            return "眼前换成别的窗口了，那段没发。"
+        who, wrote = self._open_chat(proc, True)
+        if who == "-":
+            return ""
+        if not who or not left[2]:
+            return "没看清开着的是谁，我先没发。你看一眼，对的话自己按一下发送。"
+        if chat.alike(left[2], who) < chat.SURE:
+            return f"刚才开着的是{chat.short(left[2])}，现在是{chat.short(who)}，没发。"
+        return "" if any(chat.same(x, left[3]) for x in wrote) else "框里的字跟刚才的不一样了，没发。你看一眼。"
 
     def _front_now(self) -> int:
         """最前面是哪个窗口；查不到是 0。"""
@@ -1280,6 +1314,9 @@ class DesktopRunner:
         self.sync_cursor_settings()
         rep = RunReport(text=text, mode=mode.value)
         t0 = time.perf_counter()
+        if why := self._not_as_asked(text):
+            rep.route, rep.done = "message", why
+            return rep
         m = None
         if mode.executes and self._desk_fast(text, rep, t0):
             return rep
@@ -5639,17 +5676,7 @@ class _Ctx:
 
     def _facing(self, proc: str) -> str:
         """聊天软件里，右边顶上写的是谁；没看清是空串，不是聊天软件、这台电脑认不了字是“-”。"""
-        reader = self.r.aimer.reader
-        if reader is None or not self.r._chat_app(Named(proc)):
-            return "-"
-        box = self.r.backend.front_box() or (0, 0, *self.r.backend.screen_size())
-        grab = getattr(self.r.backend, "grab", None) or (lambda: self.r.backend.capture().pixels)
-        try:
-            c = chat.Chat(box, lambda b, k: reader.read(grab(), b, k), lambda *a: False, grab)
-            c.scan()
-            return c.heading()
-        except Exception:  # noqa: BLE001 没看清就当不知道
-            return ""
+        return self.r._open_chat(proc)[0]
 
     def _not_what_he_said(self, said: str, proc: str = "") -> str:
         """模型核对不了时：眼前写着他说的那个人、刚打的那段字，才算对得上。对得上回空串。"""
