@@ -97,6 +97,7 @@ def whole(name, full=True):
                     soft = want.app
                 plan = [f'click 600 800\ntype "{body.split("||")[0].strip()}"\npress enter\ndone "发了"\n'] * 3      # 本机没听懂的交给模型：假模型一律写好就按回车，看拦不拦得住
                 app, desk, r = make(system, soft, planner=FakePlanner(plan))
+                r._settle, r._until_moves = lambda *a, **k: "", lambda *a, **k: False      # 假窗口一按就变好，不用等它停稳
                 local = want is not None
                 if not local:
                     app.cur, app.focus = who, "in"
